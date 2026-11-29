@@ -54,7 +54,7 @@ public partial class KafkaTestingHelper : TestingHelper, IKafkaTestingHelper
     public IMockedConsumerGroup GetConsumerGroup(string groupId)
     {
         if (_groups == null)
-            throw new InvalidOperationException("The IInMemoryTopicCollection is not initialized.");
+            throw new InvalidOperationException("The IMockedConsumerGroupsCollection is not initialized.");
 
         return _groups.First(group => group.GroupId == groupId);
     }
@@ -63,7 +63,7 @@ public partial class KafkaTestingHelper : TestingHelper, IKafkaTestingHelper
     public IMockedConsumerGroup GetConsumerGroup(string groupId, string bootstrapServers)
     {
         if (_groups == null)
-            throw new InvalidOperationException("The IInMemoryTopicCollection is not initialized.");
+            throw new InvalidOperationException("The IMockedConsumerGroupsCollection is not initialized.");
 
         return _groups.First(group => group.GroupId == groupId && group.BootstrapServers == bootstrapServers);
     }
