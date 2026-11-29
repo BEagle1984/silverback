@@ -36,7 +36,7 @@ public partial interface IKafkaTestingHelper : ITestingHelper
     ///     The <see cref="IMockedConsumerGroup" />.
     /// </returns>
     /// <exception cref="InvalidOperationException">
-    ///     No consumer group with the specified id exists.
+    ///     No consumer group with the specified id exists, or more than one exists (with different bootstrap servers).
     /// </exception>
     IMockedConsumerGroup GetConsumerGroup(string groupId);
 
