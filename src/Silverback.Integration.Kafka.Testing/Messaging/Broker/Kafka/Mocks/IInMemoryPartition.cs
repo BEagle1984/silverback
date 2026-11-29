@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using Confluent.Kafka;
 
 namespace Silverback.Messaging.Broker.Kafka.Mocks;
@@ -43,7 +44,7 @@ public interface IInMemoryPartition
     /// <returns>
     ///     A value indicating whether a message was available for pulling.
     /// </returns>
-    bool TryPull(Offset offset, out ConsumeResult<byte[]?, byte[]?>? result);
+    bool TryPull(Offset offset, [NotNullWhen(true)] out ConsumeResult<byte[]?, byte[]?>? result);
 
     /// <summary>
     ///     Gets all messages currently stored in the partition.

@@ -384,7 +384,11 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
     public Offset Position(TopicPartition partition) => throw new NotSupportedException();
 
     public List<TopicPartitionOffset> OffsetsForTimes(IEnumerable<TopicPartitionTimestamp> timestampsToSearch, TimeSpan timeout) =>
-        [.. timestampsToSearch.Select(partitionTimestamp => new TopicPartitionOffset(partitionTimestamp.TopicPartition, Offset.End))];
+        [
+            .. timestampsToSearch.Select(partitionTimestamp => new TopicPartitionOffset(
+                partitionTimestamp.TopicPartition,
+                GetOffsetForTimestamp(partitionTimestamp)))
+        ];
 
     public WatermarkOffsets GetWatermarkOffsets(TopicPartition topicPartition) =>
         throw new NotSupportedException();
@@ -820,6 +824,24 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         }
 
         firstException?.Throw();
+    }
+
+    // Like the real client, the offset of the first record produced at or after the timestamp, or the end if there's none. The
+    // uncommitted transactional records aren't visible yet.
+    private Offset GetOffsetForTimestamp(TopicPartitionTimestamp partitionTimestamp)
+    {
+        IInMemoryPartition partition = _topics.Get(partitionTimestamp.Topic, Config).Partitions[partitionTimestamp.Partition.Value];
+        Offset offset = partition.FirstOffset;
+
+        while (partition.TryPull(offset, out ConsumeResult<byte[]?, byte[]?>? result))
+        {
+            if (result.Message.Timestamp.UnixTimestampMs >= partitionTimestamp.Timestamp.UnixTimestampMs)
+                return result.Offset;
+
+            offset = result.Offset + 1;
+        }
+
+        return Offset.End;
     }
 
     private TopicPartitionOffset GetStartingOffset(TopicPartitionOffset topicPartitionOffset)

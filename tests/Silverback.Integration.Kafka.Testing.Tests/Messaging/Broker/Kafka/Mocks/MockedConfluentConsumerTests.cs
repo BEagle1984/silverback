@@ -133,6 +133,47 @@ public class MockedConfluentConsumerTests
     }
 
     [Theory]
+    [InlineData(0, 0)]
+    [InlineData(10, 0)]
+    [InlineData(15, 1)]
+    [InlineData(20, 1)]
+    [InlineData(31, -1)]
+    public void OffsetsForTimes_ShouldReturnOffsetOfFirstRecordAtOrAfterTimestamp(int minutes, long expectedOffset)
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        IInMemoryTopic topic = topics.Get(Partition0.Topic, MockBootstrapServers);
+        DateTime start = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        topic.Push(0, new Message<byte[]?, byte[]?> { Timestamp = new Timestamp(start.AddMinutes(10)) }, Guid.Empty);
+        topic.Push(0, new Message<byte[]?, byte[]?> { Timestamp = new Timestamp(start.AddMinutes(20)) }, Guid.Empty);
+        topic.Push(0, new Message<byte[]?, byte[]?> { Timestamp = new Timestamp(start.AddMinutes(30)) }, Guid.Empty);
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
+
+        List<TopicPartitionOffset> offsets = consumer.OffsetsForTimes(
+            [
+                new TopicPartitionTimestamp(Partition0, new Timestamp(start.AddMinutes(minutes))),
+                new TopicPartitionTimestamp(Partition1, new Timestamp(start))
+            ],
+            TimeSpan.FromSeconds(1));
+
+        offsets.ShouldBe([new TopicPartitionOffset(Partition0, expectedOffset), new TopicPartitionOffset(Partition1, Offset.End)]);
+    }
+
+    [Fact]
+    public void OffsetsForTimes_ShouldReturnEnd_WhenFirstRecordAfterTimestampIsNotCommitted()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        IInMemoryTopic topic = topics.Get(Partition0.Topic, MockBootstrapServers);
+        Timestamp timestamp = new(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        topic.Push(0, new Message<byte[]?, byte[]?> { Timestamp = timestamp }, Guid.NewGuid());
+        topic.Push(0, new Message<byte[]?, byte[]?> { Timestamp = timestamp }, Guid.Empty);
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
+
+        List<TopicPartitionOffset> offsets = consumer.OffsetsForTimes([new TopicPartitionTimestamp(Partition0, timestamp)], TimeSpan.FromSeconds(1));
+
+        offsets.ShouldBe([new TopicPartitionOffset(Partition0, Offset.End)]);
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("")]
     public void Subscribe_ShouldThrow_WhenGroupIdIsNotSet(string? groupId)
