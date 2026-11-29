@@ -44,6 +44,39 @@ public class MqttClientTcpConfigurationTests
         exception.Message.ShouldBe("Channel.Tls is required.");
     }
 
+    [Fact]
+    public void ToString_ShouldReturnRemoteEndpoint()
+    {
+        MqttClientTcpConfiguration configuration = GetValidConfiguration() with
+        {
+            RemoteEndpoint = new IPEndPoint(IPAddress.Parse("1.2.3.4"), 1234)
+        };
+
+        string result = configuration.ToString();
+
+        result.ShouldBe("1.2.3.4:1234");
+    }
+
+    [Fact]
+    public void ToString_ShouldReturnPlaceholder_WhenRemoteEndpointIsNull()
+    {
+        MqttClientTcpConfiguration configuration = GetValidConfiguration() with { RemoteEndpoint = null };
+
+        string result = configuration.ToString();
+
+        result.ShouldBe("[undefined remote endpoint]");
+    }
+
+    [Fact]
+    public void ToString_ShouldReturnPlaceholder_WhenRemoteEndpointStringIsNull()
+    {
+        MqttClientTcpConfiguration configuration = GetValidConfiguration() with { RemoteEndpoint = new NullStringEndPoint() };
+
+        string result = configuration.ToString();
+
+        result.ShouldBe("[undefined remote endpoint]");
+    }
+
     private static MqttClientTcpConfiguration GetValidConfiguration() => new()
     {
         RemoteEndpoint = new DnsEndPoint("test", 1883),
@@ -52,4 +85,9 @@ public class MqttClientTcpConfigurationTests
             UseTls = false
         }
     };
+
+    private sealed class NullStringEndPoint : EndPoint
+    {
+        public override string? ToString() => null;
+    }
 }

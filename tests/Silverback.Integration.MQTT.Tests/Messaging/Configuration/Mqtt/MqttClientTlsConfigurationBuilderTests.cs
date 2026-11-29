@@ -4,6 +4,7 @@
 using System;
 using System.Linq;
 using System.Net.Security;
+using System.Runtime.CompilerServices;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -124,11 +125,10 @@ public class MqttClientTlsConfigurationBuilderTests
     [Fact]
     public void WithCipherSuitesPolicy_ShouldSetCipherSuitesPolicy()
     {
-        if (!OperatingSystem.IsLinux())
-            return; // Only validate on Linux where CipherSuitesPolicy is supported consistently
-
         MqttClientTlsConfigurationBuilder builder = new();
-        CipherSuitesPolicy policy = new([TlsCipherSuite.TLS_AES_128_GCM_SHA256]);
+
+        // The CipherSuitesPolicy constructor throws PlatformNotSupportedException on Windows
+        CipherSuitesPolicy policy = (CipherSuitesPolicy)RuntimeHelpers.GetUninitializedObject(typeof(CipherSuitesPolicy));
 
         builder.WithCipherSuitesPolicy(policy);
 

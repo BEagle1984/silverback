@@ -35,6 +35,18 @@ public class MqttLastWillMessageConfigurationBuilderTests
     }
 
     [Fact]
+    public void Build_ShouldReturnEmptyTopicAndNoPayload_WhenTopicIsNotSet()
+    {
+        MqttLastWillMessageConfigurationBuilder<TestEventOne> configurationBuilder = new();
+
+        configurationBuilder.SendMessage(new TestEventOne { Content = "Hello MQTT!" });
+
+        MqttLastWillMessageConfiguration willMessage = configurationBuilder.Build();
+        willMessage.Topic.ShouldBeEmpty();
+        willMessage.Payload.ShouldBeNull();
+    }
+
+    [Fact]
     public async Task SendMessage_ShouldSetPayload()
     {
         TestEventOne message = new() { Content = "Hello MQTT!" };
@@ -197,6 +209,28 @@ public class MqttLastWillMessageConfigurationBuilderTests
         MqttLastWillMessageConfiguration willMessage = configurationBuilder.Build();
         willMessage.Payload.ShouldNotBeEmpty();
         willMessage.Payload.ShouldBe(messageBytes);
+    }
+
+    [Fact]
+    public async Task SerializeAsJson_ShouldSetDefaultSerializer_WhenNoConfigurationActionIsSpecified()
+    {
+        TestEventOne message = new() { Content = "Hello MQTT!" };
+        byte[]? messageBytes = (await new JsonMessageSerializer().SerializeAsync(
+            message,
+            [],
+            TestProducerEndpoint.GetDefault())).ReadAll();
+        IMessageSerializer otherSerializer = Substitute.For<IMessageSerializer>();
+        MqttLastWillMessageConfigurationBuilder<TestEventOne> configurationBuilder = new();
+
+        configurationBuilder
+            .ProduceTo("testaments")
+            .SerializeUsing(otherSerializer)
+            .SerializeAsJson()
+            .SendMessage(message);
+
+        MqttLastWillMessageConfiguration willMessage = configurationBuilder.Build();
+        willMessage.Payload.ShouldBe(messageBytes);
+        otherSerializer.ReceivedCalls().ShouldBeEmpty();
     }
 
     [Fact]
