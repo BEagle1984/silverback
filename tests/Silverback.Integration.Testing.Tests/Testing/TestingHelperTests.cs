@@ -6,53 +6,165 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Shouldly;
+using Silverback.Lock;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Producing.TransactionalOutbox;
 using Silverback.Testing;
 using Silverback.Tests.Logging;
+using Silverback.Tests.Types;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Testing.Testing;
 
-public class TestingHelperTests
+public partial class TestingHelperTests
 {
     private static readonly TimeSpan WaitTimeout = TimeSpan.FromMilliseconds(100);
 
     private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(5);
 
     [Fact]
-    public async Task WaitUntilConnectedAsync_ShouldThrowTimeoutException_WhenConsumerDoesNotConnectWithinTimeout()
+    public void Spy_ShouldReturnRegisteredSpy()
     {
-        TestingHelper testingHelper = CreateTestingHelper(ConsumerStatus.Started);
+        IIntegrationSpy spy = Substitute.For<IIntegrationSpy>();
+        TestTestingHelper testingHelper = CreateTestingHelper(services => services.AddSingleton(spy));
 
-        TimeoutException exception = await Should.ThrowAsync<TimeoutException>(
-            testingHelper.WaitUntilConnectedAsync(true, WaitTimeout).AsTask().WaitAsync(TestTimeout));
-
-        exception.Message.ShouldBe("Timeout elapsed before the consumers successfully established a connection");
+        testingHelper.Spy.ShouldBeSameAs(spy);
     }
 
     [Fact]
-    public Task WaitUntilConnectedAsync_ShouldNotThrow_WhenConsumerDoesNotConnectWithinTimeoutAndThrowTimeoutExceptionIsFalse()
+    public void Spy_ShouldThrow_WhenSpyIsNotRegistered()
     {
-        TestingHelper testingHelper = CreateTestingHelper(ConsumerStatus.Started);
+        TestTestingHelper testingHelper = CreateTestingHelper();
 
-        return Should.NotThrowAsync(testingHelper.WaitUntilConnectedAsync(false, WaitTimeout).AsTask().WaitAsync(TestTimeout));
+        InvalidOperationException exception = Should.Throw<InvalidOperationException>(() => testingHelper.Spy);
+
+        exception.Message.ShouldBe(
+            "The IIntegrationSpy couldn't be resolved. Register it calling AddIntegrationSpy or AddIntegrationSpyAndSubscriber.");
     }
 
-    private static TestingHelper CreateTestingHelper(ConsumerStatus consumerStatus)
+    [Theory]
+    [InlineData("producer1", "producer-topic1")]
+    [InlineData("producer-topic1", "producer-topic1")]
+    [InlineData("consumer1", "consumer-topic1")]
+    [InlineData("consumer-topic1", "consumer-topic1")]
+    public void GetEndpointRawName_ShouldReturnRawNameOfMatchingEndpoint(string endpointName, string expectedRawName)
+    {
+        TestTestingHelper testingHelper = CreateTestingHelper(
+            services => services
+                .AddSingleton<IProducerCollection>(new TestProducerCollection { CreateProducer("producer-topic1", "producer1") })
+                .AddSingleton<IConsumerCollection>(new ConsumerCollection { CreateConsumer("consumer", "consumer-topic1", "consumer1") }));
+
+        string rawName = testingHelper.GetRawName(endpointName);
+
+        rawName.ShouldBe(expectedRawName);
+    }
+
+    [Fact]
+    public void GetEndpointRawName_ShouldPreferProducerEndpoint()
+    {
+        TestTestingHelper testingHelper = CreateTestingHelper(
+            services => services
+                .AddSingleton<IProducerCollection>(new TestProducerCollection { CreateProducer("producer-topic", "shared") })
+                .AddSingleton<IConsumerCollection>(new ConsumerCollection { CreateConsumer("consumer", "consumer-topic", "shared") }));
+
+        string rawName = testingHelper.GetRawName("shared");
+
+        rawName.ShouldBe("producer-topic");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GetEndpointRawName_ShouldThrow_WhenEndpointIsNotFound(bool registerClients)
+    {
+        TestTestingHelper testingHelper = registerClients
+            ? CreateTestingHelper(
+                services => services
+                    .AddSingleton<IProducerCollection>(new TestProducerCollection { CreateProducer("producer-topic", "producer") })
+                    .AddSingleton<IConsumerCollection>(new ConsumerCollection { CreateConsumer("consumer", "consumer-topic", "consumer") }))
+            : CreateTestingHelper();
+
+        InvalidOperationException exception = Should.Throw<InvalidOperationException>(() => testingHelper.GetRawName("unknown"));
+
+        exception.Message.ShouldBe("Endpoint 'unknown' not found.");
+    }
+
+    private static TestTestingHelper CreateTestingHelper(ConsumerStatus consumerStatus)
     {
         IConsumerStatusInfo statusInfo = Substitute.For<IConsumerStatusInfo>();
         statusInfo.Status.Returns(consumerStatus);
         IConsumer consumer = Substitute.For<IConsumer>();
         consumer.StatusInfo.Returns(statusInfo);
 
-        ServiceProvider serviceProvider = new ServiceCollection()
-            .AddSingleton<IConsumerCollection>(new ConsumerCollection { consumer })
-            .BuildServiceProvider();
+        return CreateTestingHelper(services => services.AddSingleton<IConsumerCollection>(new ConsumerCollection { consumer }));
+    }
 
-        return new TestTestingHelper(serviceProvider, new LoggerSubstitute<TestTestingHelper>(LogLevel.Trace));
+    private static TestTestingHelper CreateTestingHelper(OutboxWorkerService outboxWorkerService) =>
+        CreateTestingHelper(services => services.AddSingleton<IHostedService>(outboxWorkerService));
+
+    private static TestTestingHelper CreateTestingHelper(
+        Action<IServiceCollection>? configureServices = null,
+        ILogger<TestTestingHelper>? logger = null)
+    {
+        ServiceCollection services = [];
+        configureServices?.Invoke(services);
+
+        return new TestTestingHelper(services.BuildServiceProvider(), logger ?? new LoggerSubstitute<TestTestingHelper>(LogLevel.Trace));
+    }
+
+    private static IProducer CreateProducer(string topic, string? friendlyName = null)
+    {
+        IProducer producer = Substitute.For<IProducer>();
+        producer.EndpointConfiguration.Returns(
+            new TestProducerEndpointConfiguration(topic)
+            {
+                FriendlyName = friendlyName
+            });
+
+        return producer;
+    }
+
+    private static IConsumer CreateConsumer(string name, params TestConsumerEndpointConfiguration[] endpointConfigurations)
+    {
+        IConsumer consumer = Substitute.For<IConsumer>();
+        consumer.Name.Returns(name);
+        consumer.EndpointsConfiguration.Returns(endpointConfigurations);
+
+        return consumer;
+    }
+
+    private static IConsumer CreateConsumer(string name, string topic, string? friendlyName) =>
+        CreateConsumer(
+            name,
+            new TestConsumerEndpointConfiguration(topic)
+            {
+                FriendlyName = friendlyName
+            });
+
+    private static OutboxWorkerService CreateOutboxWorkerService(IOutboxWorker outboxWorker) =>
+        new(
+            new OutboxWorkerSettings(new TestOutboxSettings(), null)
+            {
+                Interval = TimeSpan.FromHours(1)
+            },
+            outboxWorker,
+            Substitute.For<IDistributedLock>(),
+            new SilverbackLoggerSubstitute<OutboxWorkerService>());
+
+    private sealed record TestOutboxSettings : OutboxSettings
+    {
+        public override DistributedLockSettings? GetCompatibleLockSettings() => null;
+    }
+
+    private sealed class TestProducerCollection : List<IProducer>, IProducerCollection
+    {
+        public IProducer GetProducerForEndpoint(string endpointName) => throw new NotSupportedException();
+
+        public IReadOnlyCollection<IProducer> GetProducersForMessage(Type messageType) => throw new NotSupportedException();
     }
 
     private sealed class TestTestingHelper : TestingHelper
@@ -62,12 +174,18 @@ public class TestingHelperTests
         {
         }
 
-        protected override IProducer GetProducerForConsumer(IConsumerCollection consumers, string endpointName) =>
-            throw new NotSupportedException();
+        public Func<IConsumerCollection, string, IProducer?> ProducerForConsumerFactory { get; set; } = (_, _) => null;
+
+        public Func<IReadOnlyCollection<string>, CancellationToken, Task> WaitAction { get; set; } = (_, _) => Task.CompletedTask;
+
+        public string GetRawName(string endpointName) => GetEndpointRawName(endpointName);
+
+        protected override IProducer? GetProducerForConsumer(IConsumerCollection consumers, string endpointName) =>
+            ProducerForConsumerFactory(consumers, endpointName);
 
         protected override Task WaitUntilAllMessagesAreConsumedCoreAsync(
             IReadOnlyCollection<string> endpointNames,
             CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
+            WaitAction(endpointNames, cancellationToken);
     }
 }
