@@ -544,6 +544,28 @@ public class ConsumerChannelTests
     }
 
     [Fact]
+    public async Task NotifyReadingStoppedAsync_ShouldNotAbortSequencesNorCompleteReadTask_WhenNotReading()
+    {
+        using ConsumerChannel<TestMessage> channel = new(10, "test", Substitute.For<ISilverbackLogger>());
+        bool isAborted = false;
+        await channel.SequenceStore.AddAsync(CreatePendingSequence(channel, "pending", Task.CompletedTask, () => isAborted = true));
+
+        await channel.NotifyReadingStoppedAsync(false).WaitAsync(Timeout);
+
+        isAborted.ShouldBeFalse();
+        channel.ReadTask.IsCompleted.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void Dispose_ShouldNotThrow_WhenAlreadyDisposed()
+    {
+        ConsumerChannel<TestMessage> channel = new(10, "test", Substitute.For<ISilverbackLogger>());
+        channel.Dispose();
+
+        Should.NotThrow(channel.Dispose);
+    }
+
+    [Fact]
     public async Task StopReadingAsync_ShouldComplete_WhenStoredSequenceIsProcessedOnlyAfterBeingAborted()
     {
         using ConsumerChannel<TestMessage> channel = new(10, "test", Substitute.For<ISilverbackLogger>());

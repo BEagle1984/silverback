@@ -2,13 +2,16 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
+using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
+using Silverback.Tests.Types;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Messaging.Broker.Behaviors;
@@ -195,6 +198,48 @@ public class ConsumerPipelineContextTests
         Action act = () => context.GetRequiredSequence();
 
         act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The message doesn't belong to a sequence.");
+    }
+
+    [Fact]
+    public void TransactionManager_ShouldThrow_WhenAlreadyInitialized()
+    {
+        ConsumerPipelineContext context = CreateContext();
+        IConsumerTransactionManager transactionManager = Substitute.For<IConsumerTransactionManager>();
+        context.TransactionManager = transactionManager;
+
+        Action act = () => context.TransactionManager = Substitute.For<IConsumerTransactionManager>();
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The transaction manager is already initialized.");
+        context.TransactionManager.ShouldBeSameAs(transactionManager);
+    }
+
+    [Fact]
+    public void GetRollbackIdentifiers_ShouldIncludeEnvelopeSequenceAndOtherPendingSequences()
+    {
+        TestOffset envelopeIdentifier = new("topic", "3");
+        TestOffset sequenceIdentifier = new("topic", "2");
+        TestOffset pendingSequenceIdentifier = new("topic", "5");
+
+        IRawInboundEnvelope envelope = Substitute.For<IRawInboundEnvelope>();
+        envelope.BrokerMessageIdentifier.Returns(envelopeIdentifier);
+
+        // The sequence doesn't track the failed message, which must be rolled back anyway
+        ISequence sequence = Substitute.For<ISequence>();
+        sequence.GetRollbackIdentifiers().Returns([sequenceIdentifier]);
+
+        ISequence pendingSequence = Substitute.For<ISequence>();
+        pendingSequence.GetRollbackIdentifiers().Returns([pendingSequenceIdentifier]);
+
+        ISequenceStore sequenceStore = Substitute.For<ISequenceStore>();
+        sequenceStore.GetPendingSequences().Returns([sequence, pendingSequence]);
+
+        ConsumerPipelineContext context = new(envelope, Substitute.For<IConsumer>(), sequenceStore, [], Substitute.For<IServiceProvider>());
+        context.SetSequence(sequence, false);
+
+        IReadOnlyCollection<IBrokerMessageIdentifier> identifiers = context.GetRollbackIdentifiers();
+
+        identifiers.ShouldBe([envelopeIdentifier, sequenceIdentifier, pendingSequenceIdentifier], ignoreOrder: true);
+        sequence.Received(1).GetRollbackIdentifiers();
     }
 
     private static ConsumerPipelineContext CreateContext() => new(
