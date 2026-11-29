@@ -536,6 +536,11 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         return (IInternalMockedConsumerGroup)consumerGroup;
     }
 
+    // Like the real client with the default read_committed isolation, the end is the last stable offset: the first record of a pending
+    // transaction or, if none is pending, the next record to be produced
+    private static Offset GetEndOffset(IInMemoryTopic topic, Partition partition) =>
+        ((InMemoryPartition)topic.Partitions[partition]).GetLastStableOffset();
+
     // Like librdkafka, which rejects the subscription with an invalid regular expression
     private static void ThrowIfInvalidPattern(string pattern)
     {
@@ -828,13 +833,9 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         IInMemoryTopic topic = _topics.Get(topicPartitionOffset.Topic, Config);
 
         if (offset == Offset.End)
-            offset = topic.GetLastOffset(topicPartitionOffset.Partition);
+            offset = GetEndOffset(topic, topicPartitionOffset.Partition);
         else if (offset.IsSpecial)
             offset = topic.GetFirstOffset(topicPartitionOffset.Partition);
-
-        // If the partition is empty, the first offset would be Offset.Unset
-        if (offset.IsSpecial)
-            offset = new Offset(0);
 
         return new TopicPartitionOffset(topicPartitionOffset.TopicPartition, offset);
     }
