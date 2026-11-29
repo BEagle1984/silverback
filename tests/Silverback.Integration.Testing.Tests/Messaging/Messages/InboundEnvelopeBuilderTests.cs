@@ -1,9 +1,13 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
+using System.Collections.Generic;
 using System.IO;
 using Shouldly;
+using Silverback.Messaging.Broker;
 using Silverback.Messaging.Messages;
+using Silverback.Tests.Types;
 using Silverback.Tests.Types.Domain;
 using Xunit;
 
@@ -58,6 +62,31 @@ public class InboundEnvelopeBuilderTests
     }
 
     [Fact]
+    public void WithHeaders_ShouldSetEmptyHeaders_WhenHeadersIsNull()
+    {
+        InboundEnvelopeBuilder<TestEventOne> builder = new();
+        builder.AddHeader("one", "1");
+
+        builder.WithHeaders(null);
+
+        IInboundEnvelope<TestEventOne> envelope = builder.Build();
+        envelope.Headers.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void WithHeaders_ShouldCopyHeaders()
+    {
+        InboundEnvelopeBuilder<TestEventOne> builder = new();
+        List<MessageHeader> headers = [new("one", "1")];
+
+        builder.WithHeaders(headers);
+        headers.Add(new MessageHeader("two", "2"));
+
+        IInboundEnvelope<TestEventOne> envelope = builder.Build();
+        envelope.Headers.ShouldBe([new MessageHeader("one", "1")]);
+    }
+
+    [Fact]
     public void AddHeader_ShouldAddHeader()
     {
         InboundEnvelopeBuilder<TestEventOne> builder = new();
@@ -66,6 +95,29 @@ public class InboundEnvelopeBuilderTests
 
         IInboundEnvelope<TestEventOne> envelope = builder.Build();
         envelope.Headers.ShouldContain(new MessageHeader("one", "1"));
+    }
+
+    [Fact]
+    public void AddHeader_ShouldAppendToExistingHeaders()
+    {
+        InboundEnvelopeBuilder<TestEventOne> builder = new();
+        builder.WithHeaders([new MessageHeader("one", "1")]);
+
+        builder
+            .AddHeader("two", "2")
+            .AddHeader("three", 3)
+            .AddHeader(new MessageHeader("four", "4"))
+            .AddHeader("one", "1-bis");
+
+        IInboundEnvelope<TestEventOne> envelope = builder.Build();
+        envelope.Headers.ShouldBe(
+            [
+                new MessageHeader("one", "1"),
+                new MessageHeader("two", "2"),
+                new MessageHeader("three", "3"),
+                new MessageHeader("four", "4"),
+                new MessageHeader("one", "1-bis")
+            ]);
     }
 
     [Fact]
@@ -103,6 +155,40 @@ public class InboundEnvelopeBuilderTests
         IInboundEnvelope<TestEventOne> envelope = builder.Build();
         envelope.Headers.Count.ShouldBe(2);
         envelope.Headers.ShouldContain(new MessageHeader("two", "2"));
+    }
+
+    [Fact]
+    public void AddOrReplaceHeader_ShouldAddHeader_WhenNoHeadersWereSet()
+    {
+        InboundEnvelopeBuilder<TestEventOne> builder = new();
+
+        builder.AddOrReplaceHeader("one", "1");
+
+        IInboundEnvelope<TestEventOne> envelope = builder.Build();
+        envelope.Headers.ShouldBe([new MessageHeader("one", "1")]);
+    }
+
+    [Fact]
+    public void AddOrReplaceHeader_ShouldAddHeaderWithObjectValue_WhenNoHeadersWereSet()
+    {
+        InboundEnvelopeBuilder<TestEventOne> builder = new();
+
+        builder.AddOrReplaceHeader("one", 1);
+
+        IInboundEnvelope<TestEventOne> envelope = builder.Build();
+        envelope.Headers.ShouldBe([new MessageHeader("one", "1")]);
+    }
+
+    [Fact]
+    public void AddOrReplaceHeader_ShouldReplaceHeaderWithObjectValue()
+    {
+        InboundEnvelopeBuilder<TestEventOne> builder = new();
+        builder.AddHeader("one", "1");
+
+        builder.AddOrReplaceHeader("one", 2);
+
+        IInboundEnvelope<TestEventOne> envelope = builder.Build();
+        envelope.Headers.ShouldBe([new MessageHeader("one", "2")]);
     }
 
     [Fact]
@@ -195,5 +281,55 @@ public class InboundEnvelopeBuilderTests
         IInboundEnvelope<TestEventOne> envelope = builder.Build();
 
         envelope.BrokerMessageIdentifier.ShouldBeOfType<InboundEnvelopeBuilder<TestEventOne>.MockBrokerMessageIdentifier>();
+    }
+
+    [Fact]
+    public void MockConsumer_ShouldHaveMockNameAndEndpointConfiguration()
+    {
+        IConsumer consumer = new InboundEnvelopeBuilder<TestEventOne>().Build().Consumer;
+
+        consumer.Name.ShouldBe("mock");
+        consumer.DisplayName.ShouldBe("mock");
+        consumer.EndpointsConfiguration.ShouldHaveSingleItem()
+            .ShouldBeOfType<InboundEnvelopeBuilder<TestEventOne>.MockConsumerEndpointConfiguration>();
+    }
+
+    [Fact]
+    public void MockConsumer_ShouldThrowNotSupportedException_WhenOperated()
+    {
+        IInboundEnvelope<TestEventOne> envelope = new InboundEnvelopeBuilder<TestEventOne>().Build();
+        IConsumer consumer = envelope.Consumer;
+        IBrokerMessageIdentifier identifier = envelope.BrokerMessageIdentifier;
+
+        Should.Throw<NotSupportedException>(() => consumer.Client);
+        Should.Throw<NotSupportedException>(() => consumer.StatusInfo);
+        Should.Throw<NotSupportedException>(() => consumer.TriggerReconnectAsync().AsTask());
+        Should.Throw<NotSupportedException>(() => consumer.StartAsync().AsTask());
+        Should.Throw<NotSupportedException>(() => consumer.StopAsync().AsTask());
+        Should.Throw<NotSupportedException>(() => consumer.StopAsync(identifier).AsTask());
+        Should.Throw<NotSupportedException>(() => consumer.CommitAsync(identifier).AsTask());
+        Should.Throw<NotSupportedException>(() => consumer.CommitAsync([identifier]).AsTask());
+        Should.Throw<NotSupportedException>(() => consumer.RollbackAsync(identifier).AsTask());
+        Should.Throw<NotSupportedException>(() => consumer.RollbackAsync([identifier]).AsTask());
+        Should.Throw<NotSupportedException>(() => consumer.IncrementFailedAttempts(envelope));
+    }
+
+    [Fact]
+    public void MockBrokerMessageIdentifier_ShouldBeEqualOnlyToItself()
+    {
+        InboundEnvelopeBuilder<TestEventOne>.MockBrokerMessageIdentifier identifier = new();
+
+        identifier.Equals(identifier).ShouldBeTrue();
+        identifier.Equals(new InboundEnvelopeBuilder<TestEventOne>.MockBrokerMessageIdentifier()).ShouldBeFalse();
+        identifier.Equals(new TestOffset()).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void MockBrokerMessageIdentifier_ShouldReturnMockLogStrings()
+    {
+        InboundEnvelopeBuilder<TestEventOne>.MockBrokerMessageIdentifier identifier = new();
+
+        identifier.ToLogString().ShouldBe("mock");
+        identifier.ToVerboseLogString().ShouldBe("mock");
     }
 }

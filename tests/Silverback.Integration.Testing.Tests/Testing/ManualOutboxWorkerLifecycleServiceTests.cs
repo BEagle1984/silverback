@@ -34,6 +34,44 @@ public class ManualOutboxWorkerLifecycleServiceTests
         service2.IsAutomaticProcessingSuspended.ShouldBeTrue();
     }
 
+    [Fact]
+    public async Task StartingAsync_ShouldIgnoreOtherHostedServices()
+    {
+        using OutboxWorkerService outboxWorkerService = CreateService();
+        IHostedService otherService = Substitute.For<IHostedService>();
+        ServiceProvider serviceProvider = new ServiceCollection()
+            .AddSingleton(otherService)
+            .AddSingleton<IHostedService>(outboxWorkerService)
+            .BuildServiceProvider();
+        ManualOutboxWorkerLifecycleService lifecycleService = new(serviceProvider);
+
+        await lifecycleService.StartingAsync(CancellationToken.None);
+
+        outboxWorkerService.IsAutomaticProcessingSuspended.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void OtherLifecycleMethods_ShouldCompleteWithoutSuspendingOutboxWorkerServices()
+    {
+        using OutboxWorkerService service = CreateService();
+        ServiceProvider serviceProvider = new ServiceCollection()
+            .AddSingleton<IHostedService>(service)
+            .BuildServiceProvider();
+        ManualOutboxWorkerLifecycleService lifecycleService = new(serviceProvider);
+
+        Task[] tasks =
+        [
+            lifecycleService.StartAsync(CancellationToken.None),
+            lifecycleService.StartedAsync(CancellationToken.None),
+            lifecycleService.StoppingAsync(CancellationToken.None),
+            lifecycleService.StopAsync(CancellationToken.None),
+            lifecycleService.StoppedAsync(CancellationToken.None)
+        ];
+
+        tasks.ShouldAllBe(task => task.IsCompletedSuccessfully);
+        service.IsAutomaticProcessingSuspended.ShouldBeFalse();
+    }
+
     private static OutboxWorkerService CreateService() =>
         new(
             new OutboxWorkerSettings(new TestOutboxSettings(), null),
