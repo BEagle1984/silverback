@@ -234,7 +234,7 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
 
     protected virtual void Dispose(bool disposing)
     {
-        if (!disposing || _isDisposed)
+        if (_isDisposed)
             return;
 
         _readCancellationTokenSource.Dispose();

@@ -30,8 +30,6 @@ public abstract class Producer : IProducer, IDisposable
 
     private readonly IBrokerActivityEnricher _activityEnricher;
 
-    private bool _isDisposed;
-
     /// <summary>
     ///     Initializes a new instance of the <see cref="Producer" /> class.
     /// </summary>
@@ -423,10 +421,7 @@ public abstract class Producer : IProducer, IDisposable
     /// </param>
     protected virtual void Dispose(bool disposing)
     {
-        if (!disposing || _isDisposed)
-            return;
-
-        _isDisposed = true;
+        // Nothing to dispose in the base class
     }
 
     private static ValueTask ExecutePipelineAsync(ProducerPipelineContext context, CancellationToken cancellationToken)
