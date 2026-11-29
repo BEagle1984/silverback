@@ -206,8 +206,8 @@ internal sealed class ClientSession : IDisposable, IClientSession
 
             try
             {
-                if (!await _channel.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
-                    return null;
+                // The channel is never completed, so the wait only ends when a message is written or the read is canceled
+                await _channel.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
