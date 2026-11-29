@@ -36,6 +36,17 @@ public class KafkaProducerEndpointConfigurationBuilderTests
     }
 
     [Fact]
+    public void Build_ShouldThrow_WhenEndpointIsNotSet()
+    {
+        KafkaProducerEndpointConfigurationBuilder<TestEventOne> builder = new(Substitute.For<IServiceProvider>());
+
+        Action act = () => builder.Build();
+
+        act.ShouldThrow<BrokerConfigurationException>()
+            .Message.ShouldBe("EndpointResolver is required. Call ProduceTo or UseEndpointResolver to set it.");
+    }
+
+    [Fact]
     public void ProduceTo_ShouldSetEndpointFromTopicName()
     {
         KafkaProducerEndpointConfigurationBuilder<TestEventOne> builder = new(Substitute.For<IServiceProvider>());

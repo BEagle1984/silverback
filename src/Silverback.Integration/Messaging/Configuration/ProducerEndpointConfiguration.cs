@@ -92,7 +92,7 @@ public abstract record ProducerEndpointConfiguration : EndpointConfiguration
     {
         base.ValidateCore();
 
-        if (EndpointResolver == null || Equals(EndpointResolver, NullProducerEndpointResolver.Instance))
+        if (EndpointResolver is null or NullProducerEndpointResolver)
         {
             throw new BrokerConfigurationException(
                 $"{nameof(EndpointResolver)} is required. Call ProduceTo or UseEndpointResolver to set it.");
