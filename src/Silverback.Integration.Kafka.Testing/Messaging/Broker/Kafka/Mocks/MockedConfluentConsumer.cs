@@ -316,7 +316,8 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
         Check.ThrowObjectDisposedIf(IsDisposed, GetType());
 
-        StoreOffset(result.TopicPartitionOffset);
+        // Like Confluent.Kafka, store the offset of the next record to consume
+        StoreOffset(new TopicPartitionOffset(result.TopicPartition, result.Offset + 1, result.LeaderEpoch));
     }
 
     public void StoreOffset(TopicPartitionOffset offset)

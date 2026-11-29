@@ -399,6 +399,22 @@ public class MockedConfluentConsumerTests
     }
 
     [Fact]
+    public void StoreOffset_ShouldStoreNextOffset_WhenConsumeResultIsSpecified()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        PushMessages(topics, Partition0, 1);
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
+        consumer.Assign(new TopicPartitionOffset(Partition0, 0));
+        ConsumeResult<byte[]?, byte[]?>? result = consumer.Consume(TimeSpan.FromSeconds(5));
+        result.ShouldNotBeNull();
+
+        consumer.StoreOffset(result);
+
+        consumer.GetStoredOffset(Partition0).ShouldBe(new TopicPartitionOffset(Partition0, 1));
+        consumer.Commit().ShouldBe([new TopicPartitionOffset(Partition0, 1)]);
+    }
+
+    [Fact]
     public void Assign_ShouldStartFromCommittedOffset_WhenPartitionsAreSpecifiedWithoutOffset()
     {
         FakeInternalMockedConsumerGroup consumerGroup = new();
