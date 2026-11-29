@@ -236,17 +236,22 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
         bool isFirstTry = true;
 
+        // Owned by this loop, which ends when the client is disconnected: connecting it again starts a new loop
+        ConnectionSetup setup = new();
+
         while (!cancellationToken.IsCancellationRequested)
         {
             if (!_mqttClient.IsConnected)
-                isFirstTry = await TryConnectAsync(isFirstTry, cancellationToken).ConfigureAwait(false);
+                isFirstTry = await TryConnectAsync(isFirstTry, setup, cancellationToken).ConfigureAwait(false);
+            else if (setup.PendingStep != ConnectionSetup.Step.Completed && Status == ClientStatus.Initialized)
+                await TrySetUpConnectionAsync(setup, cancellationToken).ConfigureAwait(false);
 
             await Task.Delay(ConnectionMonitorMillisecondsInterval, cancellationToken).ConfigureAwait(false);
         }
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    private async Task<bool> TryConnectAsync(bool isFirstTry, CancellationToken cancellationToken)
+    private async Task<bool> TryConnectAsync(bool isFirstTry, ConnectionSetup setup, CancellationToken cancellationToken)
     {
         if (_mqttClientWasConnected)
         {
@@ -287,17 +292,65 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
             _logger.LogReconnected(this);
         }
 
+        setup.Restart();
+        await TrySetUpConnectionAsync(setup, cancellationToken).ConfigureAwait(false);
+
+        return true;
+    }
+
+    // Runs the pending steps of the setup of the connection. A failed step is retried by the connection loop, while the steps that
+    // succeeded don't run again, unless the connection is lost and then the whole setup runs again.
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
+    private async Task TrySetUpConnectionAsync(ConnectionSetup setup, CancellationToken cancellationToken)
+    {
         try
         {
-            await Connected.InvokeAsync(this).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            await SubscribeAsync().ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
+            if (setup.PendingStep == ConnectionSetup.Step.RaiseConnected)
+            {
+                await Connected.InvokeAsync(this).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                setup.PendingStep = ConnectionSetup.Step.Subscribe;
+            }
+
+            if (setup.PendingStep == ConnectionSetup.Step.Subscribe)
+            {
+                await SubscribeAsync().ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                setup.PendingStep = ConnectionSetup.Step.RaiseSubscribed;
+            }
 
             // The consumers aren't reported as connected if the broker rejected all the topic filters
             if (SubscribedTopicsFilters.Count > 0 || _subscribedTopicsFilters.Length == 0)
                 await Subscribed.InvokeAsync(this).ConfigureAwait(false);
 
+            setup.PendingStep = ConnectionSetup.Step.Completed;
+        }
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        {
+            // The client is being disconnected, nothing to report
+            return;
+        }
+        catch (Exception ex)
+        {
+            // Like the connection, the setup is retried until it succeeds, logging only the first failure as a warning
+            if (setup.IsFirstTry)
+                _logger.LogConnectError(this, ex);
+            else
+                _logger.LogConnectRetryError(this, ex);
+
+            setup.IsFirstTry = false;
+            return;
+        }
+
+        await InvokeConnectedCallbacksAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
+    private async Task InvokeConnectedCallbacksAsync(CancellationToken cancellationToken)
+    {
+        // The setup is complete: a failing callback is only logged and doesn't cause the setup to be retried
+        try
+        {
             await _brokerClientCallbacksInvoker.InvokeAsync<IMqttClientConnectedCallback>(callback => callback.OnClientConnectedAsync(Configuration)).ConfigureAwait(false);
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
@@ -306,11 +359,8 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
         }
         catch (Exception ex)
         {
-            // This might happen if the client briefly connects and then immediately disconnects
             _logger.LogConnectError(this, ex);
         }
-
-        return true;
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
@@ -449,6 +499,31 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
     private Task OnMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs messageReceivedEventArgs) =>
         MessageReceived.InvokeAsync(messageReceivedEventArgs).AsTask();
+
+    private sealed class ConnectionSetup
+    {
+        public enum Step
+        {
+            Completed,
+
+            RaiseConnected,
+
+            Subscribe,
+
+            RaiseSubscribed
+        }
+
+        // The next step to run, or Completed if the setup succeeded (or the client isn't connected yet)
+        public Step PendingStep { get; set; }
+
+        public bool IsFirstTry { get; set; }
+
+        public void Restart()
+        {
+            PendingStep = Step.RaiseConnected;
+            IsFirstTry = true;
+        }
+    }
 
     private sealed record QueuedMessage(
         byte[]? Content,
