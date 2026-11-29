@@ -46,7 +46,7 @@ public partial class MqttClientConfigurationBuilder
     /// </param>
     public MqttClientConfigurationBuilder(IServiceProvider serviceProvider)
     {
-        ServiceProvider = serviceProvider;
+        ServiceProvider = Check.NotNull(serviceProvider);
     }
 
     /// <summary>
@@ -692,9 +692,6 @@ public partial class MqttClientConfigurationBuilder
     /// </returns>
     public MqttClientConfigurationBuilder UseEnhancedAuthenticationHandler(Type handlerType)
     {
-        if (ServiceProvider == null)
-            throw new InvalidOperationException("The service provider is not set.");
-
         UseEnhancedAuthenticationHandler((IMqttEnhancedAuthenticationHandler)ServiceProvider.GetRequiredService(handlerType));
         return this;
     }
@@ -1041,14 +1038,12 @@ public partial class MqttClientConfigurationBuilder
             case MqttClientTcpConfiguration tcpChannel:
                 _configuration = _configuration with
                 {
-                    Channel = tcpChannel with
-                    {
-                        Tls = _tlsConfiguration
-                    }
+                    Channel = EnsureTcpPort(
+                        tcpChannel with
+                        {
+                            Tls = _tlsConfiguration
+                        })
                 };
-
-                EnsureTcpPort();
-
                 break;
             case MqttClientWebSocketConfiguration webSocketChannel:
                 _configuration = _configuration with
@@ -1074,30 +1069,17 @@ public partial class MqttClientConfigurationBuilder
         return _configuration;
     }
 
-    private void EnsureTcpPort()
-    {
-        if (_configuration.Channel is not MqttClientTcpConfiguration tcpChannel)
-            return;
-
-        _configuration = tcpChannel.RemoteEndpoint switch
+    private static MqttClientTcpConfiguration EnsureTcpPort(MqttClientTcpConfiguration tcpChannel) =>
+        tcpChannel.RemoteEndpoint switch
         {
-            DnsEndPoint { Port: 0 } dnsEndPoint =>
-                _configuration with
-                {
-                    Channel = tcpChannel with
-                    {
-                        RemoteEndpoint = new DnsEndPoint(dnsEndPoint.Host, tcpChannel.Tls.UseTls ? MqttPorts.Secure : MqttPorts.Default)
-                    }
-                },
-            IPEndPoint { Port: 0 } ipEndPoint =>
-                _configuration with
-                {
-                    Channel = tcpChannel with
-                    {
-                        RemoteEndpoint = new IPEndPoint(ipEndPoint.Address, tcpChannel.Tls.UseTls ? MqttPorts.Secure : MqttPorts.Default)
-                    }
-                },
-            _ => _configuration
+            DnsEndPoint { Port: 0 } dnsEndPoint => tcpChannel with
+            {
+                RemoteEndpoint = new DnsEndPoint(dnsEndPoint.Host, tcpChannel.Tls.UseTls ? MqttPorts.Secure : MqttPorts.Default)
+            },
+            IPEndPoint { Port: 0 } ipEndPoint => tcpChannel with
+            {
+                RemoteEndpoint = new IPEndPoint(ipEndPoint.Address, tcpChannel.Tls.UseTls ? MqttPorts.Secure : MqttPorts.Default)
+            },
+            _ => tcpChannel
         };
-    }
 }

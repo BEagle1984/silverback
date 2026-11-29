@@ -124,9 +124,8 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
             if (message.ApplicationMessage.CorrelationData != null)
                 headers.AddIfNotExists(MqttMessageHeaders.CorrelationData, message.ApplicationMessage.CorrelationData.ToBase64String());
 
-            // The same message is added again only when it's replayed after a rollback
-            if (_inProcessingMessages.GetOrAdd(message.Id, message) != message)
-                throw new InvalidOperationException("The message has been processed already.");
+            // The same message is added again when it's replayed, after a rollback or after a stopping reader put it back
+            _inProcessingMessages[message.Id] = message;
 
             return await HandleMessageAsync(
                     message.ApplicationMessage.Payload.ToArray(),

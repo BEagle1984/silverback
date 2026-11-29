@@ -55,7 +55,7 @@ internal static partial class MqttLoggerExtensions
             logger.InnerLogger,
             client.DisplayName,
             client.Configuration.ClientId,
-            client.Configuration.Channel?.ToString() ?? "",
+            GetBroker(client),
             exception);
 
     public static void LogConnectRetryError(
@@ -66,7 +66,7 @@ internal static partial class MqttLoggerExtensions
             logger.InnerLogger,
             client.DisplayName,
             client.Configuration.ClientId,
-            client.Configuration.Channel?.ToString() ?? "",
+            GetBroker(client),
             exception);
 
     public static void LogConnectionLost(this ISilverbackLogger logger, MqttClientWrapper client) =>
@@ -74,14 +74,14 @@ internal static partial class MqttLoggerExtensions
             logger.InnerLogger,
             client.DisplayName,
             client.Configuration.ClientId,
-            client.Configuration.Channel?.ToString() ?? "");
+            GetBroker(client));
 
     public static void LogReconnected(this ISilverbackLogger logger, MqttClientWrapper client) =>
         Reconnected(
             logger.InnerLogger,
             client.DisplayName,
             client.Configuration.ClientId,
-            client.Configuration.Channel?.ToString() ?? "");
+            GetBroker(client));
 
     public static void LogProducerQueueProcessingCanceled(this ISilverbackLogger logger, MqttClientWrapper client) =>
         ProducerQueueProcessingCanceled(logger.InnerLogger, client.DisplayName, client.Configuration.ClientId);
@@ -123,7 +123,7 @@ internal static partial class MqttLoggerExtensions
             logger.InnerLogger,
             client.DisplayName,
             client.Configuration.ClientId,
-            client.Configuration.Channel?.ToString() ?? "",
+            GetBroker(client),
             exception);
 
     public static void LogMqttClientError(
@@ -193,6 +193,10 @@ internal static partial class MqttLoggerExtensions
             FormatMqttClientMessage(message, parameters),
             exception);
     }
+
+    // The channel is validated by the configuration builder, but the public IMqttClientWrapperFactory accepts any configuration
+    private static string GetBroker(MqttClientWrapper client) =>
+        client.Configuration.Channel is { } channel ? channel.ToString() : "";
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Can't do anything but swallow all exceptions")]
     private static string FormatMqttClientMessage(string message, object[]? parameters)

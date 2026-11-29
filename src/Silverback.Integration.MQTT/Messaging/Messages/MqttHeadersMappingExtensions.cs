@@ -49,6 +49,6 @@ internal static class MqttHeadersMappingExtensions
         return headers;
     }
 
-    private static MqttUserProperty CreateUserProperty(string name, string? value) =>
-        new(name, new ReadOnlyMemory<byte>(Encoding.UTF8.GetBytes(value ?? "")));
+    private static MqttUserProperty CreateUserProperty(string name, string value) =>
+        new(name, new ReadOnlyMemory<byte>(Encoding.UTF8.GetBytes(value)));
 }
