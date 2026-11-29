@@ -259,6 +259,18 @@ public sealed class MqttLoggerExtensionsTests : IDisposable
     }
 
     [Fact]
+    public void LogProduceCallbackError_ShouldLog()
+    {
+        _silverbackLogger.LogProduceCallbackError(_mqttClientWrapper, new InvalidOperationException("test"));
+
+        _loggerSubstitute.Received(
+            LogLevel.Error,
+            typeof(InvalidOperationException),
+            "Error occurred invoking the produce callback | ClientName: client1, ClientId: id1",
+            4032);
+    }
+
+    [Fact]
     public void LogConsumerSubscribed_ShouldLog()
     {
         _silverbackLogger.LogConsumerSubscribed("my/topic/#", _consumer);

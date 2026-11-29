@@ -86,6 +86,9 @@ internal static partial class MqttLoggerExtensions
     public static void LogProducerQueueProcessingCanceled(this ISilverbackLogger logger, MqttClientWrapper client) =>
         ProducerQueueProcessingCanceled(logger.InnerLogger, client.DisplayName, client.Configuration.ClientId);
 
+    public static void LogProduceCallbackError(this ISilverbackLogger logger, MqttClientWrapper client, Exception exception) =>
+        ProduceCallbackError(logger.InnerLogger, client.DisplayName, client.Configuration.ClientId, exception);
+
     public static void LogConsumerSubscribed(this ISilverbackLogger logger, string topicPattern, MqttConsumer consumer) =>
         ConsumerSubscribed(
             logger.InnerLogger,
@@ -319,6 +322,17 @@ internal static partial class MqttLoggerExtensions
         "Producer queue processing canceled | ClientName: {ClientName}, ClientId: {ClientId}",
         EventName = "Silverback.Integration.MQTT_ProducerQueueProcessingCanceled")]
     private static partial void ProducerQueueProcessingCanceled(ILogger logger, string clientName, string clientId);
+
+    /// <summary>
+    ///     Gets the <see cref="LogEvent" /> representing the log that is written when the callback passed to the producer to be notified
+    ///     of the outcome of the produce throws. The producer keeps publishing the next messages.
+    /// </summary>
+    [LoggerMessage(
+        4032,
+        LogLevel.Error,
+        "Error occurred invoking the produce callback | ClientName: {ClientName}, ClientId: {ClientId}",
+        EventName = "Silverback.Integration.MQTT_ProduceCallbackError")]
+    private static partial void ProduceCallbackError(ILogger logger, string clientName, string clientId, Exception exception);
 
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when the consumer subscribes to a topic or pattern.
