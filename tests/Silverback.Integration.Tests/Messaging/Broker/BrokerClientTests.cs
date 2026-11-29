@@ -397,6 +397,32 @@ public class BrokerClientTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The hook and the disconnect complete before the disposal")]
+    public async Task ReconnectAsync_ShouldStopRetrying_WhenDisconnectedDuringRetryDelay()
+    {
+        HookLogger logger = new();
+        await using TestBrokerClient client = new(logger);
+        await client.ConnectAsync();
+
+        bool isReconnectErrorLogged = false;
+        logger.OnLog(IntegrationLogEvents.BrokerClientReconnectError, () => isReconnectErrorLogged = true);
+        client.ConnectCoreHandler = _ => ValueTask.FromException(new InvalidOperationException("Test"));
+
+        // Everything before the retry delay completes synchronously, so the delay is pending when ReconnectAsync returns
+        Task reconnectTask = client.ReconnectAsync().AsTask();
+        isReconnectErrorLogged.ShouldBeTrue();
+        reconnectTask.IsCompleted.ShouldBeFalse();
+
+        await client.DisconnectAsync();
+
+        // Clearly shorter than the retry delay, which elapses unless the disconnect stops it
+        await reconnectTask.WaitAsync(TimeSpan.FromSeconds(1));
+        client.ConnectCount.ShouldBe(2);
+        client.DisconnectCount.ShouldBe(1);
+        client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    [Fact]
     public async Task Dispose_ShouldDisconnect()
     {
         TestBrokerClient client = new(new HookLogger());
