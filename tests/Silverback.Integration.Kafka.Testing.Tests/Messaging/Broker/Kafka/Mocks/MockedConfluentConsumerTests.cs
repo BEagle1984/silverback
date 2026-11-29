@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
@@ -19,9 +20,564 @@ namespace Silverback.Tests.Integration.Kafka.Testing.Messaging.Broker.Kafka.Mock
 
 public class MockedConfluentConsumerTests
 {
+    private const string MockBootstrapServers = "PLAINTEXT://mock";
+
     private static readonly TopicPartition Partition0 = new("topic", 0);
 
     private static readonly TopicPartition Partition1 = new("topic", 1);
+
+    private static readonly Dictionary<string, Action<MockedConfluentConsumer>> NotSupportedMemberCalls = new()
+    {
+        ["Handle"] = consumer => _ = consumer.Handle,
+        ["AddBrokers"] = consumer => consumer.AddBrokers("broker"),
+        ["IncrementalAssign(TopicPartitionOffset)"] = consumer => consumer.IncrementalAssign([new TopicPartitionOffset(Partition0, 0)]),
+        ["IncrementalAssign(TopicPartition)"] = consumer => consumer.IncrementalAssign([Partition0]),
+        ["IncrementalUnassign"] = consumer => consumer.IncrementalUnassign([Partition0]),
+        ["Commit(TopicPartitionOffset)"] = consumer => consumer.Commit([new TopicPartitionOffset(Partition0, 0)]),
+        ["Commit(ConsumeResult)"] = consumer => consumer.Commit(new ConsumeResult<byte[]?, byte[]?>()),
+        ["Committed"] = consumer => consumer.Committed(TimeSpan.Zero),
+        ["Committed(TopicPartition)"] = consumer => consumer.Committed([Partition0], TimeSpan.Zero),
+        ["Position"] = consumer => consumer.Position(Partition0),
+        ["GetWatermarkOffsets"] = consumer => consumer.GetWatermarkOffsets(Partition0),
+        ["QueryWatermarkOffsets"] = consumer => consumer.QueryWatermarkOffsets(Partition0, TimeSpan.Zero),
+        ["SetSaslCredentials"] = consumer => consumer.SetSaslCredentials("user", "test")
+    };
+
+    public static TheoryData<string> NotSupportedMembers => [.. NotSupportedMemberCalls.Keys];
+
+    public static TheoryData<long, long?, long> StartingOffsets => new()
+    {
+        { 1, null, 1 },
+        { 1, 2, 1 },
+        { Offset.Beginning.Value, 2, 0 },
+        { Offset.Stored.Value, 2, 2 },
+        { Offset.Stored.Value, null, 0 },
+        { Offset.Unset.Value, 2, 2 },
+        { Offset.Unset.Value, null, 0 }
+    };
+
+    [Fact]
+    public void Constructor_ShouldJoinConsumerGroup()
+    {
+        MockedKafkaOptions options = new();
+        InMemoryTopicCollection topics = new(options);
+        MockedConsumerGroupsCollection consumerGroups = new(topics);
+        ConsumerConfig config = new()
+        {
+            BootstrapServers = MockBootstrapServers,
+            EnableAutoCommit = false,
+            GroupId = "group"
+        };
+
+        using MockedConfluentConsumer consumer = new(config, topics, consumerGroups, options);
+
+        consumer.ConsumerGroupMetadata.ShouldBeOfType<MockedConsumerGroupMetadata>().ConsumerGroup
+            .ShouldBeSameAs(consumerGroups.Get("group", MockBootstrapServers));
+        consumerGroups.Count.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void Constructor_ShouldJoinNewConsumerGroup_WhenGroupIdIsNotSet(string? groupId)
+    {
+        MockedKafkaOptions options = new();
+        InMemoryTopicCollection topics = new(options);
+        MockedConsumerGroupsCollection consumerGroups = new(topics);
+        ConsumerConfig config = new()
+        {
+            BootstrapServers = MockBootstrapServers,
+            EnableAutoCommit = false,
+            GroupId = groupId
+        };
+
+        using MockedConfluentConsumer consumer1 = new(config, topics, consumerGroups, options);
+        using MockedConfluentConsumer consumer2 = new(config, topics, consumerGroups, options);
+
+        IInternalMockedConsumerGroup consumerGroup1 =
+            consumer1.ConsumerGroupMetadata.ShouldBeOfType<MockedConsumerGroupMetadata>().ConsumerGroup;
+        IInternalMockedConsumerGroup consumerGroup2 =
+            consumer2.ConsumerGroupMetadata.ShouldBeOfType<MockedConsumerGroupMetadata>().ConsumerGroup;
+        consumerGroup1.GroupId.ShouldNotBeNullOrEmpty();
+        consumerGroup1.BootstrapServers.ShouldBe(MockBootstrapServers);
+        consumerGroup2.ShouldNotBeSameAs(consumerGroup1);
+        consumerGroups.Count.ShouldBe(2);
+    }
+
+    [Theory]
+    [InlineData("client", "client.")]
+    [InlineData(null, "mocked.")]
+    public void Name_ShouldBePrefixedWithClientId(string? clientId, string expectedPrefix)
+    {
+        using MockedConfluentConsumer consumer1 = GetConsumer(
+            new FakeInternalMockedConsumerGroup(),
+            configure: config => config.ClientId = clientId);
+        using MockedConfluentConsumer consumer2 = GetConsumer(
+            new FakeInternalMockedConsumerGroup(),
+            configure: config => config.ClientId = clientId);
+
+        consumer1.Name.ShouldStartWith(expectedPrefix);
+        consumer2.Name.ShouldStartWith(expectedPrefix);
+        consumer2.Name.ShouldNotBe(consumer1.Name);
+    }
+
+    [Theory]
+    [MemberData(nameof(NotSupportedMembers))]
+    public void NotSupportedMember_ShouldThrow(string member)
+    {
+        MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup());
+
+        Action act = () => NotSupportedMemberCalls[member].Invoke(consumer);
+
+        act.ShouldThrow<NotSupportedException>();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void Subscribe_ShouldThrow_WhenGroupIdIsNotSet(string? groupId)
+    {
+        MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), configure: config => config.GroupId = groupId);
+
+        Action act = () => consumer.Subscribe("topic");
+
+        act.ShouldThrow<ArgumentException>();
+        consumer.Subscription.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Commit_ShouldThrow_WhenGroupIdIsNotSet()
+    {
+        MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), configure: config => config.GroupId = null);
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 1));
+
+        Action act = () => consumer.Commit();
+
+        act.ShouldThrow<ArgumentException>();
+    }
+
+    [Fact]
+    public void Consume_ShouldReturnNextRecord_WhenTimeoutIsSpecifiedInMilliseconds()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        PushMessages(topics, Partition0, 1);
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
+        consumer.Assign(new TopicPartitionOffset(Partition0, 0));
+
+        ConsumeResult<byte[]?, byte[]?>? result = consumer.Consume(5000);
+
+        result.ShouldNotBeNull();
+        result.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 0));
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited before the disposal")]
+    public async Task Consume_ShouldWaitForPartitionsAssignmentAndNextRecord_WhenCancellationTokenIsSpecified()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { IsRebalancing = true };
+        IInMemoryPartition partition = Substitute.For<IInMemoryPartition>();
+        int pulls = 0;
+        partition.TryPull(Arg.Any<Offset>(), out Arg.Any<ConsumeResult<byte[]?, byte[]?>?>()).Returns(callInfo =>
+        {
+            if (Interlocked.Increment(ref pulls) < 3)
+                return false;
+
+            callInfo[1] = new ConsumeResult<byte[]?, byte[]?>
+            {
+                Topic = Partition0.Topic,
+                Partition = Partition0.Partition,
+                Offset = callInfo.ArgAt<Offset>(0),
+                Message = new Message<byte[]?, byte[]?>()
+            };
+
+            return true;
+        });
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, topics: GetTopics(partition));
+        consumer.Assign(new TopicPartitionOffset(Partition0, 0));
+        consumer.OnRebalancing();
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+
+        Task<ConsumeResult<byte[]?, byte[]?>> consumeTask = Task.Run(() => consumer.Consume(timeout.Token), CancellationToken.None);
+        await consumerGroup.RebalancingChecked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        pulls.ShouldBe(0);
+        consumeTask.IsCompleted.ShouldBeFalse();
+
+        consumerGroup.IsRebalancing = false;
+        ConsumeResult<byte[]?, byte[]?> result = await consumeTask.WaitAsync(TimeSpan.FromSeconds(15));
+
+        result.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 0));
+        pulls.ShouldBe(3);
+    }
+
+    [Fact]
+    public void Consume_ShouldReturnNull_WhenTimeoutElapsesWithoutRecords()
+    {
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup());
+        consumer.Assign(new TopicPartitionOffset(Partition0, 0));
+
+        ConsumeResult<byte[]?, byte[]?>? result = consumer.Consume(TimeSpan.FromMilliseconds(50));
+
+        result.ShouldBeNull();
+        consumer.PartitionsAssigned.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void Consume_ShouldReturnNullRightAway_WhenGroupIsRebalancing()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0], IsRebalancing = true };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        int assignedCallbacks = 0;
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            assignedCallbacks++;
+            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+        Stopwatch stopwatch = Stopwatch.StartNew();
+
+        ConsumeResult<byte[]?, byte[]?>? result = consumer.Consume(TimeSpan.FromSeconds(30));
+
+        result.ShouldBeNull();
+        stopwatch.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(15));
+        assignedCallbacks.ShouldBe(0);
+        consumer.PartitionsAssigned.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void Consume_ShouldReturnNullAndAbortAssignment_WhenPartitionsAssignmentIsDelayed()
+    {
+        MockedKafkaOptions options = new()
+        {
+            PartitionsAssignmentDelay = TimeSpan.FromSeconds(30)
+        };
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, options: options);
+        int assignedCallbacks = 0;
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            assignedCallbacks++;
+            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+        Stopwatch stopwatch = Stopwatch.StartNew();
+
+        ConsumeResult<byte[]?, byte[]?>? result = consumer.Consume(TimeSpan.FromSeconds(60));
+
+        result.ShouldBeNull();
+        stopwatch.Elapsed.ShouldBeLessThan(TimeSpan.FromSeconds(15));
+        assignedCallbacks.ShouldBe(0);
+        consumer.PartitionsAssigned.ShouldBeFalse();
+
+        options.PartitionsAssignmentDelay = TimeSpan.Zero;
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        assignedCallbacks.ShouldBe(1);
+        consumer.Assignment.ShouldBe([Partition0]);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by Consume, before the disposal")]
+    public void Consume_ShouldNotReturnPulledRecord_WhenPartitionIsRevokedMeanwhile()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        IInMemoryPartition partition = Substitute.For<IInMemoryPartition>();
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, topics: GetTopics(partition));
+        int pulls = 0;
+        partition.TryPull(Arg.Any<Offset>(), out Arg.Any<ConsumeResult<byte[]?, byte[]?>?>()).Returns(callInfo =>
+        {
+            pulls++;
+            callInfo[1] = new ConsumeResult<byte[]?, byte[]?>
+            {
+                Topic = Partition0.Topic,
+                Partition = Partition0.Partition,
+                Offset = callInfo.ArgAt<Offset>(0),
+                Message = new Message<byte[]?, byte[]?>()
+            };
+
+            // A rebalance revoking the partition while the record is being pulled
+            consumer.OnPartitionsRevoked([Partition0]);
+
+            return true;
+        });
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        ConsumeResult<byte[]?, byte[]?>? result = consumer.Consume(TimeSpan.FromMilliseconds(200));
+
+        result.ShouldBeNull();
+        pulls.ShouldBe(1);
+        consumer.Assignment.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Consume_ShouldReturnEndOfPartitionOnce_WhenPartitionEofIsEnabled()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        PushMessages(topics, Partition0, 1);
+        using MockedConfluentConsumer consumer = GetConsumer(
+            new FakeInternalMockedConsumerGroup(),
+            topics: topics,
+            configure: config => config.EnablePartitionEof = true);
+        consumer.Assign(new TopicPartitionOffset(Partition0, 0));
+
+        ConsumeResult<byte[]?, byte[]?>? record1 = consumer.Consume(TimeSpan.FromSeconds(5));
+        ConsumeResult<byte[]?, byte[]?>? endOfPartition1 = consumer.Consume(TimeSpan.FromSeconds(5));
+        ConsumeResult<byte[]?, byte[]?>? noResult = consumer.Consume(TimeSpan.FromMilliseconds(50));
+        PushMessages(topics, Partition0, 1);
+        ConsumeResult<byte[]?, byte[]?>? record2 = consumer.Consume(TimeSpan.FromSeconds(5));
+        ConsumeResult<byte[]?, byte[]?>? endOfPartition2 = consumer.Consume(TimeSpan.FromSeconds(5));
+
+        record1.ShouldNotBeNull();
+        record1.IsPartitionEOF.ShouldBeFalse();
+        record1.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 0));
+        endOfPartition1.ShouldNotBeNull();
+        endOfPartition1.IsPartitionEOF.ShouldBeTrue();
+        endOfPartition1.TopicPartition.ShouldBe(Partition0);
+        noResult.ShouldBeNull();
+        record2.ShouldNotBeNull();
+        record2.IsPartitionEOF.ShouldBeFalse();
+        record2.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 1));
+        endOfPartition2.ShouldNotBeNull();
+        endOfPartition2.IsPartitionEOF.ShouldBeTrue();
+        endOfPartition2.TopicPartition.ShouldBe(Partition0);
+    }
+
+    [Fact]
+    public void Consume_ShouldSkipPausedPartitions()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        PushMessages(topics, Partition0, 1);
+        PushMessages(topics, Partition1, 1);
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
+        consumer.Assign([new TopicPartitionOffset(Partition0, 0), new TopicPartitionOffset(Partition1, 0)]);
+
+        consumer.Pause([Partition0]);
+        ConsumeResult<byte[]?, byte[]?>? unpausedRecord = consumer.Consume(TimeSpan.FromSeconds(5));
+        ConsumeResult<byte[]?, byte[]?>? noResult = consumer.Consume(TimeSpan.FromMilliseconds(50));
+        consumer.Resume([Partition0]);
+        ConsumeResult<byte[]?, byte[]?>? resumedRecord = consumer.Consume(TimeSpan.FromSeconds(5));
+
+        unpausedRecord.ShouldNotBeNull();
+        unpausedRecord.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition1, 0));
+        noResult.ShouldBeNull();
+        resumedRecord.ShouldNotBeNull();
+        resumedRecord.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 0));
+    }
+
+    [Theory]
+    [MemberData(nameof(StartingOffsets))]
+    public void Assign_ShouldStartFromResolvedOffset(long offset, long? committedOffset, long expectedOffset)
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new();
+
+        if (committedOffset != null)
+            consumerGroup.StoredCommittedOffsets[Partition0] = new TopicPartitionOffset(Partition0, committedOffset.Value);
+
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        PushMessages(topics, Partition0, 3);
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, topics: topics);
+
+        consumer.Assign(new TopicPartitionOffset(Partition0, offset));
+        ConsumeResult<byte[]?, byte[]?>? result = consumer.Consume(TimeSpan.FromSeconds(5));
+
+        result.ShouldNotBeNull();
+        result.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, expectedOffset));
+    }
+
+    [Fact]
+    public void Assign_ShouldStartFromFirstRecord_WhenOffsetIsEndAndPartitionIsEmpty()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
+
+        consumer.Assign(new TopicPartitionOffset(Partition0, Offset.End));
+        ConsumeResult<byte[]?, byte[]?>? noResult = consumer.Consume(TimeSpan.FromMilliseconds(50));
+        PushMessages(topics, Partition0, 1);
+        ConsumeResult<byte[]?, byte[]?>? result = consumer.Consume(TimeSpan.FromSeconds(5));
+
+        noResult.ShouldBeNull();
+        result.ShouldNotBeNull();
+        result.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 0));
+    }
+
+    [Fact]
+    public void Assign_ShouldStartFromCommittedOffset_WhenPartitionsAreSpecifiedWithoutOffset()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new();
+        consumerGroup.StoredCommittedOffsets[Partition0] = new TopicPartitionOffset(Partition0, 2);
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        PushMessages(topics, Partition0, 3);
+        PushMessages(topics, Partition1, 3);
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, topics: topics);
+
+        consumer.Assign(Partition0);
+        ConsumeResult<byte[]?, byte[]?>? committedPartitionRecord = consumer.Consume(TimeSpan.FromSeconds(5));
+        consumer.Assign([Partition1]);
+        ConsumeResult<byte[]?, byte[]?>? uncommittedPartitionRecord = consumer.Consume(TimeSpan.FromSeconds(5));
+
+        committedPartitionRecord.ShouldNotBeNull();
+        committedPartitionRecord.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 2));
+        uncommittedPartitionRecord.ShouldNotBeNull();
+        uncommittedPartitionRecord.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition1, 0));
+        consumer.Assignment.ShouldBe([Partition1]);
+        consumerGroup.Assignment.ShouldBe([Partition1]);
+    }
+
+    [Fact]
+    public void Unassign_ShouldClearAssignment()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new();
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, topics: topics);
+        consumer.Assign(new TopicPartitionOffset(Partition0, 0));
+        consumer.PartitionsAssigned.ShouldBeTrue();
+
+        consumer.Unassign();
+        PushMessages(topics, Partition0, 1);
+
+        consumer.Assignment.ShouldBeEmpty();
+        consumer.PartitionsAssigned.ShouldBeFalse();
+        consumerGroup.Assignment.ShouldBeEmpty();
+        consumer.Consume(TimeSpan.FromMilliseconds(50)).ShouldBeNull();
+    }
+
+    [Fact]
+    public void GetStoredOffset_ShouldReturnUnset_WhenNoOffsetIsStored()
+    {
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup());
+
+        consumer.GetStoredOffset(Partition0).ShouldBe(new TopicPartitionOffset(Partition0, Offset.Unset));
+    }
+
+    [Fact]
+    public void EnsurePartitionsAssigned_ShouldInvokeAssignedHandlerAgain_WhenRebalancingAgainBeforeNextPass()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        int assignedCallbacks = 0;
+
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            if (++assignedCallbacks == 1)
+                consumer.OnRebalancing();
+
+            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+        consumer.OnRebalancing();
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        assignedCallbacks.ShouldBe(2);
+        consumer.Assignment.ShouldBe([Partition0]);
+        consumerGroup.AssignmentCompleteCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public void EnsurePartitionsAssigned_ShouldInvokeAssignedHandlerAgain_WhenGroupAssignmentChangesBeforeNextPass()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        List<IReadOnlyCollection<TopicPartition>> assignedCallbacks = [];
+
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            assignedCallbacks.Add([.. partitions]);
+
+            if (assignedCallbacks.Count == 1)
+                consumer.OnRebalancing();
+
+            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+        consumerGroup.Assignment = [Partition0, Partition1];
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        assignedCallbacks.Count.ShouldBe(2);
+        assignedCallbacks[1].ShouldBe([Partition0, Partition1], true);
+        consumer.Assignment.ShouldBe([Partition0, Partition1], true);
+        consumerGroup.AssignmentCompleteCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public void EnsurePartitionsAssigned_ShouldRevalidateIncrementalCallbackResult_WhenReentrantRebalanceDoesNotRevokePartitions()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        List<IReadOnlyCollection<TopicPartition>> assignedCallbacks = [];
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.OnRebalancing();
+        consumerGroup.Assignment = [Partition0, Partition1];
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            assignedCallbacks.Add([.. partitions]);
+            consumer.OnRebalancing();
+            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+        consumer.Assignment.ShouldBe([Partition0]);
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        assignedCallbacks.Count.ShouldBe(1);
+        assignedCallbacks[0].ShouldBe([Partition1]);
+        consumer.Assignment.ShouldBe([Partition0, Partition1], true);
+        consumerGroup.AssignmentCompleteCount.ShouldBe(2);
+    }
+
+    [Fact]
+    public void Assign_ShouldNotCompleteAssignment_WhenRebalanceOverlaps()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new();
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        consumerGroup.AssignCallback = consumer.OnRebalancing;
+
+        consumer.Assign(new TopicPartitionOffset(Partition0, 0));
+
+        consumer.PartitionsAssigned.ShouldBeFalse();
+        consumer.Assignment.ShouldBe([Partition0]);
+        consumerGroup.AssignmentCompleteCount.ShouldBe(0);
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        consumer.PartitionsAssigned.ShouldBeTrue();
+        consumer.Assignment.ShouldBe([Partition0]);
+        consumerGroup.AssignmentCompleteCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public void EnsurePartitionsAssigned_ShouldProcessQueuedRevocation_WhenAssignedHandlerFails()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        List<TopicPartition> revokedPartitions = [];
+
+        consumer.PartitionsRevokedHandler = (_, partitions) =>
+        {
+            revokedPartitions.AddRange(partitions.Select(partition => partition.TopicPartition));
+            return partitions;
+        };
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.OnRebalancing();
+        consumerGroup.Assignment = [Partition0, Partition1];
+        consumer.PartitionsAssignedHandler = (_, _) =>
+        {
+            // Queued until this callback returns
+            consumer.OnPartitionsRevoked([Partition0]);
+            throw new InvalidOperationException("test");
+        };
+
+        Action act = () => consumer.EnsurePartitionsAssigned(CancellationToken.None);
+
+        act.ShouldThrow<InvalidOperationException>();
+        revokedPartitions.ShouldBe([Partition0]);
+        consumer.Assignment.ShouldBeEmpty();
+        consumer.PartitionsAssigned.ShouldBeFalse();
+    }
 
     [Fact]
     [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Not an issue")]
@@ -537,6 +1093,70 @@ public class MockedConfluentConsumerTests
         (await offsetStoredFromOtherThread.Task.WaitAsync(TimeSpan.FromSeconds(10))).ShouldBeTrue();
     }
 
+    [Theory]
+    [InlineData(10, 60_000)]
+    [InlineData(null, 10)]
+    public async Task AutoCommit_ShouldCommitAtOverriddenOrConfiguredInterval(int? overriddenIntervalMs, int? configuredIntervalMs)
+    {
+        MockedKafkaOptions options = new()
+        {
+            OverriddenAutoCommitIntervalMs = overriddenIntervalMs,
+            PartitionsAssignmentDelay = TimeSpan.Zero
+        };
+        using MockedConfluentConsumer consumer = GetConsumer(
+            new FakeInternalMockedConsumerGroup(),
+            true,
+            autoCommitIntervalMs: configuredIntervalMs,
+            options: options);
+        TaskCompletionSource firstCommit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondCommit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.OffsetsCommittedHandler = (_, committedOffsets) =>
+        {
+            if (committedOffsets.Offsets.Any(offset => offset.Offset == 1))
+                firstCommit.TrySetResult();
+
+            if (committedOffsets.Offsets.Any(offset => offset.Offset == 2))
+                secondCommit.TrySetResult();
+        };
+
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 1));
+        await firstCommit.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // The first commit might be the one at startup, the second one requires an interval to elapse
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 2));
+        await Should.NotThrowAsync(secondCommit.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+    }
+
+    [Fact]
+    public async Task AutoCommit_ShouldRetry_WhenCommitFails()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { NextCommitException = new InvalidOperationException("test") };
+        TaskCompletionSource<IReadOnlyCollection<TopicPartitionOffset>> committed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumerGroup.CommitCallback = offsets => committed.TrySetResult(offsets);
+        MockedKafkaOptions options = new()
+        {
+            OverriddenAutoCommitIntervalMs = 10,
+            PartitionsAssignmentDelay = TimeSpan.Zero
+        };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, true, options: options);
+
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 5));
+        IReadOnlyCollection<TopicPartitionOffset> committedOffsets = await committed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        committedOffsets.ShouldBe([new TopicPartitionOffset(Partition0, 5)]);
+        consumerGroup.NextCommitException.ShouldBeNull();
+    }
+
+    private static void PushMessages(IInMemoryTopicCollection topics, TopicPartition topicPartition, int count)
+    {
+        IInMemoryTopic topic = topics.Get(topicPartition.Topic, MockBootstrapServers);
+
+        for (int i = 0; i < count; i++)
+        {
+            topic.Push(topicPartition.Partition, new Message<byte[]?, byte[]?> { Value = [(byte)i] }, Guid.Empty);
+        }
+    }
+
     private static IInMemoryTopicCollection GetTopics(IInMemoryPartition partition)
     {
         IInMemoryTopic topic = Substitute.For<IInMemoryTopic>();
@@ -567,22 +1187,28 @@ public class MockedConfluentConsumerTests
         bool enableAutoCommit = false,
         GroupProtocol? groupProtocol = null,
         IInMemoryTopicCollection? topics = null,
-        int? autoCommitIntervalMs = null)
+        int? autoCommitIntervalMs = null,
+        MockedKafkaOptions? options = null,
+        Action<ConsumerConfig>? configure = null)
     {
-        MockedKafkaOptions options = new()
+        options ??= new MockedKafkaOptions
         {
             PartitionsAssignmentDelay = TimeSpan.Zero
         };
 
+        ConsumerConfig config = new()
+        {
+            BootstrapServers = MockBootstrapServers,
+            EnableAutoCommit = enableAutoCommit,
+            AutoCommitIntervalMs = autoCommitIntervalMs,
+            GroupId = "group",
+            GroupProtocol = groupProtocol
+        };
+
+        configure?.Invoke(config);
+
         return new MockedConfluentConsumer(
-            new ConsumerConfig
-            {
-                BootstrapServers = "PLAINTEXT://mock",
-                EnableAutoCommit = enableAutoCommit,
-                AutoCommitIntervalMs = autoCommitIntervalMs,
-                GroupId = "group",
-                GroupProtocol = groupProtocol
-            },
+            config,
             topics ?? new InMemoryTopicCollection(options),
             consumerGroup,
             options);
@@ -590,6 +1216,8 @@ public class MockedConfluentConsumerTests
 
     private sealed class FakeInternalMockedConsumerGroup : IInternalMockedConsumerGroup
     {
+        private readonly System.Threading.Lock _rebalancingLock = new();
+
         public string GroupId => "group";
 
         public string BootstrapServers => "PLAINTEXT://mock";
@@ -602,7 +1230,37 @@ public class MockedConfluentConsumerTests
 
         public List<TopicPartitionOffset> Commits { get; } = [];
 
-        public bool IsRebalancing { get; set; }
+        public Dictionary<TopicPartition, TopicPartitionOffset> StoredCommittedOffsets { get; } = [];
+
+        public Exception? NextCommitException { get; set; }
+
+        public Action<IReadOnlyCollection<TopicPartitionOffset>>? CommitCallback { get; set; }
+
+        public Action? AssignCallback { get; set; }
+
+        public TaskCompletionSource RebalancingChecked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool IsRebalancing
+        {
+            get
+            {
+                lock (_rebalancingLock)
+                {
+                    if (field)
+                        RebalancingChecked.TrySetResult();
+
+                    return field;
+                }
+            }
+
+            set
+            {
+                lock (_rebalancingLock)
+                {
+                    field = value;
+                }
+            }
+        }
 
         public bool IsRebalanceScheduled { get; set; }
 
@@ -630,8 +1288,11 @@ public class MockedConfluentConsumerTests
         {
         }
 
-        public void Assign(IMockedConfluentConsumer consumer, IEnumerable<TopicPartition> partitions) =>
+        public void Assign(IMockedConfluentConsumer consumer, IEnumerable<TopicPartition> partitions)
+        {
             Assignment = [.. partitions];
+            AssignCallback?.Invoke();
+        }
 
         public void Unassign(IMockedConfluentConsumer consumer) => Assignment = [];
 
@@ -639,11 +1300,23 @@ public class MockedConfluentConsumerTests
         {
         }
 
-        public void Commit(IEnumerable<TopicPartitionOffset> offsets) => Commits.AddRange(offsets);
+        public void Commit(IEnumerable<TopicPartitionOffset> offsets)
+        {
+            if (NextCommitException is { } exception)
+            {
+                NextCommitException = null;
+                throw exception;
+            }
+
+            List<TopicPartitionOffset> offsetsList = [.. offsets];
+            Commits.AddRange(offsetsList);
+            CommitCallback?.Invoke(offsetsList);
+        }
 
         public IReadOnlyCollection<TopicPartition> GetAssignment(IMockedConfluentConsumer consumer) => Assignment;
 
-        public TopicPartitionOffset? GetCommittedOffset(TopicPartition topicPartition) => null;
+        public TopicPartitionOffset? GetCommittedOffset(TopicPartition topicPartition) =>
+            StoredCommittedOffsets.GetValueOrDefault(topicPartition);
 
         public void NotifyAssignmentComplete(MockedConfluentConsumer consumer) => AssignmentCompleteCount++;
     }
