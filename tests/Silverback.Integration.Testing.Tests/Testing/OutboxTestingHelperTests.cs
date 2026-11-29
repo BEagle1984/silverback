@@ -68,6 +68,16 @@ public class OutboxTestingHelperTests
     }
 
     [Fact]
+    public async Task GetLengthAsync_ShouldDiscoverOutboxesFromWorkers_WhenNoProducerCollectionIsRegistered()
+    {
+        using Fixture fixture = new Fixture().AddOutbox(Outbox1, 2).WithoutProducerCollection();
+        fixture.AddWorker(Outbox1);
+        OutboxTestingHelper helper = fixture.Build();
+
+        (await helper.GetLengthAsync()).ShouldBe(2);
+    }
+
+    [Fact]
     public async Task IsEmptyAsync_ShouldReturnTrue_WhenNoOutboxIsFound()
     {
         OutboxTestingHelper helper = new Fixture().Build();
@@ -455,6 +465,8 @@ public class OutboxTestingHelperTests
     {
         private ServiceProvider? _serviceProvider;
 
+        private bool _registerProducerCollection = true;
+
         public Dictionary<OutboxSettings, IOutboxReader> Readers { get; } = [];
 
         public List<OutboxWorkerService> Services { get; } = [];
@@ -464,6 +476,12 @@ public class OutboxTestingHelperTests
         public Fixture AddOutbox(OutboxSettings settings, int messagesCount)
         {
             Readers[settings] = new FakeOutboxReader(messagesCount);
+            return this;
+        }
+
+        public Fixture WithoutProducerCollection()
+        {
+            _registerProducerCollection = false;
             return this;
         }
 
@@ -514,7 +532,9 @@ public class OutboxTestingHelperTests
 
             ServiceCollection services = new();
             services.AddSingleton(readerFactory);
-            services.AddSingleton<IProducerCollection>(Producers);
+
+            if (_registerProducerCollection)
+                services.AddSingleton<IProducerCollection>(Producers);
 
             foreach (OutboxWorkerService service in Services)
             {
