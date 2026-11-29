@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
@@ -13,6 +14,7 @@ using Microsoft.Extensions.Logging;
 using MQTTnet;
 using MQTTnet.Exceptions;
 using MQTTnet.Formatter;
+using MQTTnet.Packets;
 using NSubstitute;
 using Shouldly;
 using Silverback.Diagnostics;
@@ -21,6 +23,8 @@ using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration.Mqtt;
+using Silverback.Messaging.Messages;
+using Silverback.Tests.Integration.Mqtt.TestTypes;
 using Silverback.Tests.Logging;
 using Silverback.Tests.Types;
 using Xunit;
@@ -603,6 +607,22 @@ public class MqttClientWrapperTests
     }
 
     [Fact]
+    public async Task ConnectAsync_ShouldLogErrorAndRetry_WhenClientIsNotConnectedAfterConnecting()
+    {
+        await using SubscriberHarness harness = new();
+        harness.ReportNotConnectedOnce = true;
+
+        await harness.ConnectAsync();
+
+        harness.Client.IsConnected.ShouldBeTrue();
+        harness.Logger.Received(
+            LogLevel.Warning,
+            typeof(MqttConnectException),
+            eventId: MqttLogEvents.ConnectError.EventId.Id,
+            exceptionMessage: "The call to ConnectAsync returned but the client is not connected.");
+    }
+
+    [Fact]
     public async Task ConnectAsync_ShouldLogErrorAndRetry_WhenConnectionAttemptTimesOut()
     {
         await using ProducerHarness harness = new(TimeSpan.FromMilliseconds(100));
@@ -621,6 +641,211 @@ public class MqttClientWrapperTests
             eventId: MqttLogEvents.ConnectError.EventId.Id);
     }
 
+    [Fact]
+    public async Task ConnectAsync_ShouldLogConnectError_WhenSubscribeFails()
+    {
+        await using SubscriberHarness harness = new();
+        harness.BlockSubscribe = true;
+        await harness.Client.ConnectAsync();
+        await harness.SubscribeStarted.Task.WaitAsync(Timeout);
+
+        harness.FailPendingSubscribe(new InvalidOperationException("Subscribe failed."));
+
+        harness.Logger.Received(
+            LogLevel.Warning,
+            typeof(InvalidOperationException),
+            eventId: MqttLogEvents.ConnectError.EventId.Id,
+            exceptionMessage: "Subscribe failed.");
+    }
+
+    [Fact]
+    public async Task DisconnectAsync_ShouldNotLogConnectError_WhenSubscribeFailsWhileDisconnecting()
+    {
+        await using SubscriberHarness harness = new();
+        harness.BlockSubscribe = true;
+        await harness.Client.ConnectAsync();
+        await harness.SubscribeStarted.Task.WaitAsync(Timeout);
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        harness.FailPendingSubscribe(new InvalidOperationException("Subscribe failed."));
+
+        // Give the connection loop the time to handle the failure, if it wasn't awaiting the subscription yet
+        await Task.Delay(TimeSpan.FromMilliseconds(200));
+
+        harness.Logger.DidNotReceive(
+            LogLevel.Warning,
+            typeof(InvalidOperationException),
+            eventId: MqttLogEvents.ConnectError.EventId.Id);
+    }
+
+    [Fact]
+    public async Task ConnectAsync_ShouldReportRealClientConnectedOnlyAfterConnectionCheckDelay()
+    {
+        await using LoopbackMqttBroker broker = new();
+        using IMqttClient nativeClient = new MqttClientFactory().CreateMqttClient();
+        IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
+        MqttClientConfiguration configuration = new MqttClientConfigurationBuilder(Substitute.For<IServiceProvider>())
+            .ConnectViaTcp("127.0.0.1", broker.Port)
+            .WithClientId("test-client")
+            .Produce<string>(endpoint => endpoint.ProduceTo("output"))
+            .Build();
+        await using MqttClientWrapper client = new(
+            "client1",
+            nativeClient,
+            configuration,
+            callbacksInvoker,
+            Substitute.For<ISilverbackLogger>());
+        TaskCompletionSource<bool> connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Connected.AddHandler(_ =>
+        {
+            connected.TrySetResult(true);
+
+            return ValueTask.CompletedTask;
+        });
+        Stopwatch stopwatch = Stopwatch.StartNew();
+
+        await client.ConnectAsync();
+        await connected.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        // The wrapper checks the connection of the real client again 5 seconds after connecting (with a margin for the timer
+        // resolution)
+        stopwatch.Elapsed.ShouldBeGreaterThanOrEqualTo(TimeSpan.FromSeconds(4.5));
+        client.IsConnected.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task UnsubscribeAsync_ShouldNotCallBroker_WhenNoTopicFilterIsSubscribed()
+    {
+        await using SubscriberHarness harness = new();
+        harness.SubscribeResultCodes["$share/group/topic1"] = MqttClientSubscribeResultCode.NotAuthorized;
+        harness.SubscribeResultCodes["topic2"] = MqttClientSubscribeResultCode.NotAuthorized;
+        await harness.Client.ConnectAsync();
+        await WaitUntilAsync(() => harness.Client.SubscribedTopicsFilters.Count == 0);
+
+        await harness.Client.UnsubscribeAsync().WaitAsync(Timeout);
+
+        harness.NativeCalls.ToArray().ShouldBe(["Subscribe"]);
+    }
+
+    [Fact]
+    public async Task DisconnectAsync_ShouldDisconnect_WhenRetriedAfterFailure()
+    {
+        await using SubscriberHarness harness = new();
+        await harness.ConnectAsync();
+        harness.DisconnectException = new InvalidOperationException("Disconnect failed.");
+
+        await Should.ThrowAsync<InvalidOperationException>(() => harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout));
+        harness.Client.Status.ShouldBe(ClientStatus.Initialized);
+
+        harness.DisconnectException = null;
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        harness.NativeCalls.ToArray().ShouldBe(["Subscribe", "Unsubscribe", "Disconnect", "Unsubscribe", "Disconnect"]);
+        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    [Fact]
+    public async Task Produce_ShouldPublishEmptyPayload_WhenContentIsNull()
+    {
+        await using ProducerHarness harness = new();
+        harness.ReleasePublish.TrySetResult(true);
+        await harness.ConnectAsync();
+
+        await harness.ProduceAsync(null, null).WaitAsync(Timeout);
+
+        harness.PublishedMessages.Single().Payload.IsEmpty.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(null, new[] { "custom=value" })]
+    [InlineData(10, new[] { "custom=value", "x-chunk-message-id=key1" })]
+    [InlineData(int.MaxValue, new[] { "custom=value" })] // The default chunk size, meaning that the messages aren't chunked
+    public async Task Produce_ShouldMapHeadersToMqtt5Properties(int? chunkSize, string[] expectedUserProperties)
+    {
+        await using ProducerHarness harness = new(configureEndpoint: endpoint =>
+        {
+            if (chunkSize != null)
+                endpoint.EnableChunking(chunkSize.Value);
+        });
+        harness.ReleasePublish.TrySetResult(true);
+        await harness.ConnectAsync();
+
+        await harness.ProduceAsync(
+            [1],
+            [
+                new MessageHeader(MqttMessageHeaders.ResponseTopic, "reply-topic"),
+                new MessageHeader(MqttMessageHeaders.CorrelationData, Convert.ToBase64String([4, 2])),
+                new MessageHeader(DefaultMessageHeaders.MessageKey, "key1"),
+                new MessageHeader("custom", "value")
+            ]).WaitAsync(Timeout);
+
+        MqttApplicationMessage message = harness.PublishedMessages.Single();
+        message.ResponseTopic.ShouldBe("reply-topic");
+        message.CorrelationData.ShouldBe([4, 2]);
+        message.UserProperties.Select(property => $"{property.Name}={property.ReadValueAsString()}").ShouldBe(expectedUserProperties);
+    }
+
+    [Fact]
+    public async Task Produce_ShouldSucceed_WhenNoMatchingSubscribersAndIgnoreIsConfigured()
+    {
+        await using ProducerHarness harness = new(configureEndpoint: endpoint => endpoint.IgnoreNoMatchingSubscribers());
+        harness.PublishResult = new MqttClientPublishResult(0, MqttClientPublishReasonCode.NoMatchingSubscribers, null, []);
+        harness.ReleasePublish.TrySetResult(true);
+        await harness.ConnectAsync();
+
+        await harness.ProduceAsync(1).WaitAsync(Timeout);
+
+        harness.Logger.DidNotReceive(LogLevel.Warning, null, eventId: MqttLogEvents.NoMatchingSubscribers.EventId.Id);
+    }
+
+    [Fact]
+    public async Task Produce_ShouldLogWarning_WhenNoMatchingSubscribersAndLogWarningIsConfigured()
+    {
+        await using ProducerHarness harness = new(configureEndpoint: endpoint => endpoint.LogNoMatchingSubscribersWarning());
+        harness.PublishResult = new MqttClientPublishResult(0, MqttClientPublishReasonCode.NoMatchingSubscribers, null, []);
+        harness.ReleasePublish.TrySetResult(true);
+        await harness.ConnectAsync();
+
+        await harness.ProduceAsync(1).WaitAsync(Timeout);
+
+        harness.Logger.Received(
+            LogLevel.Warning,
+            null,
+            "No matching subscribers found for the produced message | Topic: output",
+            MqttLogEvents.NoMatchingSubscribers.EventId.Id);
+    }
+
+    [Fact]
+    public async Task Produce_ShouldThrow_WhenNoMatchingSubscribersAndThrowIsConfigured()
+    {
+        await using ProducerHarness harness = new(configureEndpoint: endpoint => endpoint.ThrowNoMatchingSubscribersError());
+        harness.PublishResult = new MqttClientPublishResult(0, MqttClientPublishReasonCode.NoMatchingSubscribers, null, []);
+        harness.ReleasePublish.TrySetResult(true);
+        await harness.ConnectAsync();
+
+        ProduceException exception = await Should.ThrowAsync<ProduceException>(() => harness.ProduceAsync(1).WaitAsync(Timeout));
+
+        MqttProduceException innerException = exception.InnerException.ShouldBeOfType<MqttProduceException>();
+        innerException.Message.ShouldBe("No matching subscribers found for the message produced to output.");
+        innerException.Result.ShouldBeSameAs(harness.PublishResult);
+    }
+
+    [Fact]
+    public async Task Produce_ShouldThrow_WhenBrokerRejectsMessage()
+    {
+        await using ProducerHarness harness = new();
+        harness.PublishResult = new MqttClientPublishResult(0, MqttClientPublishReasonCode.NotAuthorized, "Not allowed", []);
+        harness.ReleasePublish.TrySetResult(true);
+        await harness.ConnectAsync();
+
+        ProduceException exception = await Should.ThrowAsync<ProduceException>(() => harness.ProduceAsync(1).WaitAsync(Timeout));
+
+        MqttProduceException innerException = exception.InnerException.ShouldBeOfType<MqttProduceException>();
+        innerException.Message.ShouldBe(
+            "Error occurred producing the message to the MQTT broker (NotAuthorized: 'Not allowed'). See the Result property for details.");
+        innerException.Result.ShouldBeSameAs(harness.PublishResult);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         using CancellationTokenSource cancellation = new(Timeout);
@@ -636,6 +861,10 @@ public class MqttClientWrapperTests
         private readonly IMqttClient _nativeClient = Substitute.For<IMqttClient>();
 
         private readonly TaskCompletionSource<bool> _subscribed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Without RunContinuationsAsynchronously: the continuations run synchronously, so the wrapper has handled the outcome of the
+        // subscription when FailPendingSubscribe returns
+        private readonly TaskCompletionSource<MqttClientSubscribeResult> _pendingSubscribe = new();
 
         private bool _isConnected;
 
@@ -654,6 +883,12 @@ public class MqttClientWrapperTests
                 if (_connectionUnavailable)
                     throw new InvalidOperationException("The broker is unavailable.");
 
+                if (ReportNotConnectedOnce)
+                {
+                    ReportNotConnectedOnce = false;
+                    return new MqttClientConnectResult();
+                }
+
                 _isConnected = true;
 
                 return new MqttClientConnectResult();
@@ -662,6 +897,12 @@ public class MqttClientWrapperTests
             _nativeClient.SubscribeAsync(Arg.Any<MqttClientSubscribeOptions>(), Arg.Any<CancellationToken>()).Returns(call =>
             {
                 NativeCalls.Enqueue("Subscribe");
+
+                if (BlockSubscribe)
+                {
+                    SubscribeStarted.TrySetResult(true);
+                    return _pendingSubscribe.Task;
+                }
 
                 return Task.FromResult(
                     new MqttClientSubscribeResult(
@@ -707,6 +948,10 @@ public class MqttClientWrapperTests
             _nativeClient.DisconnectAsync(Arg.Any<MqttClientDisconnectOptions>(), Arg.Any<CancellationToken>()).Returns(_ =>
             {
                 NativeCalls.Enqueue("Disconnect");
+
+                if (DisconnectException != null)
+                    throw DisconnectException;
+
                 _isConnected = false;
 
                 return Task.CompletedTask;
@@ -749,11 +994,22 @@ public class MqttClientWrapperTests
 
         public bool HangUnsubscribe { get; set; }
 
+        public bool BlockSubscribe { get; set; }
+
+        // The next connection attempt returns without connecting the client
+        public bool ReportNotConnectedOnce { get; set; }
+
+        public TaskCompletionSource<bool> SubscribeStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Exception? DisconnectException { get; set; }
+
         public async Task ConnectAsync()
         {
             await Client.ConnectAsync();
             await _subscribed.Task.WaitAsync(Timeout);
         }
+
+        public void FailPendingSubscribe(Exception exception) => _pendingSubscribe.SetException(exception);
 
         public void LoseConnection()
         {
@@ -788,7 +1044,9 @@ public class MqttClientWrapperTests
 
         private int _connectionAttempts;
 
-        public ProducerHarness(TimeSpan? timeout = null)
+        public ProducerHarness(
+            TimeSpan? timeout = null,
+            Action<MqttProducerEndpointConfigurationBuilder<string>>? configureEndpoint = null)
         {
             _nativeClient.IsConnected.Returns(_ => _isConnected);
 
@@ -820,15 +1078,15 @@ public class MqttClientWrapperTests
                 PublishCancellationToken = call.Arg<CancellationToken>();
                 PublishStarted.TrySetResult(true);
                 await ReleasePublish.Task.WaitAsync(PublishCancellationToken);
-                byte number = call.Arg<MqttApplicationMessage>().Payload.ToArray()[0];
+                MqttApplicationMessage message = call.Arg<MqttApplicationMessage>();
 
-                if (FailFirstPublish && number == 1)
+                if (FailFirstPublish && message.Payload.ToArray() is [1])
                     throw new InvalidOperationException("Publishing failed.");
 
                 _published = true;
-                Published.Enqueue(number);
+                PublishedMessages.Enqueue(message);
 
-                return new MqttClientPublishResult(0, MqttClientPublishReasonCode.Success, null, []);
+                return PublishResult;
             });
 
             _nativeClient.DisconnectAsync(Arg.Any<MqttClientDisconnectOptions>(), Arg.Any<CancellationToken>()).Returns(_ =>
@@ -843,7 +1101,11 @@ public class MqttClientWrapperTests
                 .ConnectViaTcp("shutdown-test-broker")
                 .WithClientId("shutdown-test")
                 .WithTimeout(timeout ?? TimeSpan.FromSeconds(30))
-                .Produce<string>(endpoint => endpoint.ProduceTo("output"))
+                .Produce<string>(endpoint =>
+                {
+                    endpoint.ProduceTo("output");
+                    configureEndpoint?.Invoke(endpoint);
+                })
                 .Build();
             _endpoint = new MqttProducerEndpoint("output", configuration.ProducerEndpoints.Single());
             Client = new MqttClientWrapper(
@@ -876,7 +1138,11 @@ public class MqttClientWrapperTests
 
         public SilverbackLoggerSubstitute<MqttClientWrapper> Logger { get; } = new();
 
-        public ConcurrentQueue<byte> Published { get; } = new();
+        public ConcurrentQueue<MqttApplicationMessage> PublishedMessages { get; } = new();
+
+        public IEnumerable<byte> Published => PublishedMessages.Select(message => message.Payload.FirstSpan[0]);
+
+        public MqttClientPublishResult PublishResult { get; set; } = new(0, MqttClientPublishReasonCode.Success, null, []);
 
         public TaskCompletionSource<bool> PublishStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -919,10 +1185,12 @@ public class MqttClientWrapperTests
 
         public void UnblockConnection() => _connectionBlocked = false;
 
-        public Task ProduceAsync(byte number)
+        public Task ProduceAsync(byte number) => ProduceAsync([number], null);
+
+        public Task ProduceAsync(byte[]? content, IReadOnlyCollection<MessageHeader>? headers)
         {
             TaskCompletionSource<bool> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            Client.Produce([number], null, _endpoint, _ => completion.SetResult(true), completion.SetException);
+            Client.Produce(content, headers, _endpoint, _ => completion.SetResult(true), completion.SetException);
 
             return completion.Task;
         }

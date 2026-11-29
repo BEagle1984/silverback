@@ -1,6 +1,7 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using MQTTnet.Diagnostics.Logger;
@@ -101,6 +102,16 @@ public class DefaultMqttNetLoggerTests
             typeof(TestException),
             "Error from MqttClient (source): 'message 1 2'",
             4101);
+    }
+
+    [Fact]
+    public void Publish_ShouldThrow_WhenLevelIsUnknown()
+    {
+        DefaultMqttNetLogger logger = new(new SilverbackLoggerSubstitute<DefaultMqttNetLogger>());
+
+        Action act = () => logger.Publish((MqttNetLogLevel)42, "source", "message", null, null);
+
+        act.ShouldThrow<InvalidOperationException>();
     }
 
     private sealed class TestSilverbackLogger : ISilverbackLogger<DefaultMqttNetLogger>
