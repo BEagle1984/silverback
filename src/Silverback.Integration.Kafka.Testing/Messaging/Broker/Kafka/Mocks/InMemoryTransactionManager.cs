@@ -52,6 +52,10 @@ internal class InMemoryTransactionManager : IInMemoryTransactionManager
         lock (_syncLock)
         {
             TransactionalProducerInfo producerInfo = GetProducerInfo(transactionalUniqueId);
+
+            if (producerInfo.IsTransactionPending)
+                throw new InvalidOperationException("A transaction is already pending.");
+
             producerInfo.IsTransactionPending = true;
         }
     }
@@ -73,6 +77,7 @@ internal class InMemoryTransactionManager : IInMemoryTransactionManager
             }
 
             producerInfo.PendingOffsets.Clear();
+            producerInfo.IsTransactionPending = false;
         }
     }
 
@@ -87,6 +92,7 @@ internal class InMemoryTransactionManager : IInMemoryTransactionManager
 
             _topics.ForEach(topic => topic.AbortTransaction(producerInfo.TransactionalUniqueId));
             producerInfo.PendingOffsets.Clear();
+            producerInfo.IsTransactionPending = false;
         }
     }
 

@@ -88,6 +88,49 @@ public sealed class InMemoryTransactionManagerTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void IsTransactionPending_ShouldReturnFalse_WhenTransactionEnded(bool commit)
+    {
+        Guid transactionalUniqueId = _transactionManager.InitTransaction("transactional-id");
+        _transactionManager.BeginTransaction(transactionalUniqueId);
+
+        if (commit)
+            _transactionManager.CommitTransaction(transactionalUniqueId);
+        else
+            _transactionManager.AbortTransaction(transactionalUniqueId);
+
+        _transactionManager.IsTransactionPending(transactionalUniqueId).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void BeginTransaction_ShouldThrow_WhenTransactionIsPending()
+    {
+        IInMemoryTopic topic = _topics.Get("topic", BootstrapServers);
+        Guid transactionalUniqueId = _transactionManager.InitTransaction("transactional-id");
+        _transactionManager.BeginTransaction(transactionalUniqueId);
+        topic.Push(0, CreateMessage(1), transactionalUniqueId);
+
+        Should.Throw<InvalidOperationException>(() => _transactionManager.BeginTransaction(transactionalUniqueId))
+            .Message.ShouldBe("A transaction is already pending.");
+
+        _transactionManager.CommitTransaction(transactionalUniqueId);
+        topic.GetAllMessages().ShouldHaveSingleItem().Value.ShouldBe([1]);
+    }
+
+    [Theory]
+    [MemberData(nameof(PendingTransactionOperations))]
+    public void Operation_ShouldThrow_WhenTransactionEnded(string operation)
+    {
+        Guid transactionalUniqueId = _transactionManager.InitTransaction("transactional-id");
+        _transactionManager.BeginTransaction(transactionalUniqueId);
+        _transactionManager.CommitTransaction(transactionalUniqueId);
+
+        Should.Throw<InvalidOperationException>(() => Invoke(operation, transactionalUniqueId))
+            .Message.ShouldBe("No pending transaction.");
+    }
+
+    [Theory]
     [MemberData(nameof(TransactionOperations))]
     public void Operation_ShouldThrow_WhenTransactionsNotInitialized(string operation) =>
         Should.Throw<InvalidOperationException>(() => Invoke(operation, Guid.Empty))

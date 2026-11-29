@@ -61,6 +61,7 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
     {
         Check.NotNull(message);
         Check.ThrowObjectDisposedIf(_isDisposed, this);
+        EnsureTransactionPending(topicPartition, message);
 
         int partitionIndex = PushToTopic(topicPartition, message, out Offset offset);
 
@@ -90,6 +91,7 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
     {
         Check.NotNull(message);
         Check.ThrowObjectDisposedIf(_isDisposed, this);
+        EnsureTransactionPending(topicPartition, message);
 
         // Like the real client
         if (deliveryHandler != null && _config.EnableDeliveryReports == false)
@@ -185,6 +187,22 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
     public void SetSaslCredentials(string username, string password) => throw new NotSupportedException();
 
     public void Dispose() => _isDisposed = true;
+
+    private void EnsureTransactionPending(TopicPartition topicPartition, Message<byte[]?, byte[]?> message)
+    {
+        // Like librdkafka, which allows a transactional producer to produce only during a transaction
+        if (string.IsNullOrEmpty(_config.TransactionalId) || _transactionManager.IsTransactionPending(_transactionalUniqueId))
+            return;
+
+        throw new ProduceException<byte[]?, byte[]?>(
+            new Error(ErrorCode.Local_State, "Producing not allowed outside a transaction."),
+            new DeliveryResult<byte[]?, byte[]?>
+            {
+                Message = message,
+                TopicPartitionOffset = new TopicPartitionOffset(topicPartition, Offset.Unset),
+                Status = PersistenceStatus.NotPersisted
+            });
+    }
 
     private int GetPartitionIndex(IInMemoryTopic topic, byte[]? messageKey)
     {
