@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Confluent.Kafka;
 using Shouldly;
 using Silverback.Messaging.Broker.Kafka.Mocks;
+using Silverback.Messaging.Messages;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Testing.Messaging.Broker.Kafka.Mocks;
@@ -94,6 +95,169 @@ public class InMemoryPartitionTests
 
         message.Timestamp.ShouldNotBe(Timestamp.Default);
         partition.GetAllMessages().Single().Timestamp.ShouldBe(message.Timestamp);
+    }
+
+    [Fact]
+    public void Add_ShouldSetTimestampFromHeader()
+    {
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        Message<byte[]?, byte[]?> message = new()
+        {
+            Value = [1],
+            Headers = new Headers
+            {
+                { "other", "value"u8.ToArray() },
+                { KafkaMessageHeaders.Timestamp, "2026-11-23T10:30:00.0000000Z"u8.ToArray() }
+            }
+        };
+
+        partition.Add(message, Guid.Empty);
+
+        DateTime expectedTimestamp = new(2026, 11, 23, 10, 30, 0, DateTimeKind.Utc);
+        message.Timestamp.UtcDateTime.ShouldBe(expectedTimestamp);
+        partition.GetAllMessages().Single().Timestamp.UtcDateTime.ShouldBe(expectedTimestamp);
+    }
+
+    [Fact]
+    public void Add_ShouldSetCurrentTimestamp_WhenHeadersDoNotContainTimestamp()
+    {
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        Message<byte[]?, byte[]?> message = new()
+        {
+            Value = [1],
+            Headers = new Headers { { "other", "value"u8.ToArray() } }
+        };
+        DateTime before = DateTime.UtcNow;
+
+        partition.Add(message, Guid.Empty);
+
+        message.Timestamp.UtcDateTime.ShouldBeInRange(before.AddSeconds(-1), DateTime.UtcNow.AddSeconds(1));
+    }
+
+    [Fact]
+    public void Add_ShouldKeepTimestamp_WhenAlreadySet()
+    {
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        Timestamp timestamp = new(new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc));
+        Message<byte[]?, byte[]?> message = new()
+        {
+            Value = [1],
+            Timestamp = timestamp
+        };
+
+        partition.Add(message, Guid.Empty);
+
+        message.Timestamp.ShouldBe(timestamp);
+        partition.GetAllMessages().Single().Timestamp.ShouldBe(timestamp);
+    }
+
+    [Fact]
+    public void Add_ShouldStoreTombstone()
+    {
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+
+        partition.Add(new Message<byte[]?, byte[]?> { Key = [1], Value = null }, Guid.Empty);
+
+        partition.TryPull(new Offset(0), out ConsumeResult<byte[]?, byte[]?>? result).ShouldBeTrue();
+        result.ShouldNotBeNull();
+        result.Message.Key.ShouldBe([1]);
+        result.Message.Value.ShouldBeNull();
+    }
+
+    [Fact]
+    public void TryPull_ShouldReturnFalse_WhenMessageIsPartOfPendingTransaction()
+    {
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        partition.Add(CreateMessage(1), Guid.NewGuid());
+        partition.Add(CreateMessage(2), Guid.Empty);
+
+        partition.LastOffset.ShouldBe(new Offset(1));
+        partition.TryPull(new Offset(0), out ConsumeResult<byte[]?, byte[]?>? result).ShouldBeFalse();
+        result.ShouldBeNull();
+    }
+
+    [Fact]
+    public void TryPull_ShouldSkipAbortedMessages()
+    {
+        InMemoryTopic topic = new("topic", "server", 1);
+        InMemoryPartition partition = new(0, topic);
+        Guid transactionalUniqueId = Guid.NewGuid();
+        partition.Add(CreateMessage(1), transactionalUniqueId);
+        partition.Add(CreateMessage(2), transactionalUniqueId);
+        partition.Add(CreateMessage(3), Guid.Empty);
+        partition.AbortTransaction(transactionalUniqueId);
+
+        partition.TryPull(new Offset(0), out ConsumeResult<byte[]?, byte[]?>? result).ShouldBeTrue();
+
+        result.ShouldNotBeNull();
+        result.Message.Value.ShouldBe([3]);
+        result.Offset.ShouldBe(new Offset(2));
+        result.Partition.ShouldBe(new Partition(0));
+        result.Topic.ShouldBe("topic");
+        result.IsPartitionEOF.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void TryPull_ShouldReturnFalse_WhenOnlyAbortedMessagesFollow()
+    {
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        Guid transactionalUniqueId = Guid.NewGuid();
+        partition.Add(CreateMessage(1), Guid.Empty);
+        partition.Add(CreateMessage(2), transactionalUniqueId);
+        partition.AbortTransaction(transactionalUniqueId);
+
+        partition.TryPull(new Offset(1), out ConsumeResult<byte[]?, byte[]?>? result).ShouldBeFalse();
+        result.ShouldBeNull();
+    }
+
+    [Fact]
+    public void CommitTransaction_ShouldUpdateCountAndLastOffset()
+    {
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        Guid transactionalUniqueId = Guid.NewGuid();
+        partition.Add(CreateMessage(1), transactionalUniqueId);
+        partition.Add(CreateMessage(2), transactionalUniqueId);
+
+        partition.TotalMessagesCount.ShouldBe(0);
+        partition.LastOffset.ShouldBe(Offset.Unset);
+
+        partition.CommitTransaction(transactionalUniqueId);
+
+        partition.TotalMessagesCount.ShouldBe(2);
+        partition.LastOffset.ShouldBe(new Offset(1));
+        partition.TryPull(new Offset(0), out ConsumeResult<byte[]?, byte[]?>? result).ShouldBeTrue();
+        result.ShouldNotBeNull();
+        result.Message.Value.ShouldBe([1]);
+    }
+
+    [Fact]
+    public void CommitTransaction_ShouldNotChangeOtherTransactions_WhenTransactionIsUnknown()
+    {
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        Guid transactionalUniqueId = Guid.NewGuid();
+        partition.Add(CreateMessage(1), transactionalUniqueId);
+
+        partition.CommitTransaction(Guid.NewGuid());
+
+        partition.TotalMessagesCount.ShouldBe(0);
+        partition.GetAllMessages().ShouldBeEmpty();
+
+        partition.CommitTransaction(transactionalUniqueId);
+
+        partition.GetAllMessages().ShouldHaveSingleItem().Value.ShouldBe([1]);
+    }
+
+    [Fact]
+    public void AbortTransaction_ShouldNotChangeOtherTransactions_WhenTransactionIsUnknown()
+    {
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        Guid transactionalUniqueId = Guid.NewGuid();
+        partition.Add(CreateMessage(1), transactionalUniqueId);
+
+        partition.AbortTransaction(Guid.NewGuid());
+        partition.CommitTransaction(transactionalUniqueId);
+
+        partition.GetAllMessages().ShouldHaveSingleItem().Value.ShouldBe([1]);
     }
 
     private static Message<byte[]?, byte[]?> CreateMessage(byte value) => new() { Value = [value] };
