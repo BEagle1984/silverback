@@ -30,6 +30,19 @@ internal sealed class InMemoryMqttBroker : IInMemoryMqttBroker, IDisposable
     // The index of the next session receiving the messages of each shared subscription, per broker (synchronized with the sessions)
     private readonly Dictionary<(string? Broker, string Group, string Topic), int> _sharedSubscriptionIndexes = [];
 
+    private readonly Func<CancellationToken, Task> _waitPollingDelay;
+
+    public InMemoryMqttBroker()
+        : this(cancellationToken => Task.Delay(10, cancellationToken))
+    {
+    }
+
+    // Lets the tests control the delay between the checks of WaitUntilAllMessagesAreConsumedAsync
+    internal InMemoryMqttBroker(Func<CancellationToken, Task> waitPollingDelay)
+    {
+        _waitPollingDelay = waitPollingDelay;
+    }
+
     public IClientSession GetClientSession(string clientId)
     {
         lock (_sessionsLock)
@@ -184,7 +197,11 @@ internal sealed class InMemoryMqttBroker : IInMemoryMqttBroker, IDisposable
     {
         List<ParsedTopic> topicFilters = [.. topicNames.Select(topicName => new ParsedTopic(topicName))];
 
-        while (!cancellationToken.IsCancellationRequested)
+        if (cancellationToken.IsCancellationRequested)
+            return;
+
+        // Let the delay throw, so that a cancellation right after a delay elapsed doesn't end the wait as if completed
+        while (true)
         {
             ClientSession[] sessions;
 
@@ -202,7 +219,7 @@ internal sealed class InMemoryMqttBroker : IInMemoryMqttBroker, IDisposable
                 return;
             }
 
-            await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+            await _waitPollingDelay(cancellationToken).ConfigureAwait(false);
         }
     }
 

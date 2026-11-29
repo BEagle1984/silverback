@@ -95,6 +95,30 @@ public partial class MqttTestingHelperTests
         waitedTopics.ShouldHaveSingleItem().ShouldBeEmpty();
     }
 
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited before the disposal")]
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldThrowTimeoutException_WhenTokenIsCanceledBeforeBrokerIsWaited()
+    {
+        using CancellationTokenSource cancellationTokenSource = new();
+        IInMemoryMqttBroker broker = Substitute.For<IInMemoryMqttBroker>();
+        broker
+            .WaitUntilAllMessagesAreConsumedAsync(Arg.Any<IReadOnlyCollection<string>>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                // Like the broker called with an already canceled token, which returns without throwing
+                cancellationTokenSource.Cancel();
+
+                return Task.CompletedTask;
+            });
+        await using ServiceProvider serviceProvider = CreateServiceProviderWithClients(ConfigureEndpoints, broker);
+        IMqttTestingHelper helper = serviceProvider.GetRequiredService<IMqttTestingHelper>();
+
+        TimeoutException exception = await Should.ThrowAsync<TimeoutException>(
+            helper.WaitUntilAllMessagesAreConsumedAsync(cancellationTokenSource.Token).AsTask().WaitAsync(TestTimeout));
+
+        exception.Message.ShouldBe("Timeout elapsed before all messages could be consumed and processed");
+    }
+
     [Theory]
     [InlineData("producer1")]
     [InlineData("out/topic")]

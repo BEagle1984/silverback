@@ -65,16 +65,21 @@ public partial class MqttTestingHelper : TestingHelper, IMqttTestingHelper
     }
 
     /// <inheritdoc cref="TestingHelper.WaitUntilAllMessagesAreConsumedCoreAsync(IReadOnlyCollection{string},CancellationToken)" />
-    protected override Task WaitUntilAllMessagesAreConsumedCoreAsync(IReadOnlyCollection<string> endpointNames, CancellationToken cancellationToken)
+    protected override async Task WaitUntilAllMessagesAreConsumedCoreAsync(
+        IReadOnlyCollection<string> endpointNames,
+        CancellationToken cancellationToken)
     {
         Check.NotNull(endpointNames);
 
         if (_inMemoryMqttBroker == null)
-            return Task.CompletedTask;
+            return;
 
-        return _inMemoryMqttBroker.WaitUntilAllMessagesAreConsumedAsync(
+        await _inMemoryMqttBroker.WaitUntilAllMessagesAreConsumedAsync(
             [.. endpointNames.SelectMany(GetTopicFilters)],
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
+
+        // The broker returns without throwing if the token is already canceled when it's called
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     // A consumer endpoint can subscribe multiple topics, wildcard or shared subscriptions, which are waited for separately
