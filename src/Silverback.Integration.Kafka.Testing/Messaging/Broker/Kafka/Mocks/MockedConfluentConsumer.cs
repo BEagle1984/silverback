@@ -343,15 +343,17 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
     {
         Check.NotNull(tpo);
 
+        TopicPartitionOffset offset = GetStartingOffset(tpo);
+
         // Called by the rebalance callbacks and the rollbacks as well, concurrently with the consume
         lock (_assignmentStateLock)
         {
-            _currentOffsets[tpo.TopicPartition] = tpo;
+            _currentOffsets[offset.TopicPartition] = offset;
 
             lock (_offsetsLock)
             {
                 // Reset processing progress without making the seek offset eligible for commit
-                _storedOffsets[tpo.TopicPartition] = tpo;
+                _storedOffsets[offset.TopicPartition] = offset;
             }
         }
     }

@@ -436,6 +436,64 @@ public class MockedConfluentConsumerTests
     }
 
     [Fact]
+    public void Seek_ShouldRestartFromFirstRecord_WhenOffsetIsBeginning()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        PushMessages(topics, Partition0, 2);
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
+        consumer.Assign(new TopicPartitionOffset(Partition0, 0));
+        consumer.Consume(TimeSpan.FromSeconds(5)).ShouldNotBeNull();
+        consumer.Consume(TimeSpan.FromSeconds(5)).ShouldNotBeNull();
+
+        consumer.Seek(new TopicPartitionOffset(Partition0, Offset.Beginning));
+        ConsumeResult<byte[]?, byte[]?>? result = consumer.Consume(TimeSpan.FromSeconds(5));
+
+        result.ShouldNotBeNull();
+        result.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 0));
+    }
+
+    [Fact]
+    public void Seek_ShouldConsumeNewRecordsOnly_WhenOffsetIsEnd()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        PushMessages(topics, Partition0, 2);
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
+        consumer.Assign(new TopicPartitionOffset(Partition0, 0));
+        consumer.Consume(TimeSpan.FromSeconds(5)).ShouldNotBeNull();
+
+        consumer.Seek(new TopicPartitionOffset(Partition0, Offset.End));
+        ConsumeResult<byte[]?, byte[]?>? noResult = consumer.Consume(TimeSpan.FromMilliseconds(50));
+        PushMessages(topics, Partition0, 1);
+        ConsumeResult<byte[]?, byte[]?>? result = consumer.Consume(TimeSpan.FromSeconds(5));
+
+        noResult.ShouldBeNull();
+        result.ShouldNotBeNull();
+        result.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 2));
+    }
+
+    [Fact]
+    public void Seek_ShouldMoveToPendingTransaction_WhenOffsetIsEnd()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        Guid transactionalUniqueId = PushPendingTransaction(topics, Partition0);
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
+        consumer.Assign(new TopicPartitionOffset(Partition0, 0));
+        consumer.Consume(TimeSpan.FromSeconds(5)).ShouldNotBeNull();
+
+        consumer.Seek(new TopicPartitionOffset(Partition0, Offset.End));
+        ConsumeResult<byte[]?, byte[]?>? noResult = consumer.Consume(TimeSpan.FromMilliseconds(50));
+        topics.Get(Partition0.Topic, MockBootstrapServers).CommitTransaction(transactionalUniqueId);
+        ConsumeResult<byte[]?, byte[]?>? result1 = consumer.Consume(TimeSpan.FromSeconds(5));
+        ConsumeResult<byte[]?, byte[]?>? result2 = consumer.Consume(TimeSpan.FromSeconds(5));
+
+        noResult.ShouldBeNull();
+        result1.ShouldNotBeNull();
+        result1.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 1));
+        result2.ShouldNotBeNull();
+        result2.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 2));
+    }
+
+    [Fact]
     public void StoreOffset_ShouldStoreNextOffset_WhenConsumeResultIsSpecified()
     {
         InMemoryTopicCollection topics = new(new MockedKafkaOptions());
