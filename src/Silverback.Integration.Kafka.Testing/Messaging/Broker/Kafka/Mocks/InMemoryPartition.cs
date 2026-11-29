@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -87,7 +88,7 @@ internal sealed class InMemoryPartition : IInMemoryPartition
         }
     }
 
-    public bool TryPull(Offset offset, out ConsumeResult<byte[]?, byte[]?>? result)
+    public bool TryPull(Offset offset, [NotNullWhen(true)] out ConsumeResult<byte[]?, byte[]?>? result)
     {
         lock (_syncLock)
         {
