@@ -26,6 +26,11 @@ public class MockedConfluentProducerBuilderTests
     }
 
     [Fact]
+    public void Build_ShouldThrow_WhenConfigurationNotSet() =>
+        Should.Throw<InvalidOperationException>(_builder.Build)
+            .Message.ShouldBe("SetConfiguration must be called to provide the producer configuration.");
+
+    [Fact]
     public async Task Build_ShouldReturnProducerUsingConfiguration()
     {
         _builder.SetConfiguration(

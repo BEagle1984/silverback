@@ -24,7 +24,7 @@ public class ConfluentProducerBuilderTests
 
         Action act = () => builder.Build();
 
-        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("SetConfig must be called to provide the producer configuration.");
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("SetConfiguration must be called to provide the producer configuration.");
     }
 
     [Fact]
