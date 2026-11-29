@@ -944,6 +944,201 @@ public class InMemoryMqttBrokerTests
         GetPayloads(received).ShouldBe(["1", "1"]);
     }
 
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The action is invoked before disposing")]
+    public void Connect_ShouldThrow_WhenClientOptionsAreNotSet()
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient client = new(broker, Substitute.For<IMockedMqttOptions>());
+
+        Action act = () => broker.Connect(client);
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("Client options not set.");
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The action is invoked before disposing")]
+    public void Disconnect_ShouldThrow_WhenClientOptionsAreNotSet()
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient client = new(broker, Substitute.For<IMockedMqttOptions>());
+
+        Action act = () => broker.Disconnect(client);
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("Client options not set.");
+    }
+
+    [Fact]
+    public async Task Disconnect_ShouldDoNothing_WhenClientSessionAlreadyEnded()
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient client = await CreateClientAsync(broker, "consumer");
+        await client.DisconnectAsync();
+
+        await client.DisconnectAsync();
+
+        client.IsConnected.ShouldBeFalse();
+        Should.Throw<InvalidOperationException>(() => broker.GetClientSession("consumer"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PublishAsync_ShouldThrow_WhenClientIsDisconnected(bool cleanSession)
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient client = await CreateClientAsync(broker, "client", cleanSession);
+        await client.DisconnectAsync();
+
+        Func<Task> act = () => client.PublishAsync(CreateMessage("topic"));
+
+        (await act.ShouldThrowAsync<InvalidOperationException>()).Message.ShouldBe("The client is not connected.");
+        broker.GetMessages("topic").ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Subscribe_ShouldIgnoreSubscription_WhenClientIsNotConnectedYet()
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
+        IMockedMqttOptions mockOptions = Substitute.For<IMockedMqttOptions>();
+        mockOptions.ConnectionDelay.Returns(TimeSpan.Zero);
+        MockedMqttClient consumer = new(broker, mockOptions);
+        consumer.ApplicationMessageReceivedAsync += args =>
+        {
+            args.AutoAcknowledge = false;
+            return Task.CompletedTask;
+        };
+
+        await SubscribeAsync(consumer, "topic", MqttQualityOfServiceLevel.AtLeastOnce);
+        await consumer.ConnectAsync(CreateMqtt5ClientOptions("consumer", false, uint.MaxValue));
+        await publisher.PublishAsync(CreateMessage("topic", "1", MqttQualityOfServiceLevel.AtLeastOnce));
+
+        // The messages are counted while publishing and the client never acknowledges them, so a subscription would be visible
+        broker.GetClientSession("consumer").GetPendingMessagesCount().ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Subscribe_ShouldSubscribeWithAtMostOnce_WhenTopicNamesAreSpecified()
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
+        ConcurrentQueue<MqttApplicationMessageReceivedEventArgs> received = new();
+        MockedMqttClient consumer = await CreateClientAsync(broker, "consumer", false);
+        consumer.ApplicationMessageReceivedAsync += args =>
+        {
+            args.AutoAcknowledge = false;
+            received.Enqueue(args);
+            return Task.CompletedTask;
+        };
+        MqttClientOptions options = consumer.Options.ShouldNotBeNull();
+
+        broker.Subscribe(consumer, ["topic"]);
+
+        await publisher.PublishAsync(CreateMessage("topic", "1", MqttQualityOfServiceLevel.AtLeastOnce));
+        await AsyncTestingUtil.WaitAsync(() => !received.IsEmpty);
+        await consumer.DisconnectAsync();
+        await consumer.ConnectAsync(options);
+        await publisher.PublishAsync(CreateMessage("topic", "2", MqttQualityOfServiceLevel.AtLeastOnce));
+        await AsyncTestingUtil.WaitAsync(() => received.Count >= 2);
+
+        // The QoS 0 delivery of the unacknowledged message is lost on disconnect instead of being redelivered
+        GetPayloads(received).ShouldBe(["1", "2"]);
+        broker.GetClientSession("consumer").GetPendingMessagesCount().ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task Subscribe_ShouldNotCreateSession_WhenClientSessionEnded()
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient client = await CreateClientAsync(broker, "consumer");
+        await client.DisconnectAsync();
+
+        await SubscribeAsync(client, "topic", MqttQualityOfServiceLevel.AtLeastOnce);
+
+        Should.Throw<InvalidOperationException>(() => broker.GetClientSession("consumer"));
+    }
+
+    [Fact]
+    public async Task Subscribe_ShouldNotAffectSession_WhenSessionWasTakenOverByAnotherClient()
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
+        MqttClientOptions options = CreateMqtt5ClientOptions("consumer", false, uint.MaxValue);
+        MockedMqttClient oldClient = await CreateManuallyAcknowledgingMqtt5ClientAsync(
+            broker,
+            options,
+            new ConcurrentQueue<MqttApplicationMessageReceivedEventArgs>(),
+            false);
+        await CreateManuallyAcknowledgingMqtt5ClientAsync(
+            broker,
+            options,
+            new ConcurrentQueue<MqttApplicationMessageReceivedEventArgs>(),
+            false);
+
+        await SubscribeAsync(oldClient, "topic", MqttQualityOfServiceLevel.AtLeastOnce);
+        await publisher.PublishAsync(CreateMessage("topic", "1", MqttQualityOfServiceLevel.AtLeastOnce));
+
+        // The messages are counted while publishing and the new client never acknowledges them, so a subscription would be visible
+        broker.GetClientSession("consumer").GetPendingMessagesCount().ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Unsubscribe_ShouldNotCreateSession_WhenClientSessionEnded()
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient client = await CreateClientAsync(broker, "consumer");
+        await client.DisconnectAsync();
+
+        await client.UnsubscribeAsync(
+            new MqttClientUnsubscribeOptionsBuilder()
+                .WithTopicFilter("topic")
+                .Build());
+
+        Should.Throw<InvalidOperationException>(() => broker.GetClientSession("consumer"));
+    }
+
+    [Fact]
+    public async Task Unsubscribe_ShouldNotAffectSession_WhenSessionWasTakenOverByAnotherClient()
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
+        ConcurrentQueue<MqttApplicationMessageReceivedEventArgs> newReceived = new();
+        MqttClientOptions options = CreateMqtt5ClientOptions("consumer", false, uint.MaxValue);
+        MockedMqttClient oldClient = await CreateManuallyAcknowledgingMqtt5ClientAsync(
+            broker,
+            options,
+            new ConcurrentQueue<MqttApplicationMessageReceivedEventArgs>());
+        await CreateManuallyAcknowledgingMqtt5ClientAsync(broker, options, newReceived, false);
+
+        await oldClient.UnsubscribeAsync(
+            new MqttClientUnsubscribeOptionsBuilder()
+                .WithTopicFilter("topic")
+                .Build());
+        await publisher.PublishAsync(CreateMessage("topic", "1", MqttQualityOfServiceLevel.AtLeastOnce));
+        await AsyncTestingUtil.WaitAsync(() => !newReceived.IsEmpty);
+
+        GetPayloads(newReceived).ShouldBe(["1"]);
+    }
+
+    [Fact]
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldReturnWithoutThrowing_WhenTokenIsAlreadyCanceled()
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
+        await CreateManuallyAcknowledgingClientAsync(
+            broker,
+            "consumer",
+            true,
+            new ConcurrentQueue<MqttApplicationMessageReceivedEventArgs>());
+        await publisher.PublishAsync(CreateMessage("topic", "1", MqttQualityOfServiceLevel.AtLeastOnce));
+
+        Task waitTask = broker.WaitUntilAllMessagesAreConsumedAsync([], new CancellationToken(true));
+
+        await Should.NotThrowAsync(waitTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        broker.GetClientSession("consumer").GetPendingMessagesCount().ShouldBe(1);
+    }
+
     private static MqttClientOptions CreateMqtt5ClientOptions(string clientId, bool cleanStart, uint sessionExpiryInterval) =>
         new MqttClientOptionsBuilder()
             .WithClientId(clientId)
