@@ -67,7 +67,7 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
         await _connectSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_hasConnected && _brokerClients.All(client => client.Status is ClientStatus.Initialized or ClientStatus.Initializing))
+            if (_hasConnected && _brokerClients.All(IsConnectedOrConnecting))
                 return;
 
             await InitializeCoreAsync().ConfigureAwait(false);
@@ -127,6 +127,11 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
     }
 
     public void Dispose() => _connectSemaphore.Dispose();
+
+    // A client left initialized by a failed connect must still be connected again, which disconnects it first
+    private static bool IsConnectedOrConnecting(IBrokerClient client) =>
+        client.Status is ClientStatus.Initialized or ClientStatus.Initializing &&
+        client is not BrokerClient { IsDisconnectPending: true };
 
     private async ValueTask InitializeCoreAsync()
     {

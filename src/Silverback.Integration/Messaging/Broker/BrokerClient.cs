@@ -24,6 +24,10 @@ public abstract class BrokerClient : IBrokerClient
 
     private int _connectionId; // Incremented by every connect, to recognize a failing connect outdated by a reconnect
 
+    // Set to 1 when the disconnection following a failed connect fails as well: the client is left initialized, to be disconnected
+    // before connecting again. It's changed only by the flow that holds the Disconnecting status, and checked by the next connect.
+    private int _isDisconnectPending;
+
     /// <summary>
     ///     Initializes a new instance of the <see cref="BrokerClient" /> class.
     /// </summary>
@@ -69,6 +73,9 @@ public abstract class BrokerClient : IBrokerClient
         private set => _status = (int)value;
     }
 
+    // A failed connect left the client initialized but still to be disconnected and connected again
+    internal bool IsDisconnectPending => _isDisconnectPending == 1;
+
     /// <inheritdoc cref="IDisposable.Dispose" />
     public void Dispose()
     {
@@ -86,6 +93,20 @@ public abstract class BrokerClient : IBrokerClient
     /// <inheritdoc cref="IBrokerClient.ConnectAsync" />
     public async ValueTask ConnectAsync()
     {
+        // A failed connect whose disconnection failed as well left the client initialized: disconnect it first, without canceling
+        // the reconnection, since the connect follows. The flag isn't cleared here: a concurrent disconnect may hold the status and fail.
+        if (_isDisconnectPending == 1)
+        {
+            bool wasDisconnectRequested = _disconnectCancellationTokenSource.IsCancellationRequested;
+
+            await DisconnectAsync(true, true).ConfigureAwait(false);
+
+            // A disconnect requested meanwhile (e.g. by the Disconnecting handlers stopping after a fatal error) cancels the connect,
+            // like in TryReconnectAsync
+            if (!wasDisconnectRequested && _disconnectCancellationTokenSource.IsCancellationRequested)
+                return;
+        }
+
         if (!TryChangeStatus(ClientStatus.Disconnected, ClientStatus.Initializing))
             return;
 
@@ -186,7 +207,7 @@ public abstract class BrokerClient : IBrokerClient
     /// </returns>
     protected abstract ValueTask DisconnectCoreAsync();
 
-    private async ValueTask DisconnectAsync(bool isRestarting)
+    private async ValueTask DisconnectAsync(bool isRestarting, bool isAfterFailedConnect = false)
     {
         if (!isRestarting && !_disconnectCancellationTokenSource.IsCancellationRequested)
             await _disconnectCancellationTokenSource.CancelAsync().ConfigureAwait(false);
@@ -205,6 +226,7 @@ public abstract class BrokerClient : IBrokerClient
             await DisconnectCoreAsync().ConfigureAwait(false);
 
             await Disconnected.InvokeAsync(this).ConfigureAwait(false);
+            _isDisconnectPending = 0;
             Status = ClientStatus.Disconnected;
 
             _logger.LogBrokerClientDisconnected(this);
@@ -212,6 +234,11 @@ public abstract class BrokerClient : IBrokerClient
         catch (Exception ex)
         {
             _logger.LogBrokerClientDisconnectError(this, ex);
+
+            // The client might still be connected (e.g. with its connection loops running): it stays initialized until it's
+            // successfully disconnected, which the next connect does first if a connect failed
+            if (isAfterFailedConnect)
+                _isDisconnectPending = 1;
 
             Status = ClientStatus.Initialized;
             throw;
@@ -224,12 +251,11 @@ public abstract class BrokerClient : IBrokerClient
         try
         {
             // Not canceling the reconnection, since the failed connect can be retried
-            await DisconnectAsync(true).ConfigureAwait(false);
+            await DisconnectAsync(true, true).ConfigureAwait(false);
         }
         catch (Exception)
         {
-            // The connect failure is the one to be rethrown and the client must still be able to retry
-            TryChangeStatus(ClientStatus.Initialized, ClientStatus.Disconnected);
+            // The connect failure is the one to be rethrown
         }
     }
 

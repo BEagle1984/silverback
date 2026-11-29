@@ -51,6 +51,31 @@ public class ConfluentProducerWrapperTests
     }
 
     [Fact]
+    public async Task ConnectAsync_ShouldDisposePreviousProducer_WhenDisconnectFailedAfterInitializedHandlerFailed()
+    {
+        await using ConfluentProducerWrapper producer = new("test", _producerBuilder, new KafkaProducerConfiguration(), _callbacksInvoker, _logger);
+        int initializedCount = 0;
+        int disconnectingCount = 0;
+
+        producer.Initialized.AddHandler(_ => Interlocked.Increment(ref initializedCount) == 1
+            ? throw new InvalidOperationException("Initialized handler failed.")
+            : ValueTask.CompletedTask);
+
+        producer.Disconnecting.AddHandler(_ => Interlocked.Increment(ref disconnectingCount) == 1
+            ? throw new NotSupportedException("Disconnecting handler failed.")
+            : ValueTask.CompletedTask);
+
+        await Should.ThrowAsync<InvalidOperationException>(() => producer.ConnectAsync().AsTask());
+        _confluentProducer1.DidNotReceive().Dispose();
+
+        await producer.ConnectAsync();
+
+        _confluentProducer1.Received(1).Dispose();
+        _confluentProducer2.DidNotReceive().Dispose();
+        _producerBuilder.Received(2).Build();
+    }
+
+    [Fact]
     public async Task ProduceAsync_ShouldRecreateProducer_WhenFatalErrorOccurs()
     {
         ReportDeliveriesSynchronously(_confluentProducer1, CreateFatalError());

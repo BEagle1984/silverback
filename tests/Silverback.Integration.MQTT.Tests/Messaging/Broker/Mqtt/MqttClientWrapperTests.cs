@@ -863,6 +863,43 @@ public class MqttClientWrapperTests
     }
 
     [Fact]
+    public async Task ConnectAsync_ShouldStopPreviousConnectionFirst_WhenDisconnectFailedAfterInitializedHandlerFailed()
+    {
+        await using ProducerHarness harness = new();
+        int initializedCount = 0;
+        int disconnectingCount = 0;
+        int subscribedCount = 0;
+
+        harness.Client.Initialized.AddHandler(_ => Interlocked.Increment(ref initializedCount) == 1
+            ? throw new InvalidOperationException("Initialized handler failed.")
+            : ValueTask.CompletedTask);
+
+        harness.Client.Disconnecting.AddHandler(_ => Interlocked.Increment(ref disconnectingCount) == 1
+            ? throw new NotSupportedException("Disconnecting handler failed.")
+            : ValueTask.CompletedTask);
+
+        harness.Client.Subscribed.AddHandler(_ =>
+        {
+            Interlocked.Increment(ref subscribedCount);
+
+            return ValueTask.CompletedTask;
+        });
+
+        await Should.ThrowAsync<InvalidOperationException>(() => harness.Client.ConnectAsync().AsTask());
+        await WaitUntilAsync(() => subscribedCount == 1);
+
+        await harness.Client.ConnectAsync();
+        await WaitUntilAsync(() => subscribedCount == 2);
+
+        harness.ConnectionAttempts.ShouldBe(2);
+        harness.Client.Status.ShouldBe(ClientStatus.Initialized);
+
+        harness.ReleasePublish.TrySetResult(true);
+        await harness.ProduceAsync(1).WaitAsync(Timeout);
+        harness.Published.ToArray().ShouldBe([1]);
+    }
+
+    [Fact]
     public async Task DisconnectAsync_ShouldNotLogConnectError_WhenSubscribeFailsWhileDisconnecting()
     {
         await using SubscriberHarness harness = new();

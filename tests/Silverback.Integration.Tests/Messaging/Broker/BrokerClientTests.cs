@@ -133,16 +133,140 @@ public class BrokerClientTests
     }
 
     [Fact]
-    public async Task ConnectAsync_ShouldRethrowHandlerException_WhenDisconnectFailsAfterInitializedHandlerFailed()
+    public async Task ConnectAsync_ShouldRethrowHandlerExceptionAndStayInitialized_WhenDisconnectFailsAfterInitializedHandlerFailed()
     {
         await using TestBrokerClient client = new(new HookLogger());
-        client.Initialized.AddHandler(_ => throw new InvalidOperationException("Handler failed."));
-        client.Disconnecting.AddHandler(_ => throw new NotSupportedException("Disconnect failed."));
+        AddFailingHandlers(client, initializedFailures: int.MaxValue, disconnectingFailures: 1);
 
         InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(() => client.ConnectAsync().AsTask());
 
-        exception.Message.ShouldBe("Handler failed.");
+        exception.Message.ShouldBe("Initialized handler failed.");
+        client.DisconnectCount.ShouldBe(0);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
+    [Fact]
+    public async Task ConnectAsync_ShouldDisconnectBeforeConnecting_WhenDisconnectFailedAfterInitializedHandlerFailed()
+    {
+        await using TestBrokerClient client = new(new HookLogger());
+        AddFailingHandlers(client, initializedFailures: 1, disconnectingFailures: 1);
+        ConcurrentQueue<int> disconnectCountAtConnect = new();
+        client.ConnectCoreHandler = brokerClient =>
+        {
+            disconnectCountAtConnect.Enqueue(((TestBrokerClient)brokerClient).DisconnectCount);
+
+            return ValueTask.CompletedTask;
+        };
+        await Should.ThrowAsync<InvalidOperationException>(() => client.ConnectAsync().AsTask());
+
+        await client.ConnectAsync();
+
+        disconnectCountAtConnect.ToArray().ShouldBe([0, 1]);
+        client.DisconnectCount.ShouldBe(1);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
+    [Fact]
+    public async Task ConnectAsync_ShouldThrowAndDisconnectAgainLater_WhenDisconnectBeforeConnectingFails()
+    {
+        await using TestBrokerClient client = new(new HookLogger());
+        AddFailingHandlers(client, initializedFailures: 1, disconnectingFailures: 2);
+        await Should.ThrowAsync<InvalidOperationException>(() => client.ConnectAsync().AsTask());
+
+        NotSupportedException exception = await Should.ThrowAsync<NotSupportedException>(() => client.ConnectAsync().AsTask());
+
+        exception.Message.ShouldBe("Disconnecting handler failed.");
+        client.ConnectCount.ShouldBe(1);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+
+        await client.ConnectAsync();
+
+        client.ConnectCount.ShouldBe(2);
+        client.DisconnectCount.ShouldBe(1);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handler completes before the disposal")]
+    public async Task ConnectAsync_ShouldNotConnect_WhenDisconnectIsRequestedWhileDisconnectingAfterDisconnectFailed()
+    {
+        await using TestBrokerClient client = new(new HookLogger());
+        AddFailingHandlers(client, initializedFailures: 1, disconnectingFailures: 1);
+        await Should.ThrowAsync<InvalidOperationException>(() => client.ConnectAsync().AsTask());
+        client.Disconnecting.AddHandler(async _ => await client.DisconnectAsync());
+
+        await client.ConnectAsync();
+
+        client.ConnectCount.ShouldBe(1);
+        client.DisconnectCount.ShouldBe(1);
         client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    [Fact]
+    public async Task ConnectAsync_ShouldDisconnectAndConnect_WhenDisconnectFailedAgainAfterInitializedHandlerFailed()
+    {
+        await using TestBrokerClient client = new(new HookLogger());
+        AddFailingHandlers(client, initializedFailures: 1, disconnectingFailures: 2);
+        await Should.ThrowAsync<InvalidOperationException>(() => client.ConnectAsync().AsTask());
+        await Should.ThrowAsync<NotSupportedException>(() => client.DisconnectAsync().AsTask());
+
+        await client.ConnectAsync();
+
+        client.ConnectCount.ShouldBe(2);
+        client.DisconnectCount.ShouldBe(1);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
+    [Fact]
+    public async Task ConnectAsync_ShouldNotDisconnect_WhenDisconnectFailedWithoutFailedConnect()
+    {
+        await using TestBrokerClient client = new(new HookLogger());
+        AddFailingHandlers(client, initializedFailures: 0, disconnectingFailures: 1);
+        await client.ConnectAsync();
+        await Should.ThrowAsync<NotSupportedException>(() => client.DisconnectAsync().AsTask());
+
+        await client.ConnectAsync();
+
+        client.ConnectCount.ShouldBe(1);
+        client.DisconnectCount.ShouldBe(0);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
+    [Fact]
+    public async Task ConnectAsync_ShouldDisconnectOnce_WhenCalledConcurrentlyAfterDisconnectFailed()
+    {
+        await using TestBrokerClient client = new(new HookLogger());
+        AddFailingHandlers(client, initializedFailures: 1, disconnectingFailures: 1);
+        await Should.ThrowAsync<InvalidOperationException>(() => client.ConnectAsync().AsTask());
+        TaskCompletionSource disconnectingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseDisconnecting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Disconnecting.AddHandler(async _ =>
+        {
+            disconnectingStarted.TrySetResult();
+            await releaseDisconnecting.Task;
+        });
+
+        Task connectTask1 = client.ConnectAsync().AsTask();
+
+        try
+        {
+            await disconnectingStarted.Task.WaitAsync(Timeout);
+            Task connectTask2 = client.ConnectAsync().AsTask();
+            await connectTask2.WaitAsync(Timeout);
+
+            connectTask1.IsCompleted.ShouldBeFalse();
+        }
+        finally
+        {
+            // Released also when the test fails, not to block the disposal
+            releaseDisconnecting.TrySetResult();
+        }
+
+        await connectTask1.WaitAsync(Timeout);
+
+        client.ConnectCount.ShouldBe(2);
+        client.DisconnectCount.ShouldBe(1);
+        client.Status.ShouldBe(ClientStatus.Initialized);
     }
 
     [Fact]
@@ -349,6 +473,20 @@ public class BrokerClientTests
     }
 
     [Fact]
+    public async Task ReconnectAsync_ShouldDisconnectBeforeConnecting_WhenDisconnectFailedAfterInitializedHandlerFailed()
+    {
+        await using TestBrokerClient client = new(new HookLogger());
+        AddFailingHandlers(client, initializedFailures: 1, disconnectingFailures: 1);
+        await Should.ThrowAsync<InvalidOperationException>(() => client.ConnectAsync().AsTask());
+
+        await client.ReconnectAsync().AsTask().WaitAsync(Timeout);
+
+        client.ConnectCount.ShouldBe(2);
+        client.DisconnectCount.ShouldBe(1);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
+    [Fact]
     public async Task ReconnectAsync_ShouldRetry_WhenConnectFails()
     {
         HookLogger logger = new();
@@ -432,6 +570,54 @@ public class BrokerClientTests
 
         client.DisconnectCount.ShouldBe(1);
         client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    [Fact]
+    public async Task DisconnectAsync_ShouldDisconnect_WhenDisconnectFailedAfterInitializedHandlerFailed()
+    {
+        await using TestBrokerClient client = new(new HookLogger());
+        AddFailingHandlers(client, initializedFailures: 1, disconnectingFailures: 1);
+        await Should.ThrowAsync<InvalidOperationException>(() => client.ConnectAsync().AsTask());
+
+        await client.DisconnectAsync();
+
+        client.DisconnectCount.ShouldBe(1);
+        client.Status.ShouldBe(ClientStatus.Disconnected);
+
+        await client.ConnectAsync();
+        await client.ConnectAsync();
+
+        client.ConnectCount.ShouldBe(2);
+        client.DisconnectCount.ShouldBe(1);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_ShouldDisconnect_WhenDisconnectFailedAfterInitializedHandlerFailed()
+    {
+        TestBrokerClient client = new(new HookLogger());
+        AddFailingHandlers(client, initializedFailures: 1, disconnectingFailures: 1);
+        await Should.ThrowAsync<InvalidOperationException>(() => client.ConnectAsync().AsTask());
+
+        await client.DisposeAsync();
+
+        client.DisconnectCount.ShouldBe(1);
+        client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    // The handlers fail the first times they're invoked
+    private static void AddFailingHandlers(TestBrokerClient client, int initializedFailures, int disconnectingFailures)
+    {
+        int initializedCount = 0;
+        int disconnectingCount = 0;
+
+        client.Initialized.AddHandler(_ => Interlocked.Increment(ref initializedCount) <= initializedFailures
+            ? throw new InvalidOperationException("Initialized handler failed.")
+            : ValueTask.CompletedTask);
+
+        client.Disconnecting.AddHandler(_ => Interlocked.Increment(ref disconnectingCount) <= disconnectingFailures
+            ? throw new NotSupportedException("Disconnecting handler failed.")
+            : ValueTask.CompletedTask);
     }
 
     private sealed class TestBrokerClient : BrokerClient
