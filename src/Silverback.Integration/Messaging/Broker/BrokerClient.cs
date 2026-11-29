@@ -254,9 +254,13 @@ public abstract class BrokerClient : IBrokerClient
 
             _logger.LogBrokerClientReconnectError(this, BrokerConstants.ConsumerReconnectRetryDelay, ex);
 
-            await Task.Delay(BrokerConstants.ConsumerReconnectRetryDelay, _disconnectCancellationTokenSource.Token).ConfigureAwait(false);
+            CancellationToken disconnectCancellationToken = _disconnectCancellationTokenSource.Token;
 
-            return _disconnectCancellationTokenSource.Token.IsCancellationRequested;
+            // A disconnect during the delay stops the retries, as when it happens during the connect
+            await Task.Delay(BrokerConstants.ConsumerReconnectRetryDelay, disconnectCancellationToken)
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+            return disconnectCancellationToken.IsCancellationRequested;
         }
     }
 
