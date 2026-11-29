@@ -27,8 +27,9 @@ internal class MockedConfluentSchemaRegistryClientFactory : IConfluentSchemaRegi
     {
         Check.NotNull(schemaRegistryConfiguration);
 
+        // Like the real client, which requires the URL
         return _clients.GetOrAdd(
-            schemaRegistryConfiguration.Url ?? "",
+            Check.NotNullOrEmpty(schemaRegistryConfiguration.Url),
             static _ => new MockedConfluentSchemaRegistryClient());
     }
 }
