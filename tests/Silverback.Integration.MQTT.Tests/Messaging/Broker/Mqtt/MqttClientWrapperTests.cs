@@ -648,14 +648,218 @@ public class MqttClientWrapperTests
         harness.BlockSubscribe = true;
         await harness.Client.ConnectAsync();
         await harness.SubscribeStarted.Task.WaitAsync(Timeout);
+        harness.BlockSubscribe = false;
 
         harness.FailPendingSubscribe(new InvalidOperationException("Subscribe failed."));
+
+        // The failure is logged before the subscription is retried
+        await harness.ConnectAsync();
 
         harness.Logger.Received(
             LogLevel.Warning,
             typeof(InvalidOperationException),
             eventId: MqttLogEvents.ConnectError.EventId.Id,
             exceptionMessage: "Subscribe failed.");
+    }
+
+    [Theory]
+    [InlineData("connected handler")]
+    [InlineData("subscribe")]
+    [InlineData("subscribed handler")]
+    public async Task ConnectAsync_ShouldRetryOnlyFailedStep_WhenSetupFailsWhileConnected(string failure)
+    {
+        const int failures = 3;
+        await using SubscriberHarness harness = new();
+        int connectedCount = 0;
+        int subscribedCount = 0;
+        int disconnectedCount = 0;
+        int expectedConnectedCount = failure == "connected handler" ? failures + 1 : 1;
+        int expectedSubscribeCount = failure == "subscribe" ? failures + 1 : 1;
+        int expectedSubscribedCount = failure == "subscribed handler" ? failures + 1 : 1;
+        TaskCompletionSource<bool> setupCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        if (failure == "subscribe")
+            harness.SubscribeFailures = failures;
+
+        harness.Client.Connected.AddHandler(_ =>
+        {
+            if (Interlocked.Increment(ref connectedCount) <= failures && failure == "connected handler")
+                throw new InvalidOperationException("Connected handler failed.");
+
+            return ValueTask.CompletedTask;
+        });
+
+        harness.Client.Subscribed.AddHandler(_ =>
+        {
+            if (Interlocked.Increment(ref subscribedCount) <= failures && failure == "subscribed handler")
+                throw new InvalidOperationException("Subscribed handler failed.");
+
+            setupCompleted.TrySetResult(true);
+
+            return ValueTask.CompletedTask;
+        });
+
+        harness.Client.Disconnected.AddHandler(_ =>
+        {
+            Interlocked.Increment(ref disconnectedCount);
+
+            return ValueTask.CompletedTask;
+        });
+
+        await harness.Client.ConnectAsync();
+        await setupCompleted.Task.WaitAsync(Timeout);
+
+        // Give the connection loop the time to run a step again, if it still did
+        await Task.Delay(TimeSpan.FromSeconds(1));
+
+        connectedCount.ShouldBe(expectedConnectedCount);
+        harness.NativeCalls.ToArray().ShouldBe(Enumerable.Repeat("Subscribe", expectedSubscribeCount));
+        subscribedCount.ShouldBe(expectedSubscribedCount);
+        harness.ConnectionAttempts.ShouldBe(1);
+        disconnectedCount.ShouldBe(0);
+
+        Type exceptionType = failure == "subscribe" ? typeof(MqttCommunicationTimedOutException) : typeof(InvalidOperationException);
+        harness.Logger.Received(LogLevel.Warning, exceptionType, eventId: MqttLogEvents.ConnectError.EventId.Id);
+        harness.Logger.Received(LogLevel.Debug, exceptionType, eventId: MqttLogEvents.ConnectRetryError.EventId.Id);
+    }
+
+    [Fact]
+    public async Task DisconnectAsync_ShouldStopRetryingSetup()
+    {
+        await using SubscriberHarness harness = new();
+        int connectedCount = 0;
+        TaskCompletionSource disconnectingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseDisconnecting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.SubscribeFailures = int.MaxValue;
+
+        harness.Client.Connected.AddHandler(_ =>
+        {
+            Interlocked.Increment(ref connectedCount);
+
+            return ValueTask.CompletedTask;
+        });
+
+        harness.Client.Disconnecting.AddHandler(async _ =>
+        {
+            disconnectingStarted.TrySetResult();
+            await releaseDisconnecting.Task;
+        });
+
+        Task disconnectTask;
+        int subscribeCount;
+
+        try
+        {
+            await harness.Client.ConnectAsync();
+            await WaitUntilAsync(() => CountSubscribeCalls(harness) >= 2);
+            disconnectTask = harness.Client.DisconnectAsync().AsTask();
+            await disconnectingStarted.Task.WaitAsync(Timeout);
+
+            // Let a retry already in progress complete, then give the connection loop the time to retry again, if it still did
+            await Task.Delay(TimeSpan.FromMilliseconds(600));
+            subscribeCount = CountSubscribeCalls(harness);
+            await Task.Delay(TimeSpan.FromSeconds(1));
+
+            CountSubscribeCalls(harness).ShouldBe(subscribeCount);
+        }
+        finally
+        {
+            // Released also when the test fails, not to block the disposal
+            releaseDisconnecting.TrySetResult();
+        }
+
+        await disconnectTask.WaitAsync(Timeout);
+        await Task.Delay(TimeSpan.FromSeconds(1));
+
+        CountSubscribeCalls(harness).ShouldBe(subscribeCount);
+
+        harness.SubscribeFailures = 0;
+        await harness.ConnectAsync();
+
+        CountSubscribeCalls(harness).ShouldBe(subscribeCount + 1);
+        connectedCount.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task ConnectionLost_ShouldRunWholeSetupAgain_WhenSetupStepFailed()
+    {
+        await using SubscriberHarness harness = new();
+        int connectedCount = 0;
+        TaskCompletionSource<bool> subscribedFailed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> subscribedAfterReconnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        harness.Client.Connected.AddHandler(_ =>
+        {
+            Interlocked.Increment(ref connectedCount);
+
+            return ValueTask.CompletedTask;
+        });
+
+        // Fails until the connection is lost
+        harness.Client.Subscribed.AddHandler(_ =>
+        {
+            if (connectedCount == 1)
+            {
+                subscribedFailed.TrySetResult(true);
+                throw new InvalidOperationException("Subscribed handler failed.");
+            }
+
+            subscribedAfterReconnect.TrySetResult(true);
+
+            return ValueTask.CompletedTask;
+        });
+
+        await harness.Client.ConnectAsync();
+        await subscribedFailed.Task.WaitAsync(Timeout);
+        harness.DropConnection();
+        await subscribedAfterReconnect.Task.WaitAsync(Timeout);
+
+        connectedCount.ShouldBe(2);
+        CountSubscribeCalls(harness).ShouldBe(2);
+        harness.ConnectionAttempts.ShouldBe(2);
+    }
+
+    [Fact]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task ConnectAsync_ShouldLogAndStayConnected_WhenConnectedCallbackFails()
+    {
+        IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
+        TaskCompletionSource<bool> callbackInvoked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int callbackCount = 0;
+        int subscribedCount = 0;
+        callbacksInvoker
+            .InvokeAsync(Arg.Any<Func<IMqttClientConnectedCallback, Task>>(), Arg.Any<IServiceProvider?>(), Arg.Any<bool>())
+            .Returns(_ =>
+            {
+                Interlocked.Increment(ref callbackCount);
+                callbackInvoked.TrySetResult(true);
+                throw new InvalidOperationException("Callback failed.");
+            });
+
+        await using SubscriberHarness harness = new(callbacksInvoker: callbacksInvoker);
+
+        harness.Client.Subscribed.AddHandler(_ =>
+        {
+            Interlocked.Increment(ref subscribedCount);
+
+            return ValueTask.CompletedTask;
+        });
+
+        await harness.ConnectAsync();
+        await callbackInvoked.Task.WaitAsync(Timeout);
+
+        // Give the connection loop the time to retry the setup, if it still did
+        await Task.Delay(TimeSpan.FromSeconds(1));
+
+        callbackCount.ShouldBe(1);
+        subscribedCount.ShouldBe(1);
+        harness.NativeCalls.ToArray().ShouldBe(["Subscribe"]);
+        harness.ConnectionAttempts.ShouldBe(1);
+        harness.Logger.Received(
+            LogLevel.Warning,
+            typeof(InvalidOperationException),
+            eventId: MqttLogEvents.ConnectError.EventId.Id,
+            exceptionMessage: "Callback failed.");
     }
 
     [Fact]
@@ -670,6 +874,41 @@ public class MqttClientWrapperTests
         harness.FailPendingSubscribe(new InvalidOperationException("Subscribe failed."));
 
         // Give the connection loop the time to handle the failure, if it wasn't awaiting the subscription yet
+        await Task.Delay(TimeSpan.FromMilliseconds(200));
+
+        harness.Logger.DidNotReceive(
+            LogLevel.Warning,
+            typeof(InvalidOperationException),
+            eventId: MqttLogEvents.ConnectError.EventId.Id);
+    }
+
+    [Fact]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task DisconnectAsync_ShouldNotLogConnectError_WhenConnectedCallbackFailsWhileDisconnecting()
+    {
+        IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
+        TaskCompletionSource<bool> callbackStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Without RunContinuationsAsynchronously: once the wrapper awaits the callback, it handles the failure before SetException returns
+        TaskCompletionSource pendingCallback = new();
+
+        callbacksInvoker
+            .InvokeAsync(Arg.Any<Func<IMqttClientConnectedCallback, Task>>(), Arg.Any<IServiceProvider?>(), Arg.Any<bool>())
+            .Returns(_ =>
+            {
+                callbackStarted.TrySetResult(true);
+
+                return new ValueTask(pendingCallback.Task);
+            });
+
+        await using SubscriberHarness harness = new(callbacksInvoker: callbacksInvoker);
+        await harness.Client.ConnectAsync();
+        await callbackStarted.Task.WaitAsync(Timeout);
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        pendingCallback.SetException(new InvalidOperationException("Callback failed."));
+
+        // Give the connection loop the time to handle the failure, if it wasn't awaiting the callback yet
         await Task.Delay(TimeSpan.FromMilliseconds(200));
 
         harness.Logger.DidNotReceive(
@@ -846,6 +1085,8 @@ public class MqttClientWrapperTests
         innerException.Result.ShouldBeSameAs(harness.PublishResult);
     }
 
+    private static int CountSubscribeCalls(SubscriberHarness harness) => harness.NativeCalls.Count(call => call == "Subscribe");
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         using CancellationTokenSource cancellation = new(Timeout);
@@ -862,24 +1103,29 @@ public class MqttClientWrapperTests
 
         private readonly TaskCompletionSource<bool> _subscribed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        // Without RunContinuationsAsynchronously: the continuations run synchronously, so the wrapper has handled the outcome of the
-        // subscription when FailPendingSubscribe returns
+        // Without RunContinuationsAsynchronously: once the wrapper awaits the subscription, it handles its outcome before
+        // FailPendingSubscribe returns
         private readonly TaskCompletionSource<MqttClientSubscribeResult> _pendingSubscribe = new();
 
         private bool _isConnected;
 
         private bool _connectionUnavailable;
 
+        private int _connectionAttempts;
+
         public SubscriberHarness(
             Func<MqttClientConfiguration, MqttClientConfiguration>? configure = null,
             Func<MqttClientConfigurationBuilder, MqttClientConfigurationBuilder>? configureBuilder = null,
             TimeSpan? timeout = null,
-            string[]? topics = null)
+            string[]? topics = null,
+            IBrokerClientCallbacksInvoker? callbacksInvoker = null)
         {
             _nativeClient.IsConnected.Returns(_ => _isConnected);
 
             _nativeClient.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>()).Returns(_ =>
             {
+                Interlocked.Increment(ref _connectionAttempts);
+
                 if (_connectionUnavailable)
                     throw new InvalidOperationException("The broker is unavailable.");
 
@@ -897,6 +1143,12 @@ public class MqttClientWrapperTests
             _nativeClient.SubscribeAsync(Arg.Any<MqttClientSubscribeOptions>(), Arg.Any<CancellationToken>()).Returns(call =>
             {
                 NativeCalls.Enqueue("Subscribe");
+
+                if (SubscribeFailures > 0)
+                {
+                    SubscribeFailures--;
+                    return Task.FromException<MqttClientSubscribeResult>(new MqttCommunicationTimedOutException());
+                }
 
                 if (BlockSubscribe)
                 {
@@ -967,7 +1219,7 @@ public class MqttClientWrapperTests
                 "client1",
                 _nativeClient,
                 configure?.Invoke(configuration) ?? configuration,
-                Substitute.For<IBrokerClientCallbacksInvoker>(),
+                callbacksInvoker ?? Substitute.For<IBrokerClientCallbacksInvoker>(),
                 Logger);
 
             Client.Subscribed.AddHandler(_ =>
@@ -1003,6 +1255,11 @@ public class MqttClientWrapperTests
 
         public Exception? DisconnectException { get; set; }
 
+        // The number of the next subscriptions to fail, timing out
+        public int SubscribeFailures { get; set; }
+
+        public int ConnectionAttempts => _connectionAttempts;
+
         public async Task ConnectAsync()
         {
             await Client.ConnectAsync();
@@ -1016,6 +1273,9 @@ public class MqttClientWrapperTests
             _connectionUnavailable = true;
             _isConnected = false;
         }
+
+        // The broker stays available for the reconnection
+        public void DropConnection() => _isConnected = false;
 
         public async ValueTask DisposeAsync()
         {
