@@ -740,7 +740,13 @@ public partial class MqttClientConfigurationBuilder
                 break;
             case "WS":
             case "WSS":
-                ConnectViaWebSocket(serverUri.ToString());
+                // The credentials are set from the user info (see below): keep them out of the URI, which is logged
+                ConnectViaWebSocket(
+                    new UriBuilder(serverUri)
+                    {
+                        UserName = "",
+                        Password = ""
+                    }.Uri.ToString());
                 break;
             default:
                 throw new ArgumentException("Unexpected scheme in uri.");
