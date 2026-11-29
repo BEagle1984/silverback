@@ -1139,6 +1139,37 @@ public class InMemoryMqttBrokerTests
         broker.GetClientSession("consumer").GetPendingMessagesCount().ShouldBe(1);
     }
 
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The broker invoking it is disposed first")]
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldThrow_WhenTokenIsCanceledRightAfterPollingDelay()
+    {
+        using CancellationTokenSource cancellationTokenSource = new();
+        int delays = 0;
+
+        // The token is canceled right after the first delay elapsed, before checking the messages again
+        using InMemoryMqttBroker broker = new(cancellationToken =>
+        {
+            if (Interlocked.Increment(ref delays) > 1)
+                return Task.Delay(10, cancellationToken);
+
+            cancellationTokenSource.Cancel();
+
+            return Task.CompletedTask;
+        });
+        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
+        await CreateManuallyAcknowledgingClientAsync(
+            broker,
+            "consumer",
+            true,
+            new ConcurrentQueue<MqttApplicationMessageReceivedEventArgs>());
+        await publisher.PublishAsync(CreateMessage("topic", "1", MqttQualityOfServiceLevel.AtLeastOnce));
+
+        Task waitTask = broker.WaitUntilAllMessagesAreConsumedAsync([], cancellationTokenSource.Token);
+
+        await Should.ThrowAsync<OperationCanceledException>(waitTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        broker.GetClientSession("consumer").GetPendingMessagesCount().ShouldBe(1);
+    }
+
     private static MqttClientOptions CreateMqtt5ClientOptions(string clientId, bool cleanStart, uint sessionExpiryInterval) =>
         new MqttClientOptionsBuilder()
             .WithClientId(clientId)
