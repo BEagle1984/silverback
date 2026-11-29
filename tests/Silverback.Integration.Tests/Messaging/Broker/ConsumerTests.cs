@@ -528,11 +528,25 @@ public class ConsumerTests
         await consumer.Client.Received(isDisconnected ? 1 : 0).DisconnectAsync();
     }
 
-    [Fact]
-    public async Task RollbackAsync_ShouldLogAndRethrow_WhenRollbackCoreFails()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RollbackAsync_ShouldLogAndRethrow_WhenRollbackCoreFails(bool isAsyncFailure)
     {
         using TestConsumer consumer = CreateConsumer();
-        consumer.RollbackCoreCallback = () => throw new InvalidOperationException("Rollback failed");
+
+        if (isAsyncFailure)
+        {
+            consumer.RollbackCoreCallback = async () =>
+            {
+                await Task.Yield();
+                throw new InvalidOperationException("Rollback failed");
+            };
+        }
+        else
+        {
+            consumer.RollbackCoreCallback = () => throw new InvalidOperationException("Rollback failed");
+        }
 
         InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(() =>
             consumer.RollbackAsync([new TestOffset("topic", "1"), new TestOffset("topic", "2")]).AsTask().WaitAsync(Timeout));
@@ -639,7 +653,7 @@ public class ConsumerTests
 
         public Action? StopCoreCallback { get; set; }
 
-        public Action? RollbackCoreCallback { get; set; }
+        public Func<ValueTask>? RollbackCoreCallback { get; set; }
 
         public async ValueTask ConsumeAsync() =>
             await HandleMessageAsync([], [], TestConsumerEndpoint.GetDefault(), CurrentIdentifier, Substitute.For<ISequenceStore>());
@@ -673,12 +687,8 @@ public class ConsumerTests
         protected override ValueTask CommitCoreAsync(IReadOnlyCollection<TestOffset> brokerMessageIdentifiers) =>
             ValueTask.CompletedTask;
 
-        protected override ValueTask RollbackCoreAsync(IReadOnlyCollection<TestOffset> brokerMessageIdentifiers)
-        {
-            RollbackCoreCallback?.Invoke();
-
-            return ValueTask.CompletedTask;
-        }
+        protected override ValueTask RollbackCoreAsync(IReadOnlyCollection<TestOffset> brokerMessageIdentifiers) =>
+            RollbackCoreCallback?.Invoke() ?? ValueTask.CompletedTask;
     }
 
     private sealed class CancellationTokenCapturingBehavior : IConsumerBehavior
