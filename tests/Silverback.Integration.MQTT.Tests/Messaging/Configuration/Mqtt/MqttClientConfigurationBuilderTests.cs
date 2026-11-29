@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Text;
 using System.Threading.Tasks;
 using MQTTnet;
 using MQTTnet.Formatter;
@@ -927,6 +928,23 @@ public class MqttClientConfigurationBuilderTests
         configuration.Credentials.GetPassword(configuration.GetMqttClientOptions()).ShouldBe("pass"u8.ToArray());
         MqttClientTcpConfiguration tcpConfiguration = configuration.Channel.ShouldBeOfType<MqttClientTcpConfiguration>();
         tcpConfiguration.RemoteEndpoint.ShouldBe(new DnsEndPoint("test", 42));
+    }
+
+    [Theory]
+    [InlineData("mqtt://user:p%40ss@test:42", "user", "p@ss")]
+    [InlineData("mqtt://user:a:b@test:42", "user", "a:b")]
+    [InlineData("mqtt://us%3Aer:pass@test:42", "us:er", "pass")]
+    public void ConnectTo_ShouldSetUnescapedCredentials(string uri, string expectedUserName, string expectedPassword)
+    {
+        MqttClientConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        builder.ConnectTo(uri);
+
+        MqttClientConfiguration configuration = builder.Build();
+
+        configuration.Credentials.ShouldNotBeNull();
+        configuration.Credentials.GetUserName(configuration.GetMqttClientOptions()).ShouldBe(expectedUserName);
+        configuration.Credentials.GetPassword(configuration.GetMqttClientOptions()).ShouldBe(Encoding.UTF8.GetBytes(expectedPassword));
     }
 
     [Fact]
