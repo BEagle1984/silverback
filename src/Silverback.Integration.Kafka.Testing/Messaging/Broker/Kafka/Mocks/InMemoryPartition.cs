@@ -121,6 +121,17 @@ internal sealed class InMemoryPartition : IInMemoryPartition
         return false;
     }
 
+    // Like the real Kafka, the offset of the first record of the oldest pending transaction, or the end of the log if none is pending
+    public Offset GetLastStableOffset()
+    {
+        lock (_syncLock)
+        {
+            return _transactions.Count == 0
+                ? _nextOffset
+                : new Offset(_transactions.Min(transaction => transaction.Messages[0].Offset.Value));
+        }
+    }
+
     public IReadOnlyCollection<Message<byte[]?, byte[]?>> GetAllMessages()
     {
         lock (_syncLock)
