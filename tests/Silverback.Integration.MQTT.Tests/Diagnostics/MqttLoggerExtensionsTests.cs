@@ -9,6 +9,7 @@ using MQTTnet;
 using MQTTnet.Exceptions;
 using MQTTnet.Packets;
 using NSubstitute;
+using Shouldly;
 using Silverback.Collections;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
@@ -190,6 +191,26 @@ public sealed class MqttLoggerExtensionsTests : IDisposable
     }
 
     [Fact]
+    public async Task LogConnectError_ShouldLogEmptyBroker_WhenChannelIsNotSet()
+    {
+        // The public IMqttClientWrapperFactory accepts a configuration that wasn't built (and validated) by the builder
+        await using MqttClientWrapper client = new(
+            "client1",
+            Substitute.For<IMqttClient>(),
+            new MqttClientConfiguration { ClientId = "id1" },
+            Substitute.For<IBrokerClientCallbacksInvoker>(),
+            _silverbackLogger);
+
+        _silverbackLogger.LogConnectError(client, new MqttCommunicationException("test"));
+
+        _loggerSubstitute.Received(
+            LogLevel.Warning,
+            typeof(MqttCommunicationException),
+            "Error occurred connecting to MQTT | ClientName: client1, ClientId: id1, Broker: ",
+            4021);
+    }
+
+    [Fact]
     public void LogConnectRetryError_ShouldLog()
     {
         _silverbackLogger.LogConnectRetryError(_mqttClientWrapper, new MqttCommunicationException("test"));
@@ -349,6 +370,59 @@ public sealed class MqttLoggerExtensionsTests : IDisposable
             4104);
     }
 
+    [Theory]
+    [InlineData(LogLevel.Error, "Error from MqttClient (-): 'message'", 4101)]
+    [InlineData(LogLevel.Warning, "Warning from MqttClient (-): 'message'", 4102)]
+    [InlineData(LogLevel.Information, "Information from MqttClient (-): 'message'", 4103)]
+    [InlineData(LogLevel.Trace, "Verbose from MqttClient (-): 'message'", 4104)]
+    public void LogMqttClient_ShouldLogDashAsSource_WhenSourceIsNull(LogLevel logLevel, string expectedMessage, int expectedEventId)
+    {
+        LogMqttClient(_silverbackLogger, logLevel, null, "message", null);
+
+        _loggerSubstitute.Received(logLevel, null, expectedMessage, expectedEventId);
+    }
+
+    [Fact]
+    public void LogMqttClient_ShouldLogUnformattedMessage_WhenParametersAreNull()
+    {
+        _silverbackLogger.LogMqttClientError("source", "escaped {{0}}", null, null);
+
+        _loggerSubstitute.Received(LogLevel.Error, null, "Error from MqttClient (source): 'escaped {{0}}'", 4101);
+    }
+
+    [Fact]
+    public void LogMqttClient_ShouldLogUnformattedMessage_WhenParametersAreEmpty()
+    {
+        _silverbackLogger.LogMqttClientError("source", "escaped {{0}}", [], null);
+
+        _loggerSubstitute.Received(LogLevel.Error, null, "Error from MqttClient (source): 'escaped {{0}}'", 4101);
+    }
+
+    [Fact]
+    public void LogMqttClient_ShouldLogUnformattedMessage_WhenFormatStringIsMalformed()
+    {
+        _silverbackLogger.LogMqttClientError("source", "malformed {0} {", [42], null);
+
+        _loggerSubstitute.Received(LogLevel.Error, null, "Error from MqttClient (source): 'malformed {0} {'", 4101);
+    }
+
+    [Theory]
+    [InlineData(LogLevel.Error)]
+    [InlineData(LogLevel.Warning)]
+    [InlineData(LogLevel.Information)]
+    [InlineData(LogLevel.Trace)]
+    public void LogMqttClient_ShouldNeitherLogNorFormat_WhenLogLevelIsDisabled(LogLevel logLevel)
+    {
+        LoggerSubstitute<MqttLoggerExtensionsTests> loggerSubstitute = new(LogLevel.Critical);
+        SilverbackLogger<MqttLoggerExtensionsTests> silverbackLogger = new(new MappedLevelsLogger<MqttLoggerExtensionsTests>([], loggerSubstitute));
+        FormattingTracker parameter = new();
+
+        LogMqttClient(silverbackLogger, logLevel, "source", "message {0}", [parameter]);
+
+        parameter.WasFormatted.ShouldBeFalse();
+        loggerSubstitute.DidNotReceive(logLevel, null);
+    }
+
     public void Dispose()
     {
         _mqttClientWrapper.Dispose();
@@ -359,4 +433,42 @@ public sealed class MqttLoggerExtensionsTests : IDisposable
     [Fact]
     public void LoggerMessages_ShouldMatchLogEvents() =>
         LoggerMessagesAssert.ShouldMatchLogEvents(typeof(MqttLoggerExtensions), typeof(MqttLogEvents));
+
+    private static void LogMqttClient(
+        ISilverbackLogger logger,
+        LogLevel logLevel,
+        string? source,
+        string message,
+        object[]? parameters)
+    {
+        switch (logLevel)
+        {
+            case LogLevel.Error:
+                logger.LogMqttClientError(source, message, parameters, null);
+                break;
+            case LogLevel.Warning:
+                logger.LogMqttClientWarning(source, message, parameters, null);
+                break;
+            case LogLevel.Information:
+                logger.LogMqttClientInformation(source, message, parameters, null);
+                break;
+            case LogLevel.Trace:
+                logger.LogMqttClientVerbose(source, message, parameters, null);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(logLevel), logLevel, null);
+        }
+    }
+
+    private sealed class FormattingTracker
+    {
+        public bool WasFormatted { get; private set; }
+
+        public override string ToString()
+        {
+            WasFormatted = true;
+
+            return "formatted";
+        }
+    }
 }
