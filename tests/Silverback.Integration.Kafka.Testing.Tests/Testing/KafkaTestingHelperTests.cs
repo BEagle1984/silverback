@@ -83,6 +83,21 @@ public partial class KafkaTestingHelperTests
         group.ShouldBeSameAs(otherGroup1);
     }
 
+    [Fact]
+    public async Task GetConsumerGroup_ShouldThrow_WhenGroupExistsOnMultipleBootstrapServersAndBootstrapServersAreNotSpecified()
+    {
+        await using StartedServiceProvider serviceProvider = await CreateServiceProviderAsync();
+        IMockedConsumerGroupsCollection groups = serviceProvider.GetRequiredService<IMockedConsumerGroupsCollection>();
+        groups.Get("group1", BootstrapServers);
+        groups.Get("group1", OtherBootstrapServers);
+        IKafkaTestingHelper helper = serviceProvider.GetRequiredService<IKafkaTestingHelper>();
+
+        Action act = () => helper.GetConsumerGroup("group1");
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe(
+            "More than one consumer group 'group1' found. Try specifying the bootstrap servers.");
+    }
+
     [Theory]
     [InlineData("group2", null)]
     [InlineData("group2", BootstrapServers)]

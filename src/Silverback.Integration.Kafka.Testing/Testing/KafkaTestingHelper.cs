@@ -56,7 +56,12 @@ public partial class KafkaTestingHelper : TestingHelper, IKafkaTestingHelper
         if (_groups == null)
             throw new InvalidOperationException("The IMockedConsumerGroupsCollection is not initialized.");
 
-        return _groups.First(group => group.GroupId == groupId);
+        IMockedConsumerGroup[] groups = [.. _groups.Where(group => group.GroupId == groupId)];
+
+        if (groups.Length > 1)
+            throw new InvalidOperationException($"More than one consumer group '{groupId}' found. Try specifying the bootstrap servers.");
+
+        return groups.Length == 1 ? groups[0] : throw new InvalidOperationException($"Consumer group '{groupId}' not found.");
     }
 
     /// <inheritdoc cref="IKafkaTestingHelper.GetConsumerGroup(string,string)" />
