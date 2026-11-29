@@ -1,6 +1,7 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using Confluent.SchemaRegistry;
 using Shouldly;
 using Silverback.Messaging.Configuration;
@@ -70,6 +71,10 @@ public class MockedConfluentSchemaRegistryClientFactoryTests
 
         client1.ShouldNotBeSameAs(client2);
     }
+
+    [Fact]
+    public void GetClient_ShouldThrow_WhenUrlIsNotSet() =>
+        Should.Throw<ArgumentException>(() => _clientFactory.GetClient(new KafkaSchemaRegistryConfiguration()));
 
     [Fact]
     public void GetClient_ShouldReturnSameClient_WhenConfiguredViaBuilderAction()
