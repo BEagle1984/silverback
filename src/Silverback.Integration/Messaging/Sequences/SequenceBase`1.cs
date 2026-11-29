@@ -856,8 +856,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
     private async ValueTask<bool> EnforceTimeoutAsync()
     {
-        // Check again, since a message added concurrently might have extended the sliding timeout since the timer loop checked it (this
-        // race-only path is the reason why the branch isn't covered by the tests)
+        // Check again, since a message added concurrently might have extended the sliding timeout since the timer loop checked it
         if (!IsTimeoutElapsed())
             return false;
 
@@ -898,8 +897,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     // Called only when the timeout is enforced
     private void ResetTimeout()
     {
-        // Don't extend the timeout of the sequence aborted concurrently, since the message was checked for being pending (this race-only
-        // path is the reason why the branch isn't covered by the tests)
+        // Don't extend the timeout of the sequence aborted concurrently, since the message was checked for being pending
         if (!IsPending)
             return;
 

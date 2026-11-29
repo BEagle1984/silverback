@@ -306,8 +306,7 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
     // Its assignment isn't released before Close, which follows the first empty poll right away, without further native calls widening
     // the window in which an assignment arriving after the poll is still run by Close.
     // If the callbacks or the leaving of the group don't complete within the timeout (e.g. a cooperative rebalance waiting for another
-    // member), Close revokes the assignment as it did before leaving the group was introduced, while discarding the assignments arriving
-    // afterwards.
+    // member), Close revokes the assignment itself, discarding the assignments arriving afterwards.
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Logged, the consumer is closed anyway")]
     [SuppressMessage("Critical Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Sequential close preparation of the consumer, where splitting would obscure the ordering of the native calls")]
     private void PrepareClose(IConsumer<byte[]?, byte[]?> confluentConsumer)

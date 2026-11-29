@@ -403,7 +403,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             foreach (KafkaOffset offset in replayOffsets)
             {
                 // A partition being rolled back is sought by the rollback itself. It's only the case if a concurrent RollbackAsync started
-                // after StartReadingAssignment (this race-only path is the reason why the branch isn't covered by the tests).
+                // after StartReadingAssignment.
                 if (!assignment.Contains(offset.TopicPartition) || !IsNotRevoked(offset.TopicPartition) ||
                     _rollingBackPartitions.Contains(offset.TopicPartition))
                 {
@@ -767,7 +767,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             }
 
             // Empty only if the client starts disconnecting between the filter above and the loop, since its status changes outside the
-            // assignment lock (this race-only path is the reason why the branch isn't covered by the tests)
+            // assignment lock
             if (partitions.Count == 0)
                 return ValueTask.CompletedTask;
 
@@ -840,7 +840,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         KafkaOffset? rollbackOffset = _offsets.GetRollbackOffset(topicPartition);
 
         // Null only if this read, done outside the assignment lock, falls between the untracking and the re-tracking of the partition by
-        // a concurrent Seek (this race-only path is the reason why the branch isn't covered by the tests)
+        // a concurrent Seek
         long? lastCommittedOffset = rollbackOffset is { IsSpecial: false } ? rollbackOffset.Offset.Value - 1 : null;
 
         long? lastOffset = new[] { lastInFlightOffset, lastCommittedOffset }.Max();
@@ -930,7 +930,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
                         _logger.LogPartitionOffsetReset(offset, this);
                     }
 
-                    // The old channel was removed by StopChannelAsync; no sequence disposal is performed under this lock
+                    // The previous channel was already stopped and removed by StopChannelAsync
                     _channelsManager.StartReading(rollbackOffset.TopicPartition);
                     ResumeReplayedPartitionCore(rollbackOffset.TopicPartition);
                     _rollingBackPartitions.Remove(rollbackOffset.TopicPartition);
@@ -1044,7 +1044,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     private void PauseAtEndCore(TopicPartition topicPartition)
     {
         // A revoked partition is reached only if the revocation races with a reader checking the last record before the end, outside
-        // the assignment lock (this race-only path is the reason why the branch isn't covered by the tests)
+        // the assignment lock
         if (_catchUp.Mode != CatchUpMode.Disconnect || _catchUpPausedPartitions.Contains(topicPartition) ||
             !IsNotRevoked(topicPartition) || Client.Status != ClientStatus.Initialized)
         {

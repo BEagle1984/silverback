@@ -383,7 +383,7 @@ public class RebalanceTests : KafkaTests
 
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(10 * 5);
 
-        // Produce another 1/2 batche per partition
+        // Produce another half batch per partition
         for (int i = 1; i <= 5; i++)
         {
             await producer.ProduceAsync(new TestEventOne(), [new MessageHeader(KafkaMessageHeaders.DestinationPartition, 0)]);
@@ -475,7 +475,7 @@ public class RebalanceTests : KafkaTests
 
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(10 * 5);
 
-        // Produce another 1/2 batche per reassigned partition
+        // Produce another half batch per reassigned partition
         for (int i = 1; i <= 5; i++)
         {
             await producer.ProduceAsync(new TestEventOne(), [new MessageHeader(KafkaMessageHeaders.DestinationPartition, 0)]);

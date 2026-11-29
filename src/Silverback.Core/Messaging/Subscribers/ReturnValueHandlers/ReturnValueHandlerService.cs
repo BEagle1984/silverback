@@ -53,8 +53,7 @@ internal sealed class ReturnValueHandlerService
             return null;
 
         // The results are forwarded only when the publisher expects them (Publish<TResult>). With a non-generic Publish, the messages are
-        // republished through the plain Handle or HandleAsync, discarding the results of each republished message right away instead of
-        // collecting them until the whole return value is handled, only to discard them at the end.
+        // republished through the plain Handle or HandleAsync, discarding their results.
         switch (executionFlow)
         {
             case ExecutionFlow.Async when resultType != null && entry.ResultsForwardingHandler != null:

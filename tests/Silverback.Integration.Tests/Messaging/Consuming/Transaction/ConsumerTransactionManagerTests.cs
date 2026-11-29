@@ -231,7 +231,7 @@ public class ConsumerTransactionManagerTests
                 break;
         }
 
-        // The exception thrown by the error handling is rethrown instead
+        // Doesn't throw, so that the caller rethrows the exception of the failed error handling instead
         await transaction.RollbackAndStopConsumerAfterFailureAsync(new InvalidOperationException("test"));
 
         transaction.IsConsumerStopped.ShouldBe(scenario == "stop failed");

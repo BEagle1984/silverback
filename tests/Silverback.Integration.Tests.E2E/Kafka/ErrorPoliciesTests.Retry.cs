@@ -929,17 +929,19 @@ public partial class ErrorPoliciesTests
                         .EnableBatchProcessing(100, TimeSpan.FromMilliseconds(100))
                         .OnError(policy => policy.Retry(10)))))
             .AddDelegateSubscriber<IEnumerable<IIntegrationEvent>>(HandleBatch)
+
+            // Extra batch subscribers, to verify that their streams are canceled as well
             .AddDelegateSubscriber<IEnumerable<TestEventFour>>(_ =>
             {
-                // Do nothing, just an extra batch subscriber to verify that the extra streams are correctly canceled
+                // Do nothing
             })
             .AddDelegateSubscriber<IEnumerable<TestEventThree>>(_ =>
             {
-                // Do nothing, just an extra batch subscriber to verify that the extra streams are correctly canceled
+                // Do nothing
             })
             .AddDelegateSubscriber<IEnumerable<TestEventTwo>>(_ =>
             {
-                // Do nothing, just an extra batch subscriber to verify that the extra streams are correctly canceled
+                // Do nothing
             })
             .AddIntegrationSpy());
 

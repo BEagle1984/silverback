@@ -648,7 +648,7 @@ public partial class KafkaConsumerTests
 
         IReadOnlyCollection<KafkaOffset> offsets = new BoundaryOffsets(new KafkaOffset("topic", 0, 0), boundary == "filter" ? Hold : null, boundary == "versions" ? Hold : null);
 
-        // Expose the protected entry point only to gate materialization; the rollback implementation is unchanged
+        // Call the protected entry point directly, to pass offsets that block while they are enumerated
         Task rollback = Task.Run(async () => await harness.Consumer.RollbackCoreForTestAsync(offsets));
 
         try
@@ -732,7 +732,7 @@ public partial class KafkaConsumerTests
         {
             if (boundary == "seek")
             {
-                // Seek now follows reader shutdown and dispatch of the already-polled record
+                // The seek follows the reader shutdown and the dispatch of the already-polled record
                 await active.ReaderStopped.Task.WaitAsync(Timeout);
                 active.Release.TrySetResult(true);
             }
@@ -1691,7 +1691,7 @@ public partial class KafkaConsumerTests
             await stopEntered.Task.WaitAsync(Timeout);
             active.Release.TrySetResult(true);
 
-            // A second stop finishes and removes A while the original rollback stop is still pending
+            // A second stop finishes and removes the shared channel while the stop of the rollback is still pending
             await harness.Channels.StopReadingAsync(new TopicPartition("topic", 0)).WaitAsync(Timeout);
 
             harness.GetChannel(1).ShouldBeNull();
@@ -2580,8 +2580,8 @@ public partial class KafkaConsumerTests
 
                 if (_blocked.TryRemove((delivery.Partition, delivery.Offset), out ProcessingGate? gate))
                 {
-                    // StopReading cancels the channel token before awaiting sequences. Observe that point without sleeps
-                    // or reflection into private channel state; this sequence itself has no work to await or abort.
+                    // StopReading cancels the channel token before awaiting the sequences: this sequence signals that point when its
+                    // Context is read, and has nothing to await or abort
                     ISequence observer = Substitute.For<ISequence>();
                     observer.SequenceId.Returns("stop-observer");
                     observer.Context.Returns(_ =>

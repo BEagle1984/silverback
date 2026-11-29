@@ -162,7 +162,7 @@ public class RawSequencerConsumerBehaviorTests
                 break;
         }
 
-        // The errors are handled monitoring the processing task instead
+        // Completes even if the sequencer behaviors fail or are canceled: the errors are handled by monitoring the processing task
         await handleTask.WaitAsync(Timeout);
         context.IsSequenceEnd.ShouldBeTrue();
     }

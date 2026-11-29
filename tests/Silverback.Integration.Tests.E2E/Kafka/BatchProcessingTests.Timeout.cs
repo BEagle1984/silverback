@@ -556,9 +556,9 @@ public partial class BatchProcessingTests
             {
                 // Return (or rethrow, failing the batch, which is then skipped) once the max wait time is completing the batch. The
                 // second message, added right away, is pushed without being pulled, and the completion waits for the pending push. This
-                // reproduces the bug only if the second message is added within the max wait time (see the SequenceBaseTests for the
-                // deterministic reproduction): on a slow machine, it can also be refused by the completion or added to a new batch,
-                // reaching the next batch as well.
+                // race is covered only if the second message is added within the max wait time (SequenceBaseTests covers it
+                // deterministically): on a slow machine, it can also be refused by the completion or added to a new batch, reaching the
+                // next batch as well.
                 await AsyncTestingUtil.WaitAsync(() => logEventsCollector.ContainsSequenceCompleting(nameof(BatchSequence)));
 
                 if (rethrowCancellation)

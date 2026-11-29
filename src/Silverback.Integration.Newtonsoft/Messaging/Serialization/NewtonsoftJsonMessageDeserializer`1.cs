@@ -90,7 +90,7 @@ public sealed class NewtonsoftJsonMessageDeserializer<TMessage> : IMessageDeseri
             deserializedObject = JsonSerializer.CreateDefault(Settings).Deserialize(jsonReader, type);
         }
 
-        // Reset the stream position for backward compatibility, in case the stream is used again
+        // Reset the stream position, in case the stream is read again
         if (messageStream.CanSeek)
             messageStream.Position = 0;
 

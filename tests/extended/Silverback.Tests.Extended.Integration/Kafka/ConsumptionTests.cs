@@ -88,7 +88,7 @@ public class ConsumptionTests
 
         await run.StopAsync(primary);
 
-        // The producer deliberately has no host lifecycle; SIGTERM ends its infinite publishing loop
+        // The producer has no host lifecycle, so it doesn't shut down gracefully: SIGTERM just ends its infinite publishing loop
         await run.StopAsync(producer, false);
     }
 
@@ -121,7 +121,7 @@ public class ConsumptionTests
         File.Exists(Path.Combine(run.Artifacts, consumer.Name + "-stacks.txt")).ShouldBeTrue();
         (await ContainerTestRun.LogsAsync(consumer)).ShouldNotContain("maximum poll interval");
 
-        // This control deliberately blocks a handler for 90 seconds. It is diagnostic validation, not a deadlock claim.
+        // The control scenario blocks the handler for 90 seconds, so the consumer can't shut down gracefully
         await run.StopAsync(consumer, false);
         await run.StopAsync(producer, false);
     }

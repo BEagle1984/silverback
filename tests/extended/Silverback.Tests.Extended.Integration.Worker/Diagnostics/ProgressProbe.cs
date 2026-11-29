@@ -14,7 +14,7 @@ using Silverback.Tests.Extended.Shared;
 
 namespace Silverback.Tests.Extended.Integration.Worker.Diagnostics;
 
-// A diagnostic observer only: it neither calls Kafka APIs nor reconnects the consumer
+// Logs the consumer progress (PROGRESS) and records a STALL_CANDIDATE with the recent log entries when the consumption stalls
 internal sealed class ProgressProbe : ILoggerProvider
 {
     private readonly string _member;
@@ -168,7 +168,7 @@ internal sealed class ProgressProbe : ILoggerProvider
 
             Console.WriteLine($"PROGRESS {snapshot}");
 
-            // This is a candidate, not proof of a deadlock. Empty/paused workloads and rebalances must be checked separately.
+            // Only a stall candidate: an empty or paused workload or a rebalance can also stop the progress
             if (Interlocked.Read(ref _consumed) > 0 && statsAge > _stallSeconds &&
                 Interlocked.CompareExchange(ref _captured, 1, 0) == 0)
             {

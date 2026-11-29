@@ -58,7 +58,7 @@ internal class Publisher : IPublisher
         _logger = Check.NotNull(logger);
 
         // The behaviors of the built-in provider are walked by index, while the stack of a custom provider (or of a type deriving from
-        // the built-in provider, which may reimplement the interface) is still created for each message
+        // the built-in provider, which may reimplement the interface) is created for each message
         _builtInBehaviorsProvider = behaviorsProvider.GetType() == typeof(BehaviorsProvider) ? (BehaviorsProvider)behaviorsProvider : null;
 
         _isInServiceScope = serviceProvider != rootServiceProvider.ServiceProvider;
@@ -102,10 +102,9 @@ internal class Publisher : IPublisher
 
     // Republish and RepublishAsync republish a message returned by a subscriber and return the (uncast) results of its subscribers. The
     // expected result type is forwarded to discard the incompatible null results according to the result type declared by the
-    // subscribers of the republished message. The non-null results that aren't of the expected type are discarded right away as well,
-    // instead of being collected until the original publish completes, only to be discarded by CastResults. As for the public
-    // Publish/PublishAsync, an unhandled message doesn't throw and no cancellation token is passed. Like the public Publish, Republish
-    // blocks the calling thread until the message is republished.
+    // subscribers of the republished message. The non-null results that aren't of the expected type are discarded right away as well.
+    // As for the public Publish/PublishAsync, an unhandled message doesn't throw and no cancellation token is passed. Like the public
+    // Publish, Republish blocks the calling thread until the message is republished.
     internal IReadOnlyCollection<object?> Republish(object message, Type resultType) =>
         DiscardIncompatibleResults(
             PublishAsync(message, false, resultType, ExecutionFlow.Sync, CancellationToken.None).SafeWait(),

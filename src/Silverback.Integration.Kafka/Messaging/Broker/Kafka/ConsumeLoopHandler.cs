@@ -136,8 +136,7 @@ internal sealed class ConsumeLoopHandler : IDisposable
         {
             TaskCompletionSource<bool> newCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            // The only caller serializes the calls under the assignment lock, but the exchange keeps the method safe without it (this
-            // race-only path is the reason why the branch isn't covered by the tests)
+            // The only caller serializes the calls under the assignment lock, but the exchange keeps the method safe without it
             completion = Interlocked.CompareExchange(ref _pendingPollTaskCompletionSource, newCompletion, null) ?? newCompletion;
         }
 
@@ -269,8 +268,7 @@ internal sealed class ConsumeLoopHandler : IDisposable
 
     private void NotifyPollCompleted()
     {
-        // Null only if two loops overlapping on a stop and start cleared the field concurrently (this race-only path is the reason why
-        // the branch isn't covered by the tests)
+        // Null only if two loops overlapping on a stop and start cleared the field concurrently
         if (_pendingPollTaskCompletionSource != null)
             Interlocked.Exchange(ref _pendingPollTaskCompletionSource, null)?.TrySetResult(true);
     }
