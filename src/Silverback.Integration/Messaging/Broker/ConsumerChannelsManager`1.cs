@@ -97,7 +97,7 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
 
     protected virtual void Dispose(bool disposing)
     {
-        if (!disposing || _isDisposed)
+        if (_isDisposed)
             return;
 
         StopReadingAsync().SafeWait();
