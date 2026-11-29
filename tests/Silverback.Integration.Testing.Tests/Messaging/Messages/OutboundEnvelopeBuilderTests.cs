@@ -1,7 +1,11 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
+using System.Collections.Generic;
+using System.IO;
 using Shouldly;
+using Silverback.Messaging.Broker;
 using Silverback.Messaging.Messages;
 using Silverback.Tests.Types.Domain;
 using Xunit;
@@ -42,6 +46,52 @@ public class OutboundEnvelopeBuilderTests
 
         IOutboundEnvelope<TestEventOne> envelope = builder.Build();
         envelope.Headers.ShouldBe(headers);
+    }
+
+    [Fact]
+    public void WithHeaders_ShouldSetEmptyHeaders_WhenHeadersIsNull()
+    {
+        OutboundEnvelopeBuilder<TestEventOne> builder = new();
+        builder.AddHeader("one", "1");
+
+        builder.WithHeaders(null);
+
+        IOutboundEnvelope<TestEventOne> envelope = builder.Build();
+        envelope.Headers.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void WithHeaders_ShouldCopyHeaders()
+    {
+        OutboundEnvelopeBuilder<TestEventOne> builder = new();
+        List<MessageHeader> headers = [new("one", "1")];
+
+        builder.WithHeaders(headers);
+        headers.Add(new MessageHeader("two", "2"));
+
+        IOutboundEnvelope<TestEventOne> envelope = builder.Build();
+        envelope.Headers.ShouldBe([new MessageHeader("one", "1")]);
+    }
+
+    [Fact]
+    public void AddHeader_ShouldAppendToExistingHeaders()
+    {
+        OutboundEnvelopeBuilder<TestEventOne> builder = new();
+        builder.WithHeaders([new MessageHeader("one", "1")]);
+
+        builder
+            .AddHeader("two", "2")
+            .AddHeader(new MessageHeader("three", "3"))
+            .AddHeader("one", "1-bis");
+
+        IOutboundEnvelope<TestEventOne> envelope = builder.Build();
+        envelope.Headers.ShouldBe(
+            [
+                new MessageHeader("one", "1"),
+                new MessageHeader("two", "2"),
+                new MessageHeader("three", "3"),
+                new MessageHeader("one", "1-bis")
+            ]);
     }
 
     [Fact]
@@ -109,5 +159,42 @@ public class OutboundEnvelopeBuilderTests
         IOutboundEnvelope<TestEventOne> envelope = builder.Build();
 
         envelope.Producer.ShouldBeOfType<OutboundEnvelopeBuilder<TestEventOne>.MockProducer>();
+    }
+
+    [Fact]
+    public void MockProducer_ShouldHaveMockNameAndEndpointConfiguration()
+    {
+        IProducer producer = new OutboundEnvelopeBuilder<TestEventOne>().Build().Producer;
+
+        producer.Name.ShouldBe("mock");
+        producer.DisplayName.ShouldBe("mock");
+        producer.EndpointConfiguration.ShouldBeOfType<OutboundEnvelopeBuilder<TestEventOne>.MockProducerEndpointConfiguration>();
+    }
+
+    [Fact]
+    public void MockProducer_ShouldThrowNotSupportedException_WhenOperated()
+    {
+        IOutboundEnvelope<TestEventOne> envelope = new OutboundEnvelopeBuilder<TestEventOne>().Build();
+        IProducer producer = envelope.Producer;
+        TestEventOne message = new();
+        byte[] bytes = [1, 2, 3];
+        using MemoryStream stream = new(bytes);
+
+        Should.Throw<NotSupportedException>(() => producer.Produce(message));
+        Should.Throw<NotSupportedException>(() => producer.Produce(envelope));
+        Should.Throw<NotSupportedException>(() => producer.Produce(message, null, _ => { }, _ => { }));
+        Should.Throw<NotSupportedException>(() => producer.Produce(message, null, (_, _) => { }, (_, _) => { }, 42));
+        Should.Throw<NotSupportedException>(() => producer.Produce(envelope, _ => { }, _ => { }));
+        Should.Throw<NotSupportedException>(() => producer.Produce(envelope, (_, _) => { }, (_, _) => { }, 42));
+        Should.Throw<NotSupportedException>(() => producer.RawProduce(bytes));
+        Should.Throw<NotSupportedException>(() => producer.RawProduce(stream));
+        Should.Throw<NotSupportedException>(() => producer.RawProduce(bytes, null, _ => { }, _ => { }));
+        Should.Throw<NotSupportedException>(() => producer.RawProduce(bytes, null, (_, _) => { }, (_, _) => { }, 42));
+        Should.Throw<NotSupportedException>(() => producer.RawProduce(stream, null, _ => { }, _ => { }));
+        Should.Throw<NotSupportedException>(() => producer.RawProduce(stream, null, (_, _) => { }, (_, _) => { }, 42));
+        Should.Throw<NotSupportedException>(() => producer.ProduceAsync(message).AsTask());
+        Should.Throw<NotSupportedException>(() => producer.ProduceAsync(envelope).AsTask());
+        Should.Throw<NotSupportedException>(() => producer.RawProduceAsync(bytes).AsTask());
+        Should.Throw<NotSupportedException>(() => producer.RawProduceAsync(stream).AsTask());
     }
 }
