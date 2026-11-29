@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using Silverback.Messaging.Broker;
 
 namespace Silverback.Messaging.Configuration;
 
@@ -17,13 +18,17 @@ public class BrokerClientConnectionOptions
 
     /// <summary>
     ///     Gets or sets a value indicating whether a retry must be performed if an exception is thrown when trying to connect. The default
-    ///     is <c>true</c>. This setting is ignored when <see cref="Mode" /> is set to  <see cref="BrokerClientConnectionMode.Manual" />.
+    ///     is <c>false</c>. This setting applies to the connections made via <see cref="IBrokerClientsConnector.ConnectAsync" />, which
+    ///     connects the clients at startup or after startup according to <see cref="Mode" /> and can also be called to connect them
+    ///     manually, but not to <see cref="IBrokerClient.ConnectAsync" /> or <see cref="IBrokerClientCollection.ConnectAllAsync" />.
     /// </summary>
     public bool RetryOnFailure { get; set; }
 
     /// <summary>
-    ///     Gets or sets interval between the connection retries. The default is 5 minutes. This setting is ignored when <see cref="Mode" />
-    ///     is set to  <see cref="BrokerClientConnectionMode.Manual" />.
+    ///     Gets or sets interval between the connection retries. The default is 5 minutes. This setting applies to the connections made
+    ///     via <see cref="IBrokerClientsConnector.ConnectAsync" />, which connects the clients at startup or after startup according to
+    ///     <see cref="Mode" /> and can also be called to connect them manually, but not to <see cref="IBrokerClient.ConnectAsync" /> or
+    ///     <see cref="IBrokerClientCollection.ConnectAllAsync" />.
     /// </summary>
     public TimeSpan RetryInterval { get; set; } = TimeSpan.FromMinutes(5);
 }
