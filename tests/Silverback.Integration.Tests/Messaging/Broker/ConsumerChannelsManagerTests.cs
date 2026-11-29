@@ -102,6 +102,47 @@ public class ConsumerChannelsManagerTests
         }
     }
 
+    [Fact]
+    public async Task StartReading_ShouldRestartReadingAfterStop_WhenStartedWhileStopping()
+    {
+        using ConsumerChannel<int> innerChannel = new(10, "test", Substitute.For<ISilverbackLogger>());
+        RecordingChannel channel = new(innerChannel);
+        using BlockingConsumerChannelsManager manager = new(Substitute.For<IConsumer>(), channel);
+
+        try
+        {
+            manager.StartReading();
+            await manager.FirstReadStarted.Task.WaitAsync(Timeout);
+
+            Task stopping = manager.StopReadingAsync();
+
+            // Like a start requested after a non-blocking stop, while the loop is still handling a message
+            manager.StartReading();
+
+            manager.ReleaseFirstRead();
+            await stopping.WaitAsync(Timeout);
+            await manager.ReadRestarted.Task.WaitAsync(Timeout);
+
+            channel.ReadCancellationToken.IsCancellationRequested.ShouldBeFalse();
+            channel.Events.ShouldBe(["NotifyReadingStopped(False)"]);
+            manager.ReadCount.ShouldBe(2);
+        }
+        finally
+        {
+            manager.ReleaseFirstRead();
+        }
+    }
+
+    [Fact]
+    public void Dispose_ShouldNotThrow_WhenAlreadyDisposed()
+    {
+        using ConsumerChannel<int> innerChannel = new(10, "test", Substitute.For<ISilverbackLogger>());
+        BlockingConsumerChannelsManager manager = new(Substitute.For<IConsumer>(), new RecordingChannel(innerChannel));
+        manager.Dispose();
+
+        Should.NotThrow(manager.Dispose);
+    }
+
     private sealed class RecordingChannel : IConsumerChannel
     {
         private readonly ConsumerChannel<int> _innerChannel;
@@ -184,6 +225,8 @@ public class ConsumerChannelsManagerTests
 
         public TaskCompletionSource<bool> FirstReadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        public TaskCompletionSource<bool> ReadRestarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public int ReadCount => _readCount;
 
         public void StartReading() => StartReading(_channel);
@@ -203,6 +246,7 @@ public class ConsumerChannelsManagerTests
                 return;
             }
 
+            ReadRestarted.TrySetResult(true);
             await channel.ReadAsync();
         }
     }

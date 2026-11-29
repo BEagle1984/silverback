@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Shouldly;
 using Silverback.Diagnostics;
@@ -21,6 +22,66 @@ namespace Silverback.Tests.Integration.Messaging.Broker;
 public class ConsumerTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+
+    [Theory]
+    [InlineData(ClientStatus.Initialized)]
+    [InlineData(ClientStatus.Initializing)]
+    public async Task StartAsync_ShouldStart_WhenClientIsConnectedOrConnecting(ClientStatus status)
+    {
+        using TestConsumer consumer = CreateConsumer();
+        consumer.Client.Status.Returns(status);
+
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+        consumer.Started.ShouldBeTrue();
+        consumer.StartedAndNotStopping.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(ClientStatus.Disconnected)]
+    [InlineData(ClientStatus.Disconnecting)]
+    public async Task StartAsync_ShouldThrowAndAllowLaterStart_WhenClientIsNotConnected(ClientStatus status)
+    {
+        using TestConsumer consumer = CreateConsumer();
+        consumer.Client.Status.Returns(status);
+
+        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(
+            consumer.StartAsync().AsTask().WaitAsync(Timeout));
+
+        exception.Message.ShouldBe("The underlying client is not connected.");
+        consumer.Started.ShouldBeFalse();
+
+        // Connected again, the consumer would be seen as starting if the failed start didn't reset its state
+        consumer.Client.Status.Returns(ClientStatus.Initialized);
+        consumer.StartedAndNotStopping.ShouldBeFalse();
+
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+        consumer.Started.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task StartAsync_ShouldLogAndRethrowAndAllowLaterStart_WhenStartCoreFails()
+    {
+        using TestConsumer consumer = CreateConsumer();
+        consumer.StartGate = Task.FromException(new InvalidOperationException("Start failed"));
+
+        await Should.ThrowAsync<InvalidOperationException>(consumer.StartAsync().AsTask().WaitAsync(Timeout));
+
+        consumer.Started.ShouldBeFalse();
+        consumer.StartedAndNotStopping.ShouldBeFalse();
+        consumer.Logger.Received(
+            LogLevel.Error,
+            typeof(InvalidOperationException),
+            "Error occurred (re)starting TestConsumer | ConsumerName: test",
+            1031,
+            "Start failed");
+
+        consumer.StartGate = Task.CompletedTask;
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+        consumer.Started.ShouldBeTrue();
+    }
 
     [Theory]
     [InlineData(false)]
@@ -77,7 +138,7 @@ public class ConsumerTests
         using TestConsumer consumer = CreateConsumer();
         TaskCompletionSource<bool> releaseDrain = new(TaskCreationOptions.RunContinuationsAsynchronously);
         consumer.DrainGate = releaseDrain.Task;
-        await consumer.StartAsync();
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
 
         Task stopping = identified
             ? consumer.StopAsync(consumer.CurrentIdentifier, waitUntilStopped).AsTask()
@@ -216,7 +277,7 @@ public class ConsumerTests
         using TestConsumer consumer = CreateConsumer();
         TaskCompletionSource<bool> releaseDrain = new(TaskCreationOptions.RunContinuationsAsynchronously);
         consumer.DrainGate = releaseDrain.Task;
-        await consumer.StartAsync();
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
 
         Task stopping = consumer.StopAsync().AsTask();
 
@@ -304,6 +365,59 @@ public class ConsumerTests
         await reconnected.Task.WaitAsync(Timeout);
 
         await consumer.Client.Received(1).ReconnectAsync();
+    }
+
+    [Fact]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task TriggerReconnectAsync_ShouldIgnoreRequest_WhenReconnectIsInProgress()
+    {
+        using TestConsumer consumer = CreateConsumer();
+        TaskCompletionSource<bool> reconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.Client.ReconnectAsync().Returns(_ =>
+        {
+            reconnected.TrySetResult(true);
+
+            return ValueTask.CompletedTask;
+        });
+
+        // Block the pending reconnect while it waits for the consuming to stop
+        TaskCompletionSource<bool> releaseDrain = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.DrainGate = releaseDrain.Task;
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+        try
+        {
+            await consumer.TriggerReconnectAsync().AsTask().WaitAsync(Timeout);
+            await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+            await consumer.TriggerReconnectAsync().AsTask().WaitAsync(Timeout);
+
+            consumer.StopRequests.ShouldHaveSingleItem().ShouldBeNull();
+            consumer.Started.ShouldBeTrue();
+
+            releaseDrain.TrySetResult(true);
+            await reconnected.Task.WaitAsync(Timeout);
+
+            await consumer.Client.Received(1).ReconnectAsync();
+        }
+        finally
+        {
+            releaseDrain.TrySetResult(true);
+        }
+    }
+
+    [Fact]
+    public async Task TriggerReconnectAsync_ShouldIgnoreRequest_WhenDisposed()
+    {
+        TestConsumer consumer = CreateConsumer();
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        consumer.Dispose();
+
+        await consumer.TriggerReconnectAsync().AsTask().WaitAsync(Timeout);
+
+        consumer.Logger.DidNotReceive(LogLevel.Trace, null, "Triggering reconnect. | ConsumerName: test");
+        consumer.StopRequests.ShouldHaveSingleItem().ShouldBeNull();
+        await consumer.Client.DidNotReceive().ReconnectAsync();
     }
 
     [Fact]
@@ -414,6 +528,24 @@ public class ConsumerTests
         await consumer.Client.Received(isDisconnected ? 1 : 0).DisconnectAsync();
     }
 
+    [Fact]
+    public async Task RollbackAsync_ShouldLogAndRethrow_WhenRollbackCoreFails()
+    {
+        using TestConsumer consumer = CreateConsumer();
+        consumer.RollbackCoreCallback = () => throw new InvalidOperationException("Rollback failed");
+
+        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(() =>
+            consumer.RollbackAsync([new TestOffset("topic", "1"), new TestOffset("topic", "2")]).AsTask().WaitAsync(Timeout));
+
+        exception.Message.ShouldBe("Rollback failed");
+        consumer.Logger.Received(
+            LogLevel.Error,
+            typeof(InvalidOperationException),
+            "TestConsumer rollback failed | ConsumerName: test, BrokerMessageId: topic@1, topic@2",
+            1034,
+            "Rollback failed");
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -469,15 +601,21 @@ public class ConsumerTests
         IBrokerBehaviorsProvider<IConsumerBehavior> behaviorsProvider = Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>();
         behaviorsProvider.GetBehaviorsList().Returns(behaviors);
 
-        return new TestConsumer(client, behaviorsProvider);
+        return new TestConsumer(client, behaviorsProvider, new SilverbackLoggerSubstitute<IConsumer>());
     }
 
     private sealed class TestConsumer : Consumer<TestOffset>
     {
-        public TestConsumer(IBrokerClient client, IBrokerBehaviorsProvider<IConsumerBehavior> behaviors)
-            : base("test", client, [], behaviors, Substitute.For<IServiceProvider>(), Substitute.For<ISilverbackLogger<IConsumer>>())
+        public TestConsumer(
+            IBrokerClient client,
+            IBrokerBehaviorsProvider<IConsumerBehavior> behaviors,
+            SilverbackLoggerSubstitute<IConsumer> logger)
+            : base("test", client, [], behaviors, Substitute.For<IServiceProvider>(), logger)
         {
+            Logger = logger;
         }
+
+        public SilverbackLoggerSubstitute<IConsumer> Logger { get; }
 
         public List<TestOffset?> StopRequests { get; } = [];
 
@@ -500,6 +638,8 @@ public class ConsumerTests
         public int DrainCalls { get; private set; }
 
         public Action? StopCoreCallback { get; set; }
+
+        public Action? RollbackCoreCallback { get; set; }
 
         public async ValueTask ConsumeAsync() =>
             await HandleMessageAsync([], [], TestConsumerEndpoint.GetDefault(), CurrentIdentifier, Substitute.For<ISequenceStore>());
@@ -533,8 +673,12 @@ public class ConsumerTests
         protected override ValueTask CommitCoreAsync(IReadOnlyCollection<TestOffset> brokerMessageIdentifiers) =>
             ValueTask.CompletedTask;
 
-        protected override ValueTask RollbackCoreAsync(IReadOnlyCollection<TestOffset> brokerMessageIdentifiers) =>
-            ValueTask.CompletedTask;
+        protected override ValueTask RollbackCoreAsync(IReadOnlyCollection<TestOffset> brokerMessageIdentifiers)
+        {
+            RollbackCoreCallback?.Invoke();
+
+            return ValueTask.CompletedTask;
+        }
     }
 
     private sealed class CancellationTokenCapturingBehavior : IConsumerBehavior
