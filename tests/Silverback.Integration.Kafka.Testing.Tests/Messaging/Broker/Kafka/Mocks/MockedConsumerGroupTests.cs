@@ -318,6 +318,56 @@ public partial class MockedConsumerGroupTests
         await patternWait;
     }
 
+    [Fact]
+    public async Task Unassign_ShouldRemoveManualAssignment()
+    {
+        MockedKafkaOptions options = new()
+        {
+            DefaultPartitionsCount = 1,
+            PartitionsAssignmentDelay = TimeSpan.Zero
+        };
+        InMemoryTopicCollection topics = new(options);
+        using MockedConsumerGroup group = new("group", BootstrapServers, topics);
+        MockedConfluentConsumer consumer = GetConsumer(group, topics, options, PartitionAssignmentStrategy.RoundRobin);
+        TopicPartition partition = new("topic", 0);
+        topics.Get("topic", consumer.Config).Push(0, new Message<byte[]?, byte[]?> { Value = [1] }, Guid.Empty);
+        consumer.Assign(new TopicPartitionOffset(partition, 0));
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
+
+        Task wait = group.WaitUntilAllMessagesAreConsumedAsync([], timeout.Token).AsTask();
+
+        group.GetAssignment(consumer).ShouldBe([partition]);
+        wait.IsCompleted.ShouldBeFalse();
+
+        consumer.Unassign();
+
+        group.GetAssignment(consumer).ShouldBeEmpty();
+        await wait;
+
+        // The consumer that left the group completes its (empty) assignment once the triggered rebalance is over
+        SpinWait.SpinUntil(() => consumer.EnsurePartitionsAssigned(CancellationToken.None), TimeSpan.FromSeconds(5)).ShouldBeTrue();
+        consumer.Assignment.ShouldBeEmpty();
+        consumer.Consume(TimeSpan.FromMilliseconds(50)).ShouldBeNull();
+    }
+
+    [Fact]
+    public void GetCommittedOffsetsCount_ShouldSumCommittedOffsetsOfTopic()
+    {
+        using MockedConsumerGroup group = new("group", BootstrapServers, new InMemoryTopicCollection(new MockedKafkaOptions()));
+
+        group.Commit(
+            [
+                new TopicPartitionOffset("topic1", 0, 3),
+                new TopicPartitionOffset("topic1", 1, 4),
+                new TopicPartitionOffset("topic2", 0, 10)
+            ]);
+        group.Commit([new TopicPartitionOffset("topic1", 0, 5)]);
+
+        group.GetCommittedOffsetsCount("topic1").ShouldBe(9);
+        group.GetCommittedOffsetsCount("topic2").ShouldBe(10);
+        group.GetCommittedOffsetsCount("topic3").ShouldBe(0);
+    }
+
     private static async Task<RebalanceObservation> ObserveDisjointConsumerDuringJoinAsync(PartitionAssignmentStrategy assignmentStrategy)
     {
         MockedKafkaOptions options = new()

@@ -2,12 +2,14 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using Confluent.Kafka.Admin;
+using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Broker.Kafka.Mocks;
 using Silverback.Messaging.Configuration.Kafka;
@@ -20,6 +22,65 @@ public class MockedConsumerGroupsCollectionTests
     private const string BootstrapServers = "PLAINTEXT://mock";
 
     private const string OtherBootstrapServers = "PLAINTEXT://other";
+
+    [Fact]
+    public void Get_ShouldReturnSameGroup_WhenGroupIdAndBootstrapServersMatch()
+    {
+        MockedConsumerGroupsCollection groups = new(new InMemoryTopicCollection(new MockedKafkaOptions()));
+
+        IMockedConsumerGroup group = groups.Get(
+            new ConsumerConfig
+            {
+                BootstrapServers = BootstrapServers,
+                GroupId = "group"
+            });
+        IMockedConsumerGroup sameGroup = groups.Get("group", BootstrapServers);
+        IMockedConsumerGroup otherClusterGroup = groups.Get("group", OtherBootstrapServers);
+        IMockedConsumerGroup otherGroup = groups.Get("other-group", BootstrapServers);
+
+        group.GroupId.ShouldBe("group");
+        group.BootstrapServers.ShouldBe(BootstrapServers);
+        sameGroup.ShouldBeSameAs(group);
+        otherClusterGroup.ShouldNotBeSameAs(group);
+        otherClusterGroup.BootstrapServers.ShouldBe(OtherBootstrapServers);
+        otherGroup.ShouldNotBeSameAs(group);
+        otherGroup.GroupId.ShouldBe("other-group");
+        groups.Count.ShouldBe(3);
+    }
+
+    [Fact]
+    public void GetEnumerator_ShouldEnumerateGroups()
+    {
+        MockedConsumerGroupsCollection groups = new(new InMemoryTopicCollection(new MockedKafkaOptions()));
+        IMockedConsumerGroup group1 = groups.Get("group1", BootstrapServers);
+        IMockedConsumerGroup group2 = groups.Get("group2", BootstrapServers);
+
+        groups.ShouldBe([group1, group2], true);
+
+        IEnumerable nonGenericGroups = groups;
+        List<object> enumeratedGroups = [];
+
+        foreach (object group in nonGenericGroups)
+        {
+            enumeratedGroups.Add(group);
+        }
+
+        enumeratedGroups.ShouldBe([group1, group2], true);
+    }
+
+    [Fact]
+    public void Get_ShouldCreateGroup_WhenTopicCollectionIsNotInMemoryTopicCollection()
+    {
+        IInMemoryTopicCollection topics = Substitute.For<IInMemoryTopicCollection>();
+        MockedConsumerGroupsCollection groups = new(topics);
+
+        IMockedConsumerGroup group = groups.Get("group", BootstrapServers);
+
+        group.ShouldBeOfType<MockedConsumerGroup>();
+        group.GroupId.ShouldBe("group");
+        group.BootstrapServers.ShouldBe(BootstrapServers);
+        groups.Count.ShouldBe(1);
+    }
 
     [Fact]
     public async Task TopicCreated_ShouldRebalanceGroupsSubscribingMatchingPatternOnly()
