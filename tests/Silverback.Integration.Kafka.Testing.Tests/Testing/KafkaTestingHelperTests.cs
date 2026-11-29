@@ -112,7 +112,7 @@ public partial class KafkaTestingHelperTests
             ? () => helper.GetConsumerGroup("group1", BootstrapServers)
             : () => helper.GetConsumerGroup("group1");
 
-        act.ShouldThrow<InvalidOperationException>();
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The IMockedConsumerGroupsCollection is not initialized.");
     }
 
     [Theory]
