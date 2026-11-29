@@ -59,6 +59,20 @@ public class ProducerEndpointConfigurationTests
     }
 
     [Fact]
+    public void Validate_ShouldThrow_WhenEndpointResolverIsNotSet()
+    {
+        TestProducerEndpointConfiguration configuration = GetValidConfiguration() with
+        {
+            EndpointResolver = NullProducerEndpointResolver<TestProducerEndpoint>.Instance
+        };
+
+        Action act = configuration.Validate;
+
+        act.ShouldThrow<BrokerConfigurationException>()
+            .Message.ShouldBe("EndpointResolver is required. Call ProduceTo or UseEndpointResolver to set it.");
+    }
+
+    [Fact]
     public void Validate_ShouldThrow_WhenStrategyIsNull()
     {
         TestProducerEndpointConfiguration configuration = GetValidConfiguration() with { Strategy = null! };
