@@ -1,0 +1,247 @@
+// Copyright (c) 2026 Sergio Aquilini
+// This code is licensed under MIT license (see LICENSE file for details)
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using MQTTnet;
+using NSubstitute;
+using Shouldly;
+using Silverback.Configuration;
+using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Mqtt.Mocks;
+using Silverback.Messaging.Configuration;
+using Silverback.Messaging.Configuration.Mqtt;
+using Silverback.Testing;
+using Silverback.Tests.Logging;
+using Silverback.Tests.Types;
+using Xunit;
+
+namespace Silverback.Tests.Integration.Mqtt.Testing.Testing;
+
+public partial class MqttTestingHelperTests
+{
+    private static readonly TimeSpan TestTimeout = TimeSpan.FromSeconds(10);
+
+    [Fact]
+    public void GetClientSession_ShouldReturnSessionFromInMemoryBroker()
+    {
+        IInMemoryMqttBroker broker = Substitute.For<IInMemoryMqttBroker>();
+        IClientSession session = Substitute.For<IClientSession>();
+        broker.GetClientSession("client").Returns(session);
+        MqttTestingHelper helper = CreateHelper(services => services.AddSingleton(broker));
+
+        IClientSession result = helper.GetClientSession("client");
+
+        result.ShouldBeSameAs(session);
+    }
+
+    [Fact]
+    public void GetClientSession_ShouldThrow_WhenInMemoryBrokerIsNotRegistered()
+    {
+        MqttTestingHelper helper = CreateHelper(_ => { });
+
+        Action act = () => helper.GetClientSession("client");
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The IInMemoryMqttBroker is not initialized.");
+    }
+
+    [Fact]
+    public void GetMessages_ShouldReturnMessagesFromInMemoryBroker()
+    {
+        IInMemoryMqttBroker broker = Substitute.For<IInMemoryMqttBroker>();
+        MqttApplicationMessage[] messages = [new MqttApplicationMessageBuilder().WithTopic("topic").Build()];
+        broker.GetMessages("topic").Returns(messages);
+        MqttTestingHelper helper = CreateHelper(services => services.AddSingleton(broker));
+
+        IReadOnlyList<MqttApplicationMessage> result = helper.GetMessages("topic");
+
+        result.ShouldBeSameAs(messages);
+    }
+
+    [Fact]
+    public void GetMessages_ShouldThrow_WhenInMemoryBrokerIsNotRegistered()
+    {
+        MqttTestingHelper helper = CreateHelper(_ => { });
+
+        Action act = () => helper.GetMessages("topic");
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The IInMemoryMqttBroker is not initialized.");
+    }
+
+    [Fact]
+    public Task WaitUntilAllMessagesAreConsumedAsync_ShouldComplete_WhenInMemoryBrokerIsNotRegistered()
+    {
+        MqttTestingHelper helper = CreateHelper(_ => { });
+
+        Task waitTask = helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout).AsTask();
+
+        return Should.NotThrowAsync(waitTask.WaitAsync(TestTimeout));
+    }
+
+    [Fact]
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldWaitAllTopics_WhenNoEndpointIsSpecified()
+    {
+        IInMemoryMqttBroker broker = CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics);
+        await using ServiceProvider serviceProvider = CreateServiceProviderWithClients(ConfigureEndpoints, broker);
+        IMqttTestingHelper helper = serviceProvider.GetRequiredService<IMqttTestingHelper>();
+
+        await helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout);
+
+        waitedTopics.ShouldHaveSingleItem().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("producer1")]
+    [InlineData("out/topic")]
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldWaitProducedTopic_WhenProducerEndpointIsSpecified(string endpointName)
+    {
+        IInMemoryMqttBroker broker = CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics);
+        await using ServiceProvider serviceProvider = CreateServiceProviderWithClients(ConfigureEndpoints, broker);
+        IMqttTestingHelper helper = serviceProvider.GetRequiredService<IMqttTestingHelper>();
+
+        await helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, endpointName);
+
+        waitedTopics.ShouldHaveSingleItem().ShouldBe(["out/topic"]);
+    }
+
+    [Theory]
+    [InlineData("consumer1")]
+    [InlineData("in/topic,$share/group/shared,sensors/+")]
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldWaitEachSubscribedTopic_WhenConsumerEndpointIsSpecified(string endpointName)
+    {
+        IInMemoryMqttBroker broker = CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics);
+        await using ServiceProvider serviceProvider = CreateServiceProviderWithClients(ConfigureEndpoints, broker);
+        IMqttTestingHelper helper = serviceProvider.GetRequiredService<IMqttTestingHelper>();
+
+        await helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, endpointName);
+
+        waitedTopics.ShouldHaveSingleItem().ShouldBe(["in/topic", "$share/group/shared", "sensors/+"]);
+    }
+
+    [Theory]
+    [InlineData("in/topic")]
+    [InlineData("$share/group/shared")]
+    [InlineData("sensors/temperature")]
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldWaitTopic_WhenTopicIsSubscribedByConsumerEndpoint(string topic)
+    {
+        IInMemoryMqttBroker broker = CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics);
+        await using ServiceProvider serviceProvider = CreateServiceProviderWithClients(ConfigureEndpoints, broker);
+        IMqttTestingHelper helper = serviceProvider.GetRequiredService<IMqttTestingHelper>();
+
+        await helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, topic);
+
+        waitedTopics.ShouldHaveSingleItem().ShouldBe([topic]);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "NotDisposedResource", Justification = "The enumerator is consumed by the testing helper")]
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldWaitRawName_WhenConsumerEndpointIsNotMqtt()
+    {
+        IInMemoryMqttBroker broker = CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics);
+        IConsumer consumer = Substitute.For<IConsumer>();
+        consumer.EndpointsConfiguration.Returns([new TestConsumerEndpointConfiguration("topic1", "topic2") { FriendlyName = "other" }]);
+        IConsumerCollection consumers = Substitute.For<IConsumerCollection>();
+        consumers.GetEnumerator().Returns(_ => ((IEnumerable<IConsumer>)[consumer]).GetEnumerator());
+        MqttTestingHelper helper = CreateHelper(services => services
+            .AddSingleton(broker)
+            .AddSingleton(consumers));
+
+        await helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, "other");
+
+        waitedTopics.ShouldHaveSingleItem().ShouldBe(["topic1,topic2"]);
+    }
+
+    [Fact]
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldThrow_WhenEndpointIsNotFound()
+    {
+        IInMemoryMqttBroker broker = CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics);
+        await using ServiceProvider serviceProvider = CreateServiceProviderWithClients(ConfigureEndpoints, broker);
+        IMqttTestingHelper helper = serviceProvider.GetRequiredService<IMqttTestingHelper>();
+
+        Func<Task> act = () => helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, "in/other").AsTask();
+
+        (await act.ShouldThrowAsync<InvalidOperationException>()).Message.ShouldBe("Endpoint 'in/other' not found.");
+        waitedTopics.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldThrow_WhenNoConsumerIsRegistered()
+    {
+        IInMemoryMqttBroker broker = CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics);
+        MqttTestingHelper helper = CreateHelper(services => services.AddSingleton(broker));
+
+        Func<Task> act = () => helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, "topic").AsTask();
+
+        (await act.ShouldThrowAsync<InvalidOperationException>()).Message.ShouldBe("Endpoint 'topic' not found.");
+        waitedTopics.ShouldBeEmpty();
+    }
+
+    private static void ConfigureEndpoints(MqttClientsConfigurationBuilder clients) => clients
+        .ConnectViaTcp("server")
+        .AddClient(client => client
+            .WithClientId("producer")
+            .Produce<object>("producer1", endpoint => endpoint.ProduceTo("out/topic")))
+        .AddClient(client => client
+            .WithClientId("consumer")
+            .Consume("consumer1", endpoint => endpoint.ConsumeFrom("in/topic", "$share/group/shared", "sensors/+")));
+
+    private static IInMemoryMqttBroker CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics)
+    {
+        List<IReadOnlyCollection<string>> topics = [];
+        IInMemoryMqttBroker broker = Substitute.For<IInMemoryMqttBroker>();
+        broker
+            .WaitUntilAllMessagesAreConsumedAsync(Arg.Do<IReadOnlyCollection<string>>(topics.Add), Arg.Any<CancellationToken>())
+            .Returns(Task.CompletedTask);
+
+        waitedTopics = topics;
+
+        return broker;
+    }
+
+    private static MqttTestingHelper CreateHelper(Action<IServiceCollection> servicesConfigurationAction)
+    {
+        ServiceCollection services = [];
+        servicesConfigurationAction(services);
+
+        return new MqttTestingHelper(services.BuildServiceProvider(), new LoggerSubstitute<MqttTestingHelper>(LogLevel.Trace));
+    }
+
+    // The returned provider must be disposed, to disconnect the clients connected by the tests (e.g. via GetProducer)
+    private static ServiceProvider CreateServiceProviderWithClients(
+        Action<MqttClientsConfigurationBuilder> clientsConfigurationAction,
+        IInMemoryMqttBroker? broker = null)
+    {
+        ServiceProvider serviceProvider = (ServiceProvider)ServiceProviderHelper.GetServiceProvider(services =>
+        {
+            services
+                .AddFakeLogger()
+                .AddSilverback()
+                .WithConnectionToMessageBroker(options => options.AddMockedMqtt(mockedOptions => mockedOptions.DelayConnection(TimeSpan.Zero)))
+                .AddMqttClients(clientsConfigurationAction);
+
+            if (broker != null)
+                services.AddSingleton(broker);
+        });
+
+        // Like the hosted service at startup, without connecting the clients
+        using IServiceScope scope = serviceProvider.CreateScope();
+        BrokerClientsConfigurationBuilder brokerClientsConfigurationBuilder = new(scope.ServiceProvider);
+
+        foreach (IBrokerClientsConfigurator configurator in scope.ServiceProvider.GetServices<IBrokerClientsConfigurator>())
+        {
+            configurator.Configure(brokerClientsConfigurationBuilder);
+        }
+
+        foreach (IBrokerClientsInitializer initializer in scope.ServiceProvider.GetServices<IBrokerClientsInitializer>())
+        {
+            initializer.Initialize();
+        }
+
+        return serviceProvider;
+    }
+}

@@ -100,6 +100,114 @@ public class MockedMqttClientTests
         broker.GetClientSession("client").ShouldNotBeNull();
     }
 
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The action is awaited before disposing")]
+    public async Task ConnectAsync_ShouldThrow_WhenCalledConcurrently()
+    {
+        using InMemoryMqttBroker broker = new();
+        IMockedMqttOptions mockOptions = Substitute.For<IMockedMqttOptions>();
+        mockOptions.ConnectionDelay.Returns(TimeSpan.FromHours(1));
+        using MockedMqttClient client = new(broker, mockOptions);
+        using CancellationTokenSource cancellationTokenSource = new();
+        Task firstConnectTask = client.ConnectAsync(CreateOptions(), cancellationTokenSource.Token);
+
+        Func<Task> act = () => client.ConnectAsync(CreateOptions());
+
+        (await act.ShouldThrowAsync<InvalidOperationException>()).Message.ShouldBe("ConnectAsync shouldn't be called concurrently.");
+
+        await cancellationTokenSource.CancelAsync();
+        await Should.ThrowAsync<OperationCanceledException>(firstConnectTask.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The action is awaited before disposing")]
+    public async Task DisconnectAsync_ShouldThrow_WhenConnectAsyncWasNeverCalled()
+    {
+        using InMemoryMqttBroker broker = new();
+        using MockedMqttClient client = new(broker, Substitute.For<IMockedMqttOptions>());
+
+        Func<Task> act = () => client.DisconnectAsync(new MqttClientDisconnectOptions());
+
+        await act.ShouldThrowAsync<InvalidOperationException>();
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The action is awaited before disposing")]
+    public async Task PublishAsync_ShouldThrow_WhenConnectAsyncWasNeverCalled()
+    {
+        using InMemoryMqttBroker broker = new();
+        using MockedMqttClient client = new(broker, Substitute.For<IMockedMqttOptions>());
+
+        Func<Task> act = () => client.PublishAsync(new MqttApplicationMessageBuilder().WithTopic("topic").Build());
+
+        (await act.ShouldThrowAsync<InvalidOperationException>()).Message.ShouldBe("The client is not connected.");
+        broker.GetMessages("topic").ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task PublishAsync_ShouldAcknowledgeDeliveredMessage_WhenSubscriberHasNoMessageHandler()
+    {
+        using InMemoryMqttBroker broker = new();
+        using MockedMqttClient client = await CreateConnectedClientAsync(broker);
+        await client.SubscribeAsync(
+            new MqttClientSubscribeOptionsBuilder()
+                .WithTopicFilter("topic", MqttQualityOfServiceLevel.AtLeastOnce)
+                .Build());
+
+        await client.PublishAsync(
+            new MqttApplicationMessageBuilder()
+                .WithTopic("topic")
+                .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
+                .Build());
+
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
+        await broker.WaitUntilAllMessagesAreConsumedAsync([], timeout.Token);
+
+        broker.GetClientSession("client").GetPendingMessagesCount().ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task OnSessionTakenOver_ShouldReportNormalDisconnection_WhenConnectAsyncWasNeverCalled()
+    {
+        using InMemoryMqttBroker broker = new();
+        using MockedMqttClient client = new(broker, Substitute.For<IMockedMqttOptions>());
+        TaskCompletionSource<MqttClientDisconnectedEventArgs> disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.DisconnectedAsync += args =>
+        {
+            disconnected.TrySetResult(args);
+            return Task.CompletedTask;
+        };
+
+        client.OnSessionTakenOver();
+
+        MqttClientDisconnectedEventArgs eventArgs = await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        eventArgs.Reason.ShouldBe(MqttClientDisconnectReason.NormalDisconnection);
+    }
+
+    [Fact]
+    public async Task PingAsync_ShouldComplete()
+    {
+        using InMemoryMqttBroker broker = new();
+        using MockedMqttClient client = await CreateConnectedClientAsync(broker);
+
+        Task pingTask = client.PingAsync();
+
+        pingTask.IsCompletedSuccessfully.ShouldBeTrue();
+        await pingTask;
+    }
+
+    [Fact]
+    public async Task SendEnhancedAuthenticationExchangeDataAsync_ShouldComplete()
+    {
+        using InMemoryMqttBroker broker = new();
+        using MockedMqttClient client = await CreateConnectedClientAsync(broker);
+
+        Task sendTask = client.SendEnhancedAuthenticationExchangeDataAsync(new MqttEnhancedAuthenticationExchangeData());
+
+        sendTask.IsCompletedSuccessfully.ShouldBeTrue();
+        await sendTask;
+    }
+
     private static MqttClientOptions CreateOptions() =>
         new MqttClientOptionsBuilder()
             .WithClientId("client")
