@@ -16,7 +16,22 @@ public abstract class BrokerClient : IBrokerClient
 {
     private readonly ISilverbackLogger _logger;
 
+    // Makes the disconnect requests atomic with the connect requests and with the connect setting the status after ConnectCoreAsync,
+    // so that the latest request wins. It also guards the entering of the Disconnecting status with the tracking of the disconnect,
+    // and the replacement and the disposal of the token source.
+    private readonly System.Threading.Lock _connectionLock = new();
+
+    // Canceled when a disconnect is requested. A connect replaces it, superseding the disconnects requested before.
     private CancellationTokenSource _disconnectCancellationTokenSource = new();
+
+    // Completed when the ongoing connect leaves the Initializing status, for the disposal to wait for it. The Initialized handlers
+    // aren't waited for: they run once the client is connected and may wait for it to be disconnected.
+    private Task _connectTask = Task.CompletedTask;
+
+    // Completed when the ongoing disconnect ends, for the disposal to wait for it
+    private Task _disconnectTask = Task.CompletedTask;
+
+    private bool _isDisposed;
 
     // Holds the ClientStatus: connect and disconnect enter Initializing and Disconnecting atomically, so concurrent calls can't
     // both run their flow
@@ -91,65 +106,7 @@ public abstract class BrokerClient : IBrokerClient
     }
 
     /// <inheritdoc cref="IBrokerClient.ConnectAsync" />
-    public async ValueTask ConnectAsync()
-    {
-        // A failed connect whose disconnection failed as well left the client initialized: disconnect it first, without canceling
-        // the reconnection, since the connect follows. The flag isn't cleared here: a concurrent disconnect may hold the status and fail.
-        if (_isDisconnectPending == 1)
-        {
-            bool wasDisconnectRequested = _disconnectCancellationTokenSource.IsCancellationRequested;
-
-            await DisconnectAsync(true, true).ConfigureAwait(false);
-
-            // A disconnect requested meanwhile (e.g. by the Disconnecting handlers stopping after a fatal error) cancels the connect,
-            // like in TryReconnectAsync
-            if (!wasDisconnectRequested && _disconnectCancellationTokenSource.IsCancellationRequested)
-                return;
-        }
-
-        if (!TryChangeStatus(ClientStatus.Disconnected, ClientStatus.Initializing))
-            return;
-
-        int connectionId = Interlocked.Increment(ref _connectionId);
-        bool isStatusInitialized = false;
-
-        try
-        {
-            _logger.LogBrokerClientInitializing(this);
-
-            await Initializing.InvokeAsync(this).ConfigureAwait(false);
-
-            if (_disconnectCancellationTokenSource.IsCancellationRequested)
-            {
-                _disconnectCancellationTokenSource.Dispose();
-                _disconnectCancellationTokenSource = new CancellationTokenSource();
-            }
-
-            await ConnectCoreAsync().ConfigureAwait(false);
-
-            // Set before raising the event: its handlers start consuming and can take arbitrarily long, while the messages being
-            // processed already need a fully working client (e.g. to commit or to disconnect after a fatal error)
-            Status = ClientStatus.Initialized;
-            isStatusInitialized = true;
-
-            await Initialized.InvokeAsync(this).ConfigureAwait(false);
-
-            _logger.LogBrokerClientInitialized(this);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogBrokerClientInitializeError(this, ex);
-
-            // Nothing else changes the status while initializing. After that the client is really connected, unless a concurrent
-            // disconnect or reconnect already took over.
-            if (!isStatusInitialized)
-                Status = ClientStatus.Disconnected;
-            else if (connectionId == _connectionId)
-                await DisconnectAfterFailedConnectAsync().ConfigureAwait(false);
-
-            throw;
-        }
-    }
+    public ValueTask ConnectAsync() => ConnectAsync(false);
 
     /// <inheritdoc cref="IBrokerClient.DisconnectAsync" />
     public ValueTask DisconnectAsync() => DisconnectAsync(false);
@@ -178,21 +135,14 @@ public abstract class BrokerClient : IBrokerClient
         if (!disposing)
             return;
 
-        DisconnectAsync().SafeWait();
-
-        _disconnectCancellationTokenSource.Dispose();
+        DisposeClientAsync().SafeWait();
     }
 
     /// <inheritdoc cref="IAsyncDisposable.DisposeAsync" />
-    protected virtual async ValueTask DisposeCoreAsync()
-    {
-        await DisconnectAsync().ConfigureAwait(false);
-
-        _disconnectCancellationTokenSource.Dispose();
-    }
+    protected virtual ValueTask DisposeCoreAsync() => DisposeClientAsync();
 
     /// <summary>
-    ///     Called when <see cref="ConnectAsync" /> is called to initialize the client.
+    ///     Called when <see cref="ConnectAsync()" /> is called to initialize the client.
     /// </summary>
     /// <returns>
     ///     A <see cref="ValueTask" /> representing the asynchronous operation.
@@ -207,16 +157,151 @@ public abstract class BrokerClient : IBrokerClient
     /// </returns>
     protected abstract ValueTask DisconnectCoreAsync();
 
+    private async ValueTask ConnectAsync(bool isReconnecting)
+    {
+        // A connect supersedes the disconnects requested before it is called, also those an ongoing connect would otherwise honor
+        // after ConnectCoreAsync, for the latest request to win. A reconnect instead stops at any disconnect requested since it started.
+        if (!isReconnecting)
+        {
+            lock (_connectionLock)
+            {
+                if (_isDisposed)
+                    return;
+
+                SupersedeDisconnectRequest();
+            }
+        }
+
+        // A failed connect whose disconnection failed as well left the client initialized: disconnect it first, without canceling
+        // the reconnection, since the connect follows. The flag isn't cleared here: a concurrent disconnect may hold the status and fail.
+        if (_isDisconnectPending == 1)
+            await DisconnectAsync(true, true).ConfigureAwait(false);
+
+        TaskCompletionSource connectCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int connectionId;
+
+        lock (_connectionLock)
+        {
+            // A disconnect requested meanwhile (e.g. by the Disconnecting handlers stopping after a fatal error) cancels the connect.
+            // A connect while connecting or disconnecting is ignored.
+            if (_isDisposed ||
+                _disconnectCancellationTokenSource.IsCancellationRequested ||
+                !TryChangeStatus(ClientStatus.Disconnected, ClientStatus.Initializing))
+            {
+                return;
+            }
+
+            connectionId = Interlocked.Increment(ref _connectionId);
+            _connectTask = connectCompletion.Task;
+        }
+
+        try
+        {
+            await ConnectCoreFlowAsync(connectionId, connectCompletion).ConfigureAwait(false);
+        }
+        finally
+        {
+            connectCompletion.TrySetResult();
+        }
+    }
+
+    private async ValueTask ConnectCoreFlowAsync(int connectionId, TaskCompletionSource connectCompletion)
+    {
+        bool isStatusInitialized = false;
+        TaskCompletionSource? disconnectCompletion = null;
+
+        try
+        {
+            _logger.LogBrokerClientInitializing(this);
+
+            await Initializing.InvokeAsync(this).ConfigureAwait(false);
+
+            await ConnectCoreAsync().ConfigureAwait(false);
+
+            // Initialized is set before raising the event: its handlers start consuming and can take arbitrarily long, while the
+            // messages being processed already need a fully working client (e.g. to commit or to disconnect after a fatal error).
+            // A disconnect requested until now, and not superseded by a later connect, returned without disconnecting the client,
+            // which wasn't initialized yet: the status goes to Disconnecting instead, for no concurrent disconnect or reconnect to take
+            // over, and the client is disconnected here.
+            lock (_connectionLock)
+            {
+                if (_disconnectCancellationTokenSource.IsCancellationRequested)
+                    disconnectCompletion = BeginDisconnect();
+                else
+                    Status = ClientStatus.Initialized;
+
+                connectCompletion.SetResult();
+            }
+
+            if (disconnectCompletion == null)
+            {
+                isStatusInitialized = true;
+
+                await Initialized.InvokeAsync(this).ConfigureAwait(false);
+
+                _logger.LogBrokerClientInitialized(this);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogBrokerClientInitializeError(this, ex);
+
+            // Nothing else changes the status while initializing. After that the client is really connected, unless a concurrent
+            // disconnect or reconnect already took over.
+            if (!isStatusInitialized)
+                Status = ClientStatus.Disconnected;
+            else if (connectionId == _connectionId)
+                await DisconnectAfterFailedConnectAsync().ConfigureAwait(false);
+
+            throw;
+        }
+
+        if (disconnectCompletion != null)
+            await DisconnectRequestedWhileConnectingAsync(disconnectCompletion).ConfigureAwait(false);
+    }
+
     private async ValueTask DisconnectAsync(bool isRestarting, bool isAfterFailedConnect = false)
     {
-        if (!isRestarting && !_disconnectCancellationTokenSource.IsCancellationRequested)
-            await _disconnectCancellationTokenSource.CancelAsync().ConfigureAwait(false);
+        if (!isRestarting)
+            await RequestDisconnectAsync().ConfigureAwait(false);
+
+        TaskCompletionSource disconnectCompletion;
 
         // A concurrent or reentrant call returns without waiting for the ongoing disconnect, which would deadlock when called
-        // from the Disconnecting handlers or from code they wait for
-        if (!TryChangeStatus(ClientStatus.Initialized, ClientStatus.Disconnecting))
-            return;
+        // from the Disconnecting handlers or from code they wait for. Likewise, it doesn't wait for the ongoing connect, which then
+        // disconnects the client itself.
+        lock (_connectionLock)
+        {
+            if (Status != ClientStatus.Initialized)
+                return;
 
+            disconnectCompletion = BeginDisconnect();
+        }
+
+        await DisconnectCoreFlowAsync(isAfterFailedConnect, disconnectCompletion).ConfigureAwait(false);
+    }
+
+    // Enters the Disconnecting status. Requires the lock, held since the status was read.
+    private TaskCompletionSource BeginDisconnect()
+    {
+        TaskCompletionSource disconnectCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Status = ClientStatus.Disconnecting;
+        _disconnectTask = disconnectCompletion.Task;
+
+        return disconnectCompletion;
+    }
+
+    // Not disposed, since a concurrent disconnect could still be canceling it. Being canceled, it holds no resources.
+    // Requires the lock.
+    private void SupersedeDisconnectRequest()
+    {
+        if (_disconnectCancellationTokenSource.IsCancellationRequested)
+            _disconnectCancellationTokenSource = new CancellationTokenSource();
+    }
+
+    // Requires the Disconnecting status, entered via BeginDisconnect
+    private async ValueTask DisconnectCoreFlowAsync(bool isAfterFailedConnect, TaskCompletionSource disconnectCompletion)
+    {
         try
         {
             _logger.LogBrokerClientDisconnecting(this);
@@ -243,6 +328,10 @@ public abstract class BrokerClient : IBrokerClient
             Status = ClientStatus.Initialized;
             throw;
         }
+        finally
+        {
+            disconnectCompletion.SetResult();
+        }
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Logged by DisconnectAsync")]
@@ -259,6 +348,65 @@ public abstract class BrokerClient : IBrokerClient
         }
     }
 
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Logged by DisconnectCoreFlowAsync")]
+    private async ValueTask DisconnectRequestedWhileConnectingAsync(TaskCompletionSource disconnectCompletion)
+    {
+        try
+        {
+            // Like after a failed connect, a failed disconnect leaves the client to be disconnected before connecting again
+            await DisconnectCoreFlowAsync(isAfterFailedConnect: true, disconnectCompletion).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // The connect succeeded and the disconnect requester already returned: the client is left initialized, to be disconnected
+            // by the next connect, disconnect or disposal
+        }
+    }
+
+    // The token source is canceled under the lock, while its callbacks (the retry delay of TryReconnectAsync) run asynchronously
+    private Task RequestDisconnectAsync()
+    {
+        lock (_connectionLock)
+        {
+            // The disposed token source was canceled before
+            return _disconnectCancellationTokenSource.IsCancellationRequested
+                ? Task.CompletedTask
+                : _disconnectCancellationTokenSource.CancelAsync();
+        }
+    }
+
+    // Waits for the ongoing connect, which the requested disconnect stops right after ConnectCoreAsync, and for the ongoing disconnect
+    // of another flow, which leaves the client initialized if it fails. Then disconnects the client if still initialized, not to leave
+    // it connecting or connected, and disposes the token source only when no connect can use it anymore.
+    private async ValueTask DisposeClientAsync()
+    {
+        lock (_connectionLock)
+        {
+            _isDisposed = true;
+        }
+
+        await RequestDisconnectAsync().ConfigureAwait(false);
+
+        while (true)
+        {
+            Task ongoingFlowsTask;
+
+            lock (_connectionLock)
+            {
+                if (Status == ClientStatus.Disconnected && _connectTask.IsCompleted && _disconnectTask.IsCompleted)
+                {
+                    _disconnectCancellationTokenSource.Dispose();
+                    return;
+                }
+
+                ongoingFlowsTask = Task.WhenAll(_connectTask, _disconnectTask);
+            }
+
+            await ongoingFlowsTask.ConfigureAwait(false);
+            await DisconnectAsync(true).ConfigureAwait(false);
+        }
+    }
+
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Logged")]
     private async ValueTask<bool> TryReconnectAsync()
     {
@@ -266,21 +414,27 @@ public abstract class BrokerClient : IBrokerClient
         {
             await DisconnectAsync(true).ConfigureAwait(false);
 
-            if (_disconnectCancellationTokenSource.Token.IsCancellationRequested)
+            if (_disconnectCancellationTokenSource.IsCancellationRequested)
                 return true;
 
-            await ConnectAsync().ConfigureAwait(false);
+            await ConnectAsync(true).ConfigureAwait(false);
 
             return true;
         }
         catch (Exception ex)
         {
-            if (_disconnectCancellationTokenSource.Token.IsCancellationRequested)
-                return true;
+            CancellationToken disconnectCancellationToken;
+
+            lock (_connectionLock)
+            {
+                // Checked first, since the disposed token source was canceled before and its token can't be read anymore
+                if (_disconnectCancellationTokenSource.IsCancellationRequested)
+                    return true;
+
+                disconnectCancellationToken = _disconnectCancellationTokenSource.Token;
+            }
 
             _logger.LogBrokerClientReconnectError(this, BrokerConstants.ConsumerReconnectRetryDelay, ex);
-
-            CancellationToken disconnectCancellationToken = _disconnectCancellationTokenSource.Token;
 
             // A disconnect during the delay stops the retries, as when it happens during the connect
             await Task.Delay(BrokerConstants.ConsumerReconnectRetryDelay, disconnectCancellationToken)

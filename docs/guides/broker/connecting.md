@@ -295,7 +295,7 @@ public class ConsumerManagementService
 }
 ```
 
-`ConnectAsync` returns immediately if the client is already connected, connecting or disconnecting, and disconnects and connects again a client left initialized by a failed connect whose cleanup failed as well, so it can be called for every consumer.
+`ConnectAsync` returns immediately if the client is already connected, connecting or disconnecting, and disconnects and connects again a client left initialized by a failed connect whose cleanup failed as well, or by a failed disconnect requested while it was connecting, so it can be called for every consumer.
 
 > [!Tip]
 > Assigning unique names to clients helps manage them programmatically.
