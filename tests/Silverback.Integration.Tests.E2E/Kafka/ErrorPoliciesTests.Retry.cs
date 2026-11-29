@@ -915,6 +915,7 @@ public partial class ErrorPoliciesTests
         int tryCount = 0;
         int completedBatches = 0;
 
+        // The extra batch subscribers verify that their streams are canceled as well
         await Host.ConfigureServicesAndRunAsync(services => services
             .AddLogging()
             .AddSilverback()
@@ -929,8 +930,6 @@ public partial class ErrorPoliciesTests
                         .EnableBatchProcessing(100, TimeSpan.FromMilliseconds(100))
                         .OnError(policy => policy.Retry(10)))))
             .AddDelegateSubscriber<IEnumerable<IIntegrationEvent>>(HandleBatch)
-
-            // Extra batch subscribers, to verify that their streams are canceled as well
             .AddDelegateSubscriber<IEnumerable<TestEventFour>>(_ =>
             {
                 // Do nothing
