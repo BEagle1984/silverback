@@ -69,9 +69,9 @@ internal sealed class MockedConfluentSchemaRegistryClient : ISchemaRegistryClien
     public Task<List<Association>> GetAssociationsByResourceNameAsync(
         string resourceName,
         string resourceNamespace,
-        string resourceType,
-        List<string> associationTypes,
-        string lifecycle,
+        string? resourceType,
+        List<string>? associationTypes,
+        string? lifecycle,
         int offset,
         int limit)
     {
@@ -79,10 +79,10 @@ internal sealed class MockedConfluentSchemaRegistryClient : ISchemaRegistryClien
         {
             IEnumerable<Association> associations = _associations.Where(association =>
                 association.ResourceName == resourceName &&
-                association.ResourceNamespace == resourceNamespace &&
-                association.ResourceType == resourceType &&
-                association.Lifecycle == lifecycle &&
-                (associationTypes.Count == 0 || associationTypes.Contains(association.AssociationType)));
+                (resourceNamespace == AssociatedNameStrategy.NamespaceWildcard || association.ResourceNamespace == resourceNamespace) &&
+                (resourceType == null || association.ResourceType == resourceType) &&
+                (lifecycle == null || association.Lifecycle == lifecycle) &&
+                MatchesAssociationTypes(association, associationTypes));
 
             if (offset > 0)
                 associations = associations.Skip(offset);
@@ -146,14 +146,14 @@ internal sealed class MockedConfluentSchemaRegistryClient : ISchemaRegistryClien
         }
     }
 
-    public Task DeleteAssociationsAsync(string resourceId, string resourceType, List<string> associationTypes, bool cascadeLifecycle)
+    public Task DeleteAssociationsAsync(string resourceId, string? resourceType, List<string>? associationTypes, bool cascadeLifecycle)
     {
         lock (_associationsLock)
         {
             _associations.RemoveAll(association =>
                 association.ResourceId == resourceId &&
-                association.ResourceType == resourceType &&
-                (associationTypes.Count == 0 || associationTypes.Contains(association.AssociationType)));
+                (resourceType == null || association.ResourceType == resourceType) &&
+                MatchesAssociationTypes(association, associationTypes));
 
             return Task.CompletedTask;
         }
@@ -220,6 +220,9 @@ internal sealed class MockedConfluentSchemaRegistryClient : ISchemaRegistryClien
     }
 
     private static int GetNextVersion(List<RegisteredSchema> registeredSchemas) => registeredSchemas.Count + 1;
+
+    private static bool MatchesAssociationTypes(Association association, List<string>? associationTypes) =>
+        associationTypes == null || associationTypes.Count == 0 || associationTypes.Contains(association.AssociationType);
 
     private Task<RegisteredSchema> RegisterSchemaAsync(string subject, string schemaString, SchemaType schemaType, bool normalize)
     {

@@ -7,6 +7,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Net;
 using System.Threading.Tasks;
+using Confluent.Kafka;
 using Confluent.SchemaRegistry;
 using Shouldly;
 using Silverback.Messaging.Serialization;
@@ -646,6 +647,68 @@ public class MockedConfluentSchemaRegistryClientTests
         associations.ShouldHaveSingleItem().Subject.ShouldBe("subject2");
     }
 
+    [Fact]
+    public async Task GetAssociationsByResourceNameAsync_ShouldNotFilter_WhenOptionalFiltersAreNull()
+    {
+        await _client.CreateAssociationAsync(
+            CreateAssociationRequest(
+                "topic1",
+                "topic1-id",
+                CreateAssociationInfo("subject1", "key"),
+                CreateAssociationInfo("subject2", "value", "WEAK")));
+        await _client.CreateAssociationAsync(
+            new AssociationCreateOrUpdateRequest
+            {
+                ResourceName = "topic1",
+                ResourceNamespace = "cluster1",
+                ResourceId = "topic1-other-id",
+                ResourceType = "other",
+                Associations = [CreateAssociationInfo("subject3", "value")]
+            });
+
+        List<Association> associations = await _client.GetAssociationsByResourceNameAsync("topic1", "cluster1", null, null, null, 0, -1);
+
+        associations.Select(association => association.Subject).ShouldBe(["subject1", "subject2", "subject3"]);
+    }
+
+    [Fact]
+    public async Task GetAssociationsByResourceNameAsync_ShouldMatchAnyNamespace_WhenNamespaceIsWildcard()
+    {
+        await _client.CreateAssociationAsync(CreateAssociationRequest("topic1", "topic1-id", CreateAssociationInfo("subject1", "value")));
+        await _client.CreateAssociationAsync(
+            new AssociationCreateOrUpdateRequest
+            {
+                ResourceName = "topic1",
+                ResourceNamespace = "cluster2",
+                ResourceId = "topic1-cluster2-id",
+                ResourceType = "topic",
+                Associations = [CreateAssociationInfo("subject2", "value")]
+            });
+        await _client.CreateAssociationAsync(CreateAssociationRequest("topic2", "topic2-id", CreateAssociationInfo("subject3", "value")));
+
+        List<Association> associations = await _client.GetAssociationsByResourceNameAsync("topic1", "-", "topic", [], "STRONG", 0, -1);
+
+        associations.Select(association => association.Subject).ShouldBe(["subject1", "subject2"]);
+    }
+
+    [Theory]
+    [InlineData("STRONG")]
+    [InlineData("WEAK")]
+    [InlineData(null)]
+    public async Task GetAssociationsByResourceNameAsync_ShouldResolveAssociatedSubjectName(string? lifecycle)
+    {
+        await _client.CreateAssociationAsync(
+            CreateAssociationRequest(
+                "topic1",
+                "topic1-id",
+                CreateAssociationInfo("custom-subject", "value", lifecycle)));
+        AssociatedNameStrategy strategy = new(_client, []);
+
+        string? subject = await strategy.GetSubjectNameAsync(new SerializationContext(MessageComponentType.Value, "topic1"), "MyRecord");
+
+        subject.ShouldBe("custom-subject");
+    }
+
     [Theory]
     [InlineData(0, -1, new[] { "subject1", "subject2", "subject3" })]
     [InlineData(0, 0, new[] { "subject1", "subject2", "subject3" })]
@@ -708,6 +771,23 @@ public class MockedConfluentSchemaRegistryClientTests
     }
 
     [Fact]
+    public async Task DeleteAssociationsAsync_ShouldDeleteAllAssociationsOfResource_WhenOptionalFiltersAreNull()
+    {
+        await _client.CreateAssociationAsync(
+            CreateAssociationRequest(
+                "topic1",
+                "topic1-id",
+                CreateAssociationInfo("subject1", "key"),
+                CreateAssociationInfo("subject2", "value")));
+        await _client.CreateAssociationAsync(CreateAssociationRequest("topic2", "topic2-id", CreateAssociationInfo("subject3", "value")));
+
+        await _client.DeleteAssociationsAsync("topic1-id", null, null, false);
+
+        (await GetAssociationsAsync("topic1")).ShouldBeEmpty();
+        (await GetAssociationsAsync("topic2")).ShouldHaveSingleItem().Subject.ShouldBe("subject3");
+    }
+
+    [Fact]
     public async Task DeleteAssociationsAsync_ShouldNotDeleteAssociationsOfOtherResourceType()
     {
         await _client.CreateAssociationAsync(CreateAssociationRequest("topic1", "topic1-id", CreateAssociationInfo("subject1", "value")));
@@ -733,7 +813,7 @@ public class MockedConfluentSchemaRegistryClientTests
     private static AssociationCreateOrUpdateInfo CreateAssociationInfo(
         string subject,
         string associationType,
-        string lifecycle = "STRONG",
+        string? lifecycle = "STRONG",
         bool? frozen = null) =>
         new()
         {
