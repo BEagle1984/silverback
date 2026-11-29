@@ -101,6 +101,8 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
             if (IsRestartPending)
             {
                 SetReplayPendingCore(message);
+
+                // Doesn't throw only if a concurrent restart removed the requests in the meantime, and the replay is then taken below
                 ThrowIfRestartPendingCore();
             }
 
@@ -303,7 +305,7 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
             // restart to abort the sequence and replay its other messages.
             bool isObservedByReader = currentMessages.Length == 1 && _currentMessage == currentMessages[0] &&
                                       !currentMessages[0].IsDeferred && !currentMessages[0].IsTracked &&
-                                      _pendingMessages.Last?.Value == currentMessages[0];
+                                      _pendingMessages.Last == currentMessages[0].PendingNode;
 
             long fromPosition = currentMessages.Min(message => message.Position);
 
@@ -351,6 +353,7 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
         int current;
         int updated;
 
+        // Retried only if a rollback added a request concurrently
         do
         {
             current = _restartRequestsCount;
@@ -449,6 +452,7 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
             return true;
         }
 
+        // Never reached: the count matches the pending messages flagged for replay
         return false;
     }
 }

@@ -10,6 +10,7 @@ using MQTTnet.Protocol;
 using Silverback.Collections;
 using Silverback.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
+using Silverback.Messaging.Sequences.Batch;
 using Silverback.Util;
 
 namespace Silverback.Messaging.Configuration.Mqtt;
@@ -84,9 +85,14 @@ public sealed partial record MqttClientConfiguration : IValidatableSettings
     internal bool AreHeadersSupported => ProtocolVersion >= MqttProtocolVersion.V500;
 
     /// <summary>
+    ///     Gets the batch settings, or <c>null</c> if batch processing isn't enabled.
+    /// </summary>
+    internal BatchSettings? Batch => ConsumerEndpoints.Select(endpoint => endpoint.Batch).FirstOrDefault(batch => batch is { Size: > 1 });
+
+    /// <summary>
     ///     Gets the batch size, or <c>null</c> if batch processing isn't enabled.
     /// </summary>
-    internal int? BatchSize => ConsumerEndpoints.FirstOrDefault(endpoint => endpoint.Batch is { Size: > 1 })?.Batch?.Size;
+    internal int? BatchSize => Batch?.Size;
 
     /// <summary>
     ///     Gets a value indicating whether the batches are acknowledged, which happens only with QoS 1 or 2.
@@ -202,7 +208,7 @@ public sealed partial record MqttClientConfiguration : IValidatableSettings
 
     private void ValidateBatchProcessing()
     {
-        if (BatchSize is not { } batchSize)
+        if (Batch is not { } batch)
             return;
 
         if (!AreHeadersSupported)
@@ -223,7 +229,7 @@ public sealed partial record MqttClientConfiguration : IValidatableSettings
 
         // The broker stops delivering when too many messages are waiting for acknowledgment, and a broker can enforce a limit lower than
         // the receive maximum requested by the client: a batch could never be completed without a timeout
-        if (ConsumerEndpoints.First().Batch?.MaxWaitTime == null)
+        if (batch.MaxWaitTime == null)
         {
             throw new BrokerConfigurationException(
                 "Batch.MaxWaitTime is required when consuming with QoS 1 or 2, since the broker stops delivering when too many " +
@@ -233,7 +239,7 @@ public sealed partial record MqttClientConfiguration : IValidatableSettings
         if (MaxBatchedMessagesCount > EffectiveReceiveMaximum)
         {
             throw new BrokerConfigurationException(
-                $"Batch.Size ({batchSize}) multiplied by {nameof(MaxDegreeOfParallelism)} ({MaxDegreeOfParallelism}) exceeds " +
+                $"Batch.Size ({batch.Size}) multiplied by {nameof(MaxDegreeOfParallelism)} ({MaxDegreeOfParallelism}) exceeds " +
                 $"{nameof(ReceiveMaximum)} ({EffectiveReceiveMaximum}), which limits the number of messages that can be waiting " +
                 $"for acknowledgment. Lower Batch.Size or {nameof(MaxDegreeOfParallelism)}, or raise {nameof(ReceiveMaximum)} " +
                 "(see LimitUnacknowledgedPublications).");

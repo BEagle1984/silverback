@@ -136,6 +136,8 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
             // cancellation through the failed processing (e.g. stopped by the error policy): rethrow the acknowledgment failure, which
             // disconnects the client, otherwise the reader would exit as canceled, leaving the deliveries pending
             await consumedMessage.TaskCompletionSource.Task.ConfigureAwait(false);
+
+            // Never reached, since the task is faulted, but the catch can't fall through without assigning the context
             throw;
         }
 
