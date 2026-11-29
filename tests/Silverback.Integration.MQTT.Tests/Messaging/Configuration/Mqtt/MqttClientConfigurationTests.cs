@@ -8,6 +8,7 @@ using System.Net;
 using MQTTnet;
 using MQTTnet.Formatter;
 using MQTTnet.Protocol;
+using NSubstitute;
 using Shouldly;
 using Silverback.Collections;
 using Silverback.Messaging.Configuration;
@@ -394,6 +395,28 @@ public class MqttClientConfigurationTests
                     Topics = new ValueReadOnlyCollection<string>(["topic1"]),
                     Deserializer = new JsonMessageDeserializer<TestEventOne>(),
                     ErrorPolicy = new ErrorPolicyChain(new RetryErrorPolicy { MaxFailedAttempts = 5 })
+                }
+            ])
+        };
+
+        Action act = configuration.Validate;
+
+        act.ShouldNotThrow();
+    }
+
+    [Fact]
+    public void Validate_ShouldNotThrow_WhenProtocolIs300AndErrorPolicyIsCustom()
+    {
+        MqttClientConfiguration configuration = GetValidConfiguration() with
+        {
+            ProtocolVersion = MqttProtocolVersion.V311,
+            ConsumerEndpoints = new ValueReadOnlyCollection<MqttConsumerEndpointConfiguration>(
+            [
+                new MqttConsumerEndpointConfiguration
+                {
+                    Topics = new ValueReadOnlyCollection<string>(["topic1"]),
+                    Deserializer = new JsonMessageDeserializer<TestEventOne>(),
+                    ErrorPolicy = Substitute.For<IErrorPolicy>()
                 }
             ])
         };

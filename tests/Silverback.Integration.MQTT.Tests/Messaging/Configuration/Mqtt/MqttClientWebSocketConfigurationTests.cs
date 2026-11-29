@@ -47,6 +47,26 @@ public class MqttClientWebSocketConfigurationTests
     }
 
     [Fact]
+    public void ToString_ShouldReturnUri()
+    {
+        MqttClientWebSocketConfiguration configuration = GetValidConfiguration();
+
+        string result = configuration.ToString();
+
+        result.ShouldBe("ws://test:1883/mqtt");
+    }
+
+    [Fact]
+    public void ToString_ShouldReturnPlaceholder_WhenUriIsNull()
+    {
+        MqttClientWebSocketConfiguration configuration = GetValidConfiguration() with { Uri = null };
+
+        string result = configuration.ToString();
+
+        result.ShouldBe("[undefined uri]");
+    }
+
+    [Fact]
     public void ToMqttNetType_ShouldMapProxy()
     {
         MqttClientWebSocketConfiguration configuration = GetValidConfiguration() with

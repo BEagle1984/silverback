@@ -12,6 +12,7 @@ using MQTTnet.Formatter;
 using MQTTnet.Protocol;
 using NSubstitute;
 using Shouldly;
+using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Messaging.Producing.EndpointResolvers;
 using Silverback.Messaging.Serialization;
@@ -89,6 +90,39 @@ public class MqttClientConfigurationBuilderTests
         tcpConfiguration.RemoteEndpoint.ShouldBe(new DnsEndPoint("tests-server", useTls ? 8883 : 1883));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Build_ShouldInferPortFromTls_WhenConnectingToIpEndPointWithoutPort(bool useTls)
+    {
+        MqttClientConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        builder.ConnectViaTcp(new IPEndPoint(IPAddress.Parse("1.2.3.4"), 0));
+
+        if (useTls)
+            builder.EnableTls();
+        else
+            builder.DisableTls();
+
+        MqttClientConfiguration configuration = builder.Build();
+        MqttClientTcpConfiguration tcpConfiguration = configuration.Channel.ShouldBeOfType<MqttClientTcpConfiguration>();
+        tcpConfiguration.RemoteEndpoint.ShouldBe(new IPEndPoint(IPAddress.Parse("1.2.3.4"), useTls ? 8883 : 1883));
+    }
+
+    [Fact]
+    public void Build_ShouldNotChangePort_WhenConnectingToIpEndPointWithPort()
+    {
+        MqttClientConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        builder
+            .ConnectViaTcp(new IPEndPoint(IPAddress.Parse("1.2.3.4"), 1234))
+            .EnableTls();
+
+        MqttClientConfiguration configuration = builder.Build();
+        MqttClientTcpConfiguration tcpConfiguration = configuration.Channel.ShouldBeOfType<MqttClientTcpConfiguration>();
+        tcpConfiguration.RemoteEndpoint.ShouldBe(new IPEndPoint(IPAddress.Parse("1.2.3.4"), 1234));
+    }
+
     [Fact]
     public void Produce_ShouldAddEndpoints()
     {
@@ -126,6 +160,23 @@ public class MqttClientConfigurationBuilderTests
         MqttStaticProducerEndpointResolver resolver = endpoint.EndpointResolver.ShouldBeOfType<MqttStaticProducerEndpointResolver>();
         resolver.Topic.ShouldBe("topic1");
         endpoint.Serializer.ShouldBeOfType<JsonMessageSerializer>();
+    }
+
+    [Fact]
+    public void Produce_ShouldAddNamedEndpointWithGenericMessageType_WhenNoTypeIsSpecified()
+    {
+        MqttClientConfigurationBuilder builder = GetBuilderWithValidConfiguration();
+
+        builder
+            .Produce("endpoint1", endpoint => endpoint.ProduceTo("topic1"))
+            .Produce("endpoint1", endpoint => endpoint.ProduceTo("topic2"));
+
+        MqttClientConfiguration configuration = builder.Build();
+        MqttProducerEndpointConfiguration endpoint = configuration.ProducerEndpoints.ShouldHaveSingleItem();
+        endpoint.FriendlyName.ShouldBe("endpoint1");
+        endpoint.MessageType.ShouldBe(typeof(object));
+        MqttStaticProducerEndpointResolver resolver = endpoint.EndpointResolver.ShouldBeOfType<MqttStaticProducerEndpointResolver>();
+        resolver.Topic.ShouldBe("topic1");
     }
 
     [Fact]
@@ -494,6 +545,19 @@ public class MqttClientConfigurationBuilderTests
     }
 
     [Fact]
+    public void Build_ShouldThrow_WhenLastWillMessageTopicIsNotSet()
+    {
+        MqttClientConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        builder.SendLastWillMessage<TestEventOne>(lastWill => lastWill.SendMessage(new TestEventOne()));
+
+        Action act = () => builder.Build();
+
+        Exception exception = act.ShouldThrow<BrokerConfigurationException>();
+        exception.Message.ShouldBe("WillMessage.Topic is required.");
+    }
+
+    [Fact]
     public void WithEnhancedAuthentication_ShouldSetAuthenticationMethodAndData()
     {
         MqttClientConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
@@ -708,6 +772,19 @@ public class MqttClientConfigurationBuilderTests
     }
 
     [Fact]
+    public void WithCredentials_ShouldSetCredentialsWithoutPassword_WhenStringPasswordIsNull()
+    {
+        MqttClientConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        builder.WithCredentials("user", (string?)null);
+
+        MqttClientConfiguration configuration = builder.Build();
+        configuration.Credentials.ShouldNotBeNull();
+        configuration.Credentials.GetUserName(configuration.GetMqttClientOptions()).ShouldBe("user");
+        configuration.Credentials.GetPassword(configuration.GetMqttClientOptions()).ShouldBeNull();
+    }
+
+    [Fact]
     public void WithCredentials_ShouldSetCredentialsWithBytesPassword()
     {
         byte[] passwordBytes = "pass"u8.ToArray();
@@ -791,6 +868,49 @@ public class MqttClientConfigurationBuilderTests
         MqttClientTcpConfiguration tcpConfiguration = configuration.Channel.ShouldBeOfType<MqttClientTcpConfiguration>();
         tcpConfiguration.RemoteEndpoint.ShouldBe(new DnsEndPoint("test", 42));
         tcpConfiguration.Tls.UseTls.ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData("mqtt://test", 1883)]
+    [InlineData("tcp://test", 1883)]
+    [InlineData("mqtts://test", 8883)]
+    public void ConnectTo_ShouldInferPort_WhenPortIsNotSpecified(string uri, int expectedPort)
+    {
+        MqttClientConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        builder.ConnectTo(uri);
+
+        MqttClientConfiguration configuration = builder.Build();
+
+        MqttClientTcpConfiguration tcpConfiguration = configuration.Channel.ShouldBeOfType<MqttClientTcpConfiguration>();
+        tcpConfiguration.RemoteEndpoint.ShouldBe(new DnsEndPoint("test", expectedPort));
+    }
+
+    [Theory]
+    [InlineData("http://test:42")]
+    [InlineData("ftp://test")]
+    public void ConnectTo_ShouldThrow_WhenSchemeIsNotSupported(string uri)
+    {
+        MqttClientConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        Action act = () => builder.ConnectTo(uri);
+
+        Exception exception = act.ShouldThrow<ArgumentException>();
+        exception.Message.ShouldBe("Unexpected scheme in uri.");
+    }
+
+    [Fact]
+    public void ConnectTo_ShouldSetEmptyPassword_WhenUriContainsUsernameOnly()
+    {
+        MqttClientConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        builder.ConnectTo("mqtt://user@test:42");
+
+        MqttClientConfiguration configuration = builder.Build();
+
+        configuration.Credentials.ShouldNotBeNull();
+        configuration.Credentials.GetUserName(configuration.GetMqttClientOptions()).ShouldBe("user");
+        configuration.Credentials.GetPassword(configuration.GetMqttClientOptions()).ShouldBe([]);
     }
 
     [Fact]
