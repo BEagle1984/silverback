@@ -188,7 +188,7 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
 
     private int GetPartitionIndex(IInMemoryTopic topic, byte[]? messageKey)
     {
-        if (messageKey == null)
+        if (messageKey == null || messageKey.Length == 0)
             return GetNextRoundRobinPartition(topic);
 
         return messageKey[^1] % topic.Partitions.Count;

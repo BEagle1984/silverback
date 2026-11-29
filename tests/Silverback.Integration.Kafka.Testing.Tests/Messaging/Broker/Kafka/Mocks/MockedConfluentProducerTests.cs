@@ -105,6 +105,20 @@ public class MockedConfluentProducerTests
         ]);
     }
 
+    [Fact]
+    public async Task ProduceAsync_ShouldRoundRobinPartitions_WhenKeyIsEmpty()
+    {
+        using MockedConfluentProducer producer = CreateProducer();
+        List<TopicPartitionOffset> results = [];
+
+        for (int i = 0; i < 2; i++)
+        {
+            results.Add((await producer.ProduceAsync("topic", new Message<byte[]?, byte[]?> { Key = [], Value = [1] })).TopicPartitionOffset);
+        }
+
+        results.ShouldBe([new TopicPartitionOffset("topic", 0, 0), new TopicPartitionOffset("topic", 1, 0)]);
+    }
+
     [Theory]
     [InlineData(new byte[] { 4 }, 1)]
     [InlineData(new byte[] { 1, 5 }, 2)]
