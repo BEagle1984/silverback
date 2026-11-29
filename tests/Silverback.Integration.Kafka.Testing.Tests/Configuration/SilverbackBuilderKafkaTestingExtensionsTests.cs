@@ -95,6 +95,21 @@ public class SilverbackBuilderKafkaTestingExtensionsTests
     }
 
     [Fact]
+    public void UseMockedKafka_ShouldApplyOptionsOfEachCall_WhenCalledMoreThanOnce()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedKafka(mockedKafkaOptions => mockedKafkaOptions.WithDefaultPartitionsCount(3)))
+            .UseMockedKafka(mockedKafkaOptions => mockedKafkaOptions.DelayPartitionsAssignment(TimeSpan.FromSeconds(1))));
+
+        serviceProvider.GetServices<IMockedKafkaOptions>().ShouldHaveSingleItem();
+        IMockedKafkaOptions options = serviceProvider.GetRequiredService<IMockedKafkaOptions>();
+        options.DefaultPartitionsCount.ShouldBe(3);
+        options.PartitionsAssignmentDelay.ShouldBe(TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
     public void UseMockedConfluentSchemaRegistry_ShouldReplaceSchemaRegistryClientFactory()
     {
         IServiceCollection? serviceCollection = null;

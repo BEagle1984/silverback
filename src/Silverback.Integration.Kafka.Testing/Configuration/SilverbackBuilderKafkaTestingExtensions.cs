@@ -41,7 +41,6 @@ public static class SilverbackBuilderKafkaTestingExtensions
             .RemoveAll<IConfluentConsumerBuilder>()
             .RemoveAll<IConfluentProducerBuilder>()
             .RemoveAll<IConfluentAdminClientFactory>()
-            .AddSingleton<IMockedKafkaOptions>(new MockedKafkaOptions())
             .AddTransient<IConfluentProducerBuilder, MockedConfluentProducerBuilder>()
             .AddTransient<IConfluentConsumerBuilder, MockedConfluentConsumerBuilder>()
             .AddSingleton<IConfluentAdminClientFactory, MockedConfluentAdminClientFactory>()
@@ -49,6 +48,9 @@ public static class SilverbackBuilderKafkaTestingExtensions
             .AddSingleton<IInMemoryTopicCollection, InMemoryTopicCollection>()
             .AddSingleton<IInMemoryTransactionManager, InMemoryTransactionManager>()
             .AddSingleton<IKafkaTestingHelper, KafkaTestingHelper>();
+
+        // Reuse the options of a previous call, since the options builder configures the first registered instance
+        builder.Services.TryAddSingleton<IMockedKafkaOptions>(new MockedKafkaOptions());
 
         MockedKafkaOptionsBuilder optionsBuilder = new(builder.Services);
         optionsAction?.Invoke(optionsBuilder);

@@ -44,4 +44,16 @@ public class SilverbackBuilderMqttTestingExtensionsTests
 
         serviceProvider.GetRequiredService<IMockedMqttOptions>().ConnectionDelay.ShouldBe(TimeSpan.FromSeconds(42));
     }
+
+    [Fact]
+    public void UseMockedMqtt_ShouldApplyOptions_WhenCalledMoreThanOnce()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .UseMockedMqtt(mockedOptions => mockedOptions.DelayConnection(TimeSpan.FromSeconds(42))));
+
+        serviceProvider.GetServices<IMockedMqttOptions>().ShouldHaveSingleItem().ConnectionDelay.ShouldBe(TimeSpan.FromSeconds(42));
+    }
 }

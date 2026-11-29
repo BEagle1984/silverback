@@ -39,9 +39,11 @@ public static class SilverbackBuilderMqttTestingExtensions
         builder.Services
             .RemoveAll<IMqttNetClientFactory>()
             .AddSingleton<IMqttNetClientFactory, MockedMqttNetClientFactory>()
-            .AddSingleton<IMockedMqttOptions>(new MockedMqttOptions())
             .AddSingleton<IInMemoryMqttBroker, InMemoryMqttBroker>()
             .AddSingleton<IMqttTestingHelper, MqttTestingHelper>();
+
+        // Reuse the options of a previous call, since the options builder configures the first registered instance
+        builder.Services.TryAddSingleton<IMockedMqttOptions>(new MockedMqttOptions());
 
         MockedMqttOptionsBuilder optionsBuilder = new(builder.Services);
         optionsAction?.Invoke(optionsBuilder);
