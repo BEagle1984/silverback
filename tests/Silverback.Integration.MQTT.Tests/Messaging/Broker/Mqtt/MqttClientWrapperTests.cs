@@ -1122,6 +1122,55 @@ public class MqttClientWrapperTests
         innerException.Result.ShouldBeSameAs(harness.PublishResult);
     }
 
+    [Fact]
+    public async Task Produce_ShouldKeepPublishing_WhenErrorCallbackThrows()
+    {
+        await using ProducerHarness harness = new();
+        harness.FailFirstPublish = true;
+        harness.ReleasePublish.TrySetResult(true);
+        await harness.ConnectAsync();
+
+        harness.Produce(
+            1,
+            _ => throw new InvalidOperationException("Unexpected success."),
+            _ => throw new InvalidOperationException("Error callback failed."));
+        await harness.ProduceAsync(2).WaitAsync(Timeout);
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        harness.Published.ToArray().ShouldBe([2]);
+        harness.Logger.Received(
+            LogLevel.Error,
+            typeof(InvalidOperationException),
+            "Error occurred invoking the produce callback | ClientName: shutdown-test, ClientId: shutdown-test",
+            4032,
+            "Error callback failed.");
+    }
+
+    [Fact]
+    public async Task Produce_ShouldKeepPublishingWithoutReportingError_WhenSuccessCallbackThrows()
+    {
+        await using ProducerHarness harness = new();
+        harness.ReleasePublish.TrySetResult(true);
+        await harness.ConnectAsync();
+        int errorCallbacks = 0;
+
+        harness.Produce(
+            1,
+            _ => throw new InvalidOperationException("Success callback failed."),
+            _ => Interlocked.Increment(ref errorCallbacks));
+        await harness.ProduceAsync(2).WaitAsync(Timeout);
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        harness.Published.ToArray().ShouldBe([1, 2]);
+        errorCallbacks.ShouldBe(0);
+        harness.Logger.Received(
+            LogLevel.Error,
+            typeof(InvalidOperationException),
+            "Error occurred invoking the produce callback | ClientName: shutdown-test, ClientId: shutdown-test",
+            4032,
+            "Success callback failed.");
+    }
+
     private static int CountSubscribeCalls(SubscriberHarness harness) => harness.NativeCalls.Count(call => call == "Subscribe");
 
     private static async Task WaitUntilAsync(Func<bool> condition)
@@ -1481,6 +1530,9 @@ public class MqttClientWrapperTests
         }
 
         public void UnblockConnection() => _connectionBlocked = false;
+
+        public void Produce(byte number, Action<IBrokerMessageIdentifier?> onSuccess, Action<Exception> onError) =>
+            Client.Produce([number], null, _endpoint, onSuccess, onError);
 
         public Task ProduceAsync(byte number) => ProduceAsync([number], null);
 

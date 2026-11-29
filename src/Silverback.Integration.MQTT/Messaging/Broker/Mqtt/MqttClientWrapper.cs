@@ -422,16 +422,31 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
             {
                 publishCancellationToken.ThrowIfCancellationRequested();
                 await PublishToTopicAsync(queuedMessage, connectionCancellationToken, publishCancellationToken).ConfigureAwait(false);
-
-                queuedMessage.OnSuccess.Invoke(null);
             }
             catch (Exception ex)
             {
                 ProduceException produceException =
                     new("Error occurred producing the message. See inner exception for details.", ex);
 
-                queuedMessage.OnError.Invoke(produceException);
+                InvokeProduceCallback(queuedMessage.OnError, produceException);
+                continue;
             }
+
+            InvokeProduceCallback(queuedMessage.OnSuccess, null);
+        }
+    }
+
+    // Like Confluent.Kafka with the delivery handler, report the exception thrown by a callback and keep publishing
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
+    private void InvokeProduceCallback<TArgument>(Action<TArgument> callback, TArgument argument)
+    {
+        try
+        {
+            callback.Invoke(argument);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogProduceCallbackError(this, ex);
         }
     }
 
