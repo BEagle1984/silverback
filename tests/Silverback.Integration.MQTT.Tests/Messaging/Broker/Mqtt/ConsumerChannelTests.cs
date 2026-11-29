@@ -51,6 +51,19 @@ public class ConsumerChannelTests
     }
 
     [Fact]
+    public async Task SequenceStore_ShouldReportReadingCanceled_WhenReadingIsStopped()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        SequenceStore sequenceStore = (SequenceStore)channel.SequenceStore;
+        sequenceStore.IsReadingCanceled.ShouldBeFalse();
+
+        await channel.StopReadingAsync().WaitAsync(Timeout);
+
+        sequenceStore.IsReadingCanceled.ShouldBeTrue();
+        channel.IsRestartPending.ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task ReadNextAsync_ShouldReturnMessagesToReplayFirst_WhenMessagesAreRolledBack()
     {
         using ConsumerChannel channel = CreateChannel();
@@ -393,6 +406,28 @@ public class ConsumerChannelTests
         ConsumedApplicationMessage[] readMessages = await ReadMessagesAsync(channel, 2);
         readMessages.ShouldBe([messages[1], messages[2]]);
         messages[0].ReplayCount.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Acknowledged_ShouldCompleteTaskAndKeepPendingMessages_WhenMessageWasDiscardedByReset()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        ConsumedApplicationMessage staleMessage = await WriteMessageAsync(channel, 1);
+        await ReadNextAsync(channel);
+        channel.Reset();
+        ConsumedApplicationMessage message = await WriteMessageAsync(channel, 2);
+        await ReadNextAsync(channel);
+
+        // A delivery of the disconnected session, committed with its sequence (it isn't acknowledged on the new connection)
+        channel.Acknowledged(staleMessage);
+
+        (await staleMessage.TaskCompletionSource.Task.WaitAsync(Timeout)).ShouldBeTrue();
+        channel.IsPending(message).ShouldBeTrue();
+
+        channel.PutBack(message);
+        ConsumedApplicationMessage replayedMessage = await ReadNextAsync(channel);
+
+        replayedMessage.ShouldBeSameAs(message);
     }
 
     [Fact]
