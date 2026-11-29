@@ -37,6 +37,10 @@ public class OutboundRouterBehaviorTests
     }
 
     [Fact]
+    public void SortIndex_ShouldBeOutboundRouterSortIndex() =>
+        _behavior.SortIndex.ShouldBe(IntegrationBehaviorsSortIndexes.OutboundRouter);
+
+    [Fact]
     public async Task HandleAsync_ShouldContinuePipeline_WhenNoMatchingProducer()
     {
         AddProducer<TestEventTwo>("topic2");

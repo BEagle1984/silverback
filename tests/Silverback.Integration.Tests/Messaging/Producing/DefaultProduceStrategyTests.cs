@@ -45,6 +45,180 @@ public class DefaultProduceStrategyTests
         strategy.Equals(otherStrategy).ShouldBeFalse();
     }
 
+    [Fact]
+    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
+    public void Equals_ShouldReturnFalse_WhenNull()
+    {
+        DefaultProduceStrategy strategy = new();
+
+        strategy.Equals(null).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void EqualsObject_ShouldReturnTrue_WhenSameType()
+    {
+        DefaultProduceStrategy strategy = new();
+        object otherStrategy = new DefaultProduceStrategy();
+
+        strategy.Equals(otherStrategy).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void EqualsObject_ShouldReturnFalse_WhenDifferentType()
+    {
+        DefaultProduceStrategy strategy = new();
+        object otherStrategy = new OutboxProduceStrategy(new InMemoryOutboxSettings());
+
+        strategy.Equals(otherStrategy).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void EqualityOperators_ShouldReturnEqual_WhenBothAreDefaultStrategies()
+    {
+        DefaultProduceStrategy strategy = new();
+        DefaultProduceStrategy otherStrategy = new();
+
+        (strategy == otherStrategy).ShouldBeTrue();
+        (strategy != otherStrategy).ShouldBeFalse();
+    }
+
+    [Fact]
+    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
+    public void EqualityOperators_ShouldReturnNotEqual_WhenOtherIsNull()
+    {
+        DefaultProduceStrategy strategy = new();
+        DefaultProduceStrategy? nullStrategy = null;
+
+        (strategy == nullStrategy).ShouldBeFalse();
+        (strategy != nullStrategy).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void GetHashCode_ShouldReturnSameValue_WhenStrategiesAreEqual()
+    {
+        DefaultProduceStrategy strategy = new();
+        DefaultProduceStrategy otherStrategy = new();
+
+        strategy.GetHashCode().ShouldBe(otherStrategy.GetHashCode());
+    }
+
+    [Fact]
+    public async Task ProduceAsync_ShouldProduceSingleEnvelope()
+    {
+        IProducer producer = Substitute.For<IProducer>();
+        IProduceStrategyImplementation strategy = new DefaultProduceStrategy().Build(
+            Substitute.For<ISilverbackContext>(),
+            EndpointConfiguration);
+        OutboundEnvelope<TestEventOne> envelope = CreateEnvelope(producer);
+        using CancellationTokenSource cancellationTokenSource = new();
+
+        await strategy.ProduceAsync(envelope, cancellationTokenSource.Token).WaitAsync(Timeout);
+
+        await producer.Received(1).ProduceAsync(envelope, cancellationTokenSource.Token);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProduceAsync_ShouldRethrowProduceError_WhenProducingBatchFails(bool asyncEnumerable)
+    {
+        InvalidOperationException produceException = new("test");
+        int producedCount = 0;
+        IProducer producer = Substitute.For<IProducer>();
+        producer
+            .When(mock => mock.Produce(
+                Arg.Any<IOutboundEnvelope>(),
+                Arg.Any<Action<IBrokerMessageIdentifier?>>(),
+                Arg.Any<Action<Exception>>()))
+            .Do(call =>
+            {
+                if (Interlocked.Increment(ref producedCount) == 2)
+                    call.ArgAt<Action<Exception>>(2).Invoke(produceException);
+                else
+                    call.ArgAt<Action<IBrokerMessageIdentifier?>>(1).Invoke(null);
+            });
+        IProduceStrategyImplementation strategy = new DefaultProduceStrategy().Build(
+            Substitute.For<ISilverbackContext>(),
+            EndpointConfiguration);
+        OutboundEnvelope<TestEventOne>[] envelopes = [CreateEnvelope(producer), CreateEnvelope(producer), CreateEnvelope(producer)];
+
+        Task produceTask = asyncEnumerable
+            ? strategy.ProduceAsync(envelopes.ToAsyncEnumerable(), CancellationToken.None)
+            : strategy.ProduceAsync(envelopes, CancellationToken.None);
+
+        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(produceTask.WaitAsync(Timeout));
+        exception.ShouldBeSameAs(produceException);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the test completes")]
+    public async Task ProduceAsync_ShouldRethrowProduceError_WhenLastAcknowledgedProduceFails(bool asyncEnumerable)
+    {
+        InvalidOperationException produceException = new("test");
+        int producedCount = 0;
+        TaskCompletionSource allProduced = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using CallbackThread callbackThread = new();
+        IProducer producer = Substitute.For<IProducer>();
+        producer
+            .When(mock => mock.Produce(
+                Arg.Any<IOutboundEnvelope>(),
+                Arg.Any<Action<IBrokerMessageIdentifier?>>(),
+                Arg.Any<Action<Exception>>()))
+            .Do(call =>
+            {
+                if (Interlocked.Increment(ref producedCount) == 2)
+                {
+                    callbackThread.Enqueue(() => call.ArgAt<Action<Exception>>(2).Invoke(produceException));
+                    allProduced.TrySetResult();
+                }
+                else
+                {
+                    callbackThread.Enqueue(() => call.ArgAt<Action<IBrokerMessageIdentifier?>>(1).Invoke(null));
+                }
+            });
+        IProduceStrategyImplementation strategy = new DefaultProduceStrategy().Build(
+            Substitute.For<ISilverbackContext>(),
+            EndpointConfiguration);
+        OutboundEnvelope<TestEventOne>[] envelopes = [CreateEnvelope(producer), CreateEnvelope(producer)];
+
+        Task produceTask = asyncEnumerable
+            ? strategy.ProduceAsync(envelopes.ToAsyncEnumerable(), CancellationToken.None)
+            : strategy.ProduceAsync(envelopes, CancellationToken.None);
+
+        // Acknowledge only after the loop, so that the error callback is the one completing the batch
+        await allProduced.Task.WaitAsync(Timeout);
+        callbackThread.Resume();
+
+        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(produceTask.WaitAsync(Timeout));
+        exception.ShouldBeSameAs(produceException);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProduceAsync_ShouldThrow_WhenCanceledWhileWaitingForAcknowledgments(bool asyncEnumerable)
+    {
+        IProducer producer = Substitute.For<IProducer>();
+        IProduceStrategyImplementation strategy = new DefaultProduceStrategy().Build(
+            Substitute.For<ISilverbackContext>(),
+            EndpointConfiguration);
+        OutboundEnvelope<TestEventOne>[] envelopes = [CreateEnvelope(producer), CreateEnvelope(producer)];
+        using CancellationTokenSource cancellationTokenSource = new();
+
+        Task produceTask = asyncEnumerable
+            ? strategy.ProduceAsync(envelopes.ToAsyncEnumerable(), cancellationTokenSource.Token)
+            : strategy.ProduceAsync(envelopes, cancellationTokenSource.Token);
+
+        produceTask.IsCompleted.ShouldBeFalse();
+        producer.ReceivedCalls().Count().ShouldBe(2);
+
+        await cancellationTokenSource.CancelAsync();
+
+        await Should.ThrowAsync<TaskCanceledException>(produceTask.WaitAsync(Timeout));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
