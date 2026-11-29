@@ -51,7 +51,7 @@ public class ConfluentProducerBuilder : IConfluentProducerBuilder
     public IProducer<byte[]?, byte[]?> Build()
     {
         if (_config == null)
-            throw new InvalidOperationException("SetConfig must be called to provide the producer configuration.");
+            throw new InvalidOperationException("SetConfiguration must be called to provide the producer configuration.");
 
         ProducerBuilder<byte[]?, byte[]?> builder = new(_config);
 

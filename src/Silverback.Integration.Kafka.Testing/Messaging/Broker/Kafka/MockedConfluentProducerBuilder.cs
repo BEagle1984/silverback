@@ -61,7 +61,7 @@ public class MockedConfluentProducerBuilder : IConfluentProducerBuilder
     public IProducer<byte[]?, byte[]?> Build()
     {
         if (_config == null)
-            throw new InvalidOperationException("SetConfig must be called to provide the producer configuration.");
+            throw new InvalidOperationException("SetConfiguration must be called to provide the producer configuration.");
 
         return new MockedConfluentProducer(_config, _topics, _transactionManager)
         {
