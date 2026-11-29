@@ -888,6 +888,58 @@ public class ConfluentConsumerWrapperTests
     }
 
     [Fact]
+    public async Task ConnectAsync_ShouldCloseAndDisposePreviousConsumer_WhenDisconnectFailedAfterInitializedHandlerFailed()
+    {
+        IConsumer<byte[]?, byte[]?> confluentConsumer2 = Substitute.For<IConsumer<byte[]?, byte[]?>>();
+        confluentConsumer2.Assignment.Returns(_ => []);
+        _consumerBuilder.Build().Returns(_confluentConsumer, confluentConsumer2);
+        KafkaConsumerConfiguration configuration = new()
+        {
+            GroupId = "group",
+            Endpoints = new[]
+            {
+                new KafkaConsumerEndpointConfiguration
+                {
+                    TopicPartitions = new[]
+                    {
+                        new TopicPartitionOffset("topic", Partition.Any, Offset.Unset)
+                    }.AsValueReadOnlyCollection()
+                }
+            }.AsValueReadOnlyCollection()
+        };
+        await using ConfluentConsumerWrapper consumer = new(
+            "test",
+            _consumerBuilder,
+            configuration,
+            _adminClientFactory,
+            _callbacksInvoker,
+            _offsetStoreFactory,
+            _serviceProvider,
+            _logger);
+        int initializedCount = 0;
+        int disconnectingCount = 0;
+
+        consumer.Initialized.AddHandler(_ => Interlocked.Increment(ref initializedCount) == 1
+            ? throw new InvalidOperationException("Initialized handler failed.")
+            : ValueTask.CompletedTask);
+
+        consumer.Disconnecting.AddHandler(_ => Interlocked.Increment(ref disconnectingCount) == 1
+            ? throw new NotSupportedException("Disconnecting handler failed.")
+            : ValueTask.CompletedTask);
+
+        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(() => consumer.ConnectAsync().AsTask());
+        exception.Message.ShouldBe("Initialized handler failed.");
+        _confluentConsumer.DidNotReceive().Dispose();
+
+        await consumer.ConnectAsync();
+
+        _confluentConsumer.Received(1).Close();
+        _confluentConsumer.Received(1).Dispose();
+        confluentConsumer2.DidNotReceive().Dispose();
+        _consumerBuilder.Received(2).Build();
+    }
+
+    [Fact]
     public void Assignment_ShouldReturnEmptyList_WhenNotConnected()
     {
         ConfluentConsumerWrapper consumer = GetConsumer();

@@ -289,14 +289,13 @@ public class ConsumerManagementService
     {
         foreach (IConsumer consumer in _consumers)
         {
-            if (consumer.Client.Status == ClientStatus.Disconnected)
-            {
-                await consumer.Client.ConnectAsync();
-            }
+            await consumer.Client.ConnectAsync();
         }
     }
 }
 ```
+
+`ConnectAsync` returns immediately if the client is already connected, connecting or disconnecting, and disconnects and connects again a client left initialized by a failed connect whose cleanup failed as well, so it can be called for every consumer.
 
 > [!Tip]
 > Assigning unique names to clients helps manage them programmatically.

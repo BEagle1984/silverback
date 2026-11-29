@@ -19,7 +19,9 @@ public enum ClientStatus
     Initializing = 1,
 
     /// <summary>
-    ///     The client has been successfully initialized and the connection will eventually be established.
+    ///     The client has been successfully initialized and the connection will eventually be established. A client whose connect
+    ///     failed and whose following disconnect failed as well is also left in this status, until it's disconnected:
+    ///     <see cref="IBrokerClient.ConnectAsync" /> then disconnects and connects it again.
     /// </summary>
     Initialized = 2,
 

@@ -10,6 +10,7 @@ using Microsoft.Extensions.Hosting;
 using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
+using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Tests.Logging;
 using Xunit;
@@ -55,6 +56,42 @@ public class BrokerClientsConnectorTests
     }
 
     [Fact]
+    public async Task ConnectAsync_ShouldConnectClientAgain_WhenDisconnectFailedAfterInitializedHandlerFailed()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddTransient(_ => Substitute.For<IHostApplicationLifetime>())
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.ManuallyConnect()));
+
+        await using TestBrokerClient client = new();
+        int initializedCount = 0;
+        int disconnectingCount = 0;
+
+        client.Initialized.AddHandler(_ => Interlocked.Increment(ref initializedCount) == 2
+            ? throw new InvalidOperationException("Initialized handler failed.")
+            : ValueTask.CompletedTask);
+
+        client.Disconnecting.AddHandler(_ => Interlocked.Increment(ref disconnectingCount) == 2
+            ? throw new NotSupportedException("Disconnecting handler failed.")
+            : ValueTask.CompletedTask);
+
+        serviceProvider.GetRequiredService<BrokerClientCollection>().Add(client);
+        IBrokerClientsConnector connector = serviceProvider.GetRequiredService<IBrokerClientsConnector>();
+        await connector.ConnectAsync();
+        await client.DisconnectAsync();
+        await connector.ConnectAsync();
+
+        client.Status.ShouldBe(ClientStatus.Initialized);
+
+        await connector.ConnectAsync();
+
+        client.ConnectCount.ShouldBe(3);
+        client.DisconnectCount.ShouldBe(2);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
+    [Fact]
     public async Task Dispose_ShouldPreventFurtherConnects()
     {
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
@@ -68,5 +105,35 @@ public class BrokerClientsConnectorTests
         connector.Dispose();
 
         await Should.ThrowAsync<ObjectDisposedException>(() => connector.ConnectAsync().AsTask().WaitAsync(Timeout));
+    }
+
+    private sealed class TestBrokerClient : BrokerClient
+    {
+        private int _connectCount;
+
+        private int _disconnectCount;
+
+        public TestBrokerClient()
+            : base("test-client", Substitute.For<ISilverbackLogger>())
+        {
+        }
+
+        public int ConnectCount => _connectCount;
+
+        public int DisconnectCount => _disconnectCount;
+
+        protected override ValueTask ConnectCoreAsync()
+        {
+            Interlocked.Increment(ref _connectCount);
+
+            return ValueTask.CompletedTask;
+        }
+
+        protected override ValueTask DisconnectCoreAsync()
+        {
+            Interlocked.Increment(ref _disconnectCount);
+
+            return ValueTask.CompletedTask;
+        }
     }
 }

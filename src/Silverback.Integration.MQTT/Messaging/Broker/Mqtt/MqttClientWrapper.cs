@@ -37,8 +37,10 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
     private Channel<QueuedMessage> _publishQueueChannel = Channel.CreateUnbounded<QueuedMessage>();
 
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "Disposed by DisconnectCoreAsync, which the disposal calls")]
     private CancellationTokenSource? _connectCancellationTokenSource;
 
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "Disposed by DisconnectCoreAsync, which the disposal calls")]
     private CancellationTokenSource? _publishCancellationTokenSource;
 
     private Task _publishTask = Task.CompletedTask;
@@ -154,8 +156,8 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
     protected override ValueTask ConnectCoreAsync()
     {
-        _connectCancellationTokenSource ??= new CancellationTokenSource();
-        _publishCancellationTokenSource ??= new CancellationTokenSource();
+        _connectCancellationTokenSource = new CancellationTokenSource();
+        _publishCancellationTokenSource = new CancellationTokenSource();
 
         if (_publishQueueChannel.Reader.Completion.IsCompleted)
             _publishQueueChannel = Channel.CreateUnbounded<QueuedMessage>();
