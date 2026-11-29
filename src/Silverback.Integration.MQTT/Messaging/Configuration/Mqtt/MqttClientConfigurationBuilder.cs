@@ -754,9 +754,10 @@ public partial class MqttClientConfigurationBuilder
 
         if (!string.IsNullOrEmpty(serverUri.UserInfo))
         {
-            string[] userInfo = serverUri.UserInfo.Split(':');
-            string username = userInfo[0];
-            string password = userInfo.Length > 1 ? userInfo[1] : "";
+            // The password may contain a colon, and both parts are percent-encoded
+            string[] userInfo = serverUri.UserInfo.Split(':', 2);
+            string username = Uri.UnescapeDataString(userInfo[0]);
+            string password = userInfo.Length > 1 ? Uri.UnescapeDataString(userInfo[1]) : "";
             WithCredentials(username, password);
         }
 
