@@ -105,6 +105,46 @@ public class ProducerPipelineContextTests
         clonedContext.Activity.ShouldBeSameAs(activity);
     }
 
+    [Fact]
+    public void TryDeferActivityStop_ShouldReturnFalse_WhenContextHasNoCallbacks()
+    {
+        using Activity activity = new("test");
+        ProducerPipelineContext context = CreateContext();
+
+        bool isDeferred = context.TryDeferActivityStop(activity);
+
+        isDeferred.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void TryDeferActivityStop_ShouldReturnFalse_WhenCallbackTrackerIsNotSet()
+    {
+        using Activity activity = new("test");
+        ProducerPipelineContext<int> context = new(
+            Substitute.For<IOutboundEnvelope>(),
+            Substitute.For<IProducer>(),
+            [],
+            (_, _) => ValueTask.CompletedTask,
+            Substitute.For<IServiceProvider>());
+
+        bool isDeferred = context.TryDeferActivityStop(activity);
+
+        isDeferred.ShouldBeFalse();
+        context.CallbackTracker.ShouldBeNull();
+    }
+
+    [Fact]
+    public void TryDeferActivityStop_ShouldHandActivityToCallbackTracker_WhenCallbackTrackerIsSet()
+    {
+        using Activity activity = new("test");
+        ProducerPipelineContext<int> context = CreateContextWithCallbacks();
+
+        bool isDeferred = context.TryDeferActivityStop(activity);
+
+        isDeferred.ShouldBeTrue();
+        context.CallbackTracker.ShouldNotBeNull().Activity.ShouldBeSameAs(activity);
+    }
+
     private static ProducerPipelineContext CreateContext() => new(
         Substitute.For<IOutboundEnvelope>(),
         Substitute.For<IProducer>(),
