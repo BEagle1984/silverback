@@ -959,6 +959,24 @@ public class MqttClientConfigurationBuilderTests
         webSocketConfiguration.Tls.UseTls.ShouldBeFalse();
     }
 
+    [Theory]
+    [InlineData("ws://user:secret@test:42/mqtt", "ws://test:42/mqtt")]
+    [InlineData("wss://user:secret@test/mqtt", "wss://test/mqtt")]
+    public void ConnectTo_ShouldConnectViaWebSocketWithCredentials(string uri, string expectedUri)
+    {
+        MqttClientConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        builder.ConnectTo(uri);
+
+        MqttClientConfiguration configuration = builder.Build();
+
+        MqttClientWebSocketConfiguration webSocketConfiguration = configuration.Channel.ShouldBeOfType<MqttClientWebSocketConfiguration>();
+        webSocketConfiguration.Uri.ShouldBe(expectedUri);
+        configuration.Credentials.ShouldNotBeNull();
+        configuration.Credentials.GetUserName(configuration.GetMqttClientOptions()).ShouldBe("user");
+        configuration.Credentials.GetPassword(configuration.GetMqttClientOptions()).ShouldBe("secret"u8.ToArray());
+    }
+
     [Fact]
     public void ConnectViaTcp_ShouldSetChannelFromServer()
     {
