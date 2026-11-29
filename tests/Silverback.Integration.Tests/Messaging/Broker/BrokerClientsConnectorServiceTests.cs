@@ -365,6 +365,35 @@ public class BrokerClientsConnectorServiceTests
         }
     }
 
+    [Theory]
+    [InlineData(nameof(BrokerClientsConnectorService.StartingAsync))]
+    [InlineData(nameof(BrokerClientsConnectorService.StartedAsync))]
+    [InlineData(nameof(BrokerClientsConnectorService.StoppingAsync))]
+    [InlineData(nameof(BrokerClientsConnectorService.StopAsync))]
+    public void LifecycleMethod_ShouldNeitherConnectNorDisconnect_WhenNotStartOrStopped(string methodName)
+    {
+        IBrokerClientsConnector connector = Substitute.For<IBrokerClientsConnector>();
+        BrokerClientsConnectorService service = new(
+            new BrokerClientConnectionOptions
+            {
+                Mode = BrokerClientConnectionMode.Startup
+            },
+            Substitute.For<IHostApplicationLifetime>(),
+            connector);
+
+        Task task = methodName switch
+        {
+            nameof(BrokerClientsConnectorService.StartingAsync) => service.StartingAsync(CancellationToken.None),
+            nameof(BrokerClientsConnectorService.StartedAsync) => service.StartedAsync(CancellationToken.None),
+            nameof(BrokerClientsConnectorService.StoppingAsync) => service.StoppingAsync(CancellationToken.None),
+            nameof(BrokerClientsConnectorService.StopAsync) => service.StopAsync(CancellationToken.None),
+            _ => throw new ArgumentOutOfRangeException(nameof(methodName), methodName, null)
+        };
+
+        task.IsCompletedSuccessfully.ShouldBeTrue();
+        connector.ReceivedCalls().ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task StoppedAsync_ShouldDisconnectAllClients()
     {
