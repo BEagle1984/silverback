@@ -30,7 +30,7 @@ public interface IInMemoryTransactionManager
     ///     The transactional unique identifier.
     /// </param>
     /// <exception cref="InvalidOperationException">
-    ///     The transactions haven't been initialized, or the producer has been fenced.
+    ///     The transactions haven't been initialized, the producer has been fenced, or a transaction is already pending.
     /// </exception>
     void BeginTransaction(Guid transactionalUniqueId);
 

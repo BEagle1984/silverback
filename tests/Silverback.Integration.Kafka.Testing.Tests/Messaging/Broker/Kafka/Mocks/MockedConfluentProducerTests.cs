@@ -362,6 +362,65 @@ public class MockedConfluentProducerTests
         topic.GetAllMessages().Select(message => message.Value?[0]).ShouldBe([(byte)1, (byte)2], ignoreOrder: true);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AbortTransaction_ShouldDiscardMessages(bool withTimeout)
+    {
+        using MockedConfluentProducer producer = CreateProducer("transactional-id");
+        producer.InitTransactions(Timeout);
+        producer.BeginTransaction();
+        await producer.ProduceAsync("topic", new Message<byte[]?, byte[]?> { Value = [1] });
+
+        if (withTimeout)
+            producer.AbortTransaction(Timeout);
+        else
+            producer.AbortTransaction();
+
+        producer.BeginTransaction();
+        await producer.ProduceAsync("topic", new Message<byte[]?, byte[]?> { Value = [2] });
+        producer.CommitTransaction();
+
+        _topics.Get("topic", BootstrapServers).GetAllMessages().ShouldHaveSingleItem().Value.ShouldBe([2]);
+    }
+
+    [Theory]
+    [InlineData("not initialized")]
+    [InlineData("not begun")]
+    [InlineData("committed")]
+    [InlineData("aborted")]
+    public async Task ProduceAsync_ShouldThrow_WhenTransactionalProducerIsNotInTransaction(string transactionState)
+    {
+        using MockedConfluentProducer producer = CreateProducer("transactional-id");
+        SetTransactionState(producer, transactionState);
+
+        ProduceException<byte[]?, byte[]?> exception = await Should.ThrowAsync<ProduceException<byte[]?, byte[]?>>(() =>
+            producer.ProduceAsync("topic", new Message<byte[]?, byte[]?> { Value = [1] }));
+
+        exception.Error.Code.ShouldBe(ErrorCode.Local_State);
+        exception.DeliveryResult.Status.ShouldBe(PersistenceStatus.NotPersisted);
+        _topics.Count.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData("not initialized")]
+    [InlineData("not begun")]
+    [InlineData("committed")]
+    [InlineData("aborted")]
+    public void Produce_ShouldThrow_WhenTransactionalProducerIsNotInTransaction(string transactionState)
+    {
+        using MockedConfluentProducer producer = CreateProducer("transactional-id");
+        List<DeliveryReport<byte[]?, byte[]?>> reports = [];
+        SetTransactionState(producer, transactionState);
+
+        ProduceException<byte[]?, byte[]?> exception = Should.Throw<ProduceException<byte[]?, byte[]?>>(() =>
+            producer.Produce(new TopicPartition("topic", 0), new Message<byte[]?, byte[]?> { Value = [1] }, reports.Add));
+
+        exception.Error.Code.ShouldBe(ErrorCode.Local_State);
+        reports.ShouldBeEmpty();
+        _topics.Count.ShouldBe(0);
+    }
+
     [Fact]
     public void SendOffsetsToTransaction_ShouldCommitOffsetsWithTransaction()
     {
@@ -378,6 +437,24 @@ public class MockedConfluentProducerTests
         producer.CommitTransaction();
 
         consumerGroup.CommittedOffsets.ShouldBe([offset]);
+    }
+
+    private static void SetTransactionState(MockedConfluentProducer producer, string transactionState)
+    {
+        if (transactionState == "not initialized")
+            return;
+
+        producer.InitTransactions(Timeout);
+
+        if (transactionState == "not begun")
+            return;
+
+        producer.BeginTransaction();
+
+        if (transactionState == "committed")
+            producer.CommitTransaction();
+        else
+            producer.AbortTransaction();
     }
 
     private MockedConfluentProducer CreateProducer(string? transactionalId = null, string? clientId = null) =>
