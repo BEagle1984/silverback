@@ -65,7 +65,7 @@ Done when `Directory.Build.props`, `global.json` and every `setup-dotnet` step n
 ## 4. Bump the packages and lift the holds
 
 - In the three `Directory.Packages.props` files (root, `samples`, `tests/extended`), update to the latest `NEW.x` version every package that the Renovate rules
-  hold on `OLD` (the runtime group, `Serilog.Extensions.*` and the sdk group, matched by the `matchPackageNames` patterns in
+  hold on `OLD` (the runtime-aligned packages group, `Serilog.Extensions.*` and the sdk group, matched by the `matchPackageNames` patterns in
   `.github/renovate.json5`). Read the versions from NuGet (`https://api.nuget.org/v3-flatcontainer/<lowercase id>/index.json`)
   and pick the latest stable one.
 - `Microsoft.CodeAnalysis.NetAnalyzers` and `Microsoft.SourceLink.GitHub` ship with the SDK: take the highest stable `NEW.0.x`

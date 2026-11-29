@@ -132,7 +132,7 @@
         "Npgsql",
         "Npgsql.EntityFrameworkCore.PostgreSQL",
       ],
-      groupName: "runtime",
+      groupName: "runtime-aligned packages",
       // A regex, so that the bound doesn't depend on how the versioning scheme parses ranges
       allowedVersions: "/^10\\./",
       automerge: false,
