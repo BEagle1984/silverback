@@ -54,7 +54,7 @@ public static class BrokerOptionsBuilderAddMqttExtensions
     {
         BrokerMessageIdentifiersTrackerFactory factory =
             brokerOptionsBuilder.SilverbackBuilder.Services.GetSingletonServiceInstance<BrokerMessageIdentifiersTrackerFactory>() ??
-            throw new InvalidOperationException("BrokerMessageIdentifierTrackerFactory not found, WithConnectionToMessageBroker has not been called.");
+            throw new InvalidOperationException("BrokerMessageIdentifiersTrackerFactory not found, WithConnectionToMessageBroker has not been called.");
 
         if (!factory.HasFactory<MqttConsumerEndpointConfiguration>())
         {

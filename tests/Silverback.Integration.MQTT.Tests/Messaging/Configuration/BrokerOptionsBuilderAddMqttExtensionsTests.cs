@@ -77,8 +77,7 @@ public class BrokerOptionsBuilderAddMqttExtensionsTests
 
         Action act = () => builder.AddMqtt();
 
-        // The exact message isn't asserted, since it misspells the factory type name
-        act.ShouldThrow<InvalidOperationException>().Message.ShouldEndWith(
-            "TrackerFactory not found, WithConnectionToMessageBroker has not been called.");
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe(
+            "BrokerMessageIdentifiersTrackerFactory not found, WithConnectionToMessageBroker has not been called.");
     }
 }
