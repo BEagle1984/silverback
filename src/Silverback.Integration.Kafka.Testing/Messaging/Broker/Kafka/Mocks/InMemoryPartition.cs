@@ -104,7 +104,7 @@ internal sealed class InMemoryPartition : IInMemoryPartition
                     case StoredMessageStatus.Deleted:
                         offset++;
                         continue;
-                    case StoredMessageStatus.Committed:
+                    default: // StoredMessageStatus.Committed
                         result = new ConsumeResult<byte[]?, byte[]?>
                         {
                             IsPartitionEOF = false,

@@ -48,11 +48,10 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
     private IReadOnlyCollection<TopicPartition> _revokingPartitions = [];
 
+    // Cleared whenever the rebalance generation changes, so that it always belongs to the current generation
     private IReadOnlyCollection<TopicPartitionOffset>? _pendingAssignment;
 
     private long _rebalanceGeneration;
-
-    private long _pendingAssignmentGeneration;
 
     private bool _partitionsAssigned;
 
@@ -706,9 +705,8 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
                      assignmentMatches)
             {
                 // No partition was revoked and the assignment is unchanged. Preserve the already invoked callback
-                // result, but only publish it from a subsequent pass after revalidating the current generation.
+                // result, but only publish it from a subsequent pass after revalidating it against the group assignment.
                 _pendingAssignment = [.. partitionOffsets];
-                _pendingAssignmentGeneration = _rebalanceGeneration;
             }
 
             _assignmentInProgress = false;
@@ -749,9 +747,6 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
         IReadOnlyCollection<TopicPartitionOffset> pendingAssignment = _pendingAssignment;
         _pendingAssignment = null;
-
-        if (_pendingAssignmentGeneration != _rebalanceGeneration)
-            return false;
 
         HashSet<TopicPartition> resultingAssignment =
         [

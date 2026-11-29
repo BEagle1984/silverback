@@ -281,7 +281,7 @@ internal sealed class InMemoryMqttBroker : IInMemoryMqttBroker, IDisposable
                 : sharingReceivers;
 
             (string? Broker, string Group, string Topic) indexKey =
-                (clientOptions.ChannelOptions?.ToString(), sharedSubscription.Group, sharedSubscription.Topic);
+                (clientOptions.ChannelOptions.ToString(), sharedSubscription.Group, sharedSubscription.Topic);
             int index = _sharedSubscriptionIndexes.GetValueOrDefault(indexKey) % candidates.Count;
             _sharedSubscriptionIndexes[indexKey] = index + 1;
 

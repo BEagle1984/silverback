@@ -146,8 +146,6 @@ public class OutboundEnvelopeBuilder<TMessage>
 
         public ProducerEndpointConfiguration EndpointConfiguration { get; } = new MockProducerEndpointConfiguration();
 
-        public IBrokerClient Client => throw new NotSupportedException();
-
         public IBrokerMessageIdentifier Produce(object? message, IReadOnlyCollection<MessageHeader>? headers = null) => throw new NotSupportedException();
 
         public IBrokerMessageIdentifier Produce(IOutboundEnvelope envelope) => throw new NotSupportedException();
@@ -179,9 +177,5 @@ public class OutboundEnvelopeBuilder<TMessage>
         public ValueTask<IBrokerMessageIdentifier?> RawProduceAsync(byte[]? messageContent, IReadOnlyCollection<MessageHeader>? headers = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         public ValueTask<IBrokerMessageIdentifier?> RawProduceAsync(Stream? messageStream, IReadOnlyCollection<MessageHeader>? headers = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-
-        public ValueTask<IBrokerMessageIdentifier?> RawProduceAsync(ProducerEndpoint endpoint, byte[]? messageContent, IReadOnlyCollection<MessageHeader>? headers = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-
-        public ValueTask<IBrokerMessageIdentifier?> RawProduceAsync(ProducerEndpoint endpoint, Stream? messageStream, IReadOnlyCollection<MessageHeader>? headers = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 }

@@ -56,21 +56,16 @@ internal class CooperativeStickyRebalanceStrategy : IRebalanceStrategy
         {
             while (CountAssignedPartitions(assignment, topicPartitionsSet) < partitionsPerConsumer)
             {
-                if (AssignUnassignedPartition(assignment, unassignedPartitions, assignedPartitions))
-                    continue;
-
-                if (MoveAssignedPartition(
-                    assignment,
-                    partitionAssignments,
-                    topicPartitionsSet,
-                    partitionsPerConsumer,
-                    assignedPartitions,
-                    revokedPartitions))
+                if (!AssignUnassignedPartition(assignment, unassignedPartitions, assignedPartitions))
                 {
-                    continue;
+                    MoveAssignedPartition(
+                        assignment,
+                        partitionAssignments,
+                        topicPartitionsSet,
+                        partitionsPerConsumer,
+                        assignedPartitions,
+                        revokedPartitions);
                 }
-
-                break;
             }
         }
 
@@ -96,7 +91,8 @@ internal class CooperativeStickyRebalanceStrategy : IRebalanceStrategy
         return false;
     }
 
-    private static bool MoveAssignedPartition(
+    // A consumer holding less than its share while no partition is unassigned implies that another consumer holds more than its share
+    private static void MoveAssignedPartition(
         PartitionAssignment assignment,
         IReadOnlyList<PartitionAssignment> partitionAssignments,
         IReadOnlySet<TopicPartition> topicPartitions,
@@ -104,29 +100,15 @@ internal class CooperativeStickyRebalanceStrategy : IRebalanceStrategy
         Dictionary<IMockedConfluentConsumer, List<TopicPartition>> assignedPartitions,
         Dictionary<IMockedConfluentConsumer, List<TopicPartition>> revokedPartitions)
     {
-        PartitionAssignment? revokableAssignment =
-            FindRevokableAssignment(partitionAssignments, topicPartitions, partitionsPerConsumer);
+        PartitionAssignment revokableAssignment = partitionAssignments.First(revokable =>
+            CountAssignedPartitions(revokable, topicPartitions) > partitionsPerConsumer);
+        TopicPartition topicPartition = revokableAssignment.Partitions.Last(topicPartitions.Contains);
 
-        if (revokableAssignment != null)
-        {
-            TopicPartition topicPartition = revokableAssignment.Partitions.Last(topicPartitions.Contains);
-
-            assignment.Partitions.Add(topicPartition);
-            assignedPartitions.GetOrAddDefault(assignment.Consumer).Add(topicPartition);
-            revokableAssignment.Partitions.Remove(topicPartition);
-            revokedPartitions.GetOrAddDefault(revokableAssignment.Consumer).Add(topicPartition);
-
-            return true;
-        }
-
-        return false;
+        assignment.Partitions.Add(topicPartition);
+        assignedPartitions.GetOrAddDefault(assignment.Consumer).Add(topicPartition);
+        revokableAssignment.Partitions.Remove(topicPartition);
+        revokedPartitions.GetOrAddDefault(revokableAssignment.Consumer).Add(topicPartition);
     }
-
-    private static PartitionAssignment? FindRevokableAssignment(
-        IReadOnlyList<PartitionAssignment> partitionAssignments,
-        IReadOnlySet<TopicPartition> topicPartitions,
-        int partitionsPerConsumer) =>
-        partitionAssignments.FirstOrDefault(assignment => CountAssignedPartitions(assignment, topicPartitions) > partitionsPerConsumer);
 
     private static int CountAssignedPartitions(
         PartitionAssignment assignment,
@@ -138,15 +120,15 @@ internal class CooperativeStickyRebalanceStrategy : IRebalanceStrategy
         List<SubscriptionPartitionAssignment> partitionAssignments,
         Dictionary<IMockedConfluentConsumer, List<TopicPartition>> assignedPartitions)
     {
-        int index = -1;
+        // Fewer partitions than consumers are left, since each consumer already holds its share
+        int index = 0;
 
         foreach (TopicPartition topicPartition in topicPartitions)
         {
-            if (++index >= partitionAssignments.Count)
-                index = 0;
+            SubscriptionPartitionAssignment assignment = partitionAssignments[index++];
 
-            partitionAssignments[index].Partitions.Add(topicPartition);
-            assignedPartitions.GetOrAddDefault(partitionAssignments[index].Consumer).Add(topicPartition);
+            assignment.Partitions.Add(topicPartition);
+            assignedPartitions.GetOrAddDefault(assignment.Consumer).Add(topicPartition);
         }
     }
 }
