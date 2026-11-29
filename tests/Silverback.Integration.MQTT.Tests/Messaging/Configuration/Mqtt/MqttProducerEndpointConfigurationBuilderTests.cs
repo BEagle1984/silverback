@@ -76,6 +76,33 @@ public partial class MqttProducerEndpointConfigurationBuilderTests
     }
 
     [Fact]
+    public void ProduceToDynamicTopic_ShouldSetEndpointFromEnvelopeDestinationTopic()
+    {
+        MqttProducerEndpointConfigurationBuilder<TestEventOne> builder = new(Substitute.For<IServiceProvider>());
+        _envelope.SetMqttDestinationTopic("some-topic");
+
+        builder.ProduceToDynamicTopic();
+
+        MqttProducerEndpointConfiguration endpointConfiguration = builder.Build();
+        endpointConfiguration.EndpointResolver.ShouldBeOfType<MqttDynamicProducerEndpointResolver<TestEventOne>>();
+        MqttProducerEndpoint configuration = (MqttProducerEndpoint)endpointConfiguration.EndpointResolver.GetEndpoint(_envelope);
+        configuration.Topic.ShouldBe("some-topic");
+    }
+
+    [Fact]
+    public void ProduceToDynamicTopic_ShouldThrowWhenResolvingEndpoint_WhenDestinationTopicIsNotSet()
+    {
+        MqttProducerEndpointConfigurationBuilder<TestEventOne> builder = new(Substitute.For<IServiceProvider>());
+
+        builder.ProduceToDynamicTopic();
+
+        MqttProducerEndpointConfiguration endpointConfiguration = builder.Build();
+        Action act = () => endpointConfiguration.EndpointResolver.GetEndpoint(_envelope);
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The destination topic is not set.");
+    }
+
+    [Fact]
     public void UseEndpointResolver_ShouldSetEndpoint()
     {
         MqttProducerEndpointConfigurationBuilder<TestEventOne> builder = new(Substitute.For<IServiceProvider>());
