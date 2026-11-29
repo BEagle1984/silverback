@@ -335,13 +335,13 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
     }
 
     /// <inheritdoc cref="IConsumer.RollbackAsync(IReadOnlyCollection{IBrokerMessageIdentifier})" />
-    public ValueTask RollbackAsync(IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers)
+    public async ValueTask RollbackAsync(IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers)
     {
+        Check.NotNull(brokerMessageIdentifiers);
+
         try
         {
-            Check.NotNull(brokerMessageIdentifiers);
-
-            return RollbackCoreAsync([.. brokerMessageIdentifiers.Cast<TIdentifier>()]);
+            await RollbackCoreAsync([.. brokerMessageIdentifiers.Cast<TIdentifier>()]).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
