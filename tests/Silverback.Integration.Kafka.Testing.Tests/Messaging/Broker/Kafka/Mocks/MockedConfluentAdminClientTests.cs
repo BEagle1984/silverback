@@ -20,6 +20,31 @@ public sealed class MockedConfluentAdminClientTests : IDisposable
 
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(1);
 
+    private static readonly Dictionary<string, Action<MockedConfluentAdminClient>> UnsupportedMemberCalls = new()
+    {
+        ["AddBrokers"] = client => client.AddBrokers("broker"),
+        ["ListGroups"] = client => client.ListGroups(Timeout),
+        ["ListGroup"] = client => client.ListGroup("group", Timeout),
+        ["CreatePartitionsAsync"] = client => _ = client.CreatePartitionsAsync([]),
+        ["DeleteGroupsAsync"] = client => _ = client.DeleteGroupsAsync([]),
+        ["DeleteTopicsAsync"] = client => _ = client.DeleteTopicsAsync([]),
+        ["AlterConfigsAsync"] = client => _ = client.AlterConfigsAsync([]),
+        ["IncrementalAlterConfigsAsync"] = client => _ = client.IncrementalAlterConfigsAsync([]),
+        ["DescribeConfigsAsync"] = client => _ = client.DescribeConfigsAsync([]),
+        ["DeleteRecordsAsync"] = client => _ = client.DeleteRecordsAsync([]),
+        ["CreateAclsAsync"] = client => _ = client.CreateAclsAsync([]),
+        ["DescribeAclsAsync"] = client => _ = client.DescribeAclsAsync(new AclBindingFilter()),
+        ["DeleteAclsAsync"] = client => _ = client.DeleteAclsAsync([]),
+        ["DeleteConsumerGroupOffsetsAsync"] = client => _ = client.DeleteConsumerGroupOffsetsAsync("group", []),
+        ["AlterConsumerGroupOffsetsAsync"] = client => _ = client.AlterConsumerGroupOffsetsAsync([]),
+        ["ListConsumerGroupOffsetsAsync"] = client => _ = client.ListConsumerGroupOffsetsAsync([]),
+        ["ListConsumerGroupsAsync"] = client => _ = client.ListConsumerGroupsAsync(),
+        ["DescribeConsumerGroupsAsync"] = client => _ = client.DescribeConsumerGroupsAsync([]),
+        ["DescribeUserScramCredentialsAsync"] = client => _ = client.DescribeUserScramCredentialsAsync([]),
+        ["AlterUserScramCredentialsAsync"] = client => _ = client.AlterUserScramCredentialsAsync([]),
+        ["SetSaslCredentials"] = client => client.SetSaslCredentials("user", "password")
+    };
+
     private readonly MockedKafkaOptions _options = new();
 
     private readonly InMemoryTopicCollection _topics;
@@ -31,6 +56,24 @@ public sealed class MockedConfluentAdminClientTests : IDisposable
         _topics = new InMemoryTopicCollection(_options);
         _client = new MockedConfluentAdminClient(new ClientConfig { BootstrapServers = BootstrapServers }, _topics);
     }
+
+    public static TheoryData<string> UnsupportedMembers => [.. UnsupportedMemberCalls.Keys];
+
+    [Fact]
+    public void Name_ShouldBeUniqueAndContainClientId()
+    {
+        using MockedConfluentAdminClient client1 = new(new ClientConfig { ClientId = "my-client" }, _topics);
+        using MockedConfluentAdminClient client2 = new(new ClientConfig { ClientId = "my-client" }, _topics);
+
+        client1.Name.ShouldStartWith("MockedAdminClient.my-client.");
+        client2.Name.ShouldStartWith("MockedAdminClient.my-client.");
+        client2.Name.ShouldNotBe(client1.Name);
+    }
+
+    [Theory]
+    [MemberData(nameof(UnsupportedMembers))]
+    public void UnsupportedMember_ShouldThrow(string member) =>
+        Should.Throw<NotSupportedException>(() => UnsupportedMemberCalls[member].Invoke(_client));
 
     [Fact]
     public async Task CreateTopicsAsync_ShouldCreateTopicsWithSpecifiedPartitions()

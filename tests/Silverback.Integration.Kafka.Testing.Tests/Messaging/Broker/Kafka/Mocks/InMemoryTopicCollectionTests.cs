@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System.Collections;
 using System.Collections.Generic;
 using Shouldly;
 using Silverback.Messaging.Broker.Kafka.Mocks;
@@ -41,5 +42,22 @@ public class InMemoryTopicCollectionTests
         createdTopics.Count.ShouldBe(1);
         createdTopics[0].ShouldBeSameAs(topics.Get("topic1", BootstrapServers));
         createdTopics[0].Partitions.Count.ShouldBe(3);
+    }
+
+    [Fact]
+    public void GetEnumerator_ShouldEnumerateAllTopics_WhenEnumeratedAsNonGeneric()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        IInMemoryTopic topic1 = topics.Get("topic1", BootstrapServers);
+        IInMemoryTopic topic2 = topics.Get("topic2", "PLAINTEXT://other");
+
+        List<object> enumeratedTopics = [];
+
+        foreach (object topic in (IEnumerable)topics)
+        {
+            enumeratedTopics.Add(topic);
+        }
+
+        enumeratedTopics.ShouldBe([topic1, topic2], ignoreOrder: true);
     }
 }
