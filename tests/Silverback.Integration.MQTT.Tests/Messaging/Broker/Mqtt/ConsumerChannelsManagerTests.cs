@@ -1,0 +1,852 @@
+// Copyright (c) 2026 Sergio Aquilini
+// This code is licensed under MIT license (see LICENSE file for details)
+
+using System;
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.Linq;
+using System.Reflection;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using MQTTnet;
+using MQTTnet.Formatter;
+using MQTTnet.Packets;
+using MQTTnet.Protocol;
+using NSubstitute;
+using Shouldly;
+using Silverback.Diagnostics;
+using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Behaviors;
+using Silverback.Messaging.Broker.Callbacks;
+using Silverback.Messaging.Broker.Mqtt;
+using Silverback.Messaging.Configuration.Mqtt;
+using Silverback.Messaging.Messages;
+using Silverback.Messaging.Sequences;
+using Silverback.Tests.Types.Domain;
+using Xunit;
+using MqttUserProperty = MQTTnet.Packets.MqttUserProperty;
+
+namespace Silverback.Tests.Integration.Mqtt.Messaging.Broker.Mqtt;
+
+public class ConsumerChannelsManagerTests
+{
+    private const string RestartSkippedMessage = "Skipping rollback restart of channel 0";
+
+    private const string ReaderCanceledMessage = "Exiting processing loop of channel 0 (operation canceled)";
+
+    private const string ReaderStartingMessage = "Starting processing loop of channel 0";
+
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+    [Fact]
+    public async Task OnMessageReceived_ShouldWriteAllChunksToSameChannel_WhenChunkMessageIdIsSet()
+    {
+        await using ConsumerHarness harness = new(degreeOfParallelism: 3);
+        await harness.ConnectAsync();
+
+        for (byte number = 0; number < 4; number++)
+        {
+            await harness.DeliverAsync(number, chunkMessageId: "chunked-message");
+        }
+
+        await harness.WaitUntilAcknowledgedAsync(4);
+
+        harness.Behavior.ChannelIds.Values.Distinct().Count().ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(MqttProtocolVersion.V500, false)]
+    [InlineData(MqttProtocolVersion.V500, true)]
+    [InlineData(MqttProtocolVersion.V311, true)]
+    public async Task OnMessageReceived_ShouldWriteToChannelsInTurn_WhenChunkMessageIdIsNotRead(
+        MqttProtocolVersion protocolVersion,
+        bool hasOtherUserProperty)
+    {
+        await using ConsumerHarness harness = new(degreeOfParallelism: 3, protocolVersion: protocolVersion);
+        await harness.ConnectAsync();
+
+        // The chunk message id is a header, ignored when the protocol version doesn't support the user properties
+        for (byte number = 0; number < 4; number++)
+        {
+            await harness.DeliverAsync(
+                number,
+                chunkMessageId: protocolVersion == MqttProtocolVersion.V311 ? "chunked-message" : null,
+                otherUserProperty: hasOtherUserProperty);
+        }
+
+        await harness.WaitUntilAcknowledgedAsync(4);
+
+        harness.Behavior.ChannelIds.OrderBy(pair => pair.Key).Select(pair => pair.Value).ShouldBe(["0", "1", "2", "0"]);
+    }
+
+    [Fact]
+    public async Task Read_ShouldAcknowledgeMessageOnlyAfterAbortedSequenceIsProcessed()
+    {
+        await using ConsumerHarness harness = new();
+        TaskCompletionSource<bool> sequenceAwaited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> sequenceProcessed = harness.CreateGate();
+        harness.Behavior.OnProcessing = (context, _, _) =>
+        {
+            // The message wasn't added to the sequence, which was aborted in the meantime
+            ISequence sequence = CreateSequence(context, sequenceProcessed.Task, sequenceAwaited, isPending: false);
+            sequence.IsAborted.Returns(true);
+            context.SetSequence(sequence, false);
+
+            return Task.FromResult(false);
+        };
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await sequenceAwaited.Task.WaitAsync(Timeout);
+
+        harness.Acknowledged.ShouldBeEmpty();
+
+        sequenceProcessed.TrySetResult(true);
+        await harness.WaitUntilAcknowledgedAsync(1);
+
+        harness.Acknowledged.ShouldBe([0]);
+    }
+
+    [Fact]
+    public async Task Read_ShouldAcknowledgeMessageAfterStartedSequenceIsProcessed()
+    {
+        await using ConsumerHarness harness = new();
+        TaskCompletionSource<bool> sequenceAwaited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> sequenceProcessed = harness.CreateGate();
+        harness.Behavior.OnProcessing = (context, number, _) =>
+        {
+            if (number != 0)
+                return Task.FromResult(true);
+
+            // The message started the sequence but isn't tracked by it (e.g. no subscriber stream accepted it)
+            context.SetSequence(CreateSequence(context, sequenceProcessed.Task, sequenceAwaited), true);
+
+            return Task.FromResult(false);
+        };
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await sequenceAwaited.Task.WaitAsync(Timeout);
+
+        harness.Acknowledged.ShouldBeEmpty();
+
+        await harness.DeliverAsync(1);
+        await harness.WaitUntilAcknowledgedAsync(1);
+
+        // The reader moved on, while the message is acknowledged only once the sequence it started is processed
+        harness.Acknowledged.ShouldBe([1]);
+
+        sequenceProcessed.TrySetResult(true);
+        await harness.WaitUntilAcknowledgedAsync(2);
+
+        harness.Acknowledged.ShouldBe([1, 0]);
+    }
+
+    [Fact]
+    public async Task Read_ShouldNotAcknowledgeMessageAfterStartedSequenceIsProcessed_WhenMessageIsReplayedInTheMeantime()
+    {
+        await using ConsumerHarness harness = new();
+        TaskCompletionSource<bool> sequenceAwaited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Completed synchronously, to run the acknowledgment awaiting the sequence before checking that it didn't acknowledge
+        TaskCompletionSource<bool> sequenceProcessed = new();
+        TaskCompletionSource<bool> replayStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> releaseReplay = harness.CreateGate();
+        IBrokerMessageIdentifier? identifier = null;
+        harness.Behavior.OnProcessing = async (context, _, attempt) =>
+        {
+            if (attempt == 0)
+            {
+                identifier = context.Envelope.BrokerMessageIdentifier;
+                context.SetSequence(CreateSequence(context, sequenceProcessed.Task, sequenceAwaited), true);
+
+                return false;
+            }
+
+            replayStarted.TrySetResult(true);
+            await releaseReplay.Task.WaitAsync(Timeout);
+
+            return true;
+        };
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await sequenceAwaited.Task.WaitAsync(Timeout);
+
+        await harness.Consumer.RollbackAsync(identifier.ShouldNotBeNull());
+        await replayStarted.Task.WaitAsync(Timeout);
+        sequenceProcessed.TrySetResult(true);
+
+        // The replay commits the message: the late acknowledgment of the first attempt would acknowledge it before it's processed (give it
+        // the time to run, if it doesn't run inline)
+        await Task.Delay(TimeSpan.FromMilliseconds(200));
+
+        harness.Acknowledged.ShouldBeEmpty();
+
+        releaseReplay.TrySetResult(true);
+        await harness.WaitUntilAcknowledgedAsync(1);
+
+        harness.Acknowledged.ShouldBe([0]);
+        harness.Behavior.Processed.ShouldBe([0, 0]);
+    }
+
+    [Fact]
+    public async Task Read_ShouldLogFatalError_WhenAcknowledgmentAfterStartedSequenceFails()
+    {
+        await using ConsumerHarness harness = new(qualityOfServiceLevel: MqttQualityOfServiceLevel.ExactlyOnce);
+        InvalidOperationException failure = new("Acknowledgment failed while still connected.");
+        harness.FailAcknowledgment(0, failure);
+        harness.Behavior.OnProcessing = (context, _, _) =>
+        {
+            context.SetSequence(CreateSequence(context, Task.CompletedTask), true);
+
+            return Task.FromResult(false);
+        };
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        LogRecord fatalError = await harness.Logger.WaitForAsync(record => record.EventId == IntegrationLogEvents.ConsumerFatalError.EventId.Id);
+        await AsyncTestingUtil.WaitAsync(() => harness.Client.Status == ClientStatus.Disconnected, Timeout);
+
+        fatalError.Level.ShouldBe(LogLevel.Critical);
+        fatalError.Exception.ShouldBeSameAs(failure);
+        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
+    public async Task Read_ShouldPutBackMessageAndReplayItWhenStartedAgain_WhenConsumerIsStoppedWhileProcessing(bool isTracked)
+    {
+        await using ConsumerHarness harness = new();
+        TaskCompletionSource<bool> stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Behavior.OnProcessing = async (context, _, attempt) =>
+        {
+            if (attempt > 0)
+                return true;
+
+            if (isTracked)
+                harness.Consumer.TryMarkTracked((MqttMessageIdentifier)context.Envelope.BrokerMessageIdentifier).ShouldBeTrue();
+
+            await context.Consumer.StopAsync(false);
+            stopped.TrySetResult(true);
+
+            return false;
+        };
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await stopped.Task.WaitAsync(Timeout);
+        await harness.Logger.WaitForAsync(record => record.Message.StartsWith(ReaderCanceledMessage, StringComparison.Ordinal));
+
+        harness.Acknowledged.ShouldBeEmpty();
+
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        await harness.WaitUntilAcknowledgedAsync(1);
+
+        harness.Behavior.Processed.ShouldBe([0, 0]);
+        harness.Acknowledged.ShouldBe([0]);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
+    public async Task Read_ShouldStopWithoutAcknowledgingMessage_WhenRestartIsRequestedWhileProcessing()
+    {
+        await using ConsumerHarness harness = new();
+        ConsumerChannel channel = harness.Channels.Single();
+        ConsumedApplicationMessage? trackedMessage = null;
+        ConsumedApplicationMessage? acknowledgingMessage = null;
+        harness.Behavior.OnProcessing = (context, number, _) =>
+        {
+            ConsumedApplicationMessage message = harness.GetConsumedMessage(context.Envelope.BrokerMessageIdentifier);
+
+            if (number == 0)
+            {
+                trackedMessage = message;
+                harness.Consumer.TryMarkTracked((MqttMessageIdentifier)context.Envelope.BrokerMessageIdentifier).ShouldBeTrue();
+
+                return Task.FromResult(false);
+            }
+
+            // Committed by another sequence while the sequence of the previous message is rolled back, without restarting the reader yet
+            acknowledgingMessage = message;
+            channel.BeginAcknowledgment(message).ShouldBeTrue();
+            channel.Rollback([trackedMessage.ShouldNotBeNull()]).ShouldBeTrue();
+
+            return Task.FromResult(false);
+        };
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await harness.DeliverAsync(1);
+        await harness.Logger.WaitForAsync(record => record.Message.StartsWith(ReaderCanceledMessage, StringComparison.Ordinal));
+
+        harness.Acknowledged.ShouldBeEmpty();
+        channel.IsRestartPending.ShouldBeTrue();
+        trackedMessage.ShouldNotBeNull().IsReplayPending.ShouldBeTrue();
+        acknowledgingMessage.ShouldNotBeNull().IsReplayPending.ShouldBeFalse();
+        channel.IsPending(acknowledgingMessage).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task RestartReading_ShouldSkipRestartAndKeepRequests_WhenConsumerIsNotRunning()
+    {
+        await using ConsumerHarness harness = new();
+        ConsumerChannel channel = harness.Channels.Single();
+
+        // Read as a reader would, while the consumer isn't started
+        await harness.DeliverAsync(0);
+        ConsumedApplicationMessage message = await channel.ReadNextAsync().AsTask().WaitAsync(Timeout);
+        channel.Defer(message, out _).ShouldBe(ConsumerChannel.PendingState.Untracked);
+        channel.Rollback([message]).ShouldBeTrue();
+
+        harness.ChannelsManager.RestartReading(channel);
+        await harness.Logger.WaitForAsync(record => record.Message.StartsWith(RestartSkippedMessage, StringComparison.Ordinal));
+
+        channel.GetRestartRequestsCount().ShouldBe(1);
+        channel.IsReadCanceled.ShouldBeFalse();
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
+    public async Task RestartReading_ShouldSkipRestart_WhenConsumerIsStartingAfterStop()
+    {
+        using ManualResetEventSlim restartSkipped = new();
+        await using ConsumerHarness harness = new();
+        ConsumerChannel channel = harness.Channels.Single();
+        int isRestartArmed = 1;
+        bool isSkippedWithoutLock = false;
+        await harness.ConnectAsync();
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+
+        // The start is held while the restart runs: the consumer is starting, while its processing is still canceled by the stop. The
+        // restart lock is held, so that only the check of the canceled processing, which doesn't take the lock, can skip the restart.
+        harness.Logger.OnLog = record =>
+        {
+            if (record.Message.StartsWith(RestartSkippedMessage, StringComparison.Ordinal))
+            {
+                restartSkipped.Set();
+            }
+            else if (record.Message.StartsWith("Starting consumer...", StringComparison.Ordinal) &&
+                     Interlocked.Exchange(ref isRestartArmed, 0) == 1)
+            {
+                using (harness.RestartLock.EnterScope())
+                {
+                    harness.ChannelsManager.RestartReading(channel);
+                    isSkippedWithoutLock = restartSkipped.Wait(Timeout);
+                }
+            }
+        };
+
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+        isSkippedWithoutLock.ShouldBeTrue();
+
+        await harness.DeliverAsync(0);
+        await harness.WaitUntilAcknowledgedAsync(1);
+
+        harness.Acknowledged.ShouldBe([0]);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
+    public async Task RestartReading_ShouldSkipRestartAndKeepRequestsOfRestartedReader_WhenStoppedBeforeRestartBegins()
+    {
+        using ManualResetEventSlim readerRestarted = new();
+        await using ConsumerHarness harness = new();
+        ConsumerChannel channel = harness.Channels.Single();
+        TaskCompletionSource<bool> firstReadCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConsumedApplicationMessage? message = null;
+        int startedReaders = 0;
+        int channelReads = 0;
+
+        // The second read starts only once the reader moved past the deferred message, which the stop can no longer put back
+        harness.Logger.OnLog = record =>
+        {
+            if (record.Message.StartsWith(ReaderStartingMessage, StringComparison.Ordinal) && Interlocked.Increment(ref startedReaders) == 2)
+                readerRestarted.Set();
+            else if (record.Message.StartsWith("Reading channel 0", StringComparison.Ordinal) && Interlocked.Increment(ref channelReads) == 2)
+                firstReadCompleted.TrySetResult(true);
+        };
+
+        harness.Behavior.OnProcessing = (context, _, attempt) =>
+        {
+            if (attempt > 0)
+                return Task.FromResult(true);
+
+            message = harness.GetConsumedMessage(context.Envelope.BrokerMessageIdentifier);
+            harness.Consumer.TryMarkTracked((MqttMessageIdentifier)context.Envelope.BrokerMessageIdentifier).ShouldBeTrue();
+
+            return Task.FromResult(false);
+        };
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await firstReadCompleted.Task.WaitAsync(Timeout);
+        message.ShouldNotBeNull().IsDeferred.ShouldBeTrue();
+        Task stopTask;
+
+        // Held to keep the restart from starting until the reader was stopped, started again and a later rollback requested its own
+        // restart, which is left to that restart. The stop is completed before starting the reader again, otherwise it could await the
+        // restarted reader.
+        using (harness.RestartLock.EnterScope())
+        {
+            harness.ChannelsManager.RestartReading(channel);
+            stopTask = harness.ChannelsManager.StopReadingAsync();
+            SpinWait.SpinUntil(() => stopTask.IsCompleted, Timeout).ShouldBeTrue();
+            harness.ChannelsManager.StartReading();
+            readerRestarted.Wait(Timeout).ShouldBeTrue();
+            channel.Rollback([message.ShouldNotBeNull()]).ShouldBeTrue();
+        }
+
+        await stopTask.WaitAsync(Timeout);
+        await harness.Logger.WaitForAsync(record => record.Message.StartsWith(RestartSkippedMessage, StringComparison.Ordinal));
+
+        channel.GetRestartRequestsCount().ShouldBe(1);
+        channel.IsReadCanceled.ShouldBeFalse();
+        harness.Acknowledged.ShouldBeEmpty();
+
+        harness.ChannelsManager.RestartReading(channel);
+        await harness.WaitUntilAcknowledgedAsync(1);
+
+        harness.Behavior.Processed.ShouldBe([0, 0]);
+        harness.Acknowledged.ShouldBe([0]);
+        channel.GetRestartRequestsCount().ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task RestartReading_ShouldSkipRestartAndKeepReading_WhenNoRestartIsRequested()
+    {
+        await using ConsumerHarness harness = new();
+        ConsumerChannel channel = harness.Channels.Single();
+        await harness.ConnectAsync();
+
+        harness.ChannelsManager.RestartReading(channel);
+        await harness.Logger.WaitForAsync(record => record.Message.StartsWith(RestartSkippedMessage, StringComparison.Ordinal));
+
+        channel.IsReadCanceled.ShouldBeFalse();
+
+        await harness.DeliverAsync(0);
+        await harness.WaitUntilAcknowledgedAsync(1);
+
+        harness.Acknowledged.ShouldBe([0]);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
+    public async Task RestartReading_ShouldRestartAgain_WhenRestartIsRequestedAgainWhileStopping()
+    {
+        await using ConsumerHarness harness = new();
+        ConsumerChannel channel = harness.Channels.Single();
+        TaskCompletionSource<bool> secondMessageStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> releaseSecondMessage = harness.CreateGate();
+        TaskCompletionSource<bool> restartStopping = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> releaseRestart = harness.CreateGate();
+        IBrokerMessageIdentifier? firstIdentifier = null;
+        ConsumedApplicationMessage? firstMessage = null;
+        ISequence? pendingSequence = null;
+        harness.Behavior.OnProcessing = async (context, number, attempt) =>
+        {
+            if (attempt > 0)
+                return true;
+
+            if (number == 0)
+            {
+                firstIdentifier = context.Envelope.BrokerMessageIdentifier;
+                firstMessage = harness.GetConsumedMessage(firstIdentifier);
+                harness.Consumer.TryMarkTracked((MqttMessageIdentifier)firstIdentifier).ShouldBeTrue();
+
+                // Awaited by the restart while stopping the reader, to hold it
+                pendingSequence = CreateSequence(context, releaseRestart.Task, restartStopping, isPending: false);
+
+                return false;
+            }
+
+            secondMessageStarted.TrySetResult(true);
+            await releaseSecondMessage.Task.WaitAsync(Timeout);
+
+            return false;
+        };
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await harness.DeliverAsync(1);
+        await secondMessageStarted.Task.WaitAsync(Timeout);
+        await channel.SequenceStore.AddAsync(pendingSequence.ShouldNotBeNull());
+
+        // The restart stops the reader, which is still processing the second message
+        await harness.Consumer.RollbackAsync(firstIdentifier.ShouldNotBeNull());
+        await restartStopping.Task.WaitAsync(Timeout);
+        await channel.SequenceStore.RemoveAsync(pendingSequence.SequenceId);
+
+        // The reader is started again while the restart is stopping it: the restart is requested again, while the reading isn't canceled
+        harness.ChannelsManager.StartReading();
+        releaseSecondMessage.TrySetResult(true);
+        await harness.Logger.WaitForAsync(record => record.Message.StartsWith(ReaderCanceledMessage, StringComparison.Ordinal));
+
+        channel.Rollback([firstMessage.ShouldNotBeNull()]).ShouldBeFalse();
+        channel.GetRestartRequestsCount().ShouldBe(2);
+
+        releaseRestart.TrySetResult(true);
+        await harness.WaitUntilAcknowledgedAsync(2);
+
+        harness.Behavior.Processed.ShouldBe([0, 1, 0, 1]);
+        harness.Acknowledged.ShouldBe([0, 1]);
+        channel.GetRestartRequestsCount().ShouldBe(0);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
+    public async Task RestartReading_ShouldLogErrorAndReconnect_WhenRestartFails()
+    {
+        await using ConsumerHarness harness = new();
+        ConsumerChannel channel = harness.Channels.Single();
+        InvalidOperationException failure = new("Abort failed.");
+        IBrokerMessageIdentifier? identifier = null;
+        ISequence? childSequence = null;
+        harness.Behavior.OnProcessing = (context, _, _) =>
+        {
+            identifier = context.Envelope.BrokerMessageIdentifier;
+            harness.Consumer.TryMarkTracked((MqttMessageIdentifier)identifier).ShouldBeTrue();
+
+            // The parent of the pending sequence is aborted when the reading is canceled: its abort fails the restart
+            ISequence parentSequence = Substitute.For<ISequence>();
+            parentSequence.IsPending.Returns(true);
+            parentSequence.AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>())
+                .Returns(Task.FromException(failure), Task.CompletedTask);
+            ISequence sequence = CreateSequence(context, Task.CompletedTask);
+            sequence.ParentSequence.Returns(parentSequence);
+            childSequence = sequence;
+
+            return Task.FromResult(false);
+        };
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await AsyncTestingUtil.WaitAsync(() => childSequence != null, Timeout);
+        await channel.SequenceStore.AddAsync(childSequence.ShouldNotBeNull());
+
+        await harness.Consumer.RollbackAsync(identifier.ShouldNotBeNull());
+        LogRecord startError = await harness.Logger.WaitForAsync(record => record.EventId == IntegrationLogEvents.ConsumerStartError.EventId.Id);
+        await harness.Reconnected.Task.WaitAsync(Timeout);
+
+        startError.Level.ShouldBe(LogLevel.Error);
+        startError.Exception.ShouldBeOfType<AggregateException>().InnerExceptions.ShouldBe([failure]);
+        harness.Connections.ShouldBe(2);
+    }
+
+    private static ISequence CreateSequence(
+        ConsumerPipelineContext context,
+        Task processingTask,
+        TaskCompletionSource<bool>? awaited = null,
+        bool isPending = true)
+    {
+        ConsumerPipelineContext sequenceContext = context.Clone();
+        sequenceContext.ProcessingTask = processingTask;
+
+        ISequence sequence = Substitute.For<ISequence>();
+        sequence.SequenceId.Returns(Guid.NewGuid().ToString("N"));
+        sequence.IsPending.Returns(isPending);
+        sequence.Context.Returns(_ =>
+        {
+            awaited?.TrySetResult(true);
+
+            return sequenceContext;
+        });
+
+        return sequence;
+    }
+
+    private static T GetFieldValue<T>(object target, Type type, string fieldName)
+    {
+        FieldInfo? field = type.GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
+        field.ShouldNotBeNull();
+
+        return field.GetValue(target).ShouldBeOfType<T>();
+    }
+
+    private sealed class ConsumerHarness : IAsyncDisposable
+    {
+        private readonly IMqttClient _nativeClient = Substitute.For<IMqttClient>();
+
+        private readonly MqttQualityOfServiceLevel _qualityOfServiceLevel;
+
+        private readonly ConcurrentQueue<TaskCompletionSource<bool>> _gates = new();
+
+        private readonly ConcurrentDictionary<int, Exception> _acknowledgmentFailures = new();
+
+        private TaskCompletionSource<bool> _subscribed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private int _connections;
+
+        private bool _isConnected;
+
+        public ConsumerHarness(
+            int degreeOfParallelism = 1,
+            MqttProtocolVersion protocolVersion = MqttProtocolVersion.V500,
+            MqttQualityOfServiceLevel qualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce)
+        {
+            _qualityOfServiceLevel = qualityOfServiceLevel;
+
+            _nativeClient.IsConnected.Returns(_ => _isConnected);
+
+            _nativeClient.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>()).Returns(_ =>
+            {
+                Interlocked.Increment(ref _connections);
+                _isConnected = true;
+
+                return new MqttClientConnectResult();
+            });
+
+            _nativeClient.DisconnectAsync(Arg.Any<MqttClientDisconnectOptions>(), Arg.Any<CancellationToken>()).Returns(_ =>
+            {
+                _isConnected = false;
+
+                return Task.CompletedTask;
+            });
+
+            _nativeClient.SubscribeAsync(Arg.Any<MqttClientSubscribeOptions>(), Arg.Any<CancellationToken>())
+                .Returns(new MqttClientSubscribeResult(0, [], "", []));
+
+            MqttClientConfiguration configuration = new MqttClientConfigurationBuilder(Substitute.For<IServiceProvider>())
+                .ConnectViaTcp("channels-test-broker")
+                .WithClientId("channels-test")
+                .UseProtocolVersion(protocolVersion)
+                .EnableParallelProcessing(degreeOfParallelism)
+                .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom("topic"))
+                .Build();
+            Client = new MqttClientWrapper(
+                "channels-test",
+                _nativeClient,
+                configuration,
+                Substitute.For<IBrokerClientCallbacksInvoker>(),
+                Substitute.For<ISilverbackLogger>());
+
+            Behavior = new TestBehavior(this);
+            IBrokerBehaviorsProvider<IConsumerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>();
+            behaviors.GetBehaviorsList().Returns([Behavior]);
+            Consumer = new MqttConsumer(
+                "channels-test",
+                Client,
+                configuration,
+                behaviors,
+                Substitute.For<IServiceProvider>(),
+                new SilverbackLogger<MqttConsumer>(new MappedLevelsLogger<MqttConsumer>([], Logger)));
+
+            // Added after the consumer, which updates its status in its own handler
+            Client.Subscribed.AddHandler(_ =>
+            {
+                _subscribed.TrySetResult(true);
+
+                if (_connections > 1)
+                    Reconnected.TrySetResult(true);
+
+                return ValueTask.CompletedTask;
+            });
+
+            ChannelsManager = GetFieldValue<ConsumerChannelsManager>(Consumer, typeof(MqttConsumer), "_channelsManager");
+            Channels = GetFieldValue<ConsumerChannel[]>(ChannelsManager, typeof(ConsumerChannelsManager), "_channels");
+            RestartLock = GetFieldValue<System.Threading.Lock>(ChannelsManager, typeof(ConsumerChannelsManager), "_restartLock");
+        }
+
+        public MqttClientWrapper Client { get; }
+
+        public MqttConsumer Consumer { get; }
+
+        public ConsumerChannelsManager ChannelsManager { get; }
+
+        public IReadOnlyList<ConsumerChannel> Channels { get; }
+
+        public System.Threading.Lock RestartLock { get; }
+
+        public RecordingLogger Logger { get; } = new();
+
+        public TestBehavior Behavior { get; }
+
+        public ConcurrentQueue<int> Acknowledged { get; } = new();
+
+        public TaskCompletionSource<bool> Reconnected { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int Connections => _connections;
+
+        // Released when disposing, not to block the disconnection when the test fails
+        public TaskCompletionSource<bool> CreateGate()
+        {
+            TaskCompletionSource<bool> gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _gates.Enqueue(gate);
+
+            return gate;
+        }
+
+        public void FailAcknowledgment(int number, Exception exception) => _acknowledgmentFailures[number] = exception;
+
+        public ConsumedApplicationMessage GetConsumedMessage(IBrokerMessageIdentifier identifier)
+        {
+            ConcurrentDictionary<string, ConsumedApplicationMessage> messages =
+                GetFieldValue<ConcurrentDictionary<string, ConsumedApplicationMessage>>(Consumer, typeof(MqttConsumer), "_inProcessingMessages");
+
+            return messages[identifier.ShouldBeOfType<MqttMessageIdentifier>().MessageId];
+        }
+
+        public async Task ConnectAsync()
+        {
+            _subscribed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await Client.ConnectAsync().AsTask().WaitAsync(Timeout);
+            await _subscribed.Task.WaitAsync(Timeout);
+        }
+
+        public Task DeliverAsync(byte number, string? chunkMessageId = null, bool otherUserProperty = false)
+        {
+            List<MqttUserProperty> userProperties = [];
+
+            if (chunkMessageId != null)
+                userProperties.Add(new MqttUserProperty(MqttMessageHeaders.ChunkMessageId, Encoding.UTF8.GetBytes(chunkMessageId)));
+
+            if (otherUserProperty)
+                userProperties.Add(new MqttUserProperty("some-header", Encoding.UTF8.GetBytes("some-value")));
+
+            MqttApplicationMessageReceivedEventArgs eventArgs = new(
+                "channels-test",
+                new MqttApplicationMessage
+                {
+                    Topic = "topic",
+                    Payload = new ReadOnlySequence<byte>([number]),
+                    QualityOfServiceLevel = _qualityOfServiceLevel,
+                    UserProperties = userProperties.Count > 0 ? userProperties : null
+                },
+                new MqttPublishPacket { QualityOfServiceLevel = _qualityOfServiceLevel },
+                (_, _) =>
+                {
+                    if (_acknowledgmentFailures.TryGetValue(number, out Exception? failure))
+                        throw failure;
+
+                    Acknowledged.Enqueue(number);
+
+                    return Task.CompletedTask;
+                });
+
+            return Client.MessageReceived.InvokeAsync(eventArgs).AsTask().WaitAsync(Timeout);
+        }
+
+        public async Task WaitUntilAcknowledgedAsync(int count)
+        {
+            await AsyncTestingUtil.WaitAsync(() => Acknowledged.Count >= count, Timeout);
+
+            Acknowledged.Count.ShouldBe(count);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Logger.OnLog = null;
+
+            foreach (TaskCompletionSource<bool> gate in _gates)
+            {
+                gate.TrySetResult(true);
+            }
+
+            await Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+            Consumer.Dispose();
+            await Client.DisposeAsync();
+            _nativeClient.Dispose();
+        }
+    }
+
+    private sealed class TestBehavior : IConsumerBehavior
+    {
+        private readonly ConsumerHarness _harness;
+
+        private readonly ConcurrentDictionary<int, int> _attempts = new();
+
+        public TestBehavior(ConsumerHarness harness)
+        {
+            _harness = harness;
+        }
+
+        public int SortIndex => 0;
+
+        // Invoked with the message number and the processing attempt: returns whether the message must be committed
+        public Func<ConsumerPipelineContext, int, int, Task<bool>>? OnProcessing { get; set; }
+
+        public ConcurrentQueue<int> Processed { get; } = new();
+
+        public ConcurrentDictionary<int, string> ChannelIds { get; } = new();
+
+        public async ValueTask HandleAsync(ConsumerPipelineContext context, ConsumerBehaviorHandler next, CancellationToken cancellationToken)
+        {
+            using (context)
+            {
+                int number = context.Envelope.RawMessage.ShouldNotBeNull().ReadByte();
+                int attempt = _attempts.AddOrUpdate(number, 0, (_, previousAttempt) => previousAttempt + 1);
+                Processed.Enqueue(number);
+                ChannelIds[number] = _harness.GetConsumedMessage(context.Envelope.BrokerMessageIdentifier).Channel.Id;
+
+                bool isCommitted = OnProcessing == null || await OnProcessing(context, number, attempt);
+
+                if (isCommitted)
+                    await context.Consumer.CommitAsync(context.Envelope.BrokerMessageIdentifier);
+            }
+        }
+    }
+
+    private sealed class RecordingLogger : ILogger<MqttConsumer>
+    {
+        private readonly ConcurrentQueue<LogRecord> _records = new();
+
+        private readonly System.Threading.Lock _waitersLock = new();
+
+        private readonly List<(Func<LogRecord, bool> Predicate, TaskCompletionSource<LogRecord> TaskCompletionSource)> _waiters = [];
+
+        public Action<LogRecord>? OnLog { get; set; }
+
+        public Task<LogRecord> WaitForAsync(Func<LogRecord, bool> predicate)
+        {
+            TaskCompletionSource<LogRecord> taskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            // Checked under the lock taken by Log after recording, so that a matching record is either found or signaled
+            lock (_waitersLock)
+            {
+                LogRecord? record = _records.FirstOrDefault(predicate);
+
+                if (record != null)
+                    return Task.FromResult(record);
+
+                _waiters.Add((predicate, taskCompletionSource));
+            }
+
+            return taskCompletionSource.Task.WaitAsync(Timeout);
+        }
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            LogRecord record = new(logLevel, eventId.Id, formatter.Invoke(state, exception), exception);
+            _records.Enqueue(record);
+
+            lock (_waitersLock)
+            {
+                foreach (TaskCompletionSource<LogRecord> taskCompletionSource in _waiters
+                             .Where(waiter => waiter.Predicate(record))
+                             .Select(waiter => waiter.TaskCompletionSource))
+                {
+                    taskCompletionSource.TrySetResult(record);
+                }
+
+                _waiters.RemoveAll(waiter => waiter.TaskCompletionSource.Task.IsCompleted);
+            }
+
+            OnLog?.Invoke(record);
+        }
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+    }
+
+    private sealed record LogRecord(LogLevel Level, int EventId, string Message, Exception? Exception);
+}
