@@ -4,12 +4,14 @@
 using System;
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using MQTTnet;
 using MQTTnet.Exceptions;
+using MQTTnet.Formatter;
 using MQTTnet.Packets;
 using MQTTnet.Protocol;
 using NSubstitute;
@@ -20,7 +22,9 @@ using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration.Mqtt;
+using Silverback.Messaging.Messages;
 using Silverback.Tests.Logging;
+using Silverback.Tests.Types.Domain;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Mqtt.Messaging.Broker;
@@ -798,6 +802,81 @@ public partial class MqttConsumerTests
         harness.Acknowledged.Order().ShouldBe(Enumerable.Range(0, degreeOfParallelism));
     }
 
+    [Theory]
+    [InlineData(true, ConsumerStatus.Connected)]
+    [InlineData(false, ConsumerStatus.Started)]
+    public async Task StartAsync_ShouldReportConnectedOnlyIfStillConnected_WhenTopicsWereSubscribed(
+        bool isConnected,
+        ConsumerStatus expectedStatus)
+    {
+        await using UnconnectedConsumerHarness harness = new(MqttProtocolVersion.V500);
+        await harness.Client.ConnectAsync().AsTask().WaitAsync(ReconnectTimeout);
+
+        // Subscribed before the consumer is started (the Connected event isn't raised yet), then possibly disconnected without the
+        // Disconnected event being raised yet
+        await harness.Client.Subscribed.InvokeAsync(harness.Client);
+        harness.IsNativeClientConnected = isConnected;
+
+        await harness.Consumer.StartAsync();
+
+        harness.Consumer.StatusInfo.Status.ShouldBe(expectedStatus);
+    }
+
+    [Fact]
+    public async Task Dispose_ShouldNotThrow_WhenCalledTwice()
+    {
+        await using UnconnectedConsumerHarness harness = new(MqttProtocolVersion.V500);
+        harness.Consumer.Dispose();
+
+        Action act = harness.Consumer.Dispose;
+
+        act.ShouldNotThrow();
+    }
+
+    [Fact]
+    public async Task Dispose_ShouldReleaseClientOnlyWhenDisposing()
+    {
+        MqttClientConfiguration configuration = new MqttClientConfigurationBuilder(Substitute.For<IServiceProvider>())
+            .ConnectViaTcp("test-broker")
+            .Consume(endpoint => endpoint.ConsumeFrom("topic"))
+            .Build();
+        await using MqttClientWrapper client = new(
+            "test",
+            Substitute.For<IMqttClient>(),
+            configuration,
+            Substitute.For<IBrokerClientCallbacksInvoker>(),
+            Substitute.For<ISilverbackLogger>());
+        IBrokerBehaviorsProvider<IConsumerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>();
+        behaviors.GetBehaviorsList().Returns([]);
+        FinalizableMqttConsumer consumer = new(
+            client,
+            configuration,
+            behaviors,
+            Substitute.For<IServiceProvider>(),
+            Substitute.For<ISilverbackLogger<MqttConsumer>>());
+
+        consumer.DisposeFromFinalizer();
+
+        // The consumer still handles the Connected event, starting and failing since the client isn't initialized
+        AggregateException exception = await Should.ThrowAsync<AggregateException>(() => client.Connected.InvokeAsync(client).AsTask());
+        exception.InnerExceptions.ShouldHaveSingleItem().ShouldBeOfType<InvalidOperationException>();
+
+        consumer.Dispose();
+
+        await Should.NotThrowAsync(() => client.Connected.InvokeAsync(client).AsTask());
+    }
+
+    [Fact]
+    public async Task EndpointsConfiguration_ShouldReturnConsumerEndpoints()
+    {
+        await using UnconnectedConsumerHarness harness = new(MqttProtocolVersion.V500);
+
+        IReadOnlyCollection<MqttConsumerEndpointConfiguration> endpoints = harness.Consumer.EndpointsConfiguration;
+
+        endpoints.ShouldBeSameAs(harness.Consumer.Configuration.ConsumerEndpoints);
+        endpoints.ShouldHaveSingleItem().Topics.ShouldBe(["topic"]);
+    }
+
     private static async Task FillBuffersAsync(BackpressureConsumerHarness harness, int degreeOfParallelism, int capacity)
     {
         for (int number = 0; number < degreeOfParallelism; number++)
@@ -1316,5 +1395,113 @@ public partial class MqttConsumerTests
         }
     }
 
+    private sealed class UnconnectedConsumerHarness : IAsyncDisposable
+    {
+        private readonly IMqttClient _nativeClient = Substitute.For<IMqttClient>();
+
+        private readonly ConsumerChannel _channel = new(1, 0, Substitute.For<ISilverbackLogger>());
+
+        public UnconnectedConsumerHarness(MqttProtocolVersion protocolVersion)
+        {
+            _nativeClient.IsConnected.Returns(_ => IsNativeClientConnected);
+
+            // The native connection never completes, so that the connection loop doesn't change the state set by the tests
+            _nativeClient.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>()).Returns(async call =>
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, call.Arg<CancellationToken>());
+
+                return new MqttClientConnectResult();
+            });
+
+            MqttClientConfiguration configuration = new MqttClientConfigurationBuilder(Substitute.For<IServiceProvider>())
+                .ConnectViaTcp("unconnected-test-broker")
+                .WithClientId("unconnected-test")
+                .UseProtocolVersion(protocolVersion)
+                .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom("topic"))
+                .Build();
+            Client = new MqttClientWrapper(
+                "unconnected-test",
+                _nativeClient,
+                configuration,
+                Substitute.For<IBrokerClientCallbacksInvoker>(),
+                Substitute.For<ISilverbackLogger>());
+
+            IBrokerBehaviorsProvider<IConsumerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>();
+            behaviors.GetBehaviorsList().Returns([Behavior]);
+            Consumer = new MqttConsumer(
+                "unconnected-test",
+                Client,
+                configuration,
+                behaviors,
+                Substitute.For<IServiceProvider>(),
+                Substitute.For<ISilverbackLogger<MqttConsumer>>());
+        }
+
+        public MqttClientWrapper Client { get; }
+
+        public MqttConsumer Consumer { get; }
+
+        public bool IsNativeClientConnected { get; set; }
+
+        public HeadersCapturingBehavior Behavior { get; } = new();
+
+        public ConsumedApplicationMessage CreateMessage(MqttApplicationMessage applicationMessage)
+        {
+            applicationMessage.Payload = new ReadOnlySequence<byte>([42]);
+
+            return new ConsumedApplicationMessage(
+                new MqttApplicationMessageReceivedEventArgs(
+                    "unconnected-test",
+                    applicationMessage,
+                    new MqttPublishPacket(),
+                    (_, _) => Task.CompletedTask),
+                _channel,
+                0);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Consumer.Dispose();
+            _channel.Dispose();
+            await Client.DisposeAsync();
+            _nativeClient.Dispose();
+        }
+    }
+
+    private sealed class HeadersCapturingBehavior : IConsumerBehavior
+    {
+        public int SortIndex => 0;
+
+        public Action<ConsumerPipelineContext>? OnHandle { get; set; }
+
+        public IReadOnlyCollection<MessageHeader>? Headers { get; private set; }
+
+        public IBrokerMessageIdentifier? Identifier { get; private set; }
+
+        public ValueTask HandleAsync(ConsumerPipelineContext context, ConsumerBehaviorHandler next, CancellationToken cancellationToken)
+        {
+            Headers = [.. context.Envelope.Headers];
+            Identifier = context.Envelope.BrokerMessageIdentifier;
+            OnHandle?.Invoke(context);
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
     private sealed record Acknowledgement(int Message, int ReceivedConnection, int AcknowledgedConnection);
+
+    private sealed class FinalizableMqttConsumer : MqttConsumer
+    {
+        public FinalizableMqttConsumer(
+            IMqttClientWrapper client,
+            MqttClientConfiguration configuration,
+            IBrokerBehaviorsProvider<IConsumerBehavior> behaviorsProvider,
+            IServiceProvider serviceProvider,
+            ISilverbackLogger<MqttConsumer> logger)
+            : base("test", client, configuration, behaviorsProvider, serviceProvider, logger)
+        {
+        }
+
+        public void DisposeFromFinalizer() => Dispose(false);
+    }
 }

@@ -213,6 +213,45 @@ public partial class MqttConsumerTests
         }
     }
 
+    [Fact]
+    public async Task CommitAsync_ShouldNotAcknowledgeDelivery_WhenScheduledForReplay()
+    {
+        await using BatchConsumerHarness harness = new(MqttQualityOfServiceLevel.AtLeastOnce, 10);
+        TaskCompletionSource<bool> secondMessageProcessing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> releaseSecondMessage = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int secondMessageProcessingCount = 0;
+
+        harness.Behavior.OnProcessing = async number =>
+        {
+            if (number != 1 || Interlocked.Increment(ref secondMessageProcessingCount) > 1)
+                return;
+
+            secondMessageProcessing.TrySetResult(true);
+            await releaseSecondMessage.Task.WaitAsync(BatchTimeout);
+        };
+
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0, 1);
+        await secondMessageProcessing.Task.WaitAsync(BatchTimeout);
+
+        try
+        {
+            // Like a seek, the rollback of the first message schedules the second one for replay, while it's still being processed
+            await harness.Consumer.RollbackAsync([harness.Behavior.Identifiers[0]]);
+            await harness.Consumer.CommitAsync([harness.Behavior.ReceivedIdentifiers[1]]);
+
+            harness.Acknowledged.ShouldBeEmpty();
+        }
+        finally
+        {
+            releaseSecondMessage.TrySetResult(true);
+        }
+
+        await AsyncTestingUtil.WaitAsync(() => harness.Behavior.Processed.Count >= 4, BatchTimeout);
+
+        harness.Behavior.Processed.ShouldBe([0, 1, 0, 1]);
+    }
+
     private static async Task RollbackAndStopWhileRestartIsPendingAsync()
     {
         await using BatchConsumerHarness harness = new(MqttQualityOfServiceLevel.AtLeastOnce, 3);
@@ -490,6 +529,9 @@ public partial class MqttConsumerTests
         // The identifier of each message, set when it's first added to a batch
         public ConcurrentDictionary<int, IBrokerMessageIdentifier> Identifiers { get; } = new();
 
+        // The identifier of each message, set when it's first received, before it's processed
+        public ConcurrentDictionary<int, IBrokerMessageIdentifier> ReceivedIdentifiers { get; } = new();
+
         public Task<IReadOnlyList<IBrokerMessageIdentifier>> ReadBatchAsync() =>
             _completedBatches.Reader.ReadAsync().AsTask().WaitAsync(BatchTimeout);
 
@@ -498,6 +540,7 @@ public partial class MqttConsumerTests
             using (context)
             {
                 int number = context.Envelope.RawMessage!.ReadByte();
+                ReceivedIdentifiers.TryAdd(number, context.Envelope.BrokerMessageIdentifier);
 
                 if (OnProcessing != null)
                     await OnProcessing(number);
