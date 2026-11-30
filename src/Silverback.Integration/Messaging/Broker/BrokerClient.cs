@@ -251,8 +251,8 @@ public abstract class BrokerClient : IBrokerClient
             _logger.LogBrokerClientInitializeError(this, ex);
 
             // After the Initialized status the client is really connected, unless a concurrent disconnect or reconnect already took over
-            if (isStatusInitialized && connectionId == _connectionId)
-                await DisconnectAfterFailedConnectAsync().ConfigureAwait(false);
+            if (isStatusInitialized)
+                await DisconnectAfterFailedConnectAsync(connectionId).ConfigureAwait(false);
 
             throw;
         }
@@ -261,7 +261,8 @@ public abstract class BrokerClient : IBrokerClient
             await DisconnectRequestedWhileConnectingAsync(disconnectCompletion).ConfigureAwait(false);
     }
 
-    private async ValueTask DisconnectAsync(bool isRestarting, bool isAfterFailedConnect = false)
+    // The expected connection id makes the disconnect a no-op once another connect started, e.g. for the cleanup of a stale connect
+    private async ValueTask DisconnectAsync(bool isRestarting, bool isAfterFailedConnect = false, int? expectedConnectionId = null)
     {
         if (!isRestarting)
             await RequestDisconnectAsync().ConfigureAwait(false);
@@ -273,7 +274,7 @@ public abstract class BrokerClient : IBrokerClient
         // disconnects the client itself.
         lock (_connectionLock)
         {
-            if (Status != ClientStatus.Initialized)
+            if (Status != ClientStatus.Initialized || expectedConnectionId != null && expectedConnectionId != _connectionId)
                 return;
 
             disconnectCompletion = BeginDisconnect();
@@ -336,12 +337,12 @@ public abstract class BrokerClient : IBrokerClient
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Logged by DisconnectAsync")]
-    private async ValueTask DisconnectAfterFailedConnectAsync()
+    private async ValueTask DisconnectAfterFailedConnectAsync(int connectionId)
     {
         try
         {
             // Not canceling the reconnection, since the failed connect can be retried
-            await DisconnectAsync(true, true).ConfigureAwait(false);
+            await DisconnectAsync(true, true, connectionId).ConfigureAwait(false);
         }
         catch (Exception)
         {
