@@ -147,8 +147,6 @@ public partial class ProducerTests
                 _ => Interlocked.Increment(ref errors));
         }
 
-        produced.ShouldBeLessThan(3);
-
         await AsyncTestingUtil.WaitAsync(() => produced == 3);
 
         produced.ShouldBe(3);
@@ -162,6 +160,45 @@ public partial class ProducerTests
         messages[1].Headers.ShouldContain(header => header.Key == "x-custom" && header.GetValueAsString() == "test 2");
         messages[2].GetContentAsString().ShouldBe("{\"ContentEventOne\":\"Hello E2E 3!\"}");
         messages[2].Headers.ShouldContain(header => header.Key == "x-custom" && header.GetValueAsString() == "test 3");
+    }
+
+    [Fact]
+    public async Task Produce_ShouldInvokeSuccessCallbacks_WhenDisconnectingRightAfterProducing()
+    {
+        int produced = 0;
+        int errors = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddProducer(
+                    "producer",
+                    producer => producer
+                        .Produce<IIntegrationEvent>(endpoint => endpoint.ProduceTo(DefaultTopicName))))
+            .AddIntegrationSpyAndSubscriber());
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+
+        for (int i = 1; i <= 3; i++)
+        {
+            producer.Produce(
+                new TestEventOne { ContentEventOne = $"Hello E2E {i}!" },
+                null,
+                _ => Interlocked.Increment(ref produced),
+                _ => Interlocked.Increment(ref errors));
+        }
+
+        await Host.ServiceProvider.GetRequiredService<IBrokerClientCollection>()["producer"].DisconnectAsync();
+
+        await AsyncTestingUtil.WaitAsync(() => produced + errors == 3);
+
+        produced.ShouldBe(3);
+        errors.ShouldBe(0);
+        DefaultTopic.MessagesCount.ShouldBe(3);
     }
 
     [Fact]
@@ -194,8 +231,6 @@ public partial class ProducerTests
                 _ => Interlocked.Increment(ref produced),
                 _ => Interlocked.Increment(ref errors));
         }
-
-        produced.ShouldBeLessThan(3);
 
         await AsyncTestingUtil.WaitAsync(() => produced == 3);
 

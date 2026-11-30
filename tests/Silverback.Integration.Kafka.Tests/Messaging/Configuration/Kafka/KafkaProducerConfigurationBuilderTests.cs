@@ -208,6 +208,30 @@ public class KafkaProducerConfigurationBuilderTests
     }
 
     [Fact]
+    public void WithFlushTimeout_ShouldSetFlushTimeout_WhenInt32MaxValueMilliseconds()
+    {
+        KafkaProducerConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+        builder.WithFlushTimeout(TimeSpan.FromMilliseconds(int.MaxValue));
+
+        KafkaProducerConfiguration configuration = builder.Build();
+
+        configuration.FlushTimeout.ShouldBe(TimeSpan.FromMilliseconds(int.MaxValue));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(int.MaxValue + 1L)]
+    public void WithFlushTimeout_ShouldThrow_WhenOutOfRange(long milliseconds)
+    {
+        KafkaProducerConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        Action act = () => builder.WithFlushTimeout(TimeSpan.FromMilliseconds(milliseconds));
+
+        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("timeout");
+    }
+
+    [Fact]
     public void WithTransactionsInitTimeout_ShouldSetTransactionsInitTimeout()
     {
         KafkaProducerConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();

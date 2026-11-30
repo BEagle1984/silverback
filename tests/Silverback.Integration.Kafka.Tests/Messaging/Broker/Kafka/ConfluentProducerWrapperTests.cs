@@ -2,13 +2,14 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
-using NSubstitute.ExceptionExtensions;
 using Shouldly;
 using Silverback.Collections;
 using Silverback.Diagnostics;
@@ -18,6 +19,7 @@ using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Producing.EndpointResolvers;
+using Silverback.Tests.Integration.Kafka.TestTypes;
 using Silverback.Tests.Types;
 using Xunit;
 
@@ -51,57 +53,60 @@ public class ConfluentProducerWrapperTests
     [Fact]
     public async Task ProduceAsync_ShouldRecreateProducer_WhenFatalErrorOccurs()
     {
-        _confluentProducer1
-            .ProduceAsync(Arg.Any<TopicPartition>(), Arg.Any<Message<byte[]?, byte[]?>>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(CreateFatalException());
+        ReportDeliveriesSynchronously(_confluentProducer1, CreateFatalError());
+        ReportDeliveriesSynchronously(_confluentProducer2);
         ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
 
         Func<Task> act = () => producer.ProduceAsync(TopicPartition, new Message<byte[]?, byte[]?>(), CancellationToken.None);
 
-        await act.ShouldThrowAsync<KafkaException>();
+        (await act.ShouldThrowAsync<KafkaException>()).Error.IsFatal.ShouldBeTrue();
         _confluentProducer1.Received(1).Dispose();
 
         await producer.ProduceAsync(TopicPartition, new Message<byte[]?, byte[]?>(), CancellationToken.None);
 
         _producerBuilder.Received(2).Build();
-        await _confluentProducer2.Received(1).ProduceAsync(
+        _confluentProducer2.Received(1).Produce(
             TopicPartition,
             Arg.Any<Message<byte[]?, byte[]?>>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>());
     }
 
     [Fact]
     public async Task ProduceAsync_ShouldNotDisposeProducer_WhenNonFatalErrorOccurs()
     {
-        _confluentProducer1
-            .ProduceAsync(Arg.Any<TopicPartition>(), Arg.Any<Message<byte[]?, byte[]?>>(), Arg.Any<CancellationToken>())
-            .Returns(
-                Task.FromException<DeliveryResult<byte[]?, byte[]?>>(new KafkaException(ErrorCode.MsgSizeTooLarge)),
-                Task.FromResult(new DeliveryResult<byte[]?, byte[]?>()));
+        ReportDeliveriesSynchronously(_confluentProducer1, new Error(ErrorCode.MsgSizeTooLarge));
         ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
 
         Func<Task> act = () => producer.ProduceAsync(TopicPartition, new Message<byte[]?, byte[]?>(), CancellationToken.None);
 
-        await act.ShouldThrowAsync<KafkaException>();
+        (await act.ShouldThrowAsync<ProduceException<byte[]?, byte[]?>>()).Error.Code.ShouldBe(ErrorCode.MsgSizeTooLarge);
         await producer.ProduceAsync(TopicPartition, new Message<byte[]?, byte[]?>(), CancellationToken.None);
 
         _confluentProducer1.DidNotReceive().Dispose();
         _producerBuilder.Received(1).Build();
-        await _confluentProducer1.Received(2).ProduceAsync(
+        _confluentProducer1.Received(2).Produce(
             TopicPartition,
             Arg.Any<Message<byte[]?, byte[]?>>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>());
     }
 
     [Fact]
     public async Task ProduceAsync_ShouldNotDisposeRecreatedProducer_WhenPendingProduceOfDisposedProducerFails()
     {
-        TaskCompletionSource<DeliveryResult<byte[]?, byte[]?>> pendingProduceTaskCompletionSource = new();
+        List<Action<DeliveryReport<byte[]?, byte[]?>>> confluentDeliveryHandlers = [];
         _confluentProducer1
-            .ProduceAsync(Arg.Any<TopicPartition>(), Arg.Any<Message<byte[]?, byte[]?>>(), Arg.Any<CancellationToken>())
-            .Returns(
-                pendingProduceTaskCompletionSource.Task,
-                Task.FromException<DeliveryResult<byte[]?, byte[]?>>(CreateFatalException()));
+            .When(confluentProducer => confluentProducer.Produce(
+                Arg.Any<TopicPartition>(),
+                Arg.Any<Message<byte[]?, byte[]?>>(),
+                Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>()))
+            .Do(call =>
+            {
+                if (confluentDeliveryHandlers.Count == 1)
+                    throw CreateFatalException();
+
+                confluentDeliveryHandlers.Add(call.Arg<Action<DeliveryReport<byte[]?, byte[]?>>>());
+            });
+        ReportDeliveriesSynchronously(_confluentProducer2);
         ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
 
         Task<DeliveryResult<byte[]?, byte[]?>> pendingProduceTask = producer.ProduceAsync(
@@ -113,18 +118,21 @@ public class ConfluentProducerWrapperTests
         await act.ShouldThrowAsync<KafkaException>();
         await producer.ProduceAsync(TopicPartition, new Message<byte[]?, byte[]?>(), CancellationToken.None);
 
-        pendingProduceTaskCompletionSource.SetException(CreateFatalException());
+        confluentDeliveryHandlers.Single().Invoke(CreateDeliveryReport(CreateFatalError()));
 
-        await Should.ThrowAsync<KafkaException>(pendingProduceTask);
+        // The pending produce was already failed when the producer was disposed
+        ProduceException<byte[]?, byte[]?> exception = await Should.ThrowAsync<ProduceException<byte[]?, byte[]?>>(
+            pendingProduceTask.WaitAsync(Timeout));
+        exception.Error.Code.ShouldBe(ErrorCode.Local_Destroy);
         await producer.ProduceAsync(TopicPartition, new Message<byte[]?, byte[]?>(), CancellationToken.None);
 
         _confluentProducer1.Received(1).Dispose();
         _confluentProducer2.DidNotReceive().Dispose();
         _producerBuilder.Received(2).Build();
-        await _confluentProducer2.Received(2).ProduceAsync(
+        _confluentProducer2.Received(2).Produce(
             TopicPartition,
             Arg.Any<Message<byte[]?, byte[]?>>(),
-            Arg.Any<CancellationToken>());
+            Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>());
     }
 
     [Fact]
@@ -503,30 +511,485 @@ public class ConfluentProducerWrapperTests
     [Fact]
     public async Task DisconnectAsync_ShouldNotFlushDisposedProducer_WhenDisposedAfterFatalError()
     {
-        _confluentProducer1
-            .ProduceAsync(Arg.Any<TopicPartition>(), Arg.Any<Message<byte[]?, byte[]?>>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(CreateFatalException());
+        ReportDeliveriesSynchronously(_confluentProducer1, CreateFatalError());
         ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
-        await Should.ThrowAsync<KafkaException>(() => producer.ProduceAsync(TopicPartition, new Message<byte[]?, byte[]?>(), CancellationToken.None));
+        await Should.ThrowAsync<KafkaException>(() => producer.ProduceAsync(
+            TopicPartition,
+            new Message<byte[]?, byte[]?>(),
+            CancellationToken.None));
 
         await producer.DisconnectAsync();
 
         producer.Status.ShouldBe(ClientStatus.Disconnected);
+        _confluentProducer1.DidNotReceive().Flush(Arg.Any<TimeSpan>());
         _confluentProducer1.DidNotReceive().Flush(Arg.Any<CancellationToken>());
         _confluentProducer1.Received(1).Dispose();
         _producerBuilder.Received(1).Build();
     }
 
     [Fact]
-    public async Task DisconnectAsync_ShouldFlushAndDisposeProducer()
+    public async Task DisconnectAsync_ShouldFlushWithFlushTimeoutAndDisposeProducer()
     {
-        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync(
+            new KafkaProducerConfiguration
+            {
+                FlushTimeout = TimeSpan.FromSeconds(42)
+            });
 
         await producer.DisconnectAsync();
 
         producer.Status.ShouldBe(ClientStatus.Disconnected);
-        _confluentProducer1.Received(1).Flush(Arg.Any<CancellationToken>());
+        Received.InOrder(() =>
+        {
+            _confluentProducer1.Flush(TimeSpan.FromSeconds(42));
+            _confluentProducer1.Dispose();
+        });
+        _confluentProducer1.DidNotReceive().Flush(Arg.Any<CancellationToken>());
+        _logger.DidNotReceive(LogLevel.Warning, null, eventId: 2023);
+    }
+
+    [Fact]
+    public async Task DisconnectAsync_ShouldFailPendingDeliveriesAndLog_WhenFlushTimesOut()
+    {
+        List<Action<DeliveryReport<byte[]?, byte[]?>>> confluentDeliveryHandlers = CaptureDeliveryHandlers(_confluentProducer1);
+        _confluentProducer1.Flush(Arg.Any<TimeSpan>()).Returns(2);
+        DeliveryReportsCollector deliveryReports = new();
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+        byte[] key = [1, 2, 3];
+
+        producer.Produce(TopicPartition, new Message<byte[]?, byte[]?> { Key = key }, deliveryReports.Add);
+        Task<DeliveryResult<byte[]?, byte[]?>> produceTask = producer.ProduceAsync(
+            TopicPartition,
+            new Message<byte[]?, byte[]?> { Key = key },
+            CancellationToken.None);
+        await producer.DisconnectAsync();
+
+        DeliveryReport<byte[]?, byte[]?> deliveryReport = await deliveryReports.WaitForSingleAsync();
+        deliveryReport.Error.Code.ShouldBe(ErrorCode.Local_Destroy);
+        deliveryReport.Error.IsFatal.ShouldBeFalse();
+        deliveryReport.Status.ShouldBe(PersistenceStatus.PossiblyPersisted);
+        deliveryReport.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(TopicPartition, Offset.Unset));
+        deliveryReport.Message.Key.ShouldBe(key);
+        ProduceException<byte[]?, byte[]?> exception = await Should.ThrowAsync<ProduceException<byte[]?, byte[]?>>(
+            produceTask.WaitAsync(Timeout));
+        exception.Error.Code.ShouldBe(ErrorCode.Local_Destroy);
+        exception.DeliveryResult.Status.ShouldBe(PersistenceStatus.PossiblyPersisted);
+        exception.DeliveryResult.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(TopicPartition, Offset.Unset));
+        exception.DeliveryResult.Message.Key.ShouldBe(key);
+        confluentDeliveryHandlers.Count.ShouldBe(2);
         _confluentProducer1.Received(1).Dispose();
+        _logger.Received(
+            LogLevel.Warning,
+            null,
+            "2 pending messages weren't acknowledged within 00:00:30 | ProducerName: test",
+            2023);
+    }
+
+    [Fact]
+    public async Task DisconnectAsync_ShouldNotFailCompletedDeliveries()
+    {
+        List<Action<DeliveryReport<byte[]?, byte[]?>>> confluentDeliveryHandlers = CaptureDeliveryHandlers(_confluentProducer1);
+        DeliveryReportsCollector deliveryReports = new();
+        DeliveryReport<byte[]?, byte[]?> deliveryReport = CreateDeliveryReport();
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+
+        producer.Produce(TopicPartition, new Message<byte[]?, byte[]?>(), deliveryReports.Add);
+        Task<DeliveryResult<byte[]?, byte[]?>> produceTask = producer.ProduceAsync(
+            TopicPartition,
+            new Message<byte[]?, byte[]?>(),
+            CancellationToken.None);
+
+        // The delivery reports complete the deliveries synchronously, before the flush returns
+        confluentDeliveryHandlers[0].Invoke(CreateDeliveryReport());
+        confluentDeliveryHandlers[1].Invoke(deliveryReport);
+        await producer.DisconnectAsync();
+
+        (await produceTask.WaitAsync(Timeout)).ShouldBeSameAs(deliveryReport);
+        deliveryReports.Reports.ShouldHaveSingleItem().Error.IsError.ShouldBeFalse();
+        _logger.DidNotReceive(LogLevel.Warning, null, eventId: 2023);
+    }
+
+    [Fact]
+    public async Task DisconnectAsync_ShouldNotLog_WhenFlushTimesOutButNoDeliveryIsPending()
+    {
+        _confluentProducer1.Flush(Arg.Any<TimeSpan>()).Returns(3);
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+
+        await producer.DisconnectAsync();
+
+        _confluentProducer1.Received(1).Dispose();
+        _logger.DidNotReceive(LogLevel.Warning, null, eventId: 2023);
+    }
+
+    [Fact]
+    public async Task DisconnectAsync_ShouldLogQueuedMessages_WhenFlushTimesOutAndDeliveryReportsAreDisabled()
+    {
+        _confluentProducer1
+            .ProduceAsync(Arg.Any<TopicPartition>(), Arg.Any<Message<byte[]?, byte[]?>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(new DeliveryResult<byte[]?, byte[]?>()));
+        _confluentProducer1.Flush(Arg.Any<TimeSpan>()).Returns(3);
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync(
+            new KafkaProducerConfiguration
+            {
+                EnableDeliveryReports = false
+            });
+        await producer.ProduceAsync(TopicPartition, new Message<byte[]?, byte[]?>(), CancellationToken.None);
+
+        await producer.DisconnectAsync();
+
+        _confluentProducer1.Received(1).Dispose();
+        _logger.Received(
+            LogLevel.Warning,
+            null,
+            "3 pending messages weren't acknowledged within 00:00:30 | ProducerName: test",
+            2023);
+    }
+
+    [Fact]
+    public async Task Produce_ShouldIgnoreDeliveryReport_WhenDeliveryAlreadyFailed()
+    {
+        List<Action<DeliveryReport<byte[]?, byte[]?>>> confluentDeliveryHandlers = CaptureDeliveryHandlers(_confluentProducer1);
+        DeliveryReportsCollector deliveryReports = new();
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+        producer.Produce(TopicPartition, new Message<byte[]?, byte[]?>(), deliveryReports.Add);
+        await producer.DisconnectAsync();
+        await deliveryReports.WaitForSingleAsync();
+
+        confluentDeliveryHandlers.Single().Invoke(CreateDeliveryReport());
+
+        deliveryReports.Reports.ShouldHaveSingleItem().Error.Code.ShouldBe(ErrorCode.Local_Destroy);
+    }
+
+    [Fact]
+    public async Task ProduceAsync_ShouldIgnoreDeliveryReport_WhenDeliveryAlreadyFailed()
+    {
+        List<Action<DeliveryReport<byte[]?, byte[]?>>> confluentDeliveryHandlers = CaptureDeliveryHandlers(_confluentProducer1);
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+        Task<DeliveryResult<byte[]?, byte[]?>> produceTask = producer.ProduceAsync(
+            TopicPartition,
+            new Message<byte[]?, byte[]?>(),
+            CancellationToken.None);
+        await producer.DisconnectAsync();
+        await Should.ThrowAsync<ProduceException<byte[]?, byte[]?>>(produceTask.WaitAsync(Timeout));
+
+        confluentDeliveryHandlers.Single().Invoke(CreateDeliveryReport());
+
+        produceTask.IsFaulted.ShouldBeTrue();
+        produceTask.Exception!.InnerException.ShouldBeOfType<ProduceException<byte[]?, byte[]?>>()
+            .Error.Code.ShouldBe(ErrorCode.Local_Destroy);
+    }
+
+    [Fact]
+    public async Task ProduceAsync_ShouldReturnDeliveryResult_WhenDeliveryIsReported()
+    {
+        DeliveryReport<byte[]?, byte[]?> deliveryReport = CreateDeliveryReport();
+        _confluentProducer1
+            .When(confluentProducer => confluentProducer.Produce(
+                Arg.Any<TopicPartition>(),
+                Arg.Any<Message<byte[]?, byte[]?>>(),
+                Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>()))
+            .Do(call => Task.Run(() => call.Arg<Action<DeliveryReport<byte[]?, byte[]?>>>().Invoke(deliveryReport)));
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+        Message<byte[]?, byte[]?> message = new() { Key = [1, 2, 3] };
+
+        DeliveryResult<byte[]?, byte[]?> result = await producer.ProduceAsync(TopicPartition, message, CancellationToken.None)
+            .WaitAsync(Timeout);
+
+        result.ShouldBeSameAs(deliveryReport);
+        _confluentProducer1.Received(1).Produce(TopicPartition, message, Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>());
+    }
+
+    [Fact]
+    public async Task ProduceAsync_ShouldReturnConfluentProduceAsyncResult_WhenDeliveryReportsAreDisabled()
+    {
+        DeliveryResult<byte[]?, byte[]?> deliveryResult = new();
+        _confluentProducer1
+            .ProduceAsync(Arg.Any<TopicPartition>(), Arg.Any<Message<byte[]?, byte[]?>>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(deliveryResult));
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync(
+            new KafkaProducerConfiguration
+            {
+                EnableDeliveryReports = false
+            });
+
+        DeliveryResult<byte[]?, byte[]?> result = await producer.ProduceAsync(
+            TopicPartition,
+            new Message<byte[]?, byte[]?>(),
+            CancellationToken.None);
+        await producer.DisconnectAsync();
+
+        result.ShouldBeSameAs(deliveryResult);
+        _confluentProducer1.DidNotReceive().Produce(
+            Arg.Any<TopicPartition>(),
+            Arg.Any<Message<byte[]?, byte[]?>>(),
+            Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>());
+        _logger.DidNotReceive(LogLevel.Warning, null, eventId: 2023);
+    }
+
+    [Fact]
+    public async Task ProduceAsync_ShouldBeCanceled_WhenCancellationIsRequested()
+    {
+        List<Action<DeliveryReport<byte[]?, byte[]?>>> confluentDeliveryHandlers = CaptureDeliveryHandlers(_confluentProducer1);
+        using CancellationTokenSource cancellationTokenSource = new();
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+        Task<DeliveryResult<byte[]?, byte[]?>> produceTask = producer.ProduceAsync(
+            TopicPartition,
+            new Message<byte[]?, byte[]?>(),
+            cancellationTokenSource.Token);
+
+        await cancellationTokenSource.CancelAsync();
+
+        await Should.ThrowAsync<OperationCanceledException>(produceTask.WaitAsync(Timeout));
+
+        // The delivery report of the canceled produce completes its delivery, which isn't failed on disconnect
+        confluentDeliveryHandlers.Single().Invoke(CreateDeliveryReport());
+        await producer.DisconnectAsync();
+
+        produceTask.IsCanceled.ShouldBeTrue();
+        _logger.DidNotReceive(LogLevel.Warning, null, eventId: 2023);
+    }
+
+    [Fact]
+    public async Task ProduceAsync_ShouldBeCanceledAndProduce_WhenAlreadyCanceled()
+    {
+        List<Action<DeliveryReport<byte[]?, byte[]?>>> confluentDeliveryHandlers = CaptureDeliveryHandlers(_confluentProducer1);
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+
+        Task<DeliveryResult<byte[]?, byte[]?>> produceTask = producer.ProduceAsync(
+            TopicPartition,
+            new Message<byte[]?, byte[]?>(),
+            new CancellationToken(true));
+
+        await Should.ThrowAsync<OperationCanceledException>(produceTask.WaitAsync(Timeout));
+        confluentDeliveryHandlers.Count.ShouldBe(1);
+
+        await producer.DisconnectAsync();
+
+        produceTask.IsCanceled.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task ProduceAsync_ShouldFailPendingDeliveries_WhenProducerIsDisposedAfterFatalError()
+    {
+        List<Action<DeliveryReport<byte[]?, byte[]?>>> confluentDeliveryHandlers = [];
+        _confluentProducer1
+            .When(confluentProducer => confluentProducer.Produce(
+                Arg.Any<TopicPartition>(),
+                Arg.Any<Message<byte[]?, byte[]?>>(),
+                Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>()))
+            .Do(call =>
+            {
+                if (confluentDeliveryHandlers.Count == 2)
+                    throw CreateFatalException();
+
+                confluentDeliveryHandlers.Add(call.Arg<Action<DeliveryReport<byte[]?, byte[]?>>>());
+            });
+        DeliveryReportsCollector deliveryReports = new();
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+        producer.Produce(TopicPartition, new Message<byte[]?, byte[]?>(), deliveryReports.Add);
+        Task<DeliveryResult<byte[]?, byte[]?>> pendingProduceTask = producer.ProduceAsync(
+            TopicPartition,
+            new Message<byte[]?, byte[]?>(),
+            CancellationToken.None);
+
+        Func<Task> act = () => producer.ProduceAsync(TopicPartition, new Message<byte[]?, byte[]?>(), CancellationToken.None);
+
+        (await act.ShouldThrowAsync<KafkaException>()).Error.IsFatal.ShouldBeTrue();
+        (await deliveryReports.WaitForSingleAsync()).Error.Code.ShouldBe(ErrorCode.Local_Destroy);
+        ProduceException<byte[]?, byte[]?> exception = await Should.ThrowAsync<ProduceException<byte[]?, byte[]?>>(
+            pendingProduceTask.WaitAsync(Timeout));
+        exception.Error.Code.ShouldBe(ErrorCode.Local_Destroy);
+        confluentDeliveryHandlers.Count.ShouldBe(2);
+        _confluentProducer1.Received(1).Dispose();
+        _confluentProducer1.DidNotReceive().Flush(Arg.Any<TimeSpan>());
+    }
+
+    [Fact]
+    public async Task ProduceAsync_ShouldNotAffectRecreatedProducer_WhenConcurrentFatalErrorOccursInDisposedProducer()
+    {
+        TaskCompletionSource confluentBeginTransactionStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseConfluentBeginTransaction = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _confluentProducer1
+            .When(confluentProducer => confluentProducer.BeginTransaction())
+            .Do(_ =>
+            {
+                confluentBeginTransactionStarted.SetResult();
+                releaseConfluentBeginTransaction.Task.Wait(Timeout);
+                throw CreateFatalException();
+            });
+        _confluentProducer1
+            .When(confluentProducer => confluentProducer.Produce(
+                Arg.Any<TopicPartition>(),
+                Arg.Any<Message<byte[]?, byte[]?>>(),
+                Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>()))
+            .Throw(CreateFatalException());
+        List<Action<DeliveryReport<byte[]?, byte[]?>>> confluentDeliveryHandlers = CaptureDeliveryHandlers(_confluentProducer2);
+        DeliveryReportsCollector deliveryReports = new();
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+
+        // A first call fails after the producer is disposed and recreated by a second call
+        Task blockedBeginTransactionTask = Task.Run(producer.BeginTransaction);
+        await confluentBeginTransactionStarted.Task.WaitAsync(Timeout);
+        await Should.ThrowAsync<KafkaException>(() => producer.ProduceAsync(
+            TopicPartition,
+            new Message<byte[]?, byte[]?>(),
+            CancellationToken.None));
+        producer.Produce(TopicPartition, new Message<byte[]?, byte[]?>(), deliveryReports.Add);
+        Task<DeliveryResult<byte[]?, byte[]?>> pendingProduceTask = producer.ProduceAsync(
+            TopicPartition,
+            new Message<byte[]?, byte[]?>(),
+            CancellationToken.None);
+        releaseConfluentBeginTransaction.SetResult();
+        (await Should.ThrowAsync<KafkaException>(blockedBeginTransactionTask.WaitAsync(Timeout))).Error.IsFatal.ShouldBeTrue();
+
+        DeliveryReport<byte[]?, byte[]?> deliveryReport = CreateDeliveryReport();
+        confluentDeliveryHandlers[0].Invoke(CreateDeliveryReport());
+        confluentDeliveryHandlers[1].Invoke(deliveryReport);
+
+        (await pendingProduceTask.WaitAsync(Timeout)).ShouldBeSameAs(deliveryReport);
+        deliveryReports.Reports.ShouldHaveSingleItem().Error.IsError.ShouldBeFalse();
+        _confluentProducer1.Received(1).Dispose();
+        _confluentProducer2.DidNotReceive().Dispose();
+        _producerBuilder.Received(2).Build();
+    }
+
+    [Fact]
+    public async Task Produce_ShouldNotThrow_WhenDeliveryIsFailedByConcurrentDisposal()
+    {
+        TaskCompletionSource confluentProduceStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseConfluentProduce = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _confluentProducer1
+            .When(confluentProducer => confluentProducer.Produce(
+                Arg.Any<TopicPartition>(),
+                Arg.Any<Message<byte[]?, byte[]?>>(),
+                Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>()))
+            .Do(_ =>
+            {
+                confluentProduceStarted.SetResult();
+                releaseConfluentProduce.Task.Wait(Timeout);
+                throw new ObjectDisposedException("producer");
+            });
+        DeliveryReportsCollector deliveryReports = new();
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+
+        // The producer is disposed while Produce is running, then Produce fails because of the disposal
+        Task produceTask = Task.Run(() => producer.Produce(TopicPartition, new Message<byte[]?, byte[]?>(), deliveryReports.Add));
+        await confluentProduceStarted.Task.WaitAsync(Timeout);
+        await producer.DisconnectAsync();
+        releaseConfluentProduce.SetResult();
+
+        await produceTask.WaitAsync(Timeout);
+        (await deliveryReports.WaitForSingleAsync()).Error.Code.ShouldBe(ErrorCode.Local_Destroy);
+    }
+
+    [Fact]
+    public async Task Produce_ShouldThrowWithoutInvokingHandler_WhenProduceFailsBeforeDisposal()
+    {
+        _confluentProducer1
+            .When(confluentProducer => confluentProducer.Produce(
+                Arg.Any<TopicPartition>(),
+                Arg.Any<Message<byte[]?, byte[]?>>(),
+                Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>()))
+            .Throw(new KafkaException(ErrorCode.Local_QueueFull));
+        DeliveryReportsCollector deliveryReports = new();
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+
+        Action act = () => producer.Produce(TopicPartition, new Message<byte[]?, byte[]?>(), deliveryReports.Add);
+
+        act.ShouldThrow<KafkaException>().Error.Code.ShouldBe(ErrorCode.Local_QueueFull);
+        await producer.DisconnectAsync();
+        deliveryReports.Reports.ShouldBeEmpty();
+        _logger.DidNotReceive(LogLevel.Warning, null, eventId: 2023);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProduceAsync_ShouldFail_WhenDeliveryIsFailedByConcurrentDisposal(bool throwAfterDisposal)
+    {
+        TaskCompletionSource confluentProduceStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseConfluentProduce = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _confluentProducer1
+            .When(confluentProducer => confluentProducer.Produce(
+                Arg.Any<TopicPartition>(),
+                Arg.Any<Message<byte[]?, byte[]?>>(),
+                Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>()))
+            .Do(_ =>
+            {
+                confluentProduceStarted.SetResult();
+                releaseConfluentProduce.Task.Wait(Timeout);
+                ObjectDisposedException.ThrowIf(throwAfterDisposal, "producer");
+            });
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+
+        // The producer is disposed while Produce is running, then Produce returns or fails because of the disposal
+        Task<DeliveryResult<byte[]?, byte[]?>> produceTask = Task.Run(() => producer.ProduceAsync(
+            TopicPartition,
+            new Message<byte[]?, byte[]?>(),
+            CancellationToken.None));
+        await confluentProduceStarted.Task.WaitAsync(Timeout);
+        await producer.DisconnectAsync();
+        releaseConfluentProduce.SetResult();
+
+        ProduceException<byte[]?, byte[]?> exception = await Should.ThrowAsync<ProduceException<byte[]?, byte[]?>>(
+            produceTask.WaitAsync(Timeout));
+        exception.Error.Code.ShouldBe(ErrorCode.Local_Destroy);
+    }
+
+    [Fact]
+    public async Task ProduceAsync_ShouldThrowWithoutFailingDelivery_WhenProduceFailsBeforeDisposal()
+    {
+        _confluentProducer1
+            .When(confluentProducer => confluentProducer.Produce(
+                Arg.Any<TopicPartition>(),
+                Arg.Any<Message<byte[]?, byte[]?>>(),
+                Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>()))
+            .Throw(new KafkaException(ErrorCode.Local_QueueFull));
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+
+        Func<Task> act = () => producer.ProduceAsync(TopicPartition, new Message<byte[]?, byte[]?>(), CancellationToken.None);
+
+        (await act.ShouldThrowAsync<KafkaException>()).Error.Code.ShouldBe(ErrorCode.Local_QueueFull);
+        await producer.DisconnectAsync();
+        _logger.DidNotReceive(LogLevel.Warning, null, eventId: 2023);
+    }
+
+    [Fact]
+    public async Task DisconnectAsync_ShouldFailPendingDeliveriesWithinFlushTimeout_WhenMessagesCannotBeDelivered()
+    {
+        await using DisconnectingLoopbackServer server = new();
+        ConfluentProducerWrapper producer = new(
+            "test",
+            new ConfluentProducerBuilder(),
+            new KafkaProducerConfiguration
+            {
+                BootstrapServers = server.BootstrapServers,
+                FlushTimeout = TimeSpan.FromMilliseconds(200)
+            },
+            _callbacksInvoker,
+            _logger);
+        _ = CreateKafkaProducer(producer);
+        await producer.ConnectAsync();
+        DeliveryReportsCollector deliveryReports = new();
+
+        producer.Produce(TopicPartition, new Message<byte[]?, byte[]?> { Value = [1, 2, 3] }, deliveryReports.Add);
+        Task<DeliveryResult<byte[]?, byte[]?>> produceTask = producer.ProduceAsync(
+            TopicPartition,
+            new Message<byte[]?, byte[]?> { Value = [1, 2, 3] },
+            CancellationToken.None);
+
+        // Without the flush timeout, the disconnection would wait for the message timeout (5 minutes by default)
+        await producer.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        (await deliveryReports.WaitForSingleAsync()).Error.Code.ShouldBe(ErrorCode.Local_Destroy);
+        ProduceException<byte[]?, byte[]?> exception = await Should.ThrowAsync<ProduceException<byte[]?, byte[]?>>(
+            produceTask.WaitAsync(Timeout));
+        exception.Error.Code.ShouldBe(ErrorCode.Local_Destroy);
+        _logger.Received(
+            LogLevel.Warning,
+            null,
+            "2 pending messages weren't acknowledged within 00:00:00.2000000 | ProducerName: test",
+            2023);
     }
 
     [Fact]
@@ -564,7 +1027,65 @@ public class ConfluentProducerWrapperTests
         producer.Producer.ShouldBeSameAs(kafkaProducer);
     }
 
-    private static KafkaException CreateFatalException() => new(new Error(ErrorCode.Local_Fatal, "Fatal error", true));
+    private static Error CreateFatalError() => new(ErrorCode.Local_Fatal, "Fatal error", true);
+
+    private static KafkaException CreateFatalException() => new(CreateFatalError());
+
+    private static DeliveryReport<byte[]?, byte[]?> CreateDeliveryReport(Error? error = null) =>
+        new()
+        {
+            Error = error ?? new Error(ErrorCode.NoError),
+            Status = error == null ? PersistenceStatus.Persisted : PersistenceStatus.NotPersisted,
+            TopicPartitionOffset = new TopicPartitionOffset("topic", 0, 42)
+        };
+
+    // Each produced message is reported with the next error, then successfully
+    private static void ReportDeliveriesSynchronously(IProducer<byte[]?, byte[]?> confluentProducer, params Error[] errors)
+    {
+        int producedMessagesCount = 0;
+        confluentProducer
+            .When(producer => producer.Produce(
+                Arg.Any<TopicPartition>(),
+                Arg.Any<Message<byte[]?, byte[]?>>(),
+                Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>()))
+            .Do(call =>
+            {
+                int index = Interlocked.Increment(ref producedMessagesCount) - 1;
+                Error? error = index < errors.Length ? errors[index] : null;
+                call.Arg<Action<DeliveryReport<byte[]?, byte[]?>>>().Invoke(CreateDeliveryReport(error));
+            });
+    }
+
+    private static List<Action<DeliveryReport<byte[]?, byte[]?>>> CaptureDeliveryHandlers(IProducer<byte[]?, byte[]?> confluentProducer)
+    {
+        List<Action<DeliveryReport<byte[]?, byte[]?>>> deliveryHandlers = [];
+        confluentProducer
+            .When(producer => producer.Produce(
+                Arg.Any<TopicPartition>(),
+                Arg.Any<Message<byte[]?, byte[]?>>(),
+                Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>()))
+            .Do(call => deliveryHandlers.Add(call.Arg<Action<DeliveryReport<byte[]?, byte[]?>>>()));
+
+        return deliveryHandlers;
+    }
+
+    private static KafkaProducer CreateKafkaProducer(ConfluentProducerWrapper producerWrapper) =>
+        new(
+            "test",
+            producerWrapper,
+            new KafkaProducerConfiguration
+            {
+                Endpoints = new ValueReadOnlyCollection<KafkaProducerEndpointConfiguration>(
+                [
+                    new KafkaProducerEndpointConfiguration
+                    {
+                        EndpointResolver = new KafkaStaticProducerEndpointResolver("topic")
+                    }
+                ])
+            },
+            Substitute.For<IBrokerBehaviorsProvider<IProducerBehavior>>(),
+            Substitute.For<IServiceProvider>(),
+            Substitute.For<ISilverbackLogger<KafkaProducer>>());
 
     private async Task<ConfluentProducerWrapper> CreateConnectedProducerAsync(KafkaProducerConfiguration? configuration = null)
     {
@@ -572,5 +1093,26 @@ public class ConfluentProducerWrapperTests
         await producer.ConnectAsync();
 
         return producer;
+    }
+
+    private sealed class DeliveryReportsCollector
+    {
+        private readonly ConcurrentQueue<DeliveryReport<byte[]?, byte[]?>> _reports = new();
+
+        private readonly TaskCompletionSource _reportReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IReadOnlyCollection<DeliveryReport<byte[]?, byte[]?>> Reports => _reports;
+
+        public void Add(DeliveryReport<byte[]?, byte[]?> deliveryReport)
+        {
+            _reports.Enqueue(deliveryReport);
+            _reportReceived.TrySetResult();
+        }
+
+        public async Task<DeliveryReport<byte[]?, byte[]?>> WaitForSingleAsync()
+        {
+            await _reportReceived.Task.WaitAsync(Timeout);
+            return _reports.ShouldHaveSingleItem();
+        }
     }
 }

@@ -180,17 +180,20 @@ public partial class KafkaProducerConfigurationBuilder
     }
 
     /// <summary>
-    ///     Specifies the flush operation timeout. The default is 30 seconds.
+    ///     Specifies the flush operation timeout, which is the maximum time to wait for the pending messages to be acknowledged when the
+    ///     producer is disconnected. The messages that aren't acknowledged within this timeout might or might not have been written and,
+    ///     when the delivery reports are enabled, their produce operations fail. The default is 30 seconds.
     /// </summary>
     /// <param name="timeout">
-    ///     The flush operation timeout. Must be greater than <see cref="TimeSpan.Zero" />.
+    ///     The flush operation timeout. Must be greater than <see cref="TimeSpan.Zero" /> and less than or equal to
+    ///     <see cref="int.MaxValue" /> milliseconds.
     /// </param>
     /// <returns>
     ///     The <see cref="KafkaProducerConfigurationBuilder" /> so that additional calls can be chained.
     /// </returns>
     public KafkaProducerConfigurationBuilder WithFlushTimeout(TimeSpan timeout)
     {
-        _flushTimeout = Check.GreaterThan(timeout, TimeSpan.Zero);
+        _flushTimeout = Check.Range(timeout, TimeSpan.FromTicks(1), TimeSpan.FromMilliseconds(int.MaxValue));
         return this;
     }
 

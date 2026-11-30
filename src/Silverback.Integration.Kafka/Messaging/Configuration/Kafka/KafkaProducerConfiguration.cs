@@ -34,7 +34,10 @@ public sealed partial record KafkaProducerConfiguration : KafkaClientConfigurati
     public bool DisposeOnException { get; init; } = true;
 
     /// <summary>
-    ///     Gets the flush operation timeout. The default is 30 seconds.
+    ///     Gets the flush operation timeout, which is the maximum time to wait for the pending messages to be acknowledged when the
+    ///     producer is disconnected. The messages that aren't acknowledged within this timeout might or might not have been written and,
+    ///     when the delivery reports are enabled, their produce operations fail. It must be greater than zero and less than or equal to
+    ///     <see cref="int.MaxValue" /> milliseconds. The default is 30 seconds.
     /// </summary>
     public TimeSpan FlushTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
@@ -89,6 +92,9 @@ public sealed partial record KafkaProducerConfiguration : KafkaClientConfigurati
 
         if (FlushTimeout <= TimeSpan.Zero)
             throw new BrokerConfigurationException($"{nameof(FlushTimeout)} must be greater than zero.");
+
+        if (FlushTimeout.TotalMilliseconds > int.MaxValue)
+            throw new BrokerConfigurationException($"{nameof(FlushTimeout)} must be less than or equal to Int32.MaxValue milliseconds.");
 
         if (TransactionsInitTimeout <= TimeSpan.Zero)
             throw new BrokerConfigurationException($"{nameof(TransactionsInitTimeout)} must be greater than zero.");
