@@ -733,7 +733,9 @@ public partial class MqttClientConfigurationBuilder
                 ConnectViaTcp(serverUri.Host, port);
                 break;
             case "MQTTS":
-                ConnectViaTcp(serverUri.Host, port).EnableTls();
+                // Keep the TLS settings configured before (e.g. via EnableTls)
+                ConnectViaTcp(serverUri.Host, port);
+                _tlsConfiguration = _tlsConfiguration with { UseTls = true };
                 break;
             case "WS":
             case "WSS":
