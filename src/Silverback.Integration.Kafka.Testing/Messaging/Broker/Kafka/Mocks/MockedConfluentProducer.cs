@@ -91,6 +91,10 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
         Check.NotNull(message);
         Check.ThrowObjectDisposedIf(_isDisposed, this);
 
+        // Like the real client
+        if (deliveryHandler != null && _config.EnableDeliveryReports == false)
+            throw new InvalidOperationException("A delivery handler was specified, but delivery reports are disabled.");
+
         // Counted before pushing, so that a concurrent flush can't return while the message is in the topic but not yet reported
         Interlocked.Increment(ref _pendingDeliveryReportsCount);
 

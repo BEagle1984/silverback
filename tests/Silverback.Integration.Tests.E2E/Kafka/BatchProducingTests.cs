@@ -52,6 +52,30 @@ public class BatchProducingTests : KafkaTests
     }
 
     [Fact]
+    public async Task PublishAsync_ShouldProduceBatch_WhenDeliveryReportsAreDisabled()
+    {
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedKafka())
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddProducer(producer => producer
+                    .DisableDeliveryReports()
+                    .IgnoreIfNotAcknowledged()
+                    .Produce<IIntegrationEvent>(endpoint => endpoint
+                        .ProduceTo(DefaultTopicName)
+                        .EnableSubscribing())))
+            .AddIntegrationSpy());
+
+        IPublisher publisher = Host.ServiceProvider.GetRequiredService<IPublisher>();
+        await publisher.PublishAsync(new TestEventOne[] { new(), new() });
+
+        Helper.Spy.OutboundEnvelopes.Count.ShouldBe(2);
+        DefaultTopic.MessagesCount.ShouldBe(2);
+    }
+
+    [Fact]
     public async Task PublishAsync_ShouldProduceAsyncBatch()
     {
         await Host.ConfigureServicesAndRunAsync(services => services
