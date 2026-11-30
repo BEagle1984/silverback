@@ -147,8 +147,6 @@ public partial class ProducerTests
                 _ => Interlocked.Increment(ref errors));
         }
 
-        produced.ShouldBeLessThan(3);
-
         await AsyncTestingUtil.WaitAsync(() => produced == 3);
 
         produced.ShouldBe(3);

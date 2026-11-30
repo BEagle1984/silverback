@@ -179,6 +179,26 @@ public sealed class KafkaLoggerExtensionsTests : IDisposable
     }
 
     [Fact]
+    public void LogProducerFlushTimeout_ShouldLog()
+    {
+        IConfluentProducerWrapper producerWrapper = Substitute.For<IConfluentProducerWrapper>();
+        producerWrapper.DisplayName.Returns("producer1");
+        producerWrapper.Configuration.Returns(
+            new KafkaProducerConfiguration
+            {
+                FlushTimeout = TimeSpan.FromSeconds(42)
+            });
+
+        _silverbackLogger.LogProducerFlushTimeout(producerWrapper, 13);
+
+        _loggerSubstitute.Received(
+            LogLevel.Warning,
+            null,
+            "13 pending messages weren't acknowledged within 00:00:42 | ProducerName: producer1",
+            2023);
+    }
+
+    [Fact]
     public void LogPartitionStaticallyAssigned_ShouldLog()
     {
         _silverbackLogger.LogPartitionStaticallyAssigned(new TopicPartitionOffset("test", 13, 42), _consumer);

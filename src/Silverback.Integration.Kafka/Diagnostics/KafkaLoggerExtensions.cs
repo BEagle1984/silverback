@@ -40,6 +40,16 @@ internal static partial class KafkaLoggerExtensions
     public static void LogProduceNotAcknowledged(this ISilverbackLogger logger, KafkaProducer producer, TopicPartition topicPartition) =>
         ProduceNotAcknowledged(logger.InnerLogger, topicPartition.Topic, topicPartition.Partition.Value, producer.DisplayName);
 
+    public static void LogProducerFlushTimeout(
+        this ISilverbackLogger logger,
+        IConfluentProducerWrapper producerWrapper,
+        int unacknowledgedMessagesCount) =>
+        ProducerFlushTimeout(
+            logger.InnerLogger,
+            unacknowledgedMessagesCount,
+            producerWrapper.Configuration.FlushTimeout,
+            producerWrapper.DisplayName);
+
     public static void LogPartitionStaticallyAssigned(this ISilverbackLogger logger, TopicPartitionOffset topicPartitionOffset, KafkaConsumer consumer) =>
         PartitionStaticallyAssigned(
             logger.InnerLogger,
@@ -444,6 +454,18 @@ internal static partial class KafkaLoggerExtensions
         "Message produced to {Topic}[{Partition}] but not acknowledged | ProducerName: {ProducerName}",
         EventName = "Silverback.Integration.Kafka_ProduceNotAcknowledged")]
     private static partial void ProduceNotAcknowledged(ILogger logger, string topic, int partition, string producerName);
+
+    /// <summary>
+    ///     Gets the <see cref="LogEvent" /> representing the log that is written when the producer is disconnected before all pending
+    ///     messages are acknowledged within the flush timeout (<c>FlushTimeout</c>). These messages might or might not have been written
+    ///     to the topic and, when the delivery reports are enabled, the produce operations still waiting for them fail.
+    /// </summary>
+    [LoggerMessage(
+        2023,
+        LogLevel.Warning,
+        "{UnacknowledgedCount} pending messages weren't acknowledged within {FlushTimeout} | ProducerName: {ProducerName}",
+        EventName = "Silverback.Integration.Kafka_ProducerFlushTimeout")]
+    private static partial void ProducerFlushTimeout(ILogger logger, int unacknowledgedCount, TimeSpan flushTimeout, string producerName);
 
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when a static partition assignment is set for the consumer.

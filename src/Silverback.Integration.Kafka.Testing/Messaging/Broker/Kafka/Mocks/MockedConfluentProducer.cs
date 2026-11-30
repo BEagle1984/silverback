@@ -24,6 +24,8 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
 
     private Guid _transactionalUniqueId = Guid.Empty;
 
+    private int _pendingDeliveryReportsCount;
+
     private bool _isDisposed;
 
     public MockedConfluentProducer(
@@ -89,6 +91,9 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
         Check.NotNull(message);
         Check.ThrowObjectDisposedIf(_isDisposed, this);
 
+        // Counted before pushing, so that a concurrent flush can't return while the message is in the topic but not yet reported
+        Interlocked.Increment(ref _pendingDeliveryReportsCount);
+
         try
         {
             int partitionIndex = PushToTopic(topicPartition, message, out Offset offset);
@@ -97,26 +102,33 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
             // current activity) doesn't flow
             using AsyncFlowControl flowControl = ExecutionContext.SuppressFlow();
 
-            Task.Run(async () =>
+            Task.Run(() =>
                 {
-                    await Task.Delay(10).ConfigureAwait(false);
-
-                    deliveryHandler?.Invoke(
-                        new DeliveryReport<byte[]?, byte[]?>
-                        {
-                            Message = message,
-                            Error = new Error(ErrorCode.NoError),
-                            Topic = topicPartition.Topic,
-                            Partition = new Partition(partitionIndex),
-                            Offset = offset,
-                            Timestamp = message.Timestamp,
-                            Status = PersistenceStatus.Persisted
-                        });
+                    try
+                    {
+                        deliveryHandler?.Invoke(
+                            new DeliveryReport<byte[]?, byte[]?>
+                            {
+                                Message = message,
+                                Error = new Error(ErrorCode.NoError),
+                                Topic = topicPartition.Topic,
+                                Partition = new Partition(partitionIndex),
+                                Offset = offset,
+                                Timestamp = message.Timestamp,
+                                Status = PersistenceStatus.Persisted
+                            });
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref _pendingDeliveryReportsCount);
+                    }
                 })
                 .FireAndForget();
         }
         catch (Exception ex)
         {
+            Interlocked.Decrement(ref _pendingDeliveryReportsCount);
+
             deliveryHandler?.Invoke(
                 new DeliveryReport<byte[]?, byte[]?>
                 {
@@ -130,7 +142,12 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
 
     public int Poll(TimeSpan timeout) => throw new NotSupportedException();
 
-    public int Flush(TimeSpan timeout) => 0;
+    // Like the real client, waits for the delivery reports of the produced messages
+    public int Flush(TimeSpan timeout)
+    {
+        SpinWait.SpinUntil(() => _pendingDeliveryReportsCount == 0, timeout);
+        return _pendingDeliveryReportsCount;
+    }
 
     public void Flush(CancellationToken cancellationToken = default)
     {

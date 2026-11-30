@@ -171,6 +171,33 @@ public class KafkaProducerConfigurationTests
         exception.Message.ShouldBe("FlushTimeout must be greater than zero.");
     }
 
+    [Fact]
+    public void Validate_ShouldThrow_WhenFlushTimeoutExceedsInt32MaxValueMilliseconds()
+    {
+        KafkaProducerConfiguration configuration = GetValidConfiguration() with
+        {
+            FlushTimeout = TimeSpan.FromMilliseconds(int.MaxValue + 1L)
+        };
+
+        Action act = configuration.Validate;
+
+        BrokerConfigurationException exception = act.ShouldThrow<BrokerConfigurationException>();
+        exception.Message.ShouldBe("FlushTimeout must be less than or equal to Int32.MaxValue milliseconds.");
+    }
+
+    [Fact]
+    public void Validate_ShouldNotThrow_WhenFlushTimeoutIsInt32MaxValueMilliseconds()
+    {
+        KafkaProducerConfiguration configuration = GetValidConfiguration() with
+        {
+            FlushTimeout = TimeSpan.FromMilliseconds(int.MaxValue)
+        };
+
+        Action act = configuration.Validate;
+
+        act.ShouldNotThrow();
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]

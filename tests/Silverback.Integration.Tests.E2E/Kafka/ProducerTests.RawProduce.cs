@@ -126,8 +126,6 @@ public partial class ProducerTests
             _ => Interlocked.Increment(ref produced),
             _ => Interlocked.Increment(ref errors));
 
-        produced.ShouldBeLessThan(3);
-
         await AsyncTestingUtil.WaitAsync(() => produced == 3);
 
         produced.ShouldBe(3);
@@ -177,8 +175,6 @@ public partial class ProducerTests
             new MessageHeaderCollection { { "x-custom", "test 3" }, { "two", "2" } },
             _ => Interlocked.Increment(ref produced),
             _ => Interlocked.Increment(ref errors));
-
-        produced.ShouldBeLessThan(3);
 
         await AsyncTestingUtil.WaitAsync(() => produced == 3);
 
