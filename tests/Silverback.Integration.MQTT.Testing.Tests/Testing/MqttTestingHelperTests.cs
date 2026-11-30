@@ -19,6 +19,7 @@ using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Testing;
 using Silverback.Tests.Logging;
 using Silverback.Tests.Types;
+using Silverback.Tests.Types.Domain;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Mqtt.Testing.Testing;
@@ -148,6 +149,28 @@ public partial class MqttTestingHelperTests
     }
 
     [Theory]
+    [InlineData("dynamic")]
+    [InlineData("out/{0}")] // Matches a static and a dynamic endpoint
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldWaitAllTopics_WhenProducerEndpointTopicIsDynamic(string endpointName)
+    {
+        IInMemoryMqttBroker broker = CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics);
+        await using ServiceProvider serviceProvider = CreateServiceProviderWithClients(
+            clients => clients
+                .ConnectViaTcp("server")
+                .AddClient(client => client
+                    .WithClientId("producer")
+                    .Produce<object>("dynamic", endpoint => endpoint.ProduceTo(_ => "out/dynamic"))
+                    .Produce<TestEventOne>(endpoint => endpoint.ProduceTo("out/{0}"))
+                    .Produce<TestEventTwo>(endpoint => endpoint.ProduceTo("out/{0}", _ => ["1"]))),
+            broker);
+        IMqttTestingHelper helper = serviceProvider.GetRequiredService<IMqttTestingHelper>();
+
+        await helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, endpointName);
+
+        waitedTopics.ShouldHaveSingleItem().ShouldBeEmpty();
+    }
+
+    [Theory]
     [InlineData("in/topic")]
     [InlineData("$share/group/shared")]
     [InlineData("sensors/temperature")]
@@ -160,6 +183,24 @@ public partial class MqttTestingHelperTests
         await helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, topic);
 
         waitedTopics.ShouldHaveSingleItem().ShouldBe([topic]);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "NotDisposedResource", Justification = "The enumerator is consumed by the testing helper")]
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldWaitRawName_WhenProducerEndpointIsNotMqtt()
+    {
+        IInMemoryMqttBroker broker = CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics);
+        IProducer producer = Substitute.For<IProducer>();
+        producer.EndpointConfiguration.Returns(new TestProducerEndpointConfiguration("topic1") { FriendlyName = "other" });
+        IProducerCollection producers = Substitute.For<IProducerCollection>();
+        producers.GetEnumerator().Returns(_ => ((IEnumerable<IProducer>)[producer]).GetEnumerator());
+        MqttTestingHelper helper = CreateHelper(services => services
+            .AddSingleton(broker)
+            .AddSingleton(producers));
+
+        await helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, "other");
+
+        waitedTopics.ShouldHaveSingleItem().ShouldBe(["topic1"]);
     }
 
     [Fact]

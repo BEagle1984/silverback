@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Configuration;
@@ -46,6 +47,33 @@ public abstract partial class TestingHelper
     /// </returns>
     protected ProducerEndpointConfiguration? GetProducerEndpointConfiguration(string endpointName) =>
         GetConfiguredProducer(endpointName)?.EndpointConfiguration;
+
+    /// <summary>
+    ///     Returns the <see cref="ProducerEndpointConfiguration" /> of every producer endpoint matching the specified name: the endpoints
+    ///     with the specified friendly name or, if none, the endpoints with the specified topic/queue name.
+    /// </summary>
+    /// <param name="endpointName">
+    ///     The endpoint name. It could be either the topic/queue name or the friendly name.
+    /// </param>
+    /// <returns>
+    ///     The <see cref="ProducerEndpointConfiguration" /> of the matching endpoints, or an empty collection if none matches.
+    /// </returns>
+    protected IReadOnlyCollection<ProducerEndpointConfiguration> GetProducerEndpointConfigurations(string endpointName)
+    {
+        if (_producers == null)
+            return [];
+
+        ProducerEndpointConfiguration[] configurations =
+        [
+            .. _producers
+                .Select(producer => producer.EndpointConfiguration)
+                .Where(configuration => configuration.FriendlyName == endpointName)
+        ];
+
+        return configurations.Length > 0
+            ? configurations
+            : [.. _producers.Select(producer => producer.EndpointConfiguration).Where(configuration => configuration.RawName == endpointName)];
+    }
 
     /// <summary>
     ///     Gets an existing producer for the endpoint consumed by the specified consumer or initializes a new one mirroring the

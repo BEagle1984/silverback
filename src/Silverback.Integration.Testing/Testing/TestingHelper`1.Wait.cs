@@ -124,7 +124,8 @@ public abstract partial class TestingHelper
     ///     This method works with the mocked brokers only.
     /// </remarks>
     /// <param name="endpointNames">
-    ///     The names of the endpoints to wait for. If not specified, all endpoints are considered.
+    ///     The names of the endpoints to wait for. If not specified, or if one of them is the name of a producer endpoint of the tested
+    ///     broker whose topic is resolved dynamically per message, all endpoints are considered.
     /// </param>
     /// <param name="cancellationToken">
     ///     A <see cref="CancellationToken" /> to observe while waiting for the task to complete.

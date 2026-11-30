@@ -72,6 +72,21 @@ public partial class KafkaTestingHelperTests
         GetWaitedTopicNames(group, nameof(IMockedConsumerGroup.WaitUntilAllMessagesAreCommittedAsync)).ShouldBeEmpty();
     }
 
+    [Theory]
+    [InlineData("dynamic")]
+    [InlineData("topic-{0}")]
+    public async Task WaitUntilAllMessagesAreCommittedAsync_ShouldWaitCommitOfAllTopics_WhenProducerEndpointTopicIsDynamic(string endpointName)
+    {
+        IMockedConsumerGroup group = Substitute.For<IMockedConsumerGroup>();
+        await using StartedServiceProvider serviceProvider = await CreateServiceProviderAsync(
+            ConfigureDynamicProducerEndpoints,
+            services => services.AddSingleton(CreateConsumerGroupsSubstitute(group)));
+
+        await serviceProvider.GetRequiredService<IKafkaTestingHelper>().WaitUntilAllMessagesAreCommittedAsync(TestTimeout, endpointName);
+
+        GetWaitedTopicNames(group, nameof(IMockedConsumerGroup.WaitUntilAllMessagesAreCommittedAsync)).ShouldBeEmpty();
+    }
+
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     [Theory]
     [InlineData(CommitWaitOverload.Timeout)]

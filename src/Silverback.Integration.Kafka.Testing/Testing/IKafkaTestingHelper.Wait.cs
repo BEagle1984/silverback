@@ -20,7 +20,8 @@ public partial interface IKafkaTestingHelper
     ///     This method works with the mocked Kafka broker only and does not force offset commits.
     /// </remarks>
     /// <param name="endpointNames">
-    ///     The names of the endpoints to wait for. If not specified, all endpoints are considered.
+    ///     The names of the endpoints to wait for. If not specified, or if one of them is the name of a producer endpoint of the tested
+    ///     broker whose topic is resolved dynamically per message, all endpoints are considered.
     /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> that completes when all message offsets have been committed.
@@ -44,7 +45,8 @@ public partial interface IKafkaTestingHelper
     ///     The time to wait for the message offsets to be committed. The default is 30 seconds.
     /// </param>
     /// <param name="endpointNames">
-    ///     The names of the endpoints to wait for. If not specified, all endpoints are considered.
+    ///     The names of the endpoints to wait for. If not specified, or if one of them is the name of a producer endpoint of the tested
+    ///     broker whose topic is resolved dynamically per message, all endpoints are considered.
     /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> that completes when all message offsets have been committed.
@@ -69,7 +71,8 @@ public partial interface IKafkaTestingHelper
     ///     timeout elapses.
     /// </param>
     /// <param name="endpointNames">
-    ///     The names of the endpoints to wait for. If not specified, all endpoints are considered.
+    ///     The names of the endpoints to wait for. If not specified, or if one of them is the name of a producer endpoint of the tested
+    ///     broker whose topic is resolved dynamically per message, all endpoints are considered.
     /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> that completes when all message offsets have been committed.
@@ -120,7 +123,8 @@ public partial interface IKafkaTestingHelper
     ///     The time to wait for the message offsets to be committed. The default is 30 seconds.
     /// </param>
     /// <param name="endpointNames">
-    ///     The names of the endpoints to wait for. If not specified, all endpoints are considered.
+    ///     The names of the endpoints to wait for. If not specified, or if one of them is the name of a producer endpoint of the tested
+    ///     broker whose topic is resolved dynamically per message, all endpoints are considered.
     /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> that completes when all message offsets have been committed.
@@ -144,7 +148,8 @@ public partial interface IKafkaTestingHelper
     ///     A <see cref="CancellationToken" /> to observe while waiting for the task to complete.
     /// </param>
     /// <param name="endpointNames">
-    ///     The names of the endpoints to wait for. If not specified, all endpoints are considered.
+    ///     The names of the endpoints to wait for. If not specified, or if one of them is the name of a producer endpoint of the tested
+    ///     broker whose topic is resolved dynamically per message, all endpoints are considered.
     /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> that completes when all message offsets have been committed.
@@ -172,7 +177,8 @@ public partial interface IKafkaTestingHelper
     ///     A <see cref="CancellationToken" /> to observe while waiting for the task to complete.
     /// </param>
     /// <param name="endpointNames">
-    ///     The names of the endpoints to wait for. If not specified, all endpoints are considered.
+    ///     The names of the endpoints to wait for. If not specified, or if one of them is the name of a producer endpoint of the tested
+    ///     broker whose topic is resolved dynamically per message, all endpoints are considered.
     /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> that completes when all message offsets have been committed.
