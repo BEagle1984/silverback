@@ -244,13 +244,14 @@ public abstract class BrokerClient : IBrokerClient
         }
         catch (Exception ex)
         {
-            _logger.LogBrokerClientInitializeError(this, ex);
-
-            // Nothing else changes the status while initializing. After that the client is really connected, unless a concurrent
-            // disconnect or reconnect already took over.
+            // Nothing else changes the status while initializing
             if (!isStatusInitialized)
                 Status = ClientStatus.Disconnected;
-            else if (connectionId == _connectionId)
+
+            _logger.LogBrokerClientInitializeError(this, ex);
+
+            // After the Initialized status the client is really connected, unless a concurrent disconnect or reconnect already took over
+            if (isStatusInitialized && connectionId == _connectionId)
                 await DisconnectAfterFailedConnectAsync().ConfigureAwait(false);
 
             throw;
@@ -410,6 +411,14 @@ public abstract class BrokerClient : IBrokerClient
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Logged")]
     private async ValueTask<bool> TryReconnectAsync()
     {
+        // The id of the last connect before this attempt, to recognize the connects started since
+        int connectionIdBeforeAttempt;
+
+        lock (_connectionLock)
+        {
+            connectionIdBeforeAttempt = _connectionId;
+        }
+
         try
         {
             await DisconnectAsync(true).ConfigureAwait(false);
@@ -440,7 +449,16 @@ public abstract class BrokerClient : IBrokerClient
             await Task.Delay(BrokerConstants.ConsumerReconnectRetryDelay, disconnectCancellationToken)
                 .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
-            return disconnectCancellationToken.IsCancellationRequested;
+            if (disconnectCancellationToken.IsCancellationRequested)
+                return true;
+
+            // A connect started since the attempt began (e.g. a ConnectAsync) stops the retries as well, unless it failed too, like the
+            // attempt's own: the client is then disconnected, or left initialized to be disconnected before connecting again if its cleanup
+            // failed as well
+            lock (_connectionLock)
+            {
+                return _connectionId != connectionIdBeforeAttempt && Status != ClientStatus.Disconnected && _isDisconnectPending == 0;
+            }
         }
     }
 

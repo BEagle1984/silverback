@@ -765,6 +765,133 @@ public class BrokerClientTests
     }
 
     [Fact]
+    public async Task ReconnectAsync_ShouldStopRetrying_WhenConnectedDuringRetryDelay()
+    {
+        HookLogger logger = new();
+        await using TestBrokerClient client = new(logger);
+        await client.ConnectAsync();
+
+        bool isReconnectErrorLogged = false;
+        logger.OnLog(IntegrationLogEvents.BrokerClientReconnectError, () => isReconnectErrorLogged = true);
+
+        int connectAttempts = 0;
+        client.ConnectCoreHandler = _ => Interlocked.Increment(ref connectAttempts) == 1
+            ? ValueTask.FromException(new InvalidOperationException("Test"))
+            : ValueTask.CompletedTask;
+
+        // Everything before the retry delay completes synchronously, so the delay is pending when ReconnectAsync returns
+        Task reconnectTask = client.ReconnectAsync().AsTask();
+        isReconnectErrorLogged.ShouldBeTrue();
+        reconnectTask.IsCompleted.ShouldBeFalse();
+
+        await client.ConnectAsync();
+        await reconnectTask.WaitAsync(BrokerConstants.ConsumerReconnectRetryDelay + Timeout);
+
+        client.ConnectCount.ShouldBe(3);
+        client.DisconnectCount.ShouldBe(1);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The hook completes before the disposal")]
+    public async Task ReconnectAsync_ShouldStopRetrying_WhenConnectedRightAfterItsConnectFailed()
+    {
+        HookLogger logger = new();
+        await using TestBrokerClient client = new(logger);
+        await client.ConnectAsync();
+
+        int connectAttempts = 0;
+        client.ConnectCoreHandler = _ => Interlocked.Increment(ref connectAttempts) == 1
+            ? ValueTask.FromException(new InvalidOperationException("Test"))
+            : ValueTask.CompletedTask;
+
+        // The error is logged once the failed connect reset the status, before the reconnect handles the failure
+        Task? connectTask = null;
+        logger.OnLog(IntegrationLogEvents.BrokerClientInitializeError, () => connectTask = client.ConnectAsync().AsTask());
+
+        // Everything before the retry delay completes synchronously, so the delay is pending when ReconnectAsync returns
+        Task reconnectTask = client.ReconnectAsync().AsTask();
+        await connectTask.ShouldNotBeNull().WaitAsync(Timeout);
+        reconnectTask.IsCompleted.ShouldBeFalse();
+        client.ConnectCount.ShouldBe(3);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+
+        await reconnectTask.WaitAsync(BrokerConstants.ConsumerReconnectRetryDelay + Timeout);
+
+        client.ConnectCount.ShouldBe(3);
+        client.DisconnectCount.ShouldBe(1);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
+    [Fact]
+    public async Task ReconnectAsync_ShouldRetry_WhenItsConnectFailsAndCleanupFails()
+    {
+        await using TestBrokerClient client = new(new HookLogger());
+        await client.ConnectAsync();
+        int initializedCount = 0;
+        int disconnectingCount = 0;
+
+        // The connect of the reconnect fails and so does its cleanup, leaving the client initialized
+        client.Initialized.AddHandler(_ => Interlocked.Increment(ref initializedCount) == 1
+            ? throw new InvalidOperationException("Initialized handler failed.")
+            : ValueTask.CompletedTask);
+
+        client.Disconnecting.AddHandler(_ => Interlocked.Increment(ref disconnectingCount) == 2
+            ? throw new NotSupportedException("Disconnecting handler failed.")
+            : ValueTask.CompletedTask);
+
+        await client.ReconnectAsync().AsTask().WaitAsync(BrokerConstants.ConsumerReconnectRetryDelay + Timeout);
+
+        initializedCount.ShouldBe(2);
+        client.ConnectCount.ShouldBe(3);
+        client.DisconnectCount.ShouldBe(2);
+        client.IsDisconnectPending.ShouldBeFalse();
+        client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
+    [Fact]
+    public async Task ReconnectAsync_ShouldRetry_WhenConnectedDuringRetryDelayButConnectAndCleanupFail()
+    {
+        HookLogger logger = new();
+        await using TestBrokerClient client = new(logger);
+        await client.ConnectAsync();
+
+        bool isReconnectErrorLogged = false;
+        logger.OnLog(IntegrationLogEvents.BrokerClientReconnectError, () => isReconnectErrorLogged = true);
+
+        int connectAttempts = 0;
+        client.ConnectCoreHandler = _ => Interlocked.Increment(ref connectAttempts) == 1
+            ? ValueTask.FromException(new InvalidOperationException("Test"))
+            : ValueTask.CompletedTask;
+
+        // The connect during the delay fails and so does its cleanup, leaving the client initialized
+        int initializedCount = 0;
+        int disconnectingCount = 0;
+        client.Initialized.AddHandler(_ => Interlocked.Increment(ref initializedCount) == 1
+            ? throw new InvalidOperationException("Initialized handler failed.")
+            : ValueTask.CompletedTask);
+
+        client.Disconnecting.AddHandler(_ => Interlocked.Increment(ref disconnectingCount) == 2
+            ? throw new NotSupportedException("Disconnecting handler failed.")
+            : ValueTask.CompletedTask);
+
+        // Everything before the retry delay completes synchronously, so the delay is pending when ReconnectAsync returns
+        Task reconnectTask = client.ReconnectAsync().AsTask();
+        isReconnectErrorLogged.ShouldBeTrue();
+        reconnectTask.IsCompleted.ShouldBeFalse();
+
+        await Should.ThrowAsync<InvalidOperationException>(() => client.ConnectAsync().AsTask());
+        client.IsDisconnectPending.ShouldBeTrue();
+        await reconnectTask.WaitAsync(BrokerConstants.ConsumerReconnectRetryDelay + Timeout);
+
+        initializedCount.ShouldBe(2);
+        client.ConnectCount.ShouldBe(4);
+        client.DisconnectCount.ShouldBe(2);
+        client.IsDisconnectPending.ShouldBeFalse();
+        client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
+    [Fact]
     public async Task Dispose_ShouldDisconnect()
     {
         TestBrokerClient client = new(new HookLogger());
