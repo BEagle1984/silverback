@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
@@ -243,36 +244,6 @@ public class MockedConfluentProducerTests
     }
 
     [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The flush waits for the delivery handler")]
-    public void Flush_ShouldWaitForDeliveryReports()
-    {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
-        using MockedConfluentProducer producer = new(
-            new ProducerConfig { BootstrapServers = "PLAINTEXT://mock" },
-            topics,
-            new InMemoryTransactionManager(topics));
-        using ManualResetEventSlim releaseDeliveryHandler = new();
-        DeliveryReport<byte[]?, byte[]?>? deliveryReport = null;
-
-        producer.Produce(
-            new TopicPartition("topic", Partition.Any),
-            new Message<byte[]?, byte[]?>(),
-            report =>
-            {
-                releaseDeliveryHandler.Wait(Timeout);
-                deliveryReport = report;
-            });
-
-        producer.Flush(TimeSpan.FromMilliseconds(50)).ShouldBe(1);
-        deliveryReport.ShouldBeNull();
-
-        releaseDeliveryHandler.Set();
-
-        producer.Flush(Timeout).ShouldBe(0);
-        deliveryReport.ShouldNotBeNull().Status.ShouldBe(PersistenceStatus.Persisted);
-    }
-
-    [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The action is invoked before the producer is disposed")]
     public void Produce_ShouldThrow_WhenDeliveryHandlerIsSpecifiedAndDeliveryReportsAreDisabled()
     {
@@ -308,6 +279,71 @@ public class MockedConfluentProducerTests
         producer.Produce(new TopicPartition("topic", Partition.Any), new Message<byte[]?, byte[]?>());
 
         topics.Get("topic", "PLAINTEXT://mock").GetAllMessages().ShouldHaveSingleItem();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Flush_ShouldWaitForDeliveryReports(bool withTimeout)
+    {
+        using MockedConfluentProducer producer = CreateProducer();
+        ConcurrentQueue<DeliveryReport<byte[]?, byte[]?>> reports = [];
+        using CancellationTokenSource cancellationTokenSource = new(Timeout);
+
+        for (int i = 0; i < 3; i++)
+        {
+            producer.Produce(new TopicPartition("topic", 0), new Message<byte[]?, byte[]?> { Value = [(byte)i] }, reports.Enqueue);
+        }
+
+        if (withTimeout)
+            producer.Flush(Timeout).ShouldBe(0);
+        else
+            producer.Flush(cancellationTokenSource.Token);
+
+        reports.Select(report => report.Offset.Value).ShouldBe([0, 1, 2], ignoreOrder: true);
+    }
+
+    [Fact]
+    public void Flush_ShouldThrow_WhenTimeoutExceedsInt32MaxValueMilliseconds()
+    {
+        using MockedConfluentProducer producer = CreateProducer();
+
+        Should.Throw<OverflowException>(() => producer.Flush(TimeSpan.FromMilliseconds(int.MaxValue + 1L)));
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handler is flushed before the disposal")]
+    public void Flush_ShouldReturnPendingDeliveriesCount_WhenTimeoutElapses()
+    {
+        using MockedConfluentProducer producer = CreateProducer();
+        using ManualResetEventSlim releaseHandler = new();
+        producer.Produce(new TopicPartition("topic", 0), new Message<byte[]?, byte[]?>(), _ => releaseHandler.Wait(Timeout));
+
+        int pendingDeliveries = producer.Flush(TimeSpan.FromMilliseconds(50));
+        releaseHandler.Set();
+
+        pendingDeliveries.ShouldBe(1);
+        producer.Flush(Timeout).ShouldBe(0);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handler is flushed before the disposal")]
+    public void Flush_ShouldThrow_WhenCanceled()
+    {
+        using MockedConfluentProducer producer = CreateProducer();
+        using ManualResetEventSlim releaseHandler = new();
+        producer.Produce(new TopicPartition("topic", 0), new Message<byte[]?, byte[]?>(), _ => releaseHandler.Wait(Timeout));
+        using CancellationTokenSource cancellationTokenSource = new(TimeSpan.FromMilliseconds(50));
+
+        try
+        {
+            Should.Throw<OperationCanceledException>(() => producer.Flush(cancellationTokenSource.Token));
+        }
+        finally
+        {
+            releaseHandler.Set();
+            producer.Flush(Timeout);
+        }
     }
 
     [Theory]
@@ -421,6 +457,140 @@ public class MockedConfluentProducerTests
         _topics.Count.ShouldBe(0);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CommitTransaction_ShouldWaitForDeliveryReports(bool withTimeout)
+    {
+        using MockedConfluentProducer producer = CreateProducer("transactional-id");
+        ConcurrentQueue<DeliveryReport<byte[]?, byte[]?>> reports = [];
+        producer.InitTransactions(Timeout);
+        producer.BeginTransaction();
+
+        for (int i = 0; i < 3; i++)
+        {
+            producer.Produce(new TopicPartition("topic", 0), new Message<byte[]?, byte[]?> { Value = [(byte)i] }, reports.Enqueue);
+        }
+
+        if (withTimeout)
+            producer.CommitTransaction(Timeout);
+        else
+            producer.CommitTransaction();
+
+        reports.Select(report => report.Offset.Value).ShouldBe([0, 1, 2], ignoreOrder: true);
+        _topics.Get("topic", BootstrapServers).MessagesCount.ShouldBe(3);
+    }
+
+    [Fact]
+    public void CommitTransaction_ShouldThrowWithoutCommitting_WhenTimeoutExceedsInt32MaxValueMilliseconds()
+    {
+        using MockedConfluentProducer producer = CreateProducer("transactional-id");
+        producer.InitTransactions(Timeout);
+        producer.BeginTransaction();
+        producer.Produce(new TopicPartition("topic", 0), new Message<byte[]?, byte[]?>());
+
+        Should.Throw<OverflowException>(() => producer.CommitTransaction(TimeSpan.MaxValue));
+
+        _topics.Get("topic", BootstrapServers).MessagesCount.ShouldBe(0);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handler is flushed before the disposal")]
+    public void CommitTransaction_ShouldThrowWithoutCommitting_WhenDeliveryReportsArePendingAfterTimeout()
+    {
+        using MockedConfluentProducer producer = CreateProducer("transactional-id");
+        using ManualResetEventSlim releaseHandler = new();
+        producer.InitTransactions(Timeout);
+        producer.BeginTransaction();
+        producer.Produce(new TopicPartition("topic", 0), new Message<byte[]?, byte[]?>(), _ => releaseHandler.Wait(Timeout));
+
+        KafkaRetriableException exception = Should.Throw<KafkaRetriableException>(() => producer.CommitTransaction(TimeSpan.FromMilliseconds(50)));
+        int messagesCountAfterTimeout = _topics.Get("topic", BootstrapServers).MessagesCount;
+        releaseHandler.Set();
+        producer.CommitTransaction(Timeout);
+
+        exception.Error.Code.ShouldBe(ErrorCode.Local_TimedOut);
+        messagesCountAfterTimeout.ShouldBe(0);
+        _topics.Get("topic", BootstrapServers).MessagesCount.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AbortTransaction_ShouldWaitForPurgedDeliveryReports(bool withTimeout)
+    {
+        using MockedConfluentProducer producer = CreateProducer("transactional-id", waitDeliveryDelay: HoldDelivery);
+        ConcurrentQueue<DeliveryReport<byte[]?, byte[]?>> reports = [];
+        producer.InitTransactions(Timeout);
+        producer.BeginTransaction();
+
+        for (int i = 0; i < 3; i++)
+        {
+            producer.Produce(new TopicPartition("topic", 0), new Message<byte[]?, byte[]?> { Value = [(byte)i] }, reports.Enqueue);
+        }
+
+        if (withTimeout)
+            producer.AbortTransaction(Timeout);
+        else
+            producer.AbortTransaction();
+
+        reports.Count.ShouldBe(3);
+        reports.ShouldAllBe(report => report.Error.Code == ErrorCode.Local_PurgeInflight);
+        reports.ShouldAllBe(report => report.Status == PersistenceStatus.PossiblyPersisted);
+        _topics.Get("topic", BootstrapServers).MessagesCount.ShouldBe(0);
+    }
+
+    [Fact]
+    public void AbortTransaction_ShouldThrowWithoutAborting_WhenTimeoutExceedsInt32MaxValueMilliseconds()
+    {
+        using MockedConfluentProducer producer = CreateProducer("transactional-id");
+        ConcurrentQueue<DeliveryReport<byte[]?, byte[]?>> reports = [];
+        producer.InitTransactions(Timeout);
+        producer.BeginTransaction();
+        producer.Produce(new TopicPartition("topic", 0), new Message<byte[]?, byte[]?>(), reports.Enqueue);
+
+        Should.Throw<OverflowException>(() => producer.AbortTransaction(TimeSpan.MaxValue));
+        producer.CommitTransaction(Timeout);
+
+        reports.ShouldHaveSingleItem().Error.Code.ShouldBe(ErrorCode.NoError);
+        _topics.Get("topic", BootstrapServers).MessagesCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public void AbortTransaction_ShouldNotPurgeDeliveriesOfNextTransaction()
+    {
+        using MockedConfluentProducer producer = CreateProducer("transactional-id");
+        ConcurrentQueue<DeliveryReport<byte[]?, byte[]?>> reports = [];
+        producer.InitTransactions(Timeout);
+        producer.BeginTransaction();
+        producer.AbortTransaction(Timeout);
+        producer.BeginTransaction();
+
+        producer.Produce(new TopicPartition("topic", 0), new Message<byte[]?, byte[]?> { Value = [1] }, reports.Enqueue);
+        producer.CommitTransaction(Timeout);
+
+        reports.ShouldHaveSingleItem().Error.Code.ShouldBe(ErrorCode.NoError);
+        _topics.Get("topic", BootstrapServers).MessagesCount.ShouldBe(1);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handler is flushed before the disposal")]
+    public void AbortTransaction_ShouldThrowWithoutAborting_WhenDeliveryReportsArePendingAfterTimeout()
+    {
+        using MockedConfluentProducer producer = CreateProducer("transactional-id");
+        using ManualResetEventSlim releaseHandler = new();
+        producer.InitTransactions(Timeout);
+        producer.BeginTransaction();
+        producer.Produce(new TopicPartition("topic", 0), new Message<byte[]?, byte[]?>(), _ => releaseHandler.Wait(Timeout));
+
+        KafkaRetriableException exception = Should.Throw<KafkaRetriableException>(() => producer.AbortTransaction(TimeSpan.FromMilliseconds(50)));
+        releaseHandler.Set();
+
+        exception.Error.Code.ShouldBe(ErrorCode.Local_TimedOut);
+        Should.NotThrow(() => producer.AbortTransaction(Timeout));
+        _topics.Get("topic", BootstrapServers).MessagesCount.ShouldBe(0);
+    }
+
     [Fact]
     public void SendOffsetsToTransaction_ShouldCommitOffsetsWithTransaction()
     {
@@ -457,7 +627,13 @@ public class MockedConfluentProducerTests
             producer.AbortTransaction();
     }
 
-    private MockedConfluentProducer CreateProducer(string? transactionalId = null, string? clientId = null) =>
+    // Only the purge of an aborted transaction completes the delivery
+    private static Task HoldDelivery() => Task.Delay(System.Threading.Timeout.Infinite);
+
+    private MockedConfluentProducer CreateProducer(
+        string? transactionalId = null,
+        string? clientId = null,
+        Func<Task>? waitDeliveryDelay = null) =>
         new(
             new ProducerConfig
             {
@@ -466,5 +642,6 @@ public class MockedConfluentProducerTests
                 TransactionalId = transactionalId
             },
             _topics,
-            _transactionManager);
+            _transactionManager,
+            waitDeliveryDelay ?? (() => Task.Delay(10)));
 }
