@@ -5,6 +5,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
@@ -22,9 +23,15 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
 
     private readonly ConcurrentDictionary<string, int> _lastPushedPartitionByTopic = [];
 
-    private Guid _transactionalUniqueId = Guid.Empty;
+    private readonly List<Task> _pendingDeliveries = [];
 
-    private int _pendingDeliveryReportsCount;
+    private readonly System.Threading.Lock _pendingDeliveriesLock = new();
+
+    private readonly Func<Task> _waitDeliveryDelay;
+
+    private TaskCompletionSource _purge = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private Guid _transactionalUniqueId = Guid.Empty;
 
     private bool _isDisposed;
 
@@ -32,10 +39,21 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
         ProducerConfig config,
         IInMemoryTopicCollection topics,
         IInMemoryTransactionManager transactionManager)
+        : this(config, topics, transactionManager, static () => Task.CompletedTask)
+    {
+    }
+
+    // Lets the tests control the delay before the delivery reports, for example to hold them until they are purged
+    internal MockedConfluentProducer(
+        ProducerConfig config,
+        IInMemoryTopicCollection topics,
+        IInMemoryTransactionManager transactionManager,
+        Func<Task> waitDeliveryDelay)
     {
         _config = Check.NotNull(config);
         _topics = Check.NotNull(topics);
         _transactionManager = Check.NotNull(transactionManager);
+        _waitDeliveryDelay = Check.NotNull(waitDeliveryDelay);
 
         Name = $"{config.ClientId ?? "mocked"}.{Guid.NewGuid():N}";
     }
@@ -97,8 +115,16 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
         if (deliveryHandler != null && _config.EnableDeliveryReports == false)
             throw new InvalidOperationException("A delivery handler was specified, but delivery reports are disabled.");
 
-        // Counted before pushing, so that a concurrent flush can't return while the message is in the topic but not yet reported
-        Interlocked.Increment(ref _pendingDeliveryReportsCount);
+        // Registered before pushing, so that a concurrent flush can't return while the message is in the topic but not yet reported
+        TaskCompletionSource delivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task purge;
+
+        lock (_pendingDeliveriesLock)
+        {
+            _pendingDeliveries.RemoveAll(pendingDelivery => pendingDelivery.IsCompleted);
+            _pendingDeliveries.Add(delivered.Task);
+            purge = _purge.Task;
+        }
 
         try
         {
@@ -108,32 +134,37 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
             // current activity) doesn't flow
             using AsyncFlowControl flowControl = ExecutionContext.SuppressFlow();
 
-            Task.Run(() =>
+            Task.Run(async () =>
                 {
                     try
                     {
+                        // Like librdkafka, which reports the purged messages without waiting for the broker
+                        await Task.WhenAny(_waitDeliveryDelay(), purge).ConfigureAwait(false);
+
+                        bool isPurged = purge.IsCompleted;
+
                         deliveryHandler?.Invoke(
                             new DeliveryReport<byte[]?, byte[]?>
                             {
                                 Message = message,
-                                Error = new Error(ErrorCode.NoError),
+                                Error = new Error(isPurged ? ErrorCode.Local_PurgeInflight : ErrorCode.NoError),
                                 Topic = topicPartition.Topic,
                                 Partition = new Partition(partitionIndex),
-                                Offset = offset,
+                                Offset = isPurged ? Offset.Unset : offset,
                                 Timestamp = message.Timestamp,
-                                Status = PersistenceStatus.Persisted
+                                Status = isPurged ? PersistenceStatus.PossiblyPersisted : PersistenceStatus.Persisted
                             });
                     }
                     finally
                     {
-                        Interlocked.Decrement(ref _pendingDeliveryReportsCount);
+                        delivered.SetResult();
                     }
                 })
                 .FireAndForget();
         }
         catch (Exception ex)
         {
-            Interlocked.Decrement(ref _pendingDeliveryReportsCount);
+            delivered.TrySetResult();
 
             deliveryHandler?.Invoke(
                 new DeliveryReport<byte[]?, byte[]?>
@@ -148,17 +179,12 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
 
     public int Poll(TimeSpan timeout) => throw new NotSupportedException();
 
-    // Like the real client, waits for the delivery reports of the produced messages
-    public int Flush(TimeSpan timeout)
-    {
-        SpinWait.SpinUntil(() => _pendingDeliveryReportsCount == 0, timeout);
-        return _pendingDeliveryReportsCount;
-    }
+    // Like the real client, wait until the delivery handlers have been invoked
+    public int Flush(TimeSpan timeout) => FlushCore(GetTimeoutMilliseconds(timeout));
 
-    public void Flush(CancellationToken cancellationToken = default)
-    {
-        // Nothing to flush
-    }
+    [SuppressMessage("Usage", "VSTHRD002:Avoid problematic synchronous waits", Justification = "Synchronous like the real client")]
+    public void Flush(CancellationToken cancellationToken = default) =>
+        Task.WaitAny([Task.WhenAll(GetPendingDeliveries())], cancellationToken);
 
     public void InitTransactions(TimeSpan timeout)
     {
@@ -173,13 +199,46 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
 
     public void BeginTransaction() => _transactionManager.BeginTransaction(_transactionalUniqueId);
 
-    public void CommitTransaction(TimeSpan timeout) => CommitTransaction();
+    // Like the real client, wait until the delivery handlers have been invoked before committing
+    public void CommitTransaction(TimeSpan timeout)
+    {
+        if (FlushCore(GetTimeoutMilliseconds(timeout)) > 0)
+        {
+            throw new KafkaRetriableException(
+                new Error(ErrorCode.Local_TimedOut, "Failed to flush all the produced messages before committing."));
+        }
 
-    public void CommitTransaction() => _transactionManager.CommitTransaction(_transactionalUniqueId);
+        _transactionManager.CommitTransaction(_transactionalUniqueId);
+    }
 
-    public void AbortTransaction(TimeSpan timeout) => AbortTransaction();
+    public void CommitTransaction()
+    {
+        Flush();
+        _transactionManager.CommitTransaction(_transactionalUniqueId);
+    }
 
-    public void AbortTransaction() => _transactionManager.AbortTransaction(_transactionalUniqueId);
+    // Like the real client, purge the messages still in flight and wait until their delivery handlers have been invoked before aborting
+    public void AbortTransaction(TimeSpan timeout)
+    {
+        int timeoutMilliseconds = GetTimeoutMilliseconds(timeout);
+
+        PurgePendingDeliveries();
+
+        if (FlushCore(timeoutMilliseconds) > 0)
+        {
+            throw new KafkaRetriableException(
+                new Error(ErrorCode.Local_TimedOut, "Failed to flush all the produced messages before aborting."));
+        }
+
+        _transactionManager.AbortTransaction(_transactionalUniqueId);
+    }
+
+    public void AbortTransaction()
+    {
+        PurgePendingDeliveries();
+        Flush();
+        _transactionManager.AbortTransaction(_transactionalUniqueId);
+    }
 
     public void SendOffsetsToTransaction(IEnumerable<TopicPartitionOffset> offsets, IConsumerGroupMetadata groupMetadata, TimeSpan timeout) =>
         _transactionManager.SendOffsetsToTransaction(_transactionalUniqueId, offsets, groupMetadata);
@@ -187,6 +246,36 @@ internal sealed class MockedConfluentProducer : IMockedConfluentProducer
     public void SetSaslCredentials(string username, string password) => throw new NotSupportedException();
 
     public void Dispose() => _isDisposed = true;
+
+    // Like the real client, which converts the timeout with a checked conversion before doing anything else
+    private static int GetTimeoutMilliseconds(TimeSpan timeout) => checked((int)timeout.TotalMilliseconds);
+
+    [SuppressMessage("Usage", "VSTHRD002:Avoid problematic synchronous waits", Justification = "Synchronous like the real client")]
+    private int FlushCore(int timeoutMilliseconds)
+    {
+        Task[] pendingDeliveries = GetPendingDeliveries();
+        Task.WaitAny([Task.WhenAll(pendingDeliveries)], timeoutMilliseconds);
+
+        return pendingDeliveries.Count(pendingDelivery => !pendingDelivery.IsCompleted);
+    }
+
+    private Task[] GetPendingDeliveries()
+    {
+        lock (_pendingDeliveriesLock)
+        {
+            return [.. _pendingDeliveries];
+        }
+    }
+
+    // The deliveries pending when the purge task completes report the message as purged
+    private void PurgePendingDeliveries()
+    {
+        lock (_pendingDeliveriesLock)
+        {
+            _purge.SetResult();
+            _purge = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
 
     private void EnsureTransactionPending(TopicPartition topicPartition, Message<byte[]?, byte[]?> message)
     {
