@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading.Tasks;
 using MQTTnet;
@@ -959,6 +960,29 @@ public class MqttClientConfigurationBuilderTests
         MqttClientTcpConfiguration tcpConfiguration = configuration.Channel.ShouldBeOfType<MqttClientTcpConfiguration>();
         tcpConfiguration.RemoteEndpoint.ShouldBe(new DnsEndPoint("test", 42));
         tcpConfiguration.Tls.UseTls.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void ConnectTo_ShouldKeepTlsConfiguration_WhenConnectingViaTcpWithSsl()
+    {
+        MqttClientConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+        X509Certificate2Collection trustChain = [];
+        IMqttClientCertificatesProvider certificatesProvider = Substitute.For<IMqttClientCertificatesProvider>();
+
+        builder
+            .EnableTls(tls => tls
+                .WithTargetHost("tls-host")
+                .WithTrustChain(trustChain)
+                .WithClientCertificatesProvider(certificatesProvider))
+            .ConnectTo("mqtts://test:42");
+
+        MqttClientConfiguration configuration = builder.Build();
+
+        MqttClientTcpConfiguration tcpConfiguration = configuration.Channel.ShouldBeOfType<MqttClientTcpConfiguration>();
+        tcpConfiguration.Tls.UseTls.ShouldBeTrue();
+        tcpConfiguration.Tls.TargetHost.ShouldBe("tls-host");
+        tcpConfiguration.Tls.TrustChain.ShouldBeSameAs(trustChain);
+        tcpConfiguration.Tls.ClientCertificatesProvider.ShouldBeSameAs(certificatesProvider);
     }
 
     [Theory]
