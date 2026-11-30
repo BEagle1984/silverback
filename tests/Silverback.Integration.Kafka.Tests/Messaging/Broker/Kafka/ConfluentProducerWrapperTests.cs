@@ -727,6 +727,67 @@ public class ConfluentProducerWrapperTests
     }
 
     [Fact]
+    public async Task Produce_ShouldProduceWithoutHandlerAndReportRightAway_WhenDeliveryReportsAreDisabled()
+    {
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync(
+            new KafkaProducerConfiguration
+            {
+                EnableDeliveryReports = false
+            });
+        Message<byte[]?, byte[]?> message = new() { Key = [1, 2, 3] };
+        DeliveryReport<byte[]?, byte[]?>? deliveryReport = null;
+
+        producer.Produce(TopicPartition, message, report => deliveryReport = report);
+
+        _confluentProducer1.Received(1).Produce(TopicPartition, message);
+        deliveryReport.ShouldNotBeNull();
+        deliveryReport.Error.IsError.ShouldBeFalse();
+        deliveryReport.Status.ShouldBe(PersistenceStatus.NotPersisted);
+        deliveryReport.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(TopicPartition, Offset.Unset));
+        deliveryReport.Message.ShouldBeSameAs(message);
+    }
+
+    [Fact]
+    public async Task Produce_ShouldThrowWithoutInvokingHandler_WhenProduceFailsAndDeliveryReportsAreDisabled()
+    {
+        _confluentProducer1
+            .When(confluentProducer => confluentProducer.Produce(
+                Arg.Any<TopicPartition>(),
+                Arg.Any<Message<byte[]?, byte[]?>>(),
+                Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>()))
+            .Throw(new KafkaException(ErrorCode.Local_QueueFull));
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync(
+            new KafkaProducerConfiguration
+            {
+                EnableDeliveryReports = false
+            });
+        int handlerInvocations = 0;
+
+        Action act = () => producer.Produce(TopicPartition, new Message<byte[]?, byte[]?>(), _ => handlerInvocations++);
+
+        act.ShouldThrow<KafkaException>().Error.Code.ShouldBe(ErrorCode.Local_QueueFull);
+        handlerInvocations.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Produce_ShouldNotThrow_WhenHandlerThrowsAndDeliveryReportsAreDisabled()
+    {
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync(
+            new KafkaProducerConfiguration
+            {
+                EnableDeliveryReports = false
+            });
+
+        Action act = () => producer.Produce(
+            TopicPartition,
+            new Message<byte[]?, byte[]?>(),
+            _ => throw new InvalidOperationException("test"));
+
+        act.ShouldNotThrow();
+        _confluentProducer1.Received(1).Produce(TopicPartition, Arg.Any<Message<byte[]?, byte[]?>>());
+    }
+
+    [Fact]
     public async Task ProduceAsync_ShouldBeCanceled_WhenCancellationIsRequested()
     {
         List<Action<DeliveryReport<byte[]?, byte[]?>>> confluentDeliveryHandlers = CaptureDeliveryHandlers(_confluentProducer1);

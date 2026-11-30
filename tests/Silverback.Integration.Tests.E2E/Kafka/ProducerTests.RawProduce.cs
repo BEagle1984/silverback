@@ -142,6 +142,49 @@ public partial class ProducerTests
     }
 
     [Fact]
+    public async Task RawProduce_ShouldProduceUsingCallbacks_WhenDeliveryReportsAreDisabled()
+    {
+        int produced = 0;
+        int errors = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddProducer(producer => producer
+                    .DisableDeliveryReports()
+                    .IgnoreIfNotAcknowledged()
+                    .Produce<IIntegrationEvent>(endpoint => endpoint.ProduceTo(DefaultTopicName))))
+            .AddIntegrationSpyAndSubscriber());
+
+        KafkaProducer producer = (KafkaProducer)Helper.GetProducerForEndpoint(DefaultTopicName);
+
+        producer.RawProduce(
+            [0x01, 0x01, 0x01, 0x01, 0x01],
+            null,
+            _ => Interlocked.Increment(ref produced),
+            _ => Interlocked.Increment(ref errors));
+        producer.RawProduce(
+            [0x02, 0x02, 0x02, 0x02, 0x02],
+            null,
+            _ => Interlocked.Increment(ref produced),
+            _ => Interlocked.Increment(ref errors));
+
+        await AsyncTestingUtil.WaitAsync(() => produced == 2);
+
+        produced.ShouldBe(2);
+        errors.ShouldBe(0);
+
+        IReadOnlyList<Message<byte[]?, byte[]?>> messages = DefaultTopic.GetAllMessages();
+        messages.Count.ShouldBe(2);
+        messages[0].Value.ShouldBe([0x01, 0x01, 0x01, 0x01, 0x01]);
+        messages[1].Value.ShouldBe([0x02, 0x02, 0x02, 0x02, 0x02]);
+    }
+
+    [Fact]
     public async Task RawProduce_ShouldProduceStreamUsingCallbacks()
     {
         int produced = 0;

@@ -256,6 +256,8 @@ public partial class KafkaProducerConfigurationBuilder
 
     /// <summary>
     ///     Disable notification of delivery reports. This will enable "fire and forget" semantics and give a small boost in performance.
+    ///     The produce operations, their callbacks and the outbox then report success as soon as the message is enqueued, without its
+    ///     offset.
     /// </summary>
     /// <returns>
     ///     The <see cref="KafkaProducerConfigurationBuilder" /> so that additional calls can be chained.

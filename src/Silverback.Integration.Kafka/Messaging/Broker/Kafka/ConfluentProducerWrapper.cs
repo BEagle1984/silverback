@@ -332,6 +332,12 @@ internal class ConfluentProducerWrapper : BrokerClient, IConfluentProducerWrappe
             Message<byte[]?, byte[]?> message,
             Action<DeliveryReport<byte[]?, byte[]?>> deliveryHandler)
         {
+            if (!_areDeliveryReportsEnabled)
+            {
+                ProduceWithoutDeliveryReport(topicPartition, message, deliveryHandler);
+                return;
+            }
+
             PendingProduce pendingDelivery = new(this, topicPartition, message.Key, deliveryHandler);
             ProduceCore(topicPartition, message, pendingDelivery, pendingDelivery.OnDeliveryReport);
         }
@@ -373,6 +379,33 @@ internal class ConfluentProducerWrapper : BrokerClient, IConfluentProducerWrappe
             lock (_pendingDeliveriesLock)
             {
                 _pendingDeliveries.Remove(pendingDelivery);
+            }
+        }
+
+        // Without the delivery reports Confluent.Kafka rejects a delivery handler: the message is only enqueued and reported right away,
+        // as in the Confluent.Kafka ProduceAsync
+        [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Like the Confluent.Kafka poll thread")]
+        private void ProduceWithoutDeliveryReport(
+            TopicPartition topicPartition,
+            Message<byte[]?, byte[]?> message,
+            Action<DeliveryReport<byte[]?, byte[]?>> deliveryHandler)
+        {
+            ConfluentProducer.Produce(topicPartition, message);
+
+            try
+            {
+                deliveryHandler.Invoke(
+                    new DeliveryReport<byte[]?, byte[]?>
+                    {
+                        Error = new Error(ErrorCode.NoError),
+                        Status = PersistenceStatus.NotPersisted,
+                        Message = message,
+                        TopicPartitionOffset = new TopicPartitionOffset(topicPartition, Offset.Unset)
+                    });
+            }
+            catch (Exception)
+            {
+                // Ignored, since the message is already produced and the caller mustn't retry it
             }
         }
 

@@ -45,4 +45,42 @@ public class MockedConfluentProducerTests
         producer.Flush(Timeout).ShouldBe(0);
         deliveryReport.ShouldNotBeNull().Status.ShouldBe(PersistenceStatus.Persisted);
     }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The action is invoked before the producer is disposed")]
+    public void Produce_ShouldThrow_WhenDeliveryHandlerIsSpecifiedAndDeliveryReportsAreDisabled()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        using MockedConfluentProducer producer = new(
+            new ProducerConfig
+            {
+                BootstrapServers = "PLAINTEXT://mock",
+                EnableDeliveryReports = false
+            },
+            topics,
+            new InMemoryTransactionManager(topics));
+
+        Action act = () => producer.Produce(new TopicPartition("topic", Partition.Any), new Message<byte[]?, byte[]?>(), _ => { });
+
+        act.ShouldThrow<InvalidOperationException>();
+        topics.Get("topic", "PLAINTEXT://mock").GetAllMessages().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Produce_ShouldProduce_WhenNoDeliveryHandlerIsSpecifiedAndDeliveryReportsAreDisabled()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        using MockedConfluentProducer producer = new(
+            new ProducerConfig
+            {
+                BootstrapServers = "PLAINTEXT://mock",
+                EnableDeliveryReports = false
+            },
+            topics,
+            new InMemoryTransactionManager(topics));
+
+        producer.Produce(new TopicPartition("topic", Partition.Any), new Message<byte[]?, byte[]?>());
+
+        topics.Get("topic", "PLAINTEXT://mock").GetAllMessages().ShouldHaveSingleItem();
+    }
 }
