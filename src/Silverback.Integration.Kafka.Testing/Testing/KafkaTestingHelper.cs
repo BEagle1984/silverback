@@ -116,22 +116,67 @@ public partial class KafkaTestingHelper : TestingHelper, IKafkaTestingHelper
         if (_groups == null)
             return Task.CompletedTask;
 
-        string[] topicNames = [.. endpointNames.SelectMany(GetTopicNames)];
+        string[] topicNames = GetTopicNames(endpointNames);
 
         return Task.WhenAll(
             _groups.Select(group => group.WaitUntilAllMessagesAreConsumedAsync(topicNames, cancellationToken).AsTask()));
     }
 
-    // A consumer endpoint can subscribe multiple topics and patterns, which are waited for separately
-    private IEnumerable<string> GetTopicNames(string endpointName)
-    {
-        ProducerEndpointConfiguration? producerEndpointConfiguration = GetProducerEndpointConfiguration(endpointName);
-
-        if (producerEndpointConfiguration != null)
+    private static string? GetStaticTopicName(IProducerEndpointResolver endpointResolver) =>
+        endpointResolver switch
         {
-            return producerEndpointConfiguration.EndpointResolver is KafkaStaticProducerEndpointResolver staticEndpointResolver
-                ? [staticEndpointResolver.TopicPartition.Topic]
-                : [producerEndpointConfiguration.RawName];
+            KafkaStaticProducerEndpointResolver staticEndpointResolver => staticEndpointResolver.TopicPartition.Topic,
+            IKafkaFixedTopicProducerEndpointResolver { FixedTopic: { } fixedTopic } => fixedTopic,
+            _ => null
+        };
+
+    // An empty array means all topics, also when a producer endpoint resolves its topic dynamically
+    private string[] GetTopicNames(IReadOnlyCollection<string> endpointNames)
+    {
+        List<string> topicNames = [];
+        bool waitAllTopics = false;
+
+        foreach (string endpointName in endpointNames)
+        {
+            IEnumerable<string>? endpointTopicNames = GetTopicNames(endpointName);
+
+            if (endpointTopicNames == null)
+                waitAllTopics = true;
+            else
+                topicNames.AddRange(endpointTopicNames);
+        }
+
+        return waitAllTopics ? [] : [.. topicNames];
+    }
+
+    // A consumer endpoint can subscribe multiple topics and patterns, which are waited for separately. Returns null for a producer
+    // endpoint whose topic is resolved dynamically.
+    private IEnumerable<string>? GetTopicNames(string endpointName)
+    {
+        IReadOnlyCollection<ProducerEndpointConfiguration> producerEndpointConfigurations = GetProducerEndpointConfigurations(endpointName);
+
+        if (producerEndpointConfigurations.Count > 0)
+        {
+            List<string> producerTopicNames = [];
+
+            foreach (ProducerEndpointConfiguration producerEndpointConfiguration in producerEndpointConfigurations)
+            {
+                // The endpoint of another broker doesn't match any Kafka topic
+                if (producerEndpointConfiguration is not KafkaProducerEndpointConfiguration)
+                {
+                    producerTopicNames.Add(producerEndpointConfiguration.RawName);
+                    continue;
+                }
+
+                string? topicName = GetStaticTopicName(producerEndpointConfiguration.EndpointResolver);
+
+                if (topicName == null)
+                    return null;
+
+                producerTopicNames.Add(topicName);
+            }
+
+            return producerTopicNames.Distinct();
         }
 
         ConsumerEndpointConfiguration? consumerEndpointConfiguration = GetConsumerEndpointConfiguration(endpointName);

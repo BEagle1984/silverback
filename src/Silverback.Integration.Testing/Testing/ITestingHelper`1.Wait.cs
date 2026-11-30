@@ -84,7 +84,8 @@ public partial interface ITestingHelper
     ///     This method works with the mocked brokers only.
     /// </remarks>
     /// <param name="endpointNames">
-    ///     The names of the endpoints to wait for. If not specified, all endpoints are considered.
+    ///     The names of the endpoints to wait for. If not specified, or if one of them is the name of a producer endpoint of the tested
+    ///     broker whose topic is resolved dynamically per message, all endpoints are considered.
     /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> that completes when all messages have been processed.
@@ -107,7 +108,8 @@ public partial interface ITestingHelper
     ///     The time to wait for the messages to be consumed and processed. The default is 30 seconds.
     /// </param>
     /// <param name="endpointNames">
-    ///     The names of the endpoints to wait for. If not specified, all endpoints are considered.
+    ///     The names of the endpoints to wait for. If not specified, or if one of them is the name of a producer endpoint of the tested
+    ///     broker whose topic is resolved dynamically per message, all endpoints are considered.
     /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> that completes when all messages have been processed.
@@ -131,7 +133,8 @@ public partial interface ITestingHelper
     ///     timeout elapses.
     /// </param>
     /// <param name="endpointNames">
-    ///     The names of the endpoints to wait for. If not specified, all endpoints are considered.
+    ///     The names of the endpoints to wait for. If not specified, or if one of them is the name of a producer endpoint of the tested
+    ///     broker whose topic is resolved dynamically per message, all endpoints are considered.
     /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> that completes when all messages have been processed.
@@ -181,7 +184,8 @@ public partial interface ITestingHelper
     ///     The time to wait for the messages to be consumed and processed. The default is 30 seconds.
     /// </param>
     /// <param name="endpointNames">
-    ///     The names of the endpoints to wait for. If not specified, all endpoints are considered.
+    ///     The names of the endpoints to wait for. If not specified, or if one of them is the name of a producer endpoint of the tested
+    ///     broker whose topic is resolved dynamically per message, all endpoints are considered.
     /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> that completes when all messages have been processed.
@@ -205,7 +209,8 @@ public partial interface ITestingHelper
     ///     A <see cref="CancellationToken" /> to observe while waiting for the task to complete.
     /// </param>
     /// <param name="endpointNames">
-    ///     The names of the endpoints to wait for. If not specified, all endpoints are considered.
+    ///     The names of the endpoints to wait for. If not specified, or if one of them is the name of a producer endpoint of the tested
+    ///     broker whose topic is resolved dynamically per message, all endpoints are considered.
     /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> that completes when all messages have been processed.
@@ -232,7 +237,8 @@ public partial interface ITestingHelper
     ///     A <see cref="CancellationToken" /> to observe while waiting for the task to complete.
     /// </param>
     /// <param name="endpointNames">
-    ///     The names of the endpoints to wait for. If not specified, all endpoints are considered.
+    ///     The names of the endpoints to wait for. If not specified, or if one of them is the name of a producer endpoint of the tested
+    ///     broker whose topic is resolved dynamically per message, all endpoints are considered.
     /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> that completes when all messages have been processed.

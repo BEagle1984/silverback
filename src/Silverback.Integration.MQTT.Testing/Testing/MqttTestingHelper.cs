@@ -14,6 +14,7 @@ using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Mqtt.Mocks;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Configuration.Mqtt;
+using Silverback.Messaging.Producing.EndpointResolvers;
 using Silverback.Util;
 
 namespace Silverback.Testing;
@@ -74,19 +75,47 @@ public partial class MqttTestingHelper : TestingHelper, IMqttTestingHelper
         if (_inMemoryMqttBroker == null)
             return;
 
-        await _inMemoryMqttBroker.WaitUntilAllMessagesAreConsumedAsync(
-            [.. endpointNames.SelectMany(GetTopicFilters)],
-            cancellationToken).ConfigureAwait(false);
+        await _inMemoryMqttBroker.WaitUntilAllMessagesAreConsumedAsync(GetTopicFilters(endpointNames), cancellationToken)
+            .ConfigureAwait(false);
 
         // The broker returns without throwing if the token is already canceled when it's called
         cancellationToken.ThrowIfCancellationRequested();
     }
 
-    // A consumer endpoint can subscribe multiple topics, wildcard or shared subscriptions, which are waited for separately
-    private IEnumerable<string> GetTopicFilters(string endpointName)
+    // An empty array means all topics, also when a producer endpoint resolves its topic dynamically
+    private string[] GetTopicFilters(IReadOnlyCollection<string> endpointNames)
     {
-        if (GetProducerEndpointConfiguration(endpointName) is { } producerEndpointConfiguration)
-            return [producerEndpointConfiguration.RawName];
+        List<string> topicFilters = [];
+        bool waitAllTopics = false;
+
+        foreach (string endpointName in endpointNames)
+        {
+            IEnumerable<string>? endpointTopicFilters = GetTopicFilters(endpointName);
+
+            if (endpointTopicFilters == null)
+                waitAllTopics = true;
+            else
+                topicFilters.AddRange(endpointTopicFilters);
+        }
+
+        return waitAllTopics ? [] : [.. topicFilters];
+    }
+
+    // A consumer endpoint can subscribe multiple topics, wildcard or shared subscriptions, which are waited for separately. Returns null
+    // for a producer endpoint whose topic is resolved dynamically.
+    private IEnumerable<string>? GetTopicFilters(string endpointName)
+    {
+        IReadOnlyCollection<ProducerEndpointConfiguration> producerEndpointConfigurations = GetProducerEndpointConfigurations(endpointName);
+
+        if (producerEndpointConfigurations.Count > 0)
+        {
+            // The endpoint of another broker doesn't match any MQTT topic, like a consumer endpoint
+            bool isTopicDynamic = producerEndpointConfigurations.Any(configuration =>
+                configuration is MqttProducerEndpointConfiguration &&
+                configuration.EndpointResolver is not MqttStaticProducerEndpointResolver);
+
+            return isTopicDynamic ? null : producerEndpointConfigurations.Select(configuration => configuration.RawName).Distinct();
+        }
 
         ConsumerEndpointConfiguration? consumerEndpointConfiguration = GetConsumerEndpointConfiguration(endpointName);
 

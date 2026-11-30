@@ -283,6 +283,21 @@ public partial class KafkaTestingHelperTests
     }
 
     [Theory]
+    [InlineData("dynamic")]
+    [InlineData("topic-{0}")]
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldWaitAllTopics_WhenProducerEndpointTopicIsDynamic(string endpointName)
+    {
+        IMockedConsumerGroup group = Substitute.For<IMockedConsumerGroup>();
+        await using StartedServiceProvider serviceProvider = await CreateServiceProviderAsync(
+            ConfigureDynamicProducerEndpoints,
+            services => services.AddSingleton(CreateConsumerGroupsSubstitute(group)));
+
+        await serviceProvider.GetRequiredService<IKafkaTestingHelper>().WaitUntilAllMessagesAreConsumedAsync(TestTimeout, endpointName);
+
+        GetWaitedTopicNames(group, nameof(IMockedConsumerGroup.WaitUntilAllMessagesAreConsumedAsync)).ShouldBeEmpty();
+    }
+
+    [Theory]
     [InlineData("consumer")]
     [InlineData("topic1,topic2")]
     public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldWaitTopicsOfConsumerEndpoint(string endpointName)
@@ -337,6 +352,26 @@ public partial class KafkaTestingHelperTests
         await helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, "topic1,topic2");
 
         GetWaitedTopicNames(group, nameof(IMockedConsumerGroup.WaitUntilAllMessagesAreConsumedAsync)).ShouldBe(["topic1,topic2"]);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "NotDisposedResource", Justification = "The enumerator is consumed by the helper")]
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldWaitRawName_WhenProducerEndpointIsNotKafka()
+    {
+        IMockedConsumerGroup group = Substitute.For<IMockedConsumerGroup>();
+        IProducer producer = Substitute.For<IProducer>();
+        producer.EndpointConfiguration.Returns(new TestProducerEndpointConfiguration("topic1") { FriendlyName = "other" });
+        IProducerCollection producers = Substitute.For<IProducerCollection>();
+        producers.GetEnumerator().Returns(_ => new List<IProducer> { producer }.GetEnumerator());
+        await using ServiceProvider serviceProvider = new ServiceCollection()
+            .AddSingleton(CreateConsumerGroupsSubstitute(group))
+            .AddSingleton(producers)
+            .BuildServiceProvider();
+        KafkaTestingHelper helper = CreateHelper(serviceProvider);
+
+        await helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, "other");
+
+        GetWaitedTopicNames(group, nameof(IMockedConsumerGroup.WaitUntilAllMessagesAreConsumedAsync)).ShouldBe(["topic1"]);
     }
 
     [Fact]
@@ -451,6 +486,13 @@ public partial class KafkaTestingHelperTests
 
         return new StartedServiceProvider(serviceProvider);
     }
+
+    // The topic-{0} raw name matches a static and a dynamic endpoint
+    private static void ConfigureDynamicProducerEndpoints(KafkaClientsConfigurationBuilder clients) => clients
+        .AddProducer(producer => producer
+            .Produce<TestEventOne>("dynamic", endpoint => endpoint.ProduceTo((TestEventOne? _) => new TopicPartition("topic1", 1)))
+            .Produce<TestEventTwo>(endpoint => endpoint.ProduceTo("topic-{0}"))
+            .Produce<TestEventThree>(endpoint => endpoint.ProduceTo("topic-{0}", (TestEventThree? _) => ["1"])));
 
     private static KafkaTestingHelper CreateHelper(IServiceProvider serviceProvider, LoggerSubstitute<KafkaTestingHelper>? logger = null) =>
         new(serviceProvider, logger ?? new LoggerSubstitute<KafkaTestingHelper>(LogLevel.Trace));

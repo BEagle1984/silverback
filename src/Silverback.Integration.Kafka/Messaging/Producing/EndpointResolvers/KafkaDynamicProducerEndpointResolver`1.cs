@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Sergio Aquilini
+﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
@@ -18,10 +18,13 @@ namespace Silverback.Messaging.Producing.EndpointResolvers;
 ///     The type of the message being produced.
 /// </typeparam>
 public sealed record KafkaDynamicProducerEndpointResolver<TMessage>
-    : DynamicProducerEndpointResolver<TMessage, KafkaProducerEndpoint, KafkaProducerEndpointConfiguration>
+    : DynamicProducerEndpointResolver<TMessage, KafkaProducerEndpoint, KafkaProducerEndpointConfiguration>,
+        IKafkaFixedTopicProducerEndpointResolver
     where TMessage : class
 {
     private readonly Func<IOutboundEnvelope<TMessage>, TopicPartition> _topicPartitionFunction;
+
+    private readonly string? _fixedTopic;
 
     /// <summary>
     ///     Initializes a new instance of the <see cref="KafkaDynamicProducerEndpointResolver{TMessage}" /> class.
@@ -50,6 +53,8 @@ public sealed record KafkaDynamicProducerEndpointResolver<TMessage>
         : base(Check.NotNullOrEmpty(topic))
     {
         Check.NotNull(partitionFunction);
+
+        _fixedTopic = topic;
 
         _topicPartitionFunction = envelope => new TopicPartition(topic, partitionFunction.Invoke(envelope));
     }
@@ -210,6 +215,9 @@ public sealed record KafkaDynamicProducerEndpointResolver<TMessage>
 
         _topicPartitionFunction = topicPartitionFunction;
     }
+
+    /// <inheritdoc cref="IKafkaFixedTopicProducerEndpointResolver.FixedTopic" />
+    string? IKafkaFixedTopicProducerEndpointResolver.FixedTopic => _fixedTopic;
 
     /// <inheritdoc cref="DynamicProducerEndpointResolver{TMessage,TEndpoint,TConfiguration}.SerializeEndpoint" />
     protected override string SerializeEndpoint(KafkaProducerEndpoint endpoint)
