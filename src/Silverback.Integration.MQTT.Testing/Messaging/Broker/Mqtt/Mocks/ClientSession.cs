@@ -179,6 +179,35 @@ internal sealed class ClientSession : IDisposable, IClientSession
         _readCancellationTokenSource.Dispose();
     }
 
+    // Called by the reader of the specified connection with the message it read
+    internal async Task DeliverAsync(MockedMqttClient client, PendingMessage message, int connectionIndex)
+    {
+        // Don't deliver a message through a closed connection, since it's already queued for redelivery (QoS 1 and 2) or lost (QoS 0).
+        // This narrows the window between the read and the delivery, without closing it.
+        lock (_deliveryLock)
+        {
+            if (connectionIndex != _connectionIndex)
+                return;
+        }
+
+        Delivery delivery = new(message, connectionIndex);
+
+        MqttApplicationMessageReceivedEventArgs eventArgs = new(
+            client.Options?.ClientId,
+            message.ApplicationMessage,
+            new MqttPublishPacket(),
+            (_, _) =>
+            {
+                Acknowledge(delivery);
+                return Task.CompletedTask;
+            });
+
+        await client.HandleMessageReceivedAsync(eventArgs).ConfigureAwait(false);
+
+        if (eventArgs.AutoAcknowledge)
+            Acknowledge(delivery);
+    }
+
     private async Task ReadChannelAsync(MockedMqttClient client, int connectionIndex, CancellationToken cancellationToken)
     {
         while (await TryReadNextMessageAsync(connectionIndex, cancellationToken).ConfigureAwait(false) is { } message)
@@ -229,34 +258,6 @@ internal sealed class ClientSession : IDisposable, IClientSession
         return _channel.Reader.TryRead(out message);
     }
 
-    private async Task DeliverAsync(MockedMqttClient client, PendingMessage message, int connectionIndex)
-    {
-        // Don't deliver a message through a closed connection, since it's already queued for redelivery (QoS 1 and 2) or lost (QoS 0).
-        // This narrows the window between the read and the delivery, without closing it.
-        lock (_deliveryLock)
-        {
-            if (connectionIndex != _connectionIndex)
-                return;
-        }
-
-        Delivery delivery = new(message, connectionIndex);
-
-        MqttApplicationMessageReceivedEventArgs eventArgs = new(
-            client.Options?.ClientId,
-            message.ApplicationMessage,
-            new MqttPublishPacket(),
-            (_, _) =>
-            {
-                Acknowledge(delivery);
-                return Task.CompletedTask;
-            });
-
-        await client.HandleMessageReceivedAsync(eventArgs).ConfigureAwait(false);
-
-        if (eventArgs.AutoAcknowledge)
-            Acknowledge(delivery);
-    }
-
     private void Acknowledge(Delivery delivery)
     {
         if (!delivery.TrySetAcknowledged())
@@ -283,7 +284,7 @@ internal sealed class ClientSession : IDisposable, IClientSession
     }
 
     // A class and not a record, since the same message can be pushed twice to the session (for a plain and a shared subscription)
-    private sealed class PendingMessage
+    internal sealed class PendingMessage
     {
         public PendingMessage(MqttApplicationMessage applicationMessage, MqttQualityOfServiceLevel qualityOfServiceLevel)
         {
