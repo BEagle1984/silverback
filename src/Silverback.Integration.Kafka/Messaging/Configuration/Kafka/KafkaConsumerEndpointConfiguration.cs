@@ -148,7 +148,8 @@ public sealed record KafkaConsumerEndpointConfiguration : ConsumerEndpointConfig
             TopicPartitions.Any(topicPartition => topicPartition.Partition != Partition.Any))
         {
             throw new BrokerConfigurationException(
-                $"{nameof(PartitionOffsetsProvider)} is required when mixing Partition.Any with static partition assignments.");
+                "Cannot mix Partition.Any with specific partitions. " +
+                "Use Partition.Any for all topics, or specific partitions for all topics.");
         }
     }
 
