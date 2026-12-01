@@ -1113,6 +1113,104 @@ public class ConfluentProducerWrapperTests
         producer.Producer.ShouldBeSameAs(kafkaProducer);
     }
 
+    [Fact]
+    public async Task DisconnectAsync_ShouldIgnoreException_WhenDeliveryHandlerThrowsOnFailedDelivery()
+    {
+        CaptureDeliveryHandlers(_confluentProducer1);
+        DeliveryReportsCollector deliveryReports = new();
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+        producer.Produce(
+            TopicPartition,
+            new Message<byte[]?, byte[]?>(),
+            deliveryReport =>
+            {
+                deliveryReports.Add(deliveryReport);
+                throw new InvalidOperationException("Handler failed.");
+            });
+
+        await producer.DisconnectAsync();
+
+        (await deliveryReports.WaitForSingleAsync()).Error.Code.ShouldBe(ErrorCode.Local_Destroy);
+        producer.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    // The instance is disposed after the producing thread got it from the wrapper and before it registered the delivery
+    [Fact]
+    public async Task ConfluentProducerInstanceProduce_ShouldProduceAndFailDelivery_WhenDisposedBeforeProducing()
+    {
+        ConfluentProducerWrapper.ConfluentProducerInstance confluentProducerInstance = new(_confluentProducer1, true);
+        DeliveryReportsCollector deliveryReports = new();
+        byte[] key = [1, 2, 3];
+        confluentProducerInstance.DisposeAndFailPendingDeliveries().ShouldBe(0);
+
+        confluentProducerInstance.Produce(TopicPartition, new Message<byte[]?, byte[]?> { Key = key }, deliveryReports.Add);
+
+        DeliveryReport<byte[]?, byte[]?> deliveryReport = await deliveryReports.WaitForSingleAsync();
+        deliveryReport.Error.Code.ShouldBe(ErrorCode.Local_Destroy);
+        deliveryReport.Status.ShouldBe(PersistenceStatus.PossiblyPersisted);
+        deliveryReport.Message.Key.ShouldBe(key);
+        _confluentProducer1.Received(1).Produce(
+            TopicPartition,
+            Arg.Any<Message<byte[]?, byte[]?>>(),
+            Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>());
+    }
+
+    // The instance is disposed after the producing thread got it from the wrapper and before it registered the delivery
+    [Fact]
+    public async Task ConfluentProducerInstanceProduceAsync_ShouldProduceAndFail_WhenDisposedBeforeProducing()
+    {
+        ConfluentProducerWrapper.ConfluentProducerInstance confluentProducerInstance = new(_confluentProducer1, true);
+        confluentProducerInstance.DisposeAndFailPendingDeliveries().ShouldBe(0);
+
+        Task<DeliveryResult<byte[]?, byte[]?>> produceTask = confluentProducerInstance.ProduceAsync(
+            TopicPartition,
+            new Message<byte[]?, byte[]?>(),
+            CancellationToken.None);
+
+        ProduceException<byte[]?, byte[]?> exception = await Should.ThrowAsync<ProduceException<byte[]?, byte[]?>>(
+            produceTask.WaitAsync(Timeout));
+        exception.Error.Code.ShouldBe(ErrorCode.Local_Destroy);
+        _confluentProducer1.Received(1).Produce(
+            TopicPartition,
+            Arg.Any<Message<byte[]?, byte[]?>>(),
+            Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>());
+    }
+
+    // The delivery is reported between the snapshot of the pending deliveries taken by the disposal and their failure
+    [Fact]
+    public void PendingProduceFail_ShouldReturnFalseWithoutFailingDelivery_WhenAlreadyReported()
+    {
+        ConfluentProducerWrapper.ConfluentProducerInstance confluentProducerInstance = new(_confluentProducer1, true);
+        DeliveryReportsCollector deliveryReports = new();
+        ConfluentProducerWrapper.PendingProduce pendingDelivery = new(confluentProducerInstance, TopicPartition, null, deliveryReports.Add);
+        DeliveryReport<byte[]?, byte[]?> deliveryReport = CreateDeliveryReport();
+        pendingDelivery.OnDeliveryReport(deliveryReport);
+
+        bool isFailed = pendingDelivery.Fail();
+
+        isFailed.ShouldBeFalse();
+        deliveryReports.Reports.ShouldHaveSingleItem().ShouldBeSameAs(deliveryReport);
+    }
+
+    // The delivery is reported between the snapshot of the pending deliveries taken by the disposal and their failure
+    [Fact]
+    public async Task PendingProduceAsyncFail_ShouldReturnFalseWithoutFailingTask_WhenAlreadyReported()
+    {
+        ConfluentProducerWrapper.ConfluentProducerInstance confluentProducerInstance = new(_confluentProducer1, true);
+        ConfluentProducerWrapper.PendingProduceAsync pendingDelivery = new(
+            confluentProducerInstance,
+            TopicPartition,
+            null,
+            CancellationToken.None);
+        DeliveryReport<byte[]?, byte[]?> deliveryReport = CreateDeliveryReport();
+        pendingDelivery.OnDeliveryReport(deliveryReport);
+
+        bool isFailed = pendingDelivery.Fail();
+
+        isFailed.ShouldBeFalse();
+        (await pendingDelivery.Task.WaitAsync(Timeout)).ShouldBeSameAs(deliveryReport);
+    }
+
     private static Error CreateFatalError() => new(ErrorCode.Local_Fatal, "Fatal error", true);
 
     private static KafkaException CreateFatalException() => new(CreateFatalError());

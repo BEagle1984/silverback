@@ -49,7 +49,7 @@ internal class ConfluentProducerWrapper : BrokerClient, IConfluentProducerWrappe
     /// <summary>
     ///     A delivery pending in a Confluent producer instance, which is completed only once.
     /// </summary>
-    private interface IPendingDelivery
+    internal interface IPendingDelivery
     {
         /// <summary>
         ///     Fails the delivery because the producer was disposed, unless it's already completed.
@@ -309,7 +309,7 @@ internal class ConfluentProducerWrapper : BrokerClient, IConfluentProducerWrappe
 
     // Tracks the deliveries pending in a Confluent producer instance, to fail them once it's disposed: no delivery report is received
     // after the disposal, so the produce operations and callbacks still pending would otherwise never complete
-    private sealed class ConfluentProducerInstance
+    internal sealed class ConfluentProducerInstance
     {
         private readonly System.Threading.Lock _pendingDeliveriesLock = new();
 
@@ -464,7 +464,7 @@ internal class ConfluentProducerWrapper : BrokerClient, IConfluentProducerWrappe
     }
 
     // The delivery is completed only once, either by its delivery report or by the failure after the disposal of the producer
-    private sealed class PendingProduce : IPendingDelivery
+    internal sealed class PendingProduce : IPendingDelivery
     {
         private readonly ConfluentProducerInstance _confluentProducerInstance;
 
@@ -536,7 +536,7 @@ internal class ConfluentProducerWrapper : BrokerClient, IConfluentProducerWrappe
 
     // The delivery is completed only once, either by its delivery report or by the failure after the disposal of the producer, while the
     // cancellation only cancels the task, as in the Confluent.Kafka ProduceAsync: the message is still produced and its delivery pending
-    private sealed class PendingProduceAsync : TaskCompletionSource<DeliveryResult<byte[]?, byte[]?>>, IPendingDelivery
+    internal sealed class PendingProduceAsync : TaskCompletionSource<DeliveryResult<byte[]?, byte[]?>>, IPendingDelivery
     {
         private readonly ConfluentProducerInstance _confluentProducerInstance;
 
