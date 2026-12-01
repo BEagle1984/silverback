@@ -35,6 +35,11 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
     private readonly MqttTopicFilter[] _subscribedTopicsFilters;
 
+    // Serializes the native connect of the connection loops with the native disconnect. MQTTnet doesn't check the token anymore once
+    // it received the CONNACK: without waiting for the connect, the disconnect could miss the session it establishes.
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "No wait handle is used, and the connection loops can outlive the disposal")]
+    private readonly SemaphoreSlim _nativeConnectionSemaphore = new(1, 1);
+
     private Channel<QueuedMessage> _publishQueueChannel = Channel.CreateUnbounded<QueuedMessage>();
 
     [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "Disposed by DisconnectCoreAsync, which the disposal calls")]
@@ -193,14 +198,24 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
         _publishCancellationTokenSource?.Dispose();
         _publishCancellationTokenSource = null;
 
-        await UnsubscribeBeforeDisconnectingAsync().ConfigureAwait(false);
+        // The connection loop was canceled above: its native connect, if any, ends promptly, and no other one starts afterward
+        await _nativeConnectionSemaphore.WaitAsync().ConfigureAwait(false);
 
-        if (_mqttClient.IsConnected)
+        try
         {
-            await _mqttClient.DisconnectAsync().ConfigureAwait(false);
-        }
+            await UnsubscribeBeforeDisconnectingAsync().ConfigureAwait(false);
 
-        _mqttClientWasConnected = false;
+            if (_mqttClient.IsConnected)
+            {
+                await _mqttClient.DisconnectAsync().ConfigureAwait(false);
+            }
+
+            _mqttClientWasConnected = false;
+        }
+        finally
+        {
+            _nativeConnectionSemaphore.Release();
+        }
     }
 
     // A broker can route a message to a disconnecting member of a shared subscription and drop it silently once the session ends
@@ -257,8 +272,13 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
     {
         if (_mqttClientWasConnected)
         {
-            _pendingReconnect = true;
             _logger.LogConnectionLost(this);
+
+            // The disconnect raises the Disconnected event itself
+            if (cancellationToken.IsCancellationRequested)
+                return false;
+
+            _pendingReconnect = true;
             _isHandlingConnectionLoss = true;
 
             try
@@ -281,8 +301,7 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
             _mqttClientWasConnected = false;
         }
 
-        if (cancellationToken.IsCancellationRequested ||
-            !await TryConnectClientAsync(isFirstTry, cancellationToken).ConfigureAwait(false) ||
+        if (!await TryConnectClientAsync(isFirstTry, cancellationToken).ConfigureAwait(false) ||
             cancellationToken.IsCancellationRequested)
         {
             return false;
@@ -371,7 +390,6 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
         try
         {
             await ConnectClientCoreAsync(cancellationToken).ConfigureAwait(false);
-            _mqttClientWasConnected = true;
 
             // The client might briefly connect and then disconnect immediately (e.g., when connecting with
             // a clientId which is already in use) -> wait 5 seconds and test if we are connected for real
@@ -402,11 +420,28 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
     private async Task ConnectClientCoreAsync(CancellationToken cancellationToken)
     {
-        // MQTTnet applies the configured timeout only when the token cannot be canceled
-        using CancellationTokenSource timeoutCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCancellationTokenSource.CancelAfter(Configuration.Timeout);
+        await _nativeConnectionSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-        await _mqttClient.ConnectAsync(Configuration.GetMqttClientOptions(), timeoutCancellationTokenSource.Token).ConfigureAwait(false);
+        try
+        {
+            // The disconnect cancels the token before waiting for the semaphore: checked while holding it, so that either no session
+            // is established or the disconnect finds it and disconnects it
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // MQTTnet applies the configured timeout only when the token cannot be canceled
+            using CancellationTokenSource timeoutCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCancellationTokenSource.CancelAfter(Configuration.Timeout);
+
+            await _mqttClient.ConnectAsync(Configuration.GetMqttClientOptions(), timeoutCancellationTokenSource.Token).ConfigureAwait(false);
+
+            // A canceled attempt isn't reported as connected: the disconnect, waiting for the semaphore, disconnects its session
+            cancellationToken.ThrowIfCancellationRequested();
+            _mqttClientWasConnected = true;
+        }
+        finally
+        {
+            _nativeConnectionSemaphore.Release();
+        }
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception forwarded")]
