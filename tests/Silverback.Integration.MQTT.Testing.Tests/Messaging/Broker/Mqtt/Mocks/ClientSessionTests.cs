@@ -72,6 +72,32 @@ public class ClientSessionTests
         session.GetPendingMessagesCount("topic").ShouldBe(0);
     }
 
+    // The reader of the first connection (index 0) read the message before the connection was closed
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task DeliverAsync_ShouldDeliverMessageUnlessConnectionWasClosedAfterRead(bool isDisconnected, int expectedReceivedCount)
+    {
+        MockedMqttClient client = CreateClient();
+        int receivedCount = 0;
+        client.ApplicationMessageReceivedAsync += _ =>
+        {
+            Interlocked.Increment(ref receivedCount);
+            return Task.CompletedTask;
+        };
+        using ClientSession session = new(client);
+        session.Connect(client, false);
+
+        if (isDisconnected)
+            session.Disconnect();
+
+        ClientSession.PendingMessage message = new(CreateMessage("topic"), MqttQualityOfServiceLevel.AtLeastOnce);
+
+        await session.DeliverAsync(client, message, 0);
+
+        receivedCount.ShouldBe(expectedReceivedCount);
+    }
+
     private static MockedMqttClient CreateClient()
     {
         IMockedMqttOptions mockOptions = Substitute.For<IMockedMqttOptions>();
