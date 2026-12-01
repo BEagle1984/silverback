@@ -51,6 +51,15 @@ public class DomainEntityTests
     }
 
     [Fact]
+    public void DomainEvents_ShouldReturnEmptyCollection_WhenNoEventWasAdded()
+    {
+        TestAggregateRoot entity = new();
+
+        entity.DomainEvents.ShouldNotBeNull();
+        entity.DomainEvents.ShouldBeEmpty();
+    }
+
+    [Fact]
     public void ClearMessages_ShouldClearEvents()
     {
         TestAggregateRoot entity = new();

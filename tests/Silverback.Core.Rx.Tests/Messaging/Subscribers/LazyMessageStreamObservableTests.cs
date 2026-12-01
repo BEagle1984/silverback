@@ -17,6 +17,59 @@ public class LazyMessageStreamObservableTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
     [Fact]
+    public void Value_ShouldReturnNull_WhenStreamNotCreated()
+    {
+        MessageStreamProvider<object> provider = new();
+        LazyMessageStreamObservable<int> lazyObservable = new(provider.CreateLazyStream<int>());
+
+        lazyObservable.Value.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Value_ShouldReturnSameObservable_WhenStreamCreated()
+    {
+        MessageStreamProvider<object> provider = new();
+        LazyMessageStreamObservable<int> lazyObservable = new(provider.CreateLazyStream<int>());
+        Task<int> pushTask = provider.PushAsync(1);
+        await lazyObservable.WaitUntilCreatedAsync().WaitAsync(Timeout);
+
+        object? observable = lazyObservable.Value;
+
+        (observable is IObservable<int>).ShouldBeTrue();
+        lazyObservable.Value.ShouldBeSameAs(observable);
+
+        provider.Abort();
+        await ShouldBeCanceledAsync(pushTask);
+    }
+
+    [Fact]
+    public void NotifySubscriberCompleted_ShouldNotThrow_WhenLazyStreamIsNotArgumentValue()
+    {
+        LazyMessageStreamObservable<int> lazyObservable = new(new CustomLazyStream(new MessageStreamEnumerable<int>()));
+
+        Exception? exception = Record.Exception(() => lazyObservable.NotifySubscriberCompleted(false, false));
+
+        exception.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task NotifySubscriberCompleted_ShouldRethrowObserverException_WhenLazyStreamIsNotArgumentValue()
+    {
+        MessageStreamEnumerable<int> stream = new();
+        LazyMessageStreamObservable<int> lazyObservable = new(new CustomLazyStream(stream));
+        Task pushTask = stream.PushAsync(1);
+
+        await SubscribeBehindOperatorAsync(lazyObservable, new TestException());
+
+        Exception? exception = Record.Exception(() => lazyObservable.NotifySubscriberCompleted(false, false));
+
+        exception.ShouldBeOfType<TestException>();
+
+        stream.Abort();
+        await ShouldBeCanceledAsync(pushTask);
+    }
+
+    [Fact]
     public async Task NotifySubscriberCompleted_ShouldDetachStream_WhenOtherSubscriberIsEnumerating()
     {
         MessageStreamProvider<object> provider = new(detachesReturningSubscribers: true);
@@ -158,5 +211,18 @@ public class LazyMessageStreamObservableTests
     {
         Exception? exception = await Record.ExceptionAsync(() => task.WaitAsync(Timeout));
         exception.ShouldBeAssignableTo<OperationCanceledException>();
+    }
+
+    // A lazy stream not created by the built-in stream provider, which isn't notified when the subscriber completes
+    private sealed class CustomLazyStream : ILazyMessageStreamEnumerable<int>
+    {
+        public CustomLazyStream(IMessageStreamEnumerable<int> stream)
+        {
+            Stream = stream;
+        }
+
+        public IMessageStreamEnumerable<int> Stream { get; }
+
+        public Task WaitUntilCreatedAsync() => Task.CompletedTask;
     }
 }
