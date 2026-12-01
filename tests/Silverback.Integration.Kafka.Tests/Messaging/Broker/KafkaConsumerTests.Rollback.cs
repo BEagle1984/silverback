@@ -2,12 +2,15 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
+using NSubstitute;
 using Shouldly;
+using Silverback.Messaging.Broker;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Broker;
@@ -614,6 +617,59 @@ public partial class KafkaConsumerTests
         harness.Resumes.ShouldBe([partition]);
         harness.UnsafeStores.ShouldBeEmpty();
         harness.UnsafeCommits.ShouldBeEmpty();
+        harness.Errors.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Rollback_ShouldNotRollBackPartitions_WhenClientStartsDisconnectingAfterOffsetsAreChecked(bool independent)
+    {
+        await using PollHarness harness = new(independent);
+        await harness.StartAsync(0);
+
+        ProcessingGate active = harness.Block(0, 0);
+        active.SkipCommit = true;
+        await harness.DeliverAsync((0, 0));
+        await active.Started.Task.WaitAsync(Timeout);
+
+        // The status changes outside the assignment lock. Here the client starts disconnecting after the rollback checked that the
+        // requested offset is current, while it selects the partitions to roll back. Before that, the rollback reads the status when it
+        // starts, when it tracks the lower offsets of the partitions already rolling back (only if independent) and for the requested
+        // offset.
+        int statusReadsBeforeDisconnecting = independent ? 3 : 2;
+        int statusReads = 0;
+        AsyncLocal<bool> isRollingBack = new();
+        harness.Client.Status.Returns(_ =>
+            isRollingBack.Value && Interlocked.Increment(ref statusReads) > statusReadsBeforeDisconnecting
+                ? ClientStatus.Disconnecting
+                : ClientStatus.Initialized);
+
+        isRollingBack.Value = true;
+        await harness.Consumer.RollbackAsync(active.Context!.Envelope.BrokerMessageIdentifier);
+        isRollingBack.Value = false;
+
+        statusReads.ShouldBe(statusReadsBeforeDisconnecting + 1);
+        harness.Client.DidNotReceive().Pause(Arg.Any<IEnumerable<TopicPartition>>());
+        harness.Paused.ShouldBeEmpty();
+        harness.Logs.ShouldNotContain(log => log.StartsWith("Skipping rollback restart", StringComparison.Ordinal));
+
+        // The partition isn't left flagged as being rolled back: the next rollback rolls it back
+        try
+        {
+            await harness.Consumer.RollbackAsync(active.Context.Envelope.BrokerMessageIdentifier);
+            await active.ReaderStopped.Task.WaitAsync(Timeout);
+
+            harness.Paused.ShouldBe([new TopicPartition("topic", 0)]);
+        }
+        finally
+        {
+            active.Release.TrySetResult(true);
+        }
+
+        await harness.RollbackRestartObserved.Task.WaitAsync(Timeout);
+
+        harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0)]);
         harness.Errors.ShouldBeEmpty();
     }
 }

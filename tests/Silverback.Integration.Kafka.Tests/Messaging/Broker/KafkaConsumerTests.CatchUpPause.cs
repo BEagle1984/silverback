@@ -20,6 +20,25 @@ namespace Silverback.Tests.Integration.Kafka.Messaging.Broker;
 
 public partial class KafkaConsumerTests
 {
+    // The reader checks whether it read the last record before the end outside the assignment lock: the partition can be revoked
+    // before it pauses it
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PauseAtEndCore_ShouldPausePartitionUnlessRevoked(bool isRevoked)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.Disconnect });
+        await harness.StartAsync(0);
+
+        if (isRevoked)
+            harness.Revoke(0);
+
+        // Called without the assignment lock: the idle consume loop only polls nothing, without touching the catch-up or revoked state
+        harness.Consumer.PauseAtEndCore(LifecycleHarness.ToTopicPartition(0));
+
+        harness.Pauses.ShouldBe(isRevoked ? [] : [LifecycleHarness.ToTopicPartition(0)]);
+    }
+
     [Fact]
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     public async Task EndOfPartition_ShouldPausePartitionOnceAndDisconnect_WhenCaughtUpInDisconnectMode()
