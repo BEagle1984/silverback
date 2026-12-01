@@ -262,6 +262,100 @@ public class KafkaProducerEndpointConfigurationBuilderTests
         configuration.RawName.ShouldStartWith("dynamic-TestTypedEndpointResolver-");
     }
 
+    [Fact]
+    public void ProduceToDynamicTopic_ShouldSetEndpointFromEnvelopeDestinationTopic()
+    {
+        KafkaProducerEndpointConfigurationBuilder<TestEventOne> builder = new(Substitute.For<IServiceProvider>());
+        _envelope.SetKafkaDestinationTopic("some-topic");
+
+        builder.ProduceToDynamicTopic();
+
+        KafkaProducerEndpointConfiguration configuration = builder.Build();
+        configuration.EndpointResolver.ShouldBeOfType<KafkaDynamicProducerEndpointResolver<TestEventOne>>();
+        KafkaProducerEndpoint endpoint = (KafkaProducerEndpoint)configuration.EndpointResolver.GetEndpoint(_envelope);
+        endpoint.TopicPartition.ShouldBe(new TopicPartition("some-topic", Partition.Any));
+    }
+
+    [Fact]
+    public void ProduceToDynamicTopic_ShouldSetEndpointFromEnvelopeDestinationTopicAndPartition()
+    {
+        KafkaProducerEndpointConfigurationBuilder<TestEventOne> builder = new(Substitute.For<IServiceProvider>());
+        _envelope.SetKafkaDestinationTopic("some-topic", 42);
+
+        builder.ProduceToDynamicTopic();
+
+        KafkaProducerEndpointConfiguration configuration = builder.Build();
+        KafkaProducerEndpoint endpoint = (KafkaProducerEndpoint)configuration.EndpointResolver.GetEndpoint(_envelope);
+        endpoint.TopicPartition.ShouldBe(new TopicPartition("some-topic", 42));
+    }
+
+    [Fact]
+    public void ProduceToDynamicTopic_ShouldThrowWhenResolvingEndpoint_WhenDestinationTopicIsNotSet()
+    {
+        KafkaProducerEndpointConfigurationBuilder<TestEventOne> builder = new(Substitute.For<IServiceProvider>());
+
+        builder.ProduceToDynamicTopic();
+
+        KafkaProducerEndpointConfiguration configuration = builder.Build();
+        Action act = () => configuration.EndpointResolver.GetEndpoint(_envelope);
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The destination topic is not set.");
+    }
+
+    [Fact]
+    public void SetKafkaKey_ShouldAddEnricher_WhenUsingMessageBasedValueProvider()
+    {
+        KafkaProducerEndpointConfigurationBuilder<TestEventOne> builder = new(Substitute.For<IServiceProvider>());
+
+        builder.ProduceTo("some-topic").SetKafkaKey(message => message?.Content);
+
+        KafkaProducerEndpointConfiguration configuration = builder.Build();
+        IOutboundEnvelope<TestEventOne> envelope = CreateEnvelope(new TestEventOne { Content = "key1" });
+        configuration.MessageEnrichers.ShouldHaveSingleItem().Enrich(envelope);
+        envelope.GetKafkaKey().ShouldBe("key1");
+    }
+
+    [Fact]
+    public void SetKafkaKey_ShouldAddEnricher_WhenUsingMessageBasedValueProviderForChildType()
+    {
+        KafkaProducerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        builder.ProduceTo("some-topic").SetKafkaKey<TestEventOne>(message => message?.Content);
+
+        KafkaProducerEndpointConfiguration configuration = builder.Build();
+        IOutboundEnvelope<TestEventOne> envelope = CreateEnvelope(new TestEventOne { Content = "key1" });
+        configuration.MessageEnrichers.ShouldHaveSingleItem().Enrich(envelope);
+        envelope.GetKafkaKey().ShouldBe("key1");
+    }
+
+    [Fact]
+    public void SetKafkaKey_ShouldAddEnricher_WhenUsingEnvelopeBasedValueProvider()
+    {
+        KafkaProducerEndpointConfigurationBuilder<TestEventOne> builder = new(Substitute.For<IServiceProvider>());
+
+        builder.ProduceTo("some-topic").SetKafkaKey(outboundEnvelope => outboundEnvelope.Message?.Content);
+
+        KafkaProducerEndpointConfiguration configuration = builder.Build();
+        IOutboundEnvelope<TestEventOne> envelope = CreateEnvelope(new TestEventOne { Content = "key1" });
+        configuration.MessageEnrichers.ShouldHaveSingleItem().Enrich(envelope);
+        envelope.GetKafkaKey().ShouldBe("key1");
+    }
+
+    [Fact]
+    public void SetKafkaKey_ShouldAddEnricher_WhenUsingEnvelopeBasedValueProviderForChildType()
+    {
+        KafkaProducerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        builder.ProduceTo("some-topic").SetKafkaKey<TestEventOne>(outboundEnvelope => outboundEnvelope.Message?.Content);
+
+        KafkaProducerEndpointConfiguration configuration = builder.Build();
+        IOutboundEnvelope<TestEventOne> envelope = CreateEnvelope(new TestEventOne { Content = "key1" });
+        configuration.MessageEnrichers.ShouldHaveSingleItem().Enrich(envelope);
+        envelope.GetKafkaKey().ShouldBe("key1");
+    }
+
+    private static OutboundEnvelope<TestEventOne> CreateEnvelope(TestEventOne message) =>
+        new(message, null, new KafkaProducerEndpointConfiguration(), Substitute.For<IProducer>());
+
     [SuppressMessage("ReSharper", "ClassNeverInstantiated.Local", Justification = "Class used via DI")]
     private sealed class TestTypedEndpointResolver : IKafkaProducerEndpointResolver<TestEventOne>
     {

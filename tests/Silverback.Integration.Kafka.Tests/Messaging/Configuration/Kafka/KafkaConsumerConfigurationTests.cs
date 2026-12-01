@@ -430,6 +430,7 @@ public class KafkaConsumerConfigurationTests
     [InlineData(true, false, 0, false)]
     [InlineData(true, false, -1, false)]
     [InlineData(false, false, 42, false)]
+    [InlineData(false, true, null, false)]
     [InlineData(false, false, null, true)]
     public void Validate_ShouldValidateCommitSettings(bool commitOffsets, bool enableAutoCommit, int? commitOffsetEach, bool isValid)
     {
@@ -933,6 +934,36 @@ public class KafkaConsumerConfigurationTests
         ConsumerConfig confluentConfig = configuration.ToConfluentConfig();
 
         confluentConfig.GroupId.ShouldBe("group1");
+    }
+
+    [Theory]
+    [InlineData(CatchUpMode.KeepConsuming)]
+    [InlineData(CatchUpMode.Disconnect)]
+    public void ToConfluentConfig_ShouldEnablePartitionEof_WhenCatchingUp(CatchUpMode catchUpMode)
+    {
+        KafkaConsumerConfiguration configuration = GetValidConfiguration() with
+        {
+            EnablePartitionEof = false,
+            CatchUpMode = catchUpMode
+        };
+
+        ConsumerConfig confluentConfig = configuration.ToConfluentConfig();
+
+        confluentConfig.EnablePartitionEof.ShouldBe(true);
+    }
+
+    [Fact]
+    public void ToConfluentConfig_ShouldNotEnablePartitionEof_WhenNotCatchingUp()
+    {
+        KafkaConsumerConfiguration configuration = GetValidConfiguration() with
+        {
+            EnablePartitionEof = false,
+            CatchUpMode = CatchUpMode.None
+        };
+
+        ConsumerConfig confluentConfig = configuration.ToConfluentConfig();
+
+        confluentConfig.EnablePartitionEof.ShouldBe(false);
     }
 
     [Fact]

@@ -200,4 +200,131 @@ public class KafkaConsumerEndpointConfigurationBuilderTests
         configuration.PartitionOffsetsProvider.ShouldNotBeNull();
         configuration.PartitionOffsetsProvider.ShouldBeOfType<Func<IReadOnlyCollection<TopicPartition>, ValueTask<IEnumerable<TopicPartitionOffset>>>>();
     }
+
+    [Fact]
+    public async Task ConsumeFromBeginning_ShouldAssignAllPartitionsFromBeginning_WhenSingleTopicNameIsSpecified()
+    {
+        KafkaConsumerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        builder.ConsumeFromBeginning("topic1");
+
+        KafkaConsumerEndpointConfiguration configuration = builder.Build();
+        configuration.TopicPartitions.ShouldBe(
+        [
+            new TopicPartitionOffset("topic1", Partition.Any, Offset.Unset)
+        ]);
+        configuration.PartitionOffsetsProvider.ShouldNotBeNull();
+        IEnumerable<TopicPartitionOffset> partitionOffsets = await configuration.PartitionOffsetsProvider.Invoke(
+        [
+            new TopicPartition("topic1", 0),
+            new TopicPartition("topic1", 1)
+        ]);
+        partitionOffsets.ShouldBe(
+        [
+            new TopicPartitionOffset("topic1", 0, Offset.Beginning),
+            new TopicPartitionOffset("topic1", 1, Offset.Beginning)
+        ]);
+    }
+
+    [Fact]
+    public async Task ConsumeFromBeginning_ShouldAssignAllPartitionsFromBeginning_WhenMultipleTopicNamesAreSpecified()
+    {
+        KafkaConsumerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        builder.ConsumeFromBeginning("topic1", "topic2");
+
+        KafkaConsumerEndpointConfiguration configuration = builder.Build();
+        configuration.TopicPartitions.ShouldBe(
+        [
+            new TopicPartitionOffset("topic1", Partition.Any, Offset.Unset),
+            new TopicPartitionOffset("topic2", Partition.Any, Offset.Unset)
+        ]);
+        configuration.PartitionOffsetsProvider.ShouldNotBeNull();
+        IEnumerable<TopicPartitionOffset> partitionOffsets = await configuration.PartitionOffsetsProvider.Invoke(
+        [
+            new TopicPartition("topic1", 0),
+            new TopicPartition("topic2", 0)
+        ]);
+        partitionOffsets.ShouldBe(
+        [
+            new TopicPartitionOffset("topic1", 0, Offset.Beginning),
+            new TopicPartitionOffset("topic2", 0, Offset.Beginning)
+        ]);
+    }
+
+    [Fact]
+    public void ConsumeFromBeginning_ShouldSetTopicPartitionOffsets_WhenTopicNameAndPartitionsAreSpecified()
+    {
+        KafkaConsumerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        builder.ConsumeFromBeginning("topic1", 1, 2);
+
+        KafkaConsumerEndpointConfiguration configuration = builder.Build();
+        configuration.TopicPartitions.ShouldBe(
+        [
+            new TopicPartitionOffset("topic1", 1, Offset.Beginning),
+            new TopicPartitionOffset("topic1", 2, Offset.Beginning)
+        ]);
+        configuration.PartitionOffsetsProvider.ShouldBeNull();
+    }
+
+    [Fact]
+    public void ConsumeFromBeginning_ShouldThrow_WhenPartitionIsNegative()
+    {
+        KafkaConsumerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        Action act = () => builder.ConsumeFromBeginning("topic1", 1, Partition.Any.Value);
+
+        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("partitions");
+    }
+
+    [Fact]
+    public void ConsumeFromBeginning_ShouldSetTopicPartitionOffsets_WhenTopicPartitionsAreSpecified()
+    {
+        KafkaConsumerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        builder.ConsumeFromBeginning(new TopicPartition("topic1", 1), new TopicPartition("topic2", 2));
+
+        KafkaConsumerEndpointConfiguration configuration = builder.Build();
+        configuration.TopicPartitions.ShouldBe(
+        [
+            new TopicPartitionOffset("topic1", 1, Offset.Beginning),
+            new TopicPartitionOffset("topic2", 2, Offset.Beginning)
+        ]);
+        configuration.PartitionOffsetsProvider.ShouldBeNull();
+    }
+
+    [Fact]
+    public void ConsumeFromBeginning_ShouldThrow_WhenTopicPartitionIsAny()
+    {
+        KafkaConsumerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        Action act = () => builder.ConsumeFromBeginning(new TopicPartition("topic1", 1), new TopicPartition("topic2", Partition.Any));
+
+        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("topicPartitions");
+    }
+
+    [Fact]
+    public async Task ConsumeFromBeginning_ShouldAssignProvidedPartitionsFromBeginning_WhenSingleTopicAndPartitionsProviderAreSpecified()
+    {
+        KafkaConsumerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        builder.ConsumeFromBeginning("topic1", topicPartitions => topicPartitions.Where(topicPartition => topicPartition.Partition == 1));
+
+        KafkaConsumerEndpointConfiguration configuration = builder.Build();
+        configuration.TopicPartitions.ShouldBe(
+        [
+            new TopicPartitionOffset("topic1", Partition.Any, Offset.Unset)
+        ]);
+        configuration.PartitionOffsetsProvider.ShouldNotBeNull();
+        IEnumerable<TopicPartitionOffset> partitionOffsets = await configuration.PartitionOffsetsProvider.Invoke(
+        [
+            new TopicPartition("topic1", 0),
+            new TopicPartition("topic1", 1)
+        ]);
+        partitionOffsets.ShouldBe(
+        [
+            new TopicPartitionOffset("topic1", 1, Offset.Beginning)
+        ]);
+    }
 }

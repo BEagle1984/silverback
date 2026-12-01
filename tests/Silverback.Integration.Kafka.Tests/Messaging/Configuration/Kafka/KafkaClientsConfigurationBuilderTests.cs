@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
@@ -14,6 +15,7 @@ using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Serialization;
 using Silverback.Tests.Logging;
 using Silverback.Tests.Types.Domain;
+using Silverback.Util;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Configuration.Kafka;
@@ -69,6 +71,47 @@ public class KafkaClientsConfigurationBuilderTests
 
         KafkaProducer kafkaProducer = serviceProvider.GetRequiredService<ProducerCollection>().First().ShouldBeOfType<KafkaProducer>();
         kafkaProducer.Configuration.SaslOauthbearerAssertionClaimJtiInclude.ShouldBe(true);
+    }
+
+    [Theory]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.EnableSparseTopicMetadataRefresh), nameof(KafkaClientConfiguration.TopicMetadataRefreshSparse), true)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.DisableSparseTopicMetadataRefresh), nameof(KafkaClientConfiguration.TopicMetadataRefreshSparse), false)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.EnableSocketKeepalive), nameof(KafkaClientConfiguration.SocketKeepaliveEnable), true)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.DisableSocketKeepalive), nameof(KafkaClientConfiguration.SocketKeepaliveEnable), false)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.DisableSocketNagle), nameof(KafkaClientConfiguration.SocketNagleDisable), true)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.EnableSocketNagle), nameof(KafkaClientConfiguration.SocketNagleDisable), false)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.EnableApiVersionRequest), nameof(KafkaClientConfiguration.ApiVersionRequest), true)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.DisableApiVersionRequest), nameof(KafkaClientConfiguration.ApiVersionRequest), false)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.EnableSslCertificateVerification), nameof(KafkaClientConfiguration.EnableSslCertificateVerification), true)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.DisableSslCertificateVerification), nameof(KafkaClientConfiguration.EnableSslCertificateVerification), false)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.EnableSaslOauthbearerUnsecureJwt), nameof(KafkaClientConfiguration.EnableSaslOauthbearerUnsecureJwt), true)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.DisableSaslOauthbearerUnsecureJwt), nameof(KafkaClientConfiguration.EnableSaslOauthbearerUnsecureJwt), false)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.EnableSaslOauthbearerAssertionClaimJti), nameof(KafkaClientConfiguration.SaslOauthbearerAssertionClaimJtiInclude), true)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.DisableSaslOauthbearerAssertionClaimJti), nameof(KafkaClientConfiguration.SaslOauthbearerAssertionClaimJtiInclude), false)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.EnableMetricsPush), nameof(KafkaClientConfiguration.EnableMetricsPush), true)]
+    [InlineData(nameof(KafkaClientsConfigurationBuilder.DisableMetricsPush), nameof(KafkaClientConfiguration.EnableMetricsPush), false)]
+    public void FlagMethod_ShouldSetFlagForAllClients(string methodName, string propertyName, bool expectedValue)
+    {
+        KafkaClientsConfigurationBuilder builder = new();
+        builder
+            .WithBootstrapServers("PLAINTEXT://unittest")
+            .AddProducer("producer1", producer => producer.Produce<TestEventOne>(endpoint => endpoint.ProduceTo("topic1")))
+            .AddConsumer(
+                "consumer1",
+                consumer => consumer
+                    .WithGroupId("group1")
+                    .Consume(endpoint => endpoint.ConsumeFrom("topic1")));
+
+        object? returnedBuilder = typeof(KafkaClientsConfigurationBuilder).GetMethod(methodName, Type.EmptyTypes)!.Invoke(builder, null);
+
+        returnedBuilder.ShouldBeSameAs(builder);
+        KafkaClientsConfigurationActions configurationActions = builder.GetConfigurationActions();
+        KafkaProducerConfigurationBuilder producerBuilder = new(Substitute.For<IServiceProvider>());
+        configurationActions.ProducerConfigurationActions.ForEach(mergedAction => mergedAction.Action.Invoke(producerBuilder));
+        KafkaConsumerConfigurationBuilder consumerBuilder = new(Substitute.For<IServiceProvider>());
+        configurationActions.ConsumerConfigurationActions.ForEach(mergedAction => mergedAction.Action.Invoke(consumerBuilder));
+        typeof(KafkaProducerConfiguration).GetProperty(propertyName)!.GetValue(producerBuilder.Build()).ShouldBe(expectedValue);
+        typeof(KafkaConsumerConfiguration).GetProperty(propertyName)!.GetValue(consumerBuilder.Build()).ShouldBe(expectedValue);
     }
 
     [Fact]

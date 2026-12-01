@@ -220,6 +220,24 @@ public class KafkaConsumerEndpointConfigurationTests
     }
 
     [Fact]
+    public void Validate_ShouldThrow_WhenMixingSubscriptionsAndStaticAssignmentsOfDifferentTopics()
+    {
+        KafkaConsumerEndpointConfiguration configuration = GetValidConfiguration() with
+        {
+            TopicPartitions = new ValueReadOnlyCollection<TopicPartitionOffset>(
+            [
+                new TopicPartitionOffset("topic1", Partition.Any, Offset.Unset),
+                new TopicPartitionOffset("topic2", 1, Offset.Unset)
+            ])
+        };
+
+        Action act = configuration.Validate;
+
+        Exception exception = act.ShouldThrow<BrokerConfigurationException>();
+        exception.Message.ShouldBe("PartitionOffsetsProvider is required when mixing Partition.Any with static partition assignments.");
+    }
+
+    [Fact]
     public void Validate_ShouldNotThrow_WhenMultipleUniquePartitionsAreSpecified()
     {
         KafkaConsumerEndpointConfiguration configuration = GetValidConfiguration() with
