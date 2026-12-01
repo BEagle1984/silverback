@@ -784,15 +784,13 @@ public class IntegrationLoggerExtensionsTests
     public void LogEndpointConfiguratorError_ShouldLog()
     {
         _silverbackLogger.LogEndpointConfiguratorError(
-            new GenericBrokerClientsConfigurator(_ =>
-            {
-            }),
+            new TestBrokerClientsConfigurator(),
             new BrokerConfigurationException());
 
         _loggerSubstitute.Received(
             LogLevel.Critical,
             typeof(BrokerConfigurationException),
-            "Error occurred configuring endpoints | Configurator: GenericBrokerClientsConfigurator",
+            "Error occurred configuring endpoints | Configurator: TestBrokerClientsConfigurator",
             1102);
     }
 
@@ -855,6 +853,11 @@ public class IntegrationLoggerExtensionsTests
         public IConsumer Consumer { get; } = Substitute.For<IConsumer>();
 
         public IReadOnlyCollection<IBrokerMessageIdentifier> Identifiers { get; } = Substitute.For<IReadOnlyCollection<IBrokerMessageIdentifier>>();
+    }
+
+    private class TestBrokerClientsConfigurator : IBrokerClientsConfigurator
+    {
+        public void Configure(BrokerClientsConfigurationBuilder builder) => throw new NotSupportedException();
     }
 
     private class TestClient : IBrokerClient
