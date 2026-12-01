@@ -146,9 +146,7 @@ public static class ProducerEndpointConfigurationBuilderSchemaRegistryExtensions
         endpointBuilder.DisableMessageValidation(); // Implicit
 
         ProtobufMessageSerializerBuilder serializerBuilder = new(endpointBuilder.ServiceProvider.GetRequiredService<IConfluentSchemaRegistryClientFactory>());
-
-        if (typeof(TMessage) != typeof(object))
-            serializerBuilder.UseModel<TMessage>();
+        serializerBuilder.UseModel<TMessage>();
 
         serializerBuilderAction?.Invoke(serializerBuilder);
         endpointBuilder.SerializeUsing(serializerBuilder.Build());

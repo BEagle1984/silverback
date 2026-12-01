@@ -96,10 +96,9 @@ public class JsonSchemaRegistryMessageDeserializerBuilder : SchemaRegistryDeseri
 
     /// <inheritdoc cref="SchemaRegistryDeserializerBuilder{TBuilder}.BuildCore" />
     protected override IMessageDeserializer BuildCore(Type messageType, ISchemaRegistryClient schemaRegistryClient) =>
-        (IMessageDeserializer?)Activator.CreateInstance(
+        (IMessageDeserializer)Activator.CreateInstance(
             typeof(JsonSchemaRegistryMessageDeserializer<>).MakeGenericType(messageType),
             schemaRegistryClient,
             _jsonDeserializerConfig,
-            _jsonSchemaGeneratorSettings)
-        ?? throw new InvalidOperationException("The JsonSchemaRegistryMessageDeserializer could not be created.");
+            _jsonSchemaGeneratorSettings)!;
 }
