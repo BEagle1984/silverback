@@ -7,7 +7,28 @@ description: "Deserialize consumed messages with System.Text.Json, Newtonsoft.Js
 
 The message payload received from the broker needs to be deserialized from a byte array into the target message type before it can be processed by the subscribers. By default, Silverback uses `System.Text.Json` to deserialize the message payload. This can be customized by tweaking the deserializer settings, using another one of the built-in deserializers or implementing a custom deserializer.
 
+The deserializer determines the type of the message that is published to the subscribers. A subscriber can take either the message itself or the <xref:Silverback.Messaging.Messages.IInboundEnvelope`1> wrapping it, whose type argument is the message type produced by the deserializer (e.g. `IInboundEnvelope<RawMessage<MyMessage>>` for the raw deserializer). Each section below shows the matching subscriber signatures. See also [Handle Messages](xref:consuming#handle-messages) and the [supported parameters](xref:bus#supported-methods-and-parameters).
+
 ## JSON
+
+The JSON deserializers produce the message type configured for the endpoint (`MyMessage` in the examples below). The subscribers take either the message or the envelope wrapping it.
+
+```csharp
+public class MySubscriber
+{
+    // The message only
+    public async Task HandleAsync(MyMessage message)
+    {
+        ...
+    }
+
+    // The envelope, to access the headers and the other metadata
+    public async Task HandleAsync(IInboundEnvelope<MyMessage> envelope)
+    {
+        ...
+    }
+}
+```
 
 ### System.Text.Json
 
@@ -115,6 +136,8 @@ Using the `WithOptionalMessageTypeHeader` or `WithMandatoryMessageTypeHeader` me
 
 For security reasons, this feature is disabled by default.
 
+The messages are published with their actual type, so a subscriber can take the specific type (`MyDerivedMessage` or `IInboundEnvelope<MyDerivedMessage>`) or a base type (`MyBaseMessage` or `IInboundEnvelope<MyBaseMessage>`) to receive all of them.
+
 To handle polymorphic nested properties, you have instead to rely on the serializer built-in functionality (e.g., `TypeNameHandling` in `Newtonsoft.Json`). 
 
 ### Schema Registry
@@ -146,7 +169,7 @@ When consuming raw messages the consumer will provide one of the following types
 * <xref:Silverback.Messaging.Messages.RawMessage`1>
 * A custom class derived from <xref:Silverback.Messaging.Messages.RawMessage>
 
-The generic type parameter in <xref:Silverback.Messaging.Messages.RawMessage`1> is used solely for message routing purposes, ensuring that the message is delivered to the correct endpoint, just as a custom derived class would.
+The generic type parameter in <xref:Silverback.Messaging.Messages.RawMessage`1> is used solely for message routing purposes, ensuring that the message is delivered to the correct subscribers, just as a custom derived class would.
 
 When the consumer endpoint is configured to route a <xref:Silverback.Messaging.Messages.RawMessage> or a derived class, the raw deserializer is used by default.
 
@@ -159,6 +182,29 @@ services.AddSilverback()
             .Consume<RawMessage<MyMessage>>("endpoint1", endpoint => endpoint
                 .ConsumeFrom("my-topic"))));
 ```
+
+The subscribers take either the <xref:Silverback.Messaging.Messages.RawMessage`1> or the envelope wrapping it. The type argument of the envelope is the `RawMessage<MyMessage>` itself, because `MyMessage` is just the discriminator: the payload is never deserialized into it, so an `IInboundEnvelope<MyMessage>` subscriber doesn't receive the raw messages.
+
+```csharp
+public class MySubscriber
+{
+    // The message only
+    public async Task HandleAsync(RawMessage<MyMessage> message)
+    {
+        byte[]? content = await message.ToByteArrayAsync();
+        ...
+    }
+
+    // The envelope, to access the headers and the other metadata
+    public async Task HandleAsync(IInboundEnvelope<RawMessage<MyMessage>> envelope)
+    {
+        Stream? content = envelope.Message?.Content;
+        ...
+    }
+}
+```
+
+A subscriber taking the non-generic <xref:Silverback.Messaging.Messages.RawMessage> (or `IInboundEnvelope<RawMessage>`) receives the raw messages of all discriminators.
 
 ### Binary
 
@@ -181,6 +227,27 @@ services.AddSilverback()
                 .ConsumeFrom("my-topic"))));
 ```
 
+The subscribers take either the message (`MyBinaryMessage`) or the envelope wrapping it (`IInboundEnvelope<MyBinaryMessage>`). A subscriber taking <xref:Silverback.Messaging.Messages.IBinaryMessage> (or `IInboundEnvelope<IBinaryMessage>`) receives all the binary messages.
+
+```csharp
+public class MySubscriber
+{
+    // The message only
+    public async Task HandleAsync(MyBinaryMessage message)
+    {
+        Stream? content = message.Content;
+        ...
+    }
+
+    // The envelope, to access the headers and the other metadata
+    public async Task HandleAsync(IInboundEnvelope<MyBinaryMessage> envelope)
+    {
+        Stream? content = envelope.Message?.Content;
+        ...
+    }
+}
+```
+
 ## String
 
 The string deserializer decodes a byte array into a raw string.
@@ -190,7 +257,7 @@ To consume a string message, use one of the following types:
 * <xref:Silverback.Messaging.Messages.StringMessage`1>
 * A custom class derived from <xref:Silverback.Messaging.Messages.StringMessage>
 
-The generic type parameter in <xref:Silverback.Messaging.Messages.StringMessage`1> is used solely for message routing purposes, ensuring that the message is delivered to the correct endpoint, just as a custom derived class would.
+The generic type parameter in <xref:Silverback.Messaging.Messages.StringMessage`1> is used solely for message routing purposes, ensuring that the message is delivered to the correct subscribers, just as a custom derived class would.
 
 When the consumer endpoint is configured to route a <xref:Silverback.Messaging.Messages.StringMessage> or a derived class, the string deserializer is used by default.
 
@@ -202,6 +269,27 @@ services.AddSilverback()
         .AddConsumer("consumer1", consumer => consumer
             .Consume<StringMessage<MyMessage>>("endpoint1", endpoint => endpoint
                 .ConsumeFrom("my-topic"))));
+```
+
+As with the raw messages, the subscribers take either the <xref:Silverback.Messaging.Messages.StringMessage`1> or the envelope wrapping it, whose type argument is the `StringMessage<MyMessage>` itself (not `MyMessage`). A subscriber taking the non-generic <xref:Silverback.Messaging.Messages.StringMessage> (or `IInboundEnvelope<StringMessage>`) receives the string messages of all discriminators.
+
+```csharp
+public class MySubscriber
+{
+    // The message only
+    public async Task HandleAsync(StringMessage<MyMessage> message)
+    {
+        string? content = message.Content;
+        ...
+    }
+
+    // The envelope, to access the headers and the other metadata
+    public async Task HandleAsync(IInboundEnvelope<StringMessage<MyMessage>> envelope)
+    {
+        string? content = envelope.Message?.Content;
+        ...
+    }
+}
 ```
 
 The default encoding is UTF-8, but it can be customized using the `WithEncoding` method.
@@ -234,6 +322,8 @@ services.AddSilverback()
                     .ConnectToSchemaRegistry("http://localhost:4242")))));
 ```
 
+As with [JSON](#json), the subscribers take either the message (`MyMessage`) or the envelope wrapping it (`IInboundEnvelope<MyMessage>`).
+
 > [!Note]
 > The C# message models can be generated from an Avro schema using [AvroGen](https://www.nuget.org/packages/Confluent.Apache.Avro.AvroGen/).
 
@@ -255,6 +345,8 @@ services.AddSilverback()
                 .DeserializeProtobuf(deserializer => deserializer
                     .ConnectToSchemaRegistry("http://localhost:4242")))));
 ```
+
+As with [JSON](#json), the subscribers take either the message (`MyMessage`) or the envelope wrapping it (`IInboundEnvelope<MyMessage>`).
 
 > [!Note]
 > To learn more about the schema registry support, refer to the <xref:kafka-schema-registry-deserializer> guide.
@@ -285,6 +377,8 @@ services.AddSilverback()
                 .ConsumeFrom("my-topic")
                 .DeserializeUsing(new MyCustomDeserializer()))));
 ```
+
+The message is published with the type returned in the <xref:Silverback.Messaging.Serialization.DeserializedMessage>, so the subscribers take either a message of that type (or a base type) or the envelope wrapping it (e.g. `IInboundEnvelope<MyMessage>`).
 
 ## Additional Resources
 

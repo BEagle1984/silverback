@@ -216,7 +216,11 @@ The subscribed method (or delegate) can either be synchronous or asynchronous (r
 
 The first parameter must be the message and the parameter type can be the specific message, a base class or an implemented interface.
 
-The method can have other parameters that will be resolved using the service provider, or the cancellation token (see [Cancellation](#cancellation)).
+The method can declare further parameters, which are resolved at each invocation: a `CancellationToken` receives the token passed to the publisher (see [Cancellation](#cancellation)), while any other parameter is resolved from the service provider (see [Injecting Services](#injecting-services)).
+
+### Injecting Services
+
+Besides the constructor injection, the services can be injected directly into the subscribed method, declaring them as additional parameters after the message.
 
 ```csharp
 public class SubscribingService
@@ -228,7 +232,7 @@ public class SubscribingService
 }
 ```
 
-or
+This is also the way to inject services into a delegate subscriber.
 
 ```csharp
 public class Startup
@@ -245,6 +249,9 @@ public class Startup
     }
 }
 ```
+
+- The parameters are resolved from the same service provider as the subscriber itself: the one of the publisher, which for the messages consumed from a message broker is the scope created for each message (see <xref:consuming>). A singleton subscriber can therefore take a scoped service as a method parameter, which it couldn't take in its constructor.
+- The services must be registered, otherwise the invocation fails with an `InvalidOperationException`.
 
 ### Subscriber Return Values
 

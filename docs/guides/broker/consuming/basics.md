@@ -73,6 +73,20 @@ public class MySubscriber
 }
 ```
 
+The subscriber methods can declare further parameters after the message, to inject the services (resolved from the scope created for each consumed message) or the `CancellationToken` (see [Supported Methods and Parameters](xref:bus#supported-methods-and-parameters)).
+
+```csharp
+public class MySubscriber
+{
+    public async Task HandleAsync(MyMessage message, IOrderRepository repository, CancellationToken cancellationToken)
+    {
+        await repository.SaveAsync(message.Order, cancellationToken);
+    }
+}
+```
+
+The deserializer determines the message type the subscribers receive, for example `RawMessage<MyMessage>` when consuming raw messages. See <xref:deserialization> for the subscriber signatures matching each deserializer.
+
 Subscriber methods can be synchronous or asynchronous (`Task`/`ValueTask`). A message is considered successfully processed when all matching subscribers complete without throwing, and is then committed (Kafka) or acknowledged (MQTT).
 
 > [!Warning]
