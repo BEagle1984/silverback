@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
+using Shouldly;
 using Silverback.Configuration;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
@@ -25,6 +26,56 @@ namespace Silverback.Tests.Integration.Diagnostics;
 
 public class IntegrationLoggerExtensionsTests
 {
+    private static readonly Dictionary<string, Action<ISilverbackLogger, LogArguments>> GuardedLogCalls = new()
+    {
+        [nameof(IntegrationLoggerExtensions.LogProcessing)] =
+            (logger, arguments) => logger.LogProcessing(arguments.InboundEnvelope),
+        [nameof(IntegrationLoggerExtensions.LogProcessingError)] =
+            (logger, arguments) => logger.LogProcessingError(arguments.InboundEnvelope, new InvalidDataException()),
+        [nameof(IntegrationLoggerExtensions.LogProcessingFatalError)] =
+            (logger, arguments) => logger.LogProcessingFatalError(arguments.InboundEnvelope, new InvalidDataException()),
+        [nameof(IntegrationLoggerExtensions.LogProduced)] =
+            (logger, arguments) => logger.LogProduced(arguments.OutboundEnvelope),
+        [nameof(IntegrationLoggerExtensions.LogInboundMessageFiltered)] =
+            (logger, arguments) => logger.LogInboundMessageFiltered(arguments.InboundEnvelope),
+        [nameof(IntegrationLoggerExtensions.LogMessageAddedToSequence)] =
+            (logger, arguments) => logger.LogMessageAddedToSequence(arguments.InboundEnvelope, arguments.Sequence),
+        [nameof(IntegrationLoggerExtensions.LogSequenceStarted)] =
+            (logger, arguments) => logger.LogSequenceStarted(arguments.Sequence),
+        [nameof(IntegrationLoggerExtensions.LogSequenceCompleted)] =
+            (logger, arguments) => logger.LogSequenceCompleted(arguments.Sequence),
+        [nameof(IntegrationLoggerExtensions.LogSequenceAborted)] =
+            (logger, arguments) => logger.LogSequenceAborted(arguments.Sequence, SequenceAbortReason.ConsumerAborted),
+        [nameof(IntegrationLoggerExtensions.LogSequenceProcessingError)] =
+            (logger, arguments) => logger.LogSequenceProcessingError(arguments.Sequence, new InvalidDataException()),
+        [nameof(IntegrationLoggerExtensions.LogIncompleteSequenceAborted)] =
+            (logger, arguments) => logger.LogIncompleteSequenceAborted(arguments.Sequence),
+        [nameof(IntegrationLoggerExtensions.LogSequenceTimeoutError)] =
+            (logger, arguments) => logger.LogSequenceTimeoutError(arguments.Sequence, new TimeoutException()),
+        [nameof(IntegrationLoggerExtensions.LogSequenceDisposeError)] =
+            (logger, arguments) => logger.LogSequenceDisposeError(arguments.Sequence, new InvalidOperationException()),
+        [nameof(IntegrationLoggerExtensions.LogConsumerCommitError)] =
+            (logger, arguments) => logger.LogConsumerCommitError(arguments.Consumer, arguments.Identifiers, new TimeoutException()),
+        [nameof(IntegrationLoggerExtensions.LogConsumerRollbackError)] =
+            (logger, arguments) => logger.LogConsumerRollbackError(arguments.Consumer, arguments.Identifiers, new TimeoutException()),
+        [nameof(IntegrationLoggerExtensions.LogRetryProcessing)] =
+            (logger, arguments) => logger.LogRetryProcessing(arguments.InboundEnvelope),
+        [nameof(IntegrationLoggerExtensions.LogMessageMoved)] =
+            (logger, arguments) => logger.LogMessageMoved(arguments.InboundEnvelope, TestProducerEndpointConfiguration.GetDefault()),
+        [nameof(IntegrationLoggerExtensions.LogMessageSkipped)] =
+            (logger, arguments) => logger.LogMessageSkipped(arguments.InboundEnvelope),
+        [nameof(IntegrationLoggerExtensions.LogCannotMoveSequence)] =
+            (logger, arguments) => logger.LogCannotMoveSequence(arguments.InboundEnvelope, arguments.Sequence),
+        [nameof(IntegrationLoggerExtensions.LogRollbackToRetryFailed)] =
+            (logger, arguments) => logger.LogRollbackToRetryFailed(arguments.InboundEnvelope, new InvalidOperationException()),
+        [nameof(IntegrationLoggerExtensions.LogRollbackToSkipFailed)] =
+            (logger, arguments) => logger.LogRollbackToSkipFailed(arguments.InboundEnvelope, new InvalidOperationException()),
+        [nameof(IntegrationLoggerExtensions.LogRollbackAfterFailureFailed)] =
+            (logger, arguments) => logger.LogRollbackAfterFailureFailed(arguments.InboundEnvelope, new InvalidOperationException()),
+        [nameof(IntegrationLoggerExtensions.LogInvalidMessageConsumed)] =
+            (logger, arguments) => logger.LogInvalidMessageConsumed(arguments.InboundEnvelope, "[error messages]")
+    };
+
     private readonly LoggerSubstitute<IntegrationLoggerExtensionsTests> _loggerSubstitute;
 
     private readonly ISilverbackLogger<IntegrationLoggerExtensionsTests> _silverbackLogger;
@@ -43,6 +94,8 @@ public class IntegrationLoggerExtensionsTests
         _silverbackLogger = serviceProvider
             .GetRequiredService<ISilverbackLogger<IntegrationLoggerExtensionsTests>>();
     }
+
+    public static TheoryData<string> GuardedLogMethods => [.. GuardedLogCalls.Keys];
 
     [Fact]
     public void LogProcessing_ShouldLog()
@@ -767,9 +820,42 @@ public class IntegrationLoggerExtensionsTests
             1104);
     }
 
+    [Theory]
+    [MemberData(nameof(GuardedLogMethods))]
+    public void GuardedLogMethod_ShouldNotEvaluateArguments_WhenLogEventIsDisabled(string methodName)
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddLoggerSubstitute(LogLevel.None)
+            .AddSilverback()
+            .WithConnectionToMessageBroker());
+        ISilverbackLogger silverbackLogger = serviceProvider.GetRequiredService<ISilverbackLogger<IntegrationLoggerExtensionsTests>>();
+        LogArguments arguments = new();
+
+        GuardedLogCalls[methodName].Invoke(silverbackLogger, arguments);
+
+        arguments.InboundEnvelope.ReceivedCalls().ShouldBeEmpty();
+        arguments.OutboundEnvelope.ReceivedCalls().ShouldBeEmpty();
+        arguments.Sequence.ReceivedCalls().ShouldBeEmpty();
+        arguments.Consumer.ReceivedCalls().ShouldBeEmpty();
+        arguments.Identifiers.ReceivedCalls().ShouldBeEmpty();
+    }
+
     [Fact]
     public void LoggerMessages_ShouldMatchLogEvents() =>
         LoggerMessagesAssert.ShouldMatchLogEvents(typeof(IntegrationLoggerExtensions), typeof(IntegrationLogEvents), IntegrationLogEvents.Tracing);
+
+    private sealed class LogArguments
+    {
+        public IRawInboundEnvelope InboundEnvelope { get; } = Substitute.For<IRawInboundEnvelope>();
+
+        public IOutboundEnvelope OutboundEnvelope { get; } = Substitute.For<IOutboundEnvelope>();
+
+        public ISequence Sequence { get; } = Substitute.For<ISequence>();
+
+        public IConsumer Consumer { get; } = Substitute.For<IConsumer>();
+
+        public IReadOnlyCollection<IBrokerMessageIdentifier> Identifiers { get; } = Substitute.For<IReadOnlyCollection<IBrokerMessageIdentifier>>();
+    }
 
     private class TestClient : IBrokerClient
     {
