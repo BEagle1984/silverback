@@ -5,6 +5,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -360,6 +361,60 @@ public class JsonSerializerOptionsComparerTests
         bool result = JsonSerializerOptionsComparer.PropertyValuesEqual(new List<object> { item }, new List<object> { item, item });
 
         result.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GetEffectiveResolvers_ShouldAppendDefaultResolver_WhenFallbackIsEnabledAndContextIsSetDirectly()
+    {
+        JsonSerializerOptions options = new() { TypeInfoResolver = TestEventOneJsonSerializerContext.Default };
+
+        IEnumerable<IJsonTypeInfoResolver?> resolvers = JsonSerializerOptionsComparer.GetEffectiveResolvers(options, true);
+
+        resolvers.ShouldBe([TestEventOneJsonSerializerContext.Default, JsonSerializerOptions.Default.TypeInfoResolver]);
+    }
+
+    [Fact]
+    public void GetEffectiveResolvers_ShouldReturnContextOnly_WhenFallbackIsDisabled()
+    {
+        JsonSerializerOptions options = new() { TypeInfoResolver = TestEventOneJsonSerializerContext.Default };
+
+        IEnumerable<IJsonTypeInfoResolver?> resolvers = JsonSerializerOptionsComparer.GetEffectiveResolvers(options, false);
+
+        resolvers.ShouldBe([TestEventOneJsonSerializerContext.Default]);
+    }
+
+    [Fact]
+    public void GetEffectiveResolvers_ShouldReturnChainItems_WhenFallbackIsEnabledAndResolversAreCombined()
+    {
+        JsonSerializerOptions options = new()
+        {
+            TypeInfoResolver = JsonTypeInfoResolver.Combine(
+                TestEventOneJsonSerializerContext.Default,
+                TestEventTwoJsonSerializerContext.Default)
+        };
+
+        IEnumerable<IJsonTypeInfoResolver?> resolvers = JsonSerializerOptionsComparer.GetEffectiveResolvers(options, true);
+
+        resolvers.ShouldBe([TestEventOneJsonSerializerContext.Default, TestEventTwoJsonSerializerContext.Default]);
+    }
+
+    [Fact]
+    public void ResolverEqualityComparerGetHashCode_ShouldReturnSameValue_WhenNullAndDefaultResolverAreEqual()
+    {
+        JsonSerializerOptionsComparer.ResolverEqualityComparer comparer = JsonSerializerOptionsComparer.ResolverEqualityComparer.Instance;
+
+        comparer.Equals(null, JsonSerializerOptions.Default.TypeInfoResolver).ShouldBeTrue();
+        comparer.GetHashCode(null).ShouldBe(comparer.GetHashCode(JsonSerializerOptions.Default.TypeInfoResolver));
+    }
+
+    [Fact]
+    public void ResolverEqualityComparerGetHashCode_ShouldReturnIdentityHashCode_WhenCustomResolver()
+    {
+        JsonSerializerOptionsComparer.ResolverEqualityComparer comparer = JsonSerializerOptionsComparer.ResolverEqualityComparer.Instance;
+        IJsonTypeInfoResolver resolver = new DefaultJsonTypeInfoResolver();
+
+        comparer.Equals(resolver, JsonSerializerOptions.Default.TypeInfoResolver).ShouldBeFalse();
+        comparer.GetHashCode(resolver).ShouldBe(RuntimeHelpers.GetHashCode(resolver));
     }
 
     private sealed class TestEnumerableResolver : IJsonTypeInfoResolver, IEnumerable<IJsonTypeInfoResolver>

@@ -303,14 +303,37 @@ public class JsonMessageDeserializerTests
     }
 
     [Fact]
+    public async Task DeserializeAsync_ShouldThrow_WhenJsonIsNull()
+    {
+        MemoryStream rawMessage = new("null"u8.ToArray());
+        JsonMessageDeserializer<TestEventOne> deserializer = new();
+
+        Func<Task> act = () => deserializer.DeserializeAsync(rawMessage, [], TestConsumerEndpoint.GetDefault()).AsTask();
+
+        Exception exception = await act.ShouldThrowAsync<MessageSerializerException>();
+        exception.Message.ShouldBe("The deserialization returned null.");
+    }
+
+    [Fact]
+    public async Task DeserializeAsync_ShouldThrow_WhenTypeHeaderBehaviorIsNotDefined()
+    {
+        MemoryStream rawMessage = new("{\"Content\":\"the message\"}"u8.ToArray());
+        JsonMessageDeserializer<TestEventOne> deserializer = new(typeHeaderBehavior: (JsonMessageDeserializerTypeHeaderBehavior)42);
+
+        Func<Task> act = () => deserializer.DeserializeAsync(rawMessage, [], TestConsumerEndpoint.GetDefault()).AsTask();
+
+        Exception exception = await act.ShouldThrowAsync<InvalidOperationException>();
+        exception.Message.ShouldBe("Unexpected JsonMessageDeserializerTypeHeaderBehavior");
+    }
+
+    [Fact]
     public void Equals_ShouldReturnTrue_WhenSameInstance()
     {
         JsonMessageDeserializer<TestEventOne> deserializer1 = new();
         JsonMessageDeserializer<TestEventOne> deserializer2 = deserializer1;
 
-        bool result = Equals(deserializer1, deserializer2);
-
-        result.ShouldBeTrue();
+        deserializer1.Equals(deserializer2).ShouldBeTrue();
+        deserializer1.Equals((object)deserializer2).ShouldBeTrue();
     }
 
     [Fact]
@@ -435,5 +458,24 @@ public class JsonMessageDeserializerTests
         bool result = Equals(deserializer1, deserializer2);
 
         result.ShouldBeFalse();
+    }
+
+    [Fact]
+    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
+    public void Equals_ShouldReturnFalse_WhenOtherIsNull()
+    {
+        JsonMessageDeserializer<TestEventOne> deserializer = new();
+
+        deserializer.Equals(null).ShouldBeFalse();
+        deserializer.Equals((object?)null).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GetHashCode_ShouldReturnSameValue_WhenEqual()
+    {
+        JsonMessageDeserializer<TestEventOne> deserializer1 = new();
+        JsonMessageDeserializer<TestEventOne> deserializer2 = new();
+
+        deserializer1.GetHashCode().ShouldBe(deserializer2.GetHashCode());
     }
 }

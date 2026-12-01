@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -192,9 +193,8 @@ public class JsonMessageSerializerTests
         JsonMessageSerializer serializer1 = new();
         JsonMessageSerializer serializer2 = serializer1;
 
-        bool result = Equals(serializer1, serializer2);
-
-        result.ShouldBeTrue();
+        serializer1.Equals(serializer2).ShouldBeTrue();
+        serializer1.Equals((object)serializer2).ShouldBeTrue();
     }
 
     [Fact]
@@ -293,5 +293,36 @@ public class JsonMessageSerializerTests
         bool result = Equals(serializer1, serializer2);
 
         result.ShouldBeFalse();
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "SuspiciousTypeConversion.Global", Justification = "Test code")]
+    public void Equals_ShouldReturnFalse_WhenDifferentType()
+    {
+        JsonMessageSerializer serializer1 = new();
+        RawMessageSerializer serializer2 = new();
+
+        bool result = Equals(serializer1, serializer2);
+
+        result.ShouldBeFalse();
+    }
+
+    [Fact]
+    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
+    public void Equals_ShouldReturnFalse_WhenOtherIsNull()
+    {
+        JsonMessageSerializer serializer = new();
+
+        serializer.Equals(null).ShouldBeFalse();
+        serializer.Equals((object?)null).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GetHashCode_ShouldReturnSameValue_WhenEqual()
+    {
+        JsonMessageSerializer serializer1 = new();
+        JsonMessageSerializer serializer2 = new();
+
+        serializer1.GetHashCode().ShouldBe(serializer2.GetHashCode());
     }
 }

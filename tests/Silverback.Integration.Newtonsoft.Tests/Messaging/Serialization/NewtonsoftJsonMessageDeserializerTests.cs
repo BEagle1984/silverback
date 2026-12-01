@@ -270,14 +270,50 @@ public class NewtonsoftJsonMessageDeserializerTests
     }
 
     [Fact]
+    public async Task DeserializeAsync_ShouldDeserialize_WhenStreamIsNotSeekable()
+    {
+        NonSeekableStream rawMessage = new("{\"Content\":\"the message\"}"u8.ToArray());
+        NewtonsoftJsonMessageDeserializer<TestEventOne> deserializer = new();
+
+        (object? deserializedObject, _) = await deserializer.DeserializeAsync(rawMessage, [], TestConsumerEndpoint.GetDefault());
+
+        deserializedObject.ShouldBeOfType<TestEventOne>().Content.ShouldBe("the message");
+    }
+
+    [Fact]
+    public async Task DeserializeAsync_ShouldThrow_WhenTypeHeaderBehaviorIsNotDefined()
+    {
+        MemoryStream rawMessage = new("{\"Content\":\"the message\"}"u8.ToArray());
+        NewtonsoftJsonMessageDeserializer<TestEventOne> deserializer = new(
+            typeHeaderBehavior: (JsonMessageDeserializerTypeHeaderBehavior)42);
+
+        Func<Task> act = () => deserializer.DeserializeAsync(rawMessage, [], TestConsumerEndpoint.GetDefault()).AsTask();
+
+        Exception exception = await act.ShouldThrowAsync<InvalidOperationException>();
+        exception.Message.ShouldBe("Unexpected JsonMessageDeserializerTypeHeaderBehavior");
+    }
+
+    [Fact]
+    public void GetCompatibleSerializer_ShouldReturnSerializerWithSameSettingsAndEncoding()
+    {
+        JsonSerializerSettings settings = new() { MaxDepth = 42 };
+        NewtonsoftJsonMessageDeserializer<TestEventOne> deserializer = new(settings, MessageEncoding.Unicode);
+
+        IMessageSerializer serializer = deserializer.GetCompatibleSerializer();
+
+        NewtonsoftJsonMessageSerializer newtonsoftSerializer = serializer.ShouldBeOfType<NewtonsoftJsonMessageSerializer>();
+        newtonsoftSerializer.Settings.ShouldBeSameAs(settings);
+        newtonsoftSerializer.Encoding.ShouldBe(MessageEncoding.Unicode);
+    }
+
+    [Fact]
     public void Equals_ShouldReturnTrue_WhenSameInstance()
     {
         NewtonsoftJsonMessageDeserializer<TestEventOne> deserializer1 = new();
         NewtonsoftJsonMessageDeserializer<TestEventOne> deserializer2 = deserializer1;
 
-        bool result = Equals(deserializer1, deserializer2);
-
-        result.ShouldBeTrue();
+        deserializer1.Equals(deserializer2).ShouldBeTrue();
+        deserializer1.Equals((object)deserializer2).ShouldBeTrue();
     }
 
     [Fact]
@@ -397,5 +433,40 @@ public class NewtonsoftJsonMessageDeserializerTests
         bool result = Equals(deserializer1, deserializer2);
 
         result.ShouldBeFalse();
+    }
+
+    [Fact]
+    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
+    public void Equals_ShouldReturnFalse_WhenOtherIsNull()
+    {
+        NewtonsoftJsonMessageDeserializer<TestEventOne> deserializer = new();
+
+        deserializer.Equals(null).ShouldBeFalse();
+        deserializer.Equals((object?)null).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GetHashCode_ShouldReturnSameValue_WhenEqual()
+    {
+        NewtonsoftJsonMessageDeserializer<TestEventOne> deserializer1 = new();
+        NewtonsoftJsonMessageDeserializer<TestEventOne> deserializer2 = new();
+
+        deserializer1.GetHashCode().ShouldBe(deserializer2.GetHashCode());
+    }
+
+    private sealed class NonSeekableStream : MemoryStream
+    {
+        public NonSeekableStream(byte[] buffer)
+            : base(buffer)
+        {
+        }
+
+        public override bool CanSeek => false;
+
+        public override long Position
+        {
+            get => base.Position;
+            set => throw new NotSupportedException();
+        }
     }
 }

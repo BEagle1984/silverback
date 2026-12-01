@@ -65,14 +65,31 @@ public class RawMessageDeserializerTests
     }
 
     [Fact]
+    public void RequireHeaders_ShouldReturnFalse()
+    {
+        RawMessageDeserializer<RawMessage<TestEventOne>> deserializer = new();
+
+        deserializer.RequireHeaders.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GetCompatibleSerializer_ShouldReturnRawMessageSerializer()
+    {
+        RawMessageDeserializer<RawMessage<TestEventOne>> deserializer = new();
+
+        IMessageSerializer serializer = deserializer.GetCompatibleSerializer();
+
+        serializer.ShouldBeOfType<RawMessageSerializer>();
+    }
+
+    [Fact]
     public void Equals_ShouldReturnTrue_WhenSameInstance()
     {
         RawMessageDeserializer<RawMessage<TestEventOne>> deserializer1 = new();
         RawMessageDeserializer<RawMessage<TestEventOne>> deserializer2 = deserializer1;
 
-        bool result = Equals(deserializer1, deserializer2);
-
-        result.ShouldBeTrue();
+        deserializer1.Equals(deserializer2).ShouldBeTrue();
+        deserializer1.Equals((object)deserializer2).ShouldBeTrue();
     }
 
     [Fact]
@@ -96,5 +113,24 @@ public class RawMessageDeserializerTests
         bool result = Equals(deserializer1, deserializer2);
 
         result.ShouldBeFalse();
+    }
+
+    [Fact]
+    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
+    public void Equals_ShouldReturnFalse_WhenOtherIsNull()
+    {
+        RawMessageDeserializer<RawMessage<TestEventOne>> deserializer = new();
+
+        deserializer.Equals(null).ShouldBeFalse();
+        deserializer.Equals((object?)null).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GetHashCode_ShouldReturnSameValue_WhenEqual()
+    {
+        RawMessageDeserializer<RawMessage<TestEventOne>> deserializer1 = new();
+        RawMessageDeserializer<RawMessage<TestEventOne>> deserializer2 = new();
+
+        deserializer1.GetHashCode().ShouldBe(deserializer2.GetHashCode());
     }
 }

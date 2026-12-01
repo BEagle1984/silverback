@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading.Tasks;
 using Shouldly;
@@ -86,9 +87,8 @@ public class StringMessageSerializerTests
         StringMessageSerializer serializer1 = new();
         StringMessageSerializer serializer2 = serializer1;
 
-        bool result = Equals(serializer1, serializer2);
-
-        result.ShouldBeTrue();
+        serializer1.Equals(serializer2).ShouldBeTrue();
+        serializer1.Equals((object)serializer2).ShouldBeTrue();
     }
 
     [Fact]
@@ -122,5 +122,24 @@ public class StringMessageSerializerTests
         bool result = Equals(serializer1, serializer2);
 
         result.ShouldBeFalse();
+    }
+
+    [Fact]
+    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
+    public void Equals_ShouldReturnFalse_WhenOtherIsNull()
+    {
+        StringMessageSerializer serializer = new();
+
+        serializer.Equals(null).ShouldBeFalse();
+        serializer.Equals((object?)null).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GetHashCode_ShouldReturnSameValue_WhenEqual()
+    {
+        StringMessageSerializer serializer1 = new();
+        StringMessageSerializer serializer2 = new();
+
+        serializer1.GetHashCode().ShouldBe(serializer2.GetHashCode());
     }
 }

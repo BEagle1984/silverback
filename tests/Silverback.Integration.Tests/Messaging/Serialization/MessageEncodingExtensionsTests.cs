@@ -1,12 +1,13 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Text;
 using Shouldly;
 using Silverback.Messaging.Serialization;
 using Xunit;
 
-namespace Silverback.Tests.Core.Messaging.Serialization;
+namespace Silverback.Tests.Integration.Messaging.Serialization;
 
 public class MessageEncodingExtensionsTests
 {
@@ -51,5 +52,13 @@ public class MessageEncodingExtensionsTests
 
         encoding.CodePage.ShouldBe(Encoding.Unicode.CodePage);
         encoding.GetPreamble().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void ToEncoding_ShouldThrow_WhenValueIsNotDefined()
+    {
+        Action act = () => ((MessageEncoding)42).ToEncoding();
+
+        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("encoding");
     }
 }
