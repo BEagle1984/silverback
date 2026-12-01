@@ -183,6 +183,26 @@ public partial class ConsumerEndpointConfigurationBuilderTests
     }
 
     [Fact]
+    public void ValidateMessageAndWarn_ShouldSetMessageValidationMode()
+    {
+        TestConsumerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        TestConsumerEndpointConfiguration endpoint = builder.DisableMessageValidation().ValidateMessageAndWarn().Build();
+
+        endpoint.MessageValidationMode.ShouldBe(MessageValidationMode.LogWarning);
+    }
+
+    [Fact]
+    public void ValidateMessageAndThrow_ShouldSetMessageValidationMode()
+    {
+        TestConsumerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        TestConsumerEndpointConfiguration endpoint = builder.ValidateMessageAndThrow().Build();
+
+        endpoint.MessageValidationMode.ShouldBe(MessageValidationMode.ThrowException);
+    }
+
+    [Fact]
     public void AllowStreaming_ShouldSetAllowStreaming()
     {
         TestConsumerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());

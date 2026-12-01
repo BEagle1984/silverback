@@ -192,4 +192,34 @@ public partial class ProducerEndpointConfigurationBuilderTests
 
         configuration.MessageValidationMode.ShouldBe(MessageValidationMode.ThrowException);
     }
+
+    [Fact]
+    public void Build_ShouldDisableSubscribingByDefault()
+    {
+        TestProducerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        TestProducerEndpointConfiguration configuration = builder.Build();
+
+        configuration.EnableSubscribing.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void EnableSubscribing_ShouldSetEnableSubscribing()
+    {
+        TestProducerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        TestProducerEndpointConfiguration configuration = builder.EnableSubscribing().Build();
+
+        configuration.EnableSubscribing.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void DisableSubscribing_ShouldSetEnableSubscribing()
+    {
+        TestProducerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        TestProducerEndpointConfiguration configuration = builder.EnableSubscribing().DisableSubscribing().Build();
+
+        configuration.EnableSubscribing.ShouldBeFalse();
+    }
 }

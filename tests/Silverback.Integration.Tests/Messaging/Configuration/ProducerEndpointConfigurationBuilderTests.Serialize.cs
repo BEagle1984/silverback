@@ -6,6 +6,7 @@ using System.IO;
 using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.BinaryMessages;
+using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Serialization;
 using Silverback.Tests.Types;
@@ -99,6 +100,20 @@ public partial class ProducerEndpointConfigurationBuilderTests
 
         TestProducerEndpointConfiguration configuration = builder.ProduceBinaryMessages().Build();
 
+        configuration.Serializer.ShouldBeOfType<BinaryMessageSerializer>();
+    }
+
+    [Fact]
+    public void ProduceBinaryMessages_ShouldInvokeSerializerBuilderAction()
+    {
+        TestProducerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+        BinaryMessageSerializerBuilder? configuredBuilder = null;
+
+        TestProducerEndpointConfiguration configuration = builder
+            .ProduceBinaryMessages(serializerBuilder => configuredBuilder = serializerBuilder)
+            .Build();
+
+        configuredBuilder.ShouldNotBeNull();
         configuration.Serializer.ShouldBeOfType<BinaryMessageSerializer>();
     }
 

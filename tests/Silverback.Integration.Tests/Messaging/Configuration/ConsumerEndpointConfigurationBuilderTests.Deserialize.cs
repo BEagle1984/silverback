@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
@@ -79,6 +80,16 @@ public partial class ConsumerEndpointConfigurationBuilderTests
         TestConsumerEndpointConfiguration endpoint = builder.Build();
 
         endpoint.Deserializer.ShouldBeOfType<RawMessageDeserializer<RawMessage>>();
+    }
+
+    [Fact]
+    public void Build_ShouldSetTypedRawMessageDeserializerByDefault_WhenMessageTypeIsTypedRawMessage()
+    {
+        TestConsumerEndpointConfigurationBuilder<RawMessage<TestEventOne>> builder = new(Substitute.For<IServiceProvider>());
+
+        TestConsumerEndpointConfiguration endpoint = builder.Build();
+
+        endpoint.Deserializer.ShouldBeOfType<RawMessageDeserializer<RawMessage<TestEventOne>>>();
     }
 
     [Fact]
@@ -288,6 +299,16 @@ public partial class ConsumerEndpointConfigurationBuilderTests
         TestConsumerEndpointConfiguration endpoint = builder.ConsumeRaw().Build();
 
         endpoint.Deserializer.ShouldBeOfType<RawMessageDeserializer<RawMessage<TestEventOne>>>();
+    }
+
+    [Fact]
+    public void ConsumeRaw_ShouldSetTypeDeserializer_WhenMessageTypeIsGenericType()
+    {
+        TestConsumerEndpointConfigurationBuilder<List<TestEventOne>> builder = new(Substitute.For<IServiceProvider>());
+
+        TestConsumerEndpointConfiguration endpoint = builder.ConsumeRaw().Build();
+
+        endpoint.Deserializer.ShouldBeOfType<RawMessageDeserializer<RawMessage<List<TestEventOne>>>>();
     }
 
     [Fact]
