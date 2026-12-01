@@ -29,7 +29,9 @@ public class ProtobufMessageDeserializerBuilderTests
     [Fact]
     public void UseModel_ShouldSetSerializerType_WhenPassingType()
     {
-        IMessageDeserializer serializer = GetValidBuilder().UseModel<ProtobufMessage>().Build();
+        Type messageType = typeof(ProtobufMessage);
+
+        IMessageDeserializer serializer = GetValidBuilder().UseModel(messageType).Build();
 
         serializer.ShouldBeOfType<ProtobufMessageDeserializer<ProtobufMessage>>();
     }

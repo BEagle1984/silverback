@@ -35,6 +35,29 @@ public class KafkaSchemaRegistryConfigurationBuilderTests
         configuration2.RequestTimeoutMs.ShouldBe(12);
     }
 
+    [Fact]
+    public void EnableSslCertificateVerification_ShouldSetEnableSslCertificateVerification()
+    {
+        KafkaSchemaRegistryConfigurationBuilder builder = GetBuilderWithValidConfiguration();
+
+        builder.EnableSslCertificateVerification();
+
+        KafkaSchemaRegistryConfiguration configuration = builder.Build();
+        configuration.EnableSslCertificateVerification.ShouldBe(true);
+    }
+
+    [Fact]
+    public void DisableSslCertificateVerification_ShouldSetEnableSslCertificateVerification()
+    {
+        KafkaSchemaRegistryConfigurationBuilder builder = GetBuilderWithValidConfiguration();
+        builder.EnableSslCertificateVerification();
+
+        builder.DisableSslCertificateVerification();
+
+        KafkaSchemaRegistryConfiguration configuration = builder.Build();
+        configuration.EnableSslCertificateVerification.ShouldBe(false);
+    }
+
     private static KafkaSchemaRegistryConfigurationBuilder GetBuilderWithValidConfiguration() =>
         new KafkaSchemaRegistryConfigurationBuilder().WithUrl("server");
 }

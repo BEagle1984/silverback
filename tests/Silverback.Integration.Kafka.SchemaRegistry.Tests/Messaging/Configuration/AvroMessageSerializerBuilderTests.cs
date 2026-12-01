@@ -27,7 +27,9 @@ public class AvroMessageSerializerBuilderTests
     [Fact]
     public void UseModel_ShouldSetSerializerType_WhenPassingType()
     {
-        IMessageSerializer serializer = GetValidBuilder().UseModel<TestEventOne>().Build();
+        Type messageType = typeof(TestEventOne);
+
+        IMessageSerializer serializer = GetValidBuilder().UseModel(messageType).Build();
 
         serializer.ShouldBeOfType<AvroMessageSerializer<TestEventOne>>();
     }
@@ -43,6 +45,18 @@ public class AvroMessageSerializerBuilderTests
         _schemaRegistryClientFactory.Received().GetClient(
             Arg.Is<KafkaSchemaRegistryConfiguration>(schemaRegistryConfiguration =>
                 schemaRegistryConfiguration.Url == "some-url"));
+    }
+
+    [Fact]
+    public void ConnectToSchemaRegistry_ShouldSetSchemaRegistryConfiguration_WhenPassingUrlAndConfigurationAction()
+    {
+        GetValidBuilder()
+            .ConnectToSchemaRegistry("some-url", schemaRegistryBuilder => schemaRegistryBuilder.WithRequestTimeoutMs(42))
+            .Build();
+
+        _schemaRegistryClientFactory.Received().GetClient(
+            Arg.Is<KafkaSchemaRegistryConfiguration>(schemaRegistryConfiguration =>
+                schemaRegistryConfiguration.Url == "some-url" && schemaRegistryConfiguration.RequestTimeoutMs == 42));
     }
 
     [Fact]

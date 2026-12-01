@@ -74,6 +74,17 @@ public class ProducerEndpointConfigurationBuilderSchemaRegistryExtensionsTests
     }
 
     [Fact]
+    public void SerializeAsAvro_ShouldThrow_WhenSchemaRegistryNotConfigured()
+    {
+        TestProducerEndpointConfigurationBuilder<TestEventOne> builder = new(_serviceProvider);
+
+        Action act = () => builder.SerializeAsAvro();
+
+        Exception exception = act.ShouldThrow<BrokerConfigurationException>();
+        exception.Message.ShouldBe("Url is required.");
+    }
+
+    [Fact]
     public void SerializeAsJsonUsingSchemaRegistry_ShouldThrow_WhenTypeNotSpecified()
     {
         TestProducerEndpointConfigurationBuilder<object> builder = new(_serviceProvider);
@@ -125,6 +136,17 @@ public class ProducerEndpointConfigurationBuilderSchemaRegistryExtensionsTests
     }
 
     [Fact]
+    public void SerializeAsJsonUsingSchemaRegistry_ShouldThrow_WhenSchemaRegistryNotConfigured()
+    {
+        TestProducerEndpointConfigurationBuilder<TestEventOne> builder = new(_serviceProvider);
+
+        Action act = () => builder.SerializeAsJsonUsingSchemaRegistry();
+
+        Exception exception = act.ShouldThrow<BrokerConfigurationException>();
+        exception.Message.ShouldBe("Url is required.");
+    }
+
+    [Fact]
     public void SerializeAsProtobuf_ShouldSetSerializer()
     {
         TestProducerEndpointConfigurationBuilder<ProtobufMessage> builder = new(_serviceProvider);
@@ -134,5 +156,16 @@ public class ProducerEndpointConfigurationBuilderSchemaRegistryExtensionsTests
             .Build();
 
         endpointConfiguration.Serializer.ShouldBeOfType<ProtobufMessageSerializer<ProtobufMessage>>();
+    }
+
+    [Fact]
+    public void SerializeAsProtobuf_ShouldThrow_WhenSchemaRegistryNotConfigured()
+    {
+        TestProducerEndpointConfigurationBuilder<ProtobufMessage> builder = new(_serviceProvider);
+
+        Action act = () => builder.SerializeAsProtobuf();
+
+        Exception exception = act.ShouldThrow<BrokerConfigurationException>();
+        exception.Message.ShouldBe("Url is required.");
     }
 }

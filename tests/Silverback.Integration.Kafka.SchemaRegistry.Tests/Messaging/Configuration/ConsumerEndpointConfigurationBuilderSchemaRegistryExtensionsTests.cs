@@ -74,6 +74,17 @@ public class ConsumerEndpointConfigurationBuilderSchemaRegistryExtensionsTests
     }
 
     [Fact]
+    public void DeserializeAvro_ShouldThrow_WhenSchemaRegistryNotConfigured()
+    {
+        TestConsumerEndpointConfigurationBuilder<TestEventOne> builder = new(_serviceProvider);
+
+        Action act = () => builder.DeserializeAvro();
+
+        Exception exception = act.ShouldThrow<BrokerConfigurationException>();
+        exception.Message.ShouldBe("Url is required.");
+    }
+
+    [Fact]
     public void DeserializeJsonUsingSchemaRegistry_ShouldThrow_WhenTypeNotSpecified()
     {
         TestConsumerEndpointConfigurationBuilder<object> builder = new(_serviceProvider);
@@ -125,6 +136,17 @@ public class ConsumerEndpointConfigurationBuilderSchemaRegistryExtensionsTests
     }
 
     [Fact]
+    public void DeserializeJsonUsingSchemaRegistry_ShouldThrow_WhenSchemaRegistryNotConfigured()
+    {
+        TestConsumerEndpointConfigurationBuilder<TestEventOne> builder = new(_serviceProvider);
+
+        Action act = () => builder.DeserializeJsonUsingSchemaRegistry();
+
+        Exception exception = act.ShouldThrow<BrokerConfigurationException>();
+        exception.Message.ShouldBe("Url is required.");
+    }
+
+    [Fact]
     public void DeserializeProtobuf_ShouldSetDeserializer()
     {
         TestConsumerEndpointConfigurationBuilder<ProtobufMessage> builder = new(_serviceProvider);
@@ -134,5 +156,16 @@ public class ConsumerEndpointConfigurationBuilderSchemaRegistryExtensionsTests
             .Build();
 
         endpointConfiguration.Deserializer.ShouldBeOfType<ProtobufMessageDeserializer<ProtobufMessage>>();
+    }
+
+    [Fact]
+    public void DeserializeProtobuf_ShouldThrow_WhenSchemaRegistryNotConfigured()
+    {
+        TestConsumerEndpointConfigurationBuilder<ProtobufMessage> builder = new(_serviceProvider);
+
+        Action act = () => builder.DeserializeProtobuf();
+
+        Exception exception = act.ShouldThrow<BrokerConfigurationException>();
+        exception.Message.ShouldBe("Url is required.");
     }
 }
