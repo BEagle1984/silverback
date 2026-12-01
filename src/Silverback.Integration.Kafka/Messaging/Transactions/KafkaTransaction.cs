@@ -38,11 +38,10 @@ internal sealed class KafkaTransaction : IKafkaTransaction
 
         IConfluentProducerWrapper confluentProducer = GetPendingTransactionProducer();
 
+        // The found context is never null (see ISilverbackContext.TryGetObject)
         if (_context.TryGetConsumerPipelineContext(out ConsumerPipelineContext? consumerPipelineContext) &&
-            consumerPipelineContext is
-            {
-                Consumer: KafkaConsumer { Configuration.SendOffsetsToTransaction: true } kafkaConsumer
-            })
+            consumerPipelineContext!.Consumer is KafkaConsumer kafkaConsumer &&
+            kafkaConsumer.Configuration.SendOffsetsToTransaction)
         {
             confluentProducer.SendOffsetsToTransaction(
                 [.. consumerPipelineContext.GetCommitIdentifiers().Cast<KafkaOffset>().Select(offset => new TopicPartitionOffset(offset.TopicPartition, offset.Offset + 1))],

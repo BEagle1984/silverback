@@ -35,12 +35,11 @@ public static class SilverbackContextKafkaTransactionExtensions
     {
         Check.NotNull(context);
 
+        // The found context is never null (see ISilverbackContext.TryGetObject)
         if (context.TryGetConsumerPipelineContext(out ConsumerPipelineContext? consumerPipelineContext) &&
-            consumerPipelineContext is
-            {
-                Consumer: KafkaConsumer { Configuration.ProcessPartitionsIndependently: true },
-                Envelope.BrokerMessageIdentifier: KafkaOffset offset
-            })
+            consumerPipelineContext!.Consumer is KafkaConsumer kafkaConsumer &&
+            kafkaConsumer.Configuration.ProcessPartitionsIndependently &&
+            consumerPipelineContext.Envelope.BrokerMessageIdentifier is KafkaOffset offset)
         {
             transactionalIdSuffix = $"{transactionalIdSuffix}|{offset.TopicPartition.Topic}[{offset.TopicPartition.Partition.Value}]";
         }
