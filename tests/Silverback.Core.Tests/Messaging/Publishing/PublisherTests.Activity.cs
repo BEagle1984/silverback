@@ -9,11 +9,13 @@ using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Publishing;
+using Silverback.Tests.Core.Diagnostics;
 using Silverback.Tests.Logging;
 using Xunit;
 
 namespace Silverback.Tests.Core.Messaging.Publishing;
 
+[Collection(ActivitySourcesTests.ActivityListenersCollection)]
 public partial class PublisherTests
 {
     [Fact]

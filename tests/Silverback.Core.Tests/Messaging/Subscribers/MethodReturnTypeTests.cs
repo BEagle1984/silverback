@@ -27,7 +27,7 @@ public class MethodReturnTypeTests
     [InlineData("ReturningValueTaskWithIntResult", false, true, true)]
     public void CreateFromMethodInfo_ShouldReturnCorrectValues(string methodName, bool isTask, bool isValueTask, bool hasReturnValue)
     {
-        MethodInfo methodInfo = GetType().GetMethod(methodName, BindingFlags.NonPublic | BindingFlags.Instance) ?? throw new ArgumentException("Method not found.");
+        MethodInfo methodInfo = GetMethodInfo(methodName);
 
         MethodReturnType returnType = MethodReturnType.CreateFromMethodInfo(methodInfo);
 
@@ -35,6 +35,45 @@ public class MethodReturnTypeTests
         returnType.IsValueTask.ShouldBe(isValueTask);
         returnType.HasResult.ShouldBe(hasReturnValue);
     }
+
+    [Theory]
+    [InlineData("ReturningTask")]
+    [InlineData("ReturningValueTaskWithObjectResult")]
+    public void AwaitAndUnwrapResult_ShouldReturnNull_WhenAwaitableIsNull(string methodName)
+    {
+        MethodInfo methodInfo = GetMethodInfo(methodName);
+        MethodReturnType returnType = MethodReturnType.CreateFromMethodInfo(methodInfo);
+
+        object? result = returnType.AwaitAndUnwrapResult(null);
+
+        result.ShouldBeNull();
+    }
+
+    [Fact]
+    public void AwaitAndUnwrapResult_ShouldUnwrapTaskResult()
+    {
+        MethodInfo methodInfo = GetMethodInfo("ReturningTaskWithIntResult");
+        MethodReturnType returnType = MethodReturnType.CreateFromMethodInfo(methodInfo);
+
+        object? result = returnType.AwaitAndUnwrapResult(Task.FromResult(42));
+
+        result.ShouldBe(42);
+    }
+
+    [Fact]
+    public void AwaitAndUnwrapResult_ShouldReturnValue_WhenMethodIsNotAwaitable()
+    {
+        MethodInfo methodInfo = GetMethodInfo("ReturningInt");
+        MethodReturnType returnType = MethodReturnType.CreateFromMethodInfo(methodInfo);
+
+        object? result = returnType.AwaitAndUnwrapResult(42);
+
+        result.ShouldBe(42);
+    }
+
+    private static MethodInfo GetMethodInfo(string methodName) =>
+        typeof(MethodReturnTypeTests).GetMethod(methodName, BindingFlags.NonPublic | BindingFlags.Instance) ??
+        throw new ArgumentException("Method not found.");
 
     private object ReturningObject() => new();
 

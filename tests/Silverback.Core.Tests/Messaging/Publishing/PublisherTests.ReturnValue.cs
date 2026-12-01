@@ -1207,6 +1207,27 @@ public partial class PublisherTests
     }
 
     [Fact]
+    public async Task PublishAndPublishAsync_ShouldReturnNullResults_WhenDeclaredDelegateTypeMayHoldVariantDelegateWithSameTypeArguments()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .AddDelegateSubscriber<TestQueryOne, Func<int, IComparable>?>(Handle));
+
+        // A Func<int, IComparable> may be a Func<int, string> (covariance), which is a Func<int, IConvertible>
+        static Func<int, IComparable>? Handle(TestQueryOne message) => null;
+
+        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
+
+        IReadOnlyCollection<Func<int, IConvertible>?> syncResults = publisher.Publish<Func<int, IConvertible>?>(new TestQueryOne());
+        IReadOnlyCollection<Func<int, IConvertible>?> asyncResults =
+            await publisher.PublishAsync<Func<int, IConvertible>?>(new TestQueryOne());
+
+        syncResults.ShouldBe([null]);
+        asyncResults.ShouldBe([null]);
+    }
+
+    [Fact]
     public async Task PublishAndPublishAsync_ShouldDiscardNullResults_WhenDeclaredDelegateTypeCannotHoldExpectedType()
     {
         IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
@@ -1243,6 +1264,77 @@ public partial class PublisherTests
         asyncObjectFuncResults.ShouldBe([null]);
         syncFactoryResults.ShouldBeEmpty();
         asyncFactoryResults.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task PublishAndPublishAsync_ShouldDiscardNullResults_WhenDeclaredArrayTypeCannotBeOfExpectedNonArrayType()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .AddDelegateSubscriber<TestQueryOne, object[]?>(Handle));
+
+        // Even through array covariance, an object[] is never a string, nor implements IComparable, IComparable<string> or IEnumerable<int>
+        static object[]? Handle(TestQueryOne message) => null;
+
+        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
+
+        IReadOnlyCollection<string?> syncStringResults = publisher.Publish<string?>(new TestQueryOne());
+        IReadOnlyCollection<string?> asyncStringResults = await publisher.PublishAsync<string?>(new TestQueryOne());
+        IReadOnlyCollection<IComparable?> syncComparableResults = publisher.Publish<IComparable?>(new TestQueryOne());
+        IReadOnlyCollection<IComparable?> asyncComparableResults = await publisher.PublishAsync<IComparable?>(new TestQueryOne());
+        IReadOnlyCollection<IComparable<string>?> syncGenericComparableResults =
+            publisher.Publish<IComparable<string>?>(new TestQueryOne());
+        IReadOnlyCollection<IComparable<string>?> asyncGenericComparableResults =
+            await publisher.PublishAsync<IComparable<string>?>(new TestQueryOne());
+        IReadOnlyCollection<IEnumerable<int>?> syncIntEnumerableResults = publisher.Publish<IEnumerable<int>?>(new TestQueryOne());
+        IReadOnlyCollection<IEnumerable<int>?> asyncIntEnumerableResults =
+            await publisher.PublishAsync<IEnumerable<int>?>(new TestQueryOne());
+        IReadOnlyCollection<IEnumerable<string>?> syncStringEnumerableResults =
+            publisher.Publish<IEnumerable<string>?>(new TestQueryOne());
+
+        syncStringResults.ShouldBeEmpty();
+        asyncStringResults.ShouldBeEmpty();
+        syncComparableResults.ShouldBeEmpty();
+        asyncComparableResults.ShouldBeEmpty();
+        syncGenericComparableResults.ShouldBeEmpty();
+        asyncGenericComparableResults.ShouldBeEmpty();
+        syncIntEnumerableResults.ShouldBeEmpty();
+        asyncIntEnumerableResults.ShouldBeEmpty();
+        syncStringEnumerableResults.ShouldBe([null]); // An object[] may be a string[]
+    }
+
+    [Fact]
+    public async Task PublishAndPublishAsync_ShouldDiscardNullResults_WhenDeclaredGenericTypeCannotBeOfExpectedType()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .AddDelegateSubscriber<TestQueryOne, Lazy<object>?>(Handle1)
+            .AddDelegateSubscriber<TestQueryOne, Func<string>?>(Handle2));
+
+        // A Lazy<object> is never a delegate or a Uri, and a Func<string> is never another generic delegate (Action<string>), a delegate
+        // of a value type (Func<int>) or a Uri
+        static Lazy<object>? Handle1(TestQueryOne message) => null;
+        static Func<string>? Handle2(TestQueryOne message) => null;
+
+        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
+
+        IReadOnlyCollection<Action<string>?> syncActionResults = publisher.Publish<Action<string>?>(new TestQueryOne());
+        IReadOnlyCollection<Action<string>?> asyncActionResults = await publisher.PublishAsync<Action<string>?>(new TestQueryOne());
+        IReadOnlyCollection<Func<int>?> syncIntFuncResults = publisher.Publish<Func<int>?>(new TestQueryOne());
+        IReadOnlyCollection<Func<int>?> asyncIntFuncResults = await publisher.PublishAsync<Func<int>?>(new TestQueryOne());
+        IReadOnlyCollection<Uri?> syncUriResults = publisher.Publish<Uri?>(new TestQueryOne());
+        IReadOnlyCollection<Uri?> asyncUriResults = await publisher.PublishAsync<Uri?>(new TestQueryOne());
+        IReadOnlyCollection<object?> syncObjectResults = publisher.Publish<object?>(new TestQueryOne());
+
+        syncActionResults.ShouldBeEmpty();
+        asyncActionResults.ShouldBeEmpty();
+        syncIntFuncResults.ShouldBeEmpty();
+        asyncIntFuncResults.ShouldBeEmpty();
+        syncUriResults.ShouldBeEmpty();
+        asyncUriResults.ShouldBeEmpty();
+        syncObjectResults.ShouldBe([null, null]);
     }
 
     [Fact]

@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -98,6 +99,130 @@ public partial class PublisherTests
         await publisher.PublishAsync(new TestEventOne(), cancellationTokenArgument);
 
         counter.Value.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task PublishAndPublishAsync_ShouldInvokeDelegateSubscribersWithOneAdditionalArgument()
+    {
+        Counter counter = new();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddSingleton(counter)
+            .AddFakeLogger()
+            .AddSilverback()
+            .AddDelegateSubscriber<TestEventOne, Counter, int>(Handle1)
+            .AddDelegateSubscriber<TestEventOne, Counter, int>(Handle2)
+            .AddDelegateSubscriber<TestEventOne, Counter>(Handle3)
+            .AddDelegateSubscriber<TestEventOne, Counter, int>(Handle4));
+
+        static int Handle1(TestEventOne message, Counter counterParam) => counterParam.Increment();
+        static Task<int> Handle2(TestEventOne message, Counter counterParam) => counterParam.IncrementAsync();
+        static ValueTask Handle3(TestEventOne message, Counter counterParam) => IncrementAsValueTask(counterParam);
+        static ValueTask<int> Handle4(TestEventOne message, Counter counterParam) => ValueTask.FromResult(counterParam.Increment());
+
+        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
+
+        IReadOnlyCollection<int> syncResults = publisher.Publish<int>(new TestEventOne());
+        IReadOnlyCollection<int> asyncResults = await publisher.PublishAsync<int>(new TestEventOne());
+
+        syncResults.Count.ShouldBe(3);
+        asyncResults.Count.ShouldBe(3);
+        counter.Value.ShouldBe(8);
+    }
+
+    [Fact]
+    public async Task PublishAndPublishAsync_ShouldInvokeDelegateSubscribersWithTwoAdditionalArguments()
+    {
+        Counter counter = new();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddSingleton(counter)
+            .AddFakeLogger()
+            .AddSilverback()
+            .AddDelegateSubscriber<TestEventOne, Counter, IServiceProvider>(Handle1)
+            .AddDelegateSubscriber<TestEventOne, Counter, IServiceProvider, int>(Handle2)
+            .AddDelegateSubscriber<TestEventOne, Counter, IServiceProvider, int>(Handle3)
+            .AddDelegateSubscriber<TestEventOne, Counter, IServiceProvider>(Handle4)
+            .AddDelegateSubscriber<TestEventOne, Counter, IServiceProvider, int>(Handle5));
+
+        static void Handle1(TestEventOne message, Counter counterParam, IServiceProvider services) => counterParam.Increment();
+        static int Handle2(TestEventOne message, Counter counterParam, IServiceProvider services) => counterParam.Increment();
+        static Task<int> Handle3(TestEventOne message, Counter counterParam, IServiceProvider services) => counterParam.IncrementAsync();
+
+        static ValueTask Handle4(TestEventOne message, Counter counterParam, IServiceProvider services) =>
+            IncrementAsValueTask(counterParam);
+
+        static ValueTask<int> Handle5(TestEventOne message, Counter counterParam, IServiceProvider services) =>
+            ValueTask.FromResult(counterParam.Increment());
+
+        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
+
+        IReadOnlyCollection<int> syncResults = publisher.Publish<int>(new TestEventOne());
+        IReadOnlyCollection<int> asyncResults = await publisher.PublishAsync<int>(new TestEventOne());
+
+        syncResults.Count.ShouldBe(3);
+        asyncResults.Count.ShouldBe(3);
+        counter.Value.ShouldBe(10);
+    }
+
+    [Fact]
+    public async Task PublishAndPublishAsync_ShouldInvokeDelegateSubscribersWithThreeAdditionalArguments()
+    {
+        Counter counter = new();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddSingleton(counter)
+            .AddFakeLogger()
+            .AddSilverback()
+            .AddDelegateSubscriber<TestEventOne, Counter, IServiceProvider, CancellationToken>(Handle1)
+            .AddDelegateSubscriber<TestEventOne, Counter, IServiceProvider, CancellationToken, int>(Handle2)
+            .AddDelegateSubscriber<TestEventOne, Counter, IServiceProvider, CancellationToken>(Handle3)
+            .AddDelegateSubscriber<TestEventOne, Counter, IServiceProvider, CancellationToken, int>(Handle4)
+            .AddDelegateSubscriber<TestEventOne, Counter, IServiceProvider, CancellationToken>(Handle5)
+            .AddDelegateSubscriber<TestEventOne, Counter, IServiceProvider, CancellationToken, int>(Handle6));
+
+        static void Handle1(TestEventOne message, Counter counterParam, IServiceProvider services, CancellationToken cancellationToken) =>
+            counterParam.Increment();
+
+        static int Handle2(TestEventOne message, Counter counterParam, IServiceProvider services, CancellationToken cancellationToken) =>
+            counterParam.Increment();
+
+        static Task Handle3(TestEventOne message, Counter counterParam, IServiceProvider services, CancellationToken cancellationToken) =>
+            counterParam.IncrementAsync();
+
+        static Task<int> Handle4(
+            TestEventOne message,
+            Counter counterParam,
+            IServiceProvider services,
+            CancellationToken cancellationToken) =>
+            counterParam.IncrementAsync();
+
+        static ValueTask Handle5(
+            TestEventOne message,
+            Counter counterParam,
+            IServiceProvider services,
+            CancellationToken cancellationToken) =>
+            IncrementAsValueTask(counterParam);
+
+        static ValueTask<int> Handle6(
+            TestEventOne message,
+            Counter counterParam,
+            IServiceProvider services,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult(counterParam.Increment());
+
+        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
+
+        IReadOnlyCollection<int> syncResults = publisher.Publish<int>(new TestEventOne());
+        IReadOnlyCollection<int> asyncResults = await publisher.PublishAsync<int>(new TestEventOne());
+
+        syncResults.Count.ShouldBe(3);
+        asyncResults.Count.ShouldBe(3);
+        counter.Value.ShouldBe(12);
+    }
+
+    private static ValueTask IncrementAsValueTask(Counter counter)
+    {
+        counter.Increment();
+
+        return ValueTask.CompletedTask;
     }
 
     [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Test code")]
