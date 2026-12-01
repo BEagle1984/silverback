@@ -71,4 +71,45 @@ public partial class TaskExtensionsTests
             throw new TestException();
         }
     }
+
+    [Fact]
+    public async Task CancelOnException_ShouldReturnResultWithoutCanceling_WhenTaskSucceeds()
+    {
+        using CancellationTokenSource cancellationTokenSource = new();
+
+        int result = await Task.FromResult(42).CancelOnExceptionAsync(cancellationTokenSource);
+
+        result.ShouldBe(42);
+        cancellationTokenSource.IsCancellationRequested.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task CancelOnException_ShouldRethrow_WhenCancellationTokenSourceIsDisposedBeforeException()
+    {
+        TaskCompletionSource taskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationTokenSource cancellationTokenSource = new();
+
+        Task task = taskCompletionSource.Task.CancelOnExceptionAsync(cancellationTokenSource);
+        cancellationTokenSource.Dispose();
+        taskCompletionSource.SetException(new TestException());
+
+        Func<Task> act = () => task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await act.ShouldThrowAsync<TestException>();
+    }
+
+    [Fact]
+    public async Task CancelOnException_ShouldRethrowWithReturnValue_WhenCancellationTokenSourceIsDisposedBeforeException()
+    {
+        TaskCompletionSource<int> taskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationTokenSource cancellationTokenSource = new();
+
+        Task<int> task = taskCompletionSource.Task.CancelOnExceptionAsync(cancellationTokenSource);
+        cancellationTokenSource.Dispose();
+        taskCompletionSource.SetException(new TestException());
+
+        Func<Task> act = () => task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await act.ShouldThrowAsync<TestException>();
+    }
 }

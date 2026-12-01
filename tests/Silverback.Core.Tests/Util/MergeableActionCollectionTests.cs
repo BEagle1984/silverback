@@ -1,6 +1,8 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System.Collections;
+using System.Collections.Generic;
 using System.Linq;
 using Shouldly;
 using Silverback.Util;
@@ -28,6 +30,27 @@ public class MergeableActionCollectionTests
         collection.Skip(1).First().Action.Invoke(2);
         call1.ShouldBe(1);
         call2.ShouldBe(2);
+    }
+
+    [Fact]
+    public void GetEnumerator_ShouldEnumerateActions_WhenUsingNonGenericEnumerator()
+    {
+        static void Action1(int number)
+        {
+            // Never invoked
+        }
+
+        MergeableActionCollection<int> collection = new();
+        collection.AddOrAppend("first", Action1);
+        collection.AddOrAppend("second", Action1);
+        List<string> keys = [];
+
+        foreach (object item in (IEnumerable)collection)
+        {
+            keys.Add(((MergedAction<int>)item).Key);
+        }
+
+        keys.ShouldBe(["first", "second"]);
     }
 
     [Fact]

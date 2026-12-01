@@ -43,6 +43,17 @@ public class EnumerableTypeParameterExtensionsTests
         results.ShouldAllBe(result => result is ObjectA);
     }
 
+    // An IEnumerable<int> isn't an IEnumerable<object>, because the variance doesn't apply to the value types
+    [Fact]
+    public void OfType_ShouldReturnEmptyEnumerable_WhenValueTypeSpecifiedViaParameter()
+    {
+        object[] objects = [1, new ObjectA(), 2];
+
+        IEnumerable<object> results = objects.OfType(typeof(int));
+
+        results.ShouldBeEmpty();
+    }
+
     [Fact]
     public void Cast_ShouldReturnEnumerableOfMatchingType_WhenTypeSpecifiedViaParameter()
     {

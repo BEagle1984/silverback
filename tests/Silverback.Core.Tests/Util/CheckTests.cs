@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using Shouldly;
 using Silverback.Util;
 using Xunit;
@@ -51,6 +52,26 @@ public class CheckTests
         Action act = () => Check.NotNull(obj, "other");
 
         act.ShouldThrow<ArgumentNullException>().ParamName.ShouldBe("other");
+    }
+
+    [Fact]
+    public void NotNull_ShouldNotThrow_WhenAsyncEnumerableIsNotNull()
+    {
+        IAsyncEnumerable<int> asyncEnumerable = AsyncEnumerable.Empty<int>();
+
+        Action act = () => Check.NotNull(asyncEnumerable);
+
+        act.ShouldNotThrow();
+    }
+
+    [Fact]
+    public void NotNull_ShouldThrow_WhenAsyncEnumerableIsNull()
+    {
+        IAsyncEnumerable<int>? asyncEnumerable = null;
+
+        Action act = () => Check.NotNull(asyncEnumerable);
+
+        act.ShouldThrow<ArgumentNullException>().ParamName.ShouldBe("asyncEnumerable");
     }
 
     [Fact]

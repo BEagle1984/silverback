@@ -63,6 +63,35 @@ public partial class TypesCacheTests
     }
 
     [Fact]
+    public void GetType_ShouldThrow_WhenTypeDoesNotExistAndWasResolvedWithoutThrowingBefore()
+    {
+        string typeName = $"Not.Existent.Type{Guid.NewGuid():N}, Silverback.Core.Tests";
+        TypesCache.GetType(typeName, false).ShouldBeNull();
+
+        Action act = () => TypesCache.GetType(typeName);
+
+        act.ShouldThrow<TypeLoadException>();
+    }
+
+    [Fact]
+    public void GetType_ShouldReturnType_WhenInvalidPublicKeyTokenIsSpecified()
+    {
+        string typeName = "Silverback.Tests.Core.Util.TypesCacheTests+TestObject, Silverback.Core.Tests, PublicKeyToken=invalid";
+
+        Type? type = TypesCache.GetType(typeName);
+
+        type.ShouldBe(typeof(TestObject));
+    }
+
+    [Fact]
+    public void GetType_ShouldReturnNull_WhenTypeNameIsWhitespaceButThrowOnErrorIsFalse()
+    {
+        Type? type = TypesCache.GetType(" ", false);
+
+        type.ShouldBeNull();
+    }
+
+    [Fact]
     public void GetType_ShouldReturnTypeMatchingAssemblyQualifiedName_WhenIncompleteAssemblyQualifiedNameIsSpecified()
     {
         string typeName = "Silverback.Tests.Core.Util.TypesCacheTests+TestObject, Silverback.Core.Tests";
