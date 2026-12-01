@@ -83,10 +83,15 @@ public class OutboxWorkerSettingsBuilder
     /// </returns>
     public OutboxWorkerSettingsBuilder WithIncrementalRetryDelay(TimeSpan initialDelay, TimeSpan delayIncrement, TimeSpan? maxDelay = null)
     {
-        _initialRetryDelay = Check.GreaterThan(initialDelay, TimeSpan.Zero);
-        _retryDelayIncrement = Check.GreaterThan(delayIncrement, TimeSpan.Zero);
+        Check.GreaterThan(initialDelay, TimeSpan.Zero);
+        Check.GreaterThan(delayIncrement, TimeSpan.Zero);
+        Check.GreaterThan(maxDelay, TimeSpan.Zero);
+
+        _initialRetryDelay = initialDelay;
+        _retryDelayIncrement = delayIncrement;
         _retryDelayFactor = 1.0;
-        _maxRetryDelay = Check.GreaterThan(maxDelay, TimeSpan.Zero);
+        _maxRetryDelay = maxDelay;
+
         return this;
     }
 
@@ -109,10 +114,15 @@ public class OutboxWorkerSettingsBuilder
     /// </returns>
     public OutboxWorkerSettingsBuilder WithExponentialRetryDelay(TimeSpan initialDelay, double delayFactor, TimeSpan? maxDelay = null)
     {
-        _initialRetryDelay = Check.GreaterThan(initialDelay, TimeSpan.Zero);
+        Check.GreaterThan(initialDelay, TimeSpan.Zero);
+        Check.GreaterThan(delayFactor, 0);
+        Check.GreaterThan(maxDelay, TimeSpan.Zero);
+
+        _initialRetryDelay = initialDelay;
         _retryDelayIncrement = TimeSpan.Zero;
-        _retryDelayFactor = Check.GreaterThan(delayFactor, 0);
-        _maxRetryDelay = Check.GreaterThan(maxDelay, TimeSpan.Zero);
+        _retryDelayFactor = delayFactor;
+        _maxRetryDelay = maxDelay;
+
         return this;
     }
 
@@ -215,8 +225,8 @@ public class OutboxWorkerSettingsBuilder
             workerSettings = workerSettings with
             {
                 InitialRetryDelay = _initialRetryDelay.Value,
-                RetryDelayIncrement = _retryDelayIncrement ?? TimeSpan.Zero,
-                RetryDelayFactor = _retryDelayFactor ?? 1.0,
+                RetryDelayIncrement = _retryDelayIncrement!.Value,
+                RetryDelayFactor = _retryDelayFactor!.Value,
                 MaxRetryDelay = _maxRetryDelay
             };
         }
