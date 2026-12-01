@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
@@ -414,6 +415,73 @@ public class MessageStreamEnumerableTests
             Exception? exception = await Record.ExceptionAsync(async () => (await moveNextTask.WaitAsync(Timeout)).ShouldBeTrue());
             exception?.ShouldBeAssignableTo<OperationCanceledException>();
         }
+    }
+
+    [Fact]
+    public async Task GetEnumerator_ShouldInvokeOnPullAction_WhenMessageIsPulled()
+    {
+        MessageStreamEnumerable<Message> stream = new();
+        using IEnumerator<Message> enumerator = stream.GetEnumerator();
+        List<object?> pullActionArguments = [];
+
+        Task pushTask = stream.PushAsync(new Message(1), pullActionArguments.Add, "argument");
+        (await MoveNextAsync(enumerator)).ShouldBeTrue();
+
+        enumerator.Current.Value.ShouldBe(1);
+        pullActionArguments.ShouldBe(["argument"]);
+
+        await AbortAndWaitForPendingPushAsync(stream, pushTask);
+    }
+
+    [Fact]
+    public async Task GetEnumerator_ShouldEnumerateMessages_WhenUsingNonGenericEnumerator()
+    {
+        MessageStreamEnumerable<Message> stream = new();
+        IEnumerator enumerator = ((IEnumerable)stream).GetEnumerator();
+
+        try
+        {
+            Task pushTask = stream.PushAsync(new Message(1));
+            (await Task.Run(enumerator.MoveNext).WaitAsync(Timeout)).ShouldBeTrue();
+
+            enumerator.Current.ShouldBe(new Message(1));
+
+            await AbortAndWaitForPendingPushAsync(stream, pushTask);
+        }
+        finally
+        {
+            ((IDisposable)enumerator).Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Abandon_ShouldLeavePendingPushToCompletion_WhenCalledTwice()
+    {
+        MessageStreamEnumerable<Message> stream = new();
+        await using IAsyncEnumerator<Message> enumerator = stream.GetAsyncEnumerator();
+
+        Task pushTask = stream.PushAsync(new Message(1));
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+
+        stream.Abandon();
+        stream.Abandon();
+
+        // As after a single abandon before completing, the pending push is acknowledged by the completion only
+        pushTask.IsCompleted.ShouldBeFalse();
+        await stream.CompleteAsync().WaitAsync(Timeout);
+        await pushTask.WaitAsync(Timeout);
+    }
+
+    [Fact]
+    public async Task Abandon_ShouldNotThrow_WhenCompletedStreamIsDisposed()
+    {
+        MessageStreamEnumerable<Message> stream = new();
+        await stream.CompleteAsync().WaitAsync(Timeout);
+        stream.Dispose();
+
+        Exception? exception = Record.Exception(stream.Abandon);
+
+        exception.ShouldBeNull();
     }
 
     [Fact]
