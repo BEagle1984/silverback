@@ -11,6 +11,4 @@ internal partial class ApplicationPublisher : IApplicationPublisher
     {
         _publisher = publisher;
     }
-
-    public ISilverbackContext Context => _publisher.Context;
 }
