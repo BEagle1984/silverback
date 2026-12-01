@@ -325,6 +325,22 @@ public sealed class KafkaLoggerExtensionsTests : IDisposable
     }
 
     [Fact]
+    public void LogConfluentConsumerError_ShouldLogErrorReason_WhenReasonIsSet()
+    {
+        _silverbackLogger.LogConfluentConsumerError(new Error(ErrorCode.IllegalGeneration, "The broker is burning"), _consumer);
+
+        _loggerSubstitute.Received(LogLevel.Warning, null, "Error in Kafka consumer: 'The broker is burning' (22) | ConsumerName: consumer1", 2039);
+    }
+
+    [Fact]
+    public void LogConfluentConsumerError_ShouldLogErrorCodeReason_WhenReasonIsEmpty()
+    {
+        _silverbackLogger.LogConfluentConsumerError(new Error(ErrorCode.IllegalGeneration, ""), _consumer);
+
+        _loggerSubstitute.Received(LogLevel.Warning, null, "Error in Kafka consumer: 'Broker: Specified group generation id is not valid' (22) | ConsumerName: consumer1", 2039);
+    }
+
+    [Fact]
     public void LogConfluentConsumerFatalError_ShouldLog()
     {
         _silverbackLogger.LogConfluentConsumerFatalError(new Error(ErrorCode.RequestTimedOut), _consumer);
@@ -690,6 +706,57 @@ public sealed class KafkaLoggerExtensionsTests : IDisposable
             2315);
     }
 
+    [Theory]
+    [InlineData(nameof(KafkaLoggerExtensions.LogOffsetCommitError), LogLevel.Error, 2038)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentConsumerError), LogLevel.Warning, 2039)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentConsumerFatalError), LogLevel.Error, 2040)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogPollTimeoutAutoRecovery), LogLevel.Warning, 2060)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogPollTimeoutNoAutoRecovery), LogLevel.Error, 2061)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentProducerError), LogLevel.Warning, 2199)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentProducerFatalError), LogLevel.Error, 2200)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentProducerLogCritical), LogLevel.Critical, 2201)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentProducerLogError), LogLevel.Error, 2202)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentProducerLogWarning), LogLevel.Warning, 2203)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentProducerLogInformation), LogLevel.Information, 2204)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentProducerLogDebug), LogLevel.Debug, 2205)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentConsumerLogCritical), LogLevel.Critical, 2211)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentConsumerLogError), LogLevel.Error, 2212)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentConsumerLogWarning), LogLevel.Warning, 2213)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentConsumerLogInformation), LogLevel.Information, 2214)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentConsumerLogDebug), LogLevel.Debug, 2215)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentAdminClientError), LogLevel.Warning, 2301)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentAdminClientFatalError), LogLevel.Error, 2302)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentAdminClientLogCritical), LogLevel.Critical, 2311)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentAdminClientLogError), LogLevel.Error, 2312)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentAdminClientLogWarning), LogLevel.Warning, 2313)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentAdminClientLogInformation), LogLevel.Information, 2314)]
+    [InlineData(nameof(KafkaLoggerExtensions.LogConfluentAdminClientLogDebug), LogLevel.Debug, 2315)]
+    public void LogMethod_ShouldNotLog_WhenLogLevelIsDisabled(string methodName, LogLevel logLevel, int eventId)
+    {
+        LoggerSubstitute<KafkaLoggerExtensionsTests> loggerSubstitute = new(LogLevel.None);
+        SilverbackLogger<KafkaLoggerExtensionsTests> silverbackLogger = CreateDisabledLogger(loggerSubstitute);
+
+        InvokeGuardedLogMethod(silverbackLogger, methodName);
+
+        loggerSubstitute.DidNotReceive(logLevel, null, null, eventId);
+        _ = _transactionalProducerWrapper.DidNotReceive().DisplayName;
+    }
+
+    [Fact]
+    public void LogSkippedOffsetsStoreError_ShouldNotCollectOffsets_WhenLogLevelIsDisabled()
+    {
+        LoggerSubstitute<KafkaLoggerExtensionsTests> loggerSubstitute = new(LogLevel.None);
+        SilverbackLogger<KafkaLoggerExtensionsTests> silverbackLogger = CreateDisabledLogger(loggerSubstitute);
+        ISequence sequence = Substitute.For<ISequence>();
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: _consumer, sequence: sequence);
+        KafkaOffsetStoreScope offsetStoreScope = new(Substitute.For<IKafkaOffsetStore>(), context);
+
+        silverbackLogger.LogSkippedOffsetsStoreError(offsetStoreScope, _consumer, new InvalidOperationException());
+
+        sequence.DidNotReceive().GetCommitIdentifiers();
+        loggerSubstitute.DidNotReceive(LogLevel.Error, typeof(InvalidOperationException), null, 2046);
+    }
+
     public void Dispose()
     {
         _consumer.Dispose();
@@ -699,4 +766,100 @@ public sealed class KafkaLoggerExtensionsTests : IDisposable
     [Fact]
     public void LoggerMessages_ShouldMatchLogEvents() =>
         LoggerMessagesAssert.ShouldMatchLogEvents(typeof(KafkaLoggerExtensions), typeof(KafkaLogEvents));
+
+    // Mapping an unrelated event makes the logger report every level as enabled, so that only the per-event check of the
+    // guard skips the log (the substitute records every logged call regardless of its level)
+    private static SilverbackLogger<KafkaLoggerExtensionsTests> CreateDisabledLogger(LoggerSubstitute<KafkaLoggerExtensionsTests> loggerSubstitute)
+    {
+        LogLevelDictionary logLevelDictionary = new()
+        {
+            [new EventId(1)] = new LogLevelOverride(LogLevel.Critical)
+        };
+
+        return new SilverbackLogger<KafkaLoggerExtensionsTests>(new MappedLevelsLogger<KafkaLoggerExtensionsTests>(logLevelDictionary, loggerSubstitute));
+    }
+
+    private void InvokeGuardedLogMethod(ISilverbackLogger silverbackLogger, string methodName)
+    {
+        Error error = new(ErrorCode.RequestTimedOut);
+        LogMessage logMessage = new("-", SyslogLevel.Debug, "-", "The broker is burning");
+
+        switch (methodName)
+        {
+            case nameof(KafkaLoggerExtensions.LogOffsetCommitError):
+                silverbackLogger.LogOffsetCommitError(new TopicPartitionOffsetError("test", 2, 42, error), _consumer);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentConsumerError):
+                silverbackLogger.LogConfluentConsumerError(error, _consumer);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentConsumerFatalError):
+                silverbackLogger.LogConfluentConsumerFatalError(error, _consumer);
+                break;
+            case nameof(KafkaLoggerExtensions.LogPollTimeoutAutoRecovery):
+                silverbackLogger.LogPollTimeoutAutoRecovery(logMessage, _consumer);
+                break;
+            case nameof(KafkaLoggerExtensions.LogPollTimeoutNoAutoRecovery):
+                silverbackLogger.LogPollTimeoutNoAutoRecovery(logMessage, _consumer);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentProducerError):
+                silverbackLogger.LogConfluentProducerError(error, _producer);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentProducerFatalError):
+                silverbackLogger.LogConfluentProducerFatalError(error, _producer);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentProducerLogCritical):
+                silverbackLogger.LogConfluentProducerLogCritical(logMessage, _transactionalProducerWrapper);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentProducerLogError):
+                silverbackLogger.LogConfluentProducerLogError(logMessage, _transactionalProducerWrapper);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentProducerLogWarning):
+                silverbackLogger.LogConfluentProducerLogWarning(logMessage, _transactionalProducerWrapper);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentProducerLogInformation):
+                silverbackLogger.LogConfluentProducerLogInformation(logMessage, _transactionalProducerWrapper);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentProducerLogDebug):
+                silverbackLogger.LogConfluentProducerLogDebug(logMessage, _transactionalProducerWrapper);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentConsumerLogCritical):
+                silverbackLogger.LogConfluentConsumerLogCritical(logMessage, _consumer);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentConsumerLogError):
+                silverbackLogger.LogConfluentConsumerLogError(logMessage, _consumer);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentConsumerLogWarning):
+                silverbackLogger.LogConfluentConsumerLogWarning(logMessage, _consumer);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentConsumerLogInformation):
+                silverbackLogger.LogConfluentConsumerLogInformation(logMessage, _consumer);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentConsumerLogDebug):
+                silverbackLogger.LogConfluentConsumerLogDebug(logMessage, _consumer);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentAdminClientError):
+                silverbackLogger.LogConfluentAdminClientError(error);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentAdminClientFatalError):
+                silverbackLogger.LogConfluentAdminClientFatalError(error);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentAdminClientLogCritical):
+                silverbackLogger.LogConfluentAdminClientLogCritical(logMessage);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentAdminClientLogError):
+                silverbackLogger.LogConfluentAdminClientLogError(logMessage);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentAdminClientLogWarning):
+                silverbackLogger.LogConfluentAdminClientLogWarning(logMessage);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentAdminClientLogInformation):
+                silverbackLogger.LogConfluentAdminClientLogInformation(logMessage);
+                break;
+            case nameof(KafkaLoggerExtensions.LogConfluentAdminClientLogDebug):
+                silverbackLogger.LogConfluentAdminClientLogDebug(logMessage);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(methodName), methodName, "Unexpected log method.");
+        }
+    }
 }
