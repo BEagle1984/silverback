@@ -116,9 +116,17 @@ internal abstract class CallbacksInvoker<TCallbackBase, TException>
 
         try
         {
-            (IEnumerable<TCallback> services, scope) = GetCallbacks<TCallback>(scopedServiceProvider, scope);
+            if (scopedServiceProvider == null)
+            {
+                scope = TryCreateServiceScope();
 
-            foreach (TCallback service in services)
+                if (scope == null)
+                    return;
+
+                scopedServiceProvider = scope.ServiceProvider;
+            }
+
+            foreach (TCallback service in GetCallbacks<TCallback>(scopedServiceProvider))
             {
                 TryInvoke(service, action);
             }
@@ -148,9 +156,17 @@ internal abstract class CallbacksInvoker<TCallbackBase, TException>
 
         try
         {
-            (IEnumerable<TCallback> services, scope) = GetCallbacks<TCallback>(scopedServiceProvider, scope);
+            if (scopedServiceProvider == null)
+            {
+                scope = TryCreateServiceScope();
 
-            foreach (TCallback service in services)
+                if (scope == null)
+                    return;
+
+                scopedServiceProvider = scope.ServiceProvider;
+            }
+
+            foreach (TCallback service in GetCallbacks<TCallback>(scopedServiceProvider))
             {
                 await TryInvokeAsync(service, action).ConfigureAwait(false);
             }
@@ -169,22 +185,6 @@ internal abstract class CallbacksInvoker<TCallbackBase, TException>
             else
                 scope?.Dispose();
         }
-    }
-
-    private (IEnumerable<TCallback> Services, IServiceScope? Scope) GetCallbacks<TCallback>(IServiceProvider? scopedServiceProvider, IServiceScope? scope)
-    {
-        if (scopedServiceProvider == null)
-        {
-            scope = TryCreateServiceScope();
-
-            if (scope == null)
-                return ([], null);
-
-            scopedServiceProvider = scope.ServiceProvider;
-        }
-
-        IEnumerable<TCallback> services = GetCallbacks<TCallback>(scopedServiceProvider);
-        return (services, scope);
     }
 
     private IEnumerable<TCallback> GetCallbacks<TCallback>(IServiceProvider scopedServiceProvider)

@@ -173,6 +173,31 @@ public class BrokerClientCallbacksInvokerTests
     }
 
     [Fact]
+    public void Invoke_ShouldDisposeScope_WhenCallbacksCannotBeResolved()
+    {
+        IServiceProvider scopedServiceProvider = Substitute.For<IServiceProvider>();
+        scopedServiceProvider
+            .GetService(typeof(IEnumerable<IBrokerClientCallback>))
+            .Throws(new InvalidOperationException("test"));
+
+        IServiceScope scope = Substitute.For<IServiceScope>();
+        scope.ServiceProvider.Returns(scopedServiceProvider);
+
+        IServiceScopeFactory serviceScopeFactory = Substitute.For<IServiceScopeFactory>();
+        serviceScopeFactory.CreateScope().Returns(scope);
+
+        IBrokerClientCallbacksInvoker invoker = new BrokerClientCallbacksInvoker(
+            serviceScopeFactory,
+            new FakeHostApplicationLifetime(),
+            new SilverbackLoggerSubstitute<BrokerClientCallbacksInvoker>());
+
+        Action act = () => invoker.Invoke<ICallbackOne>(handler => handler.Handle());
+
+        act.ShouldThrow<BrokerClientCallbackInvocationException>();
+        scope.Received(1).Dispose();
+    }
+
+    [Fact]
     public void Invoke_ShouldInvokeCallbackDuringShutdown()
     {
         CallbackOneHandlerOne callbackOneHandlerOne = new();
@@ -398,6 +423,31 @@ public class BrokerClientCallbacksInvokerTests
         await invoker.InvokeAsync<ICallbackOneAsync>(handler => handler.HandleAsync());
 
         callbackOneHandlerOne.CallCount.ShouldBe(1);
+        scope.Received(1).Dispose();
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ShouldDisposeScope_WhenCallbacksCannotBeResolved()
+    {
+        IServiceProvider scopedServiceProvider = Substitute.For<IServiceProvider>();
+        scopedServiceProvider
+            .GetService(typeof(IEnumerable<IBrokerClientCallback>))
+            .Throws(new InvalidOperationException("test"));
+
+        IServiceScope scope = Substitute.For<IServiceScope>();
+        scope.ServiceProvider.Returns(scopedServiceProvider);
+
+        IServiceScopeFactory serviceScopeFactory = Substitute.For<IServiceScopeFactory>();
+        serviceScopeFactory.CreateScope().Returns(scope);
+
+        IBrokerClientCallbacksInvoker invoker = new BrokerClientCallbacksInvoker(
+            serviceScopeFactory,
+            new FakeHostApplicationLifetime(),
+            new SilverbackLoggerSubstitute<BrokerClientCallbacksInvoker>());
+
+        Func<Task> act = () => invoker.InvokeAsync<ICallbackOneAsync>(handler => handler.HandleAsync()).AsTask();
+
+        await act.ShouldThrowAsync<BrokerClientCallbackInvocationException>();
         scope.Received(1).Dispose();
     }
 
