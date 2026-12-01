@@ -9,9 +9,9 @@ using Silverback.Messaging.Producing.TransactionalOutbox;
 using Silverback.Tests.Logging;
 using Xunit;
 
-namespace Silverback.Tests.Integration.Messaging.Configuration;
+namespace Silverback.Tests.Integration.Configuration;
 
-public class SilverbackBuilderWithConnectionToExtensionsTests
+public partial class SilverbackBuilderIntegrationExtensionsTests
 {
     [Fact]
     public void WithConnectionToMessageBroker_ShouldRegisterClientsCollections()
