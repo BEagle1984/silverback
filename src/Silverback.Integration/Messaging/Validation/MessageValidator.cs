@@ -87,8 +87,11 @@ internal static class MessageValidator
     {
         bool result = true;
 
-        foreach (object valueItem in enumerable)
+        foreach (object? valueItem in enumerable)
         {
+            if (valueItem == null)
+                continue;
+
             bool nextResult = ValidateNestedObject(valueItem, results, visitedReferences);
             if (result)
                 result = nextResult;

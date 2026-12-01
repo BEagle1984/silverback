@@ -134,6 +134,20 @@ public class MessageValidatorTests
     }
 
     [Fact]
+    public void IsValid_ShouldSkipNullItems_WhenNestedCollectionContainsNull()
+    {
+        MessageWithNestedCollection message = new()
+        {
+            Items = [null!, new NestedModel { Value = "123456" }]
+        };
+
+        bool result = MessageValidator.IsValid(message, MessageValidationMode.LogWarning, out string? validationErrors);
+
+        result.ShouldBeFalse();
+        validationErrors.ShouldBe($"{Environment.NewLine}- The field Value must be a string with a maximum length of 5.");
+    }
+
+    [Fact]
     public void IsValid_ShouldReturnTrue_WhenObjectGraphContainsCycles()
     {
         TreeNode root = new() { Name = "root" };
