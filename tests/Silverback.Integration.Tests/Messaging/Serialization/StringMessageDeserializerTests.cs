@@ -83,14 +83,31 @@ public class StringMessageDeserializerTests
     }
 
     [Fact]
+    public void RequireHeaders_ShouldReturnFalse()
+    {
+        StringMessageDeserializer<StringMessage<TestEventOne>> deserializer = new();
+
+        deserializer.RequireHeaders.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GetCompatibleSerializer_ShouldReturnStringMessageSerializerWithSameEncoding()
+    {
+        StringMessageDeserializer<StringMessage<TestEventOne>> deserializer = new(MessageEncoding.Unicode);
+
+        IMessageSerializer serializer = deserializer.GetCompatibleSerializer();
+
+        serializer.ShouldBeOfType<StringMessageSerializer>().Encoding.ShouldBe(MessageEncoding.Unicode);
+    }
+
+    [Fact]
     public void Equals_ShouldReturnTrue_WhenSameInstance()
     {
         StringMessageDeserializer<StringMessage<TestEventOne>> deserializer1 = new();
         StringMessageDeserializer<StringMessage<TestEventOne>> deserializer2 = deserializer1;
 
-        bool result = Equals(deserializer1, deserializer2);
-
-        result.ShouldBeTrue();
+        deserializer1.Equals(deserializer2).ShouldBeTrue();
+        deserializer1.Equals((object)deserializer2).ShouldBeTrue();
     }
 
     [Fact]
@@ -136,5 +153,24 @@ public class StringMessageDeserializerTests
         bool result = Equals(deserializer1, deserializer2);
 
         result.ShouldBeFalse();
+    }
+
+    [Fact]
+    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
+    public void Equals_ShouldReturnFalse_WhenOtherIsNull()
+    {
+        StringMessageDeserializer<StringMessage<TestEventOne>> deserializer = new();
+
+        deserializer.Equals(null).ShouldBeFalse();
+        deserializer.Equals((object?)null).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GetHashCode_ShouldReturnSameValue_WhenEqual()
+    {
+        StringMessageDeserializer<StringMessage<TestEventOne>> deserializer1 = new();
+        StringMessageDeserializer<StringMessage<TestEventOne>> deserializer2 = new();
+
+        deserializer1.GetHashCode().ShouldBe(deserializer2.GetHashCode());
     }
 }

@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Shouldly;
 using Silverback.Messaging.BinaryMessages;
 using Silverback.Messaging.Messages;
+using Silverback.Messaging.Serialization;
 using Silverback.Tests.Types;
 using Silverback.Util;
 using Xunit;
@@ -199,14 +200,31 @@ public class BinaryMessageDeserializerTests
     }
 
     [Fact]
+    public void RequireHeaders_ShouldReturnFalse()
+    {
+        BinaryMessageDeserializer<BinaryMessage> deserializer = new();
+
+        deserializer.RequireHeaders.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GetCompatibleSerializer_ShouldReturnBinaryMessageSerializer()
+    {
+        BinaryMessageDeserializer<BinaryMessage> deserializer = new();
+
+        IMessageSerializer serializer = deserializer.GetCompatibleSerializer();
+
+        serializer.ShouldBeOfType<BinaryMessageSerializer>();
+    }
+
+    [Fact]
     public void Equals_ShouldReturnTrue_WhenSameInstance()
     {
         BinaryMessageDeserializer<BinaryMessage> deserializer1 = new();
         BinaryMessageDeserializer<BinaryMessage> deserializer2 = deserializer1;
 
-        bool result = Equals(deserializer1, deserializer2);
-
-        result.ShouldBeTrue();
+        deserializer1.Equals(deserializer2).ShouldBeTrue();
+        deserializer1.Equals((object)deserializer2).ShouldBeTrue();
     }
 
     [Fact]
@@ -222,6 +240,17 @@ public class BinaryMessageDeserializerTests
     }
 
     [Fact]
+    public void Equals_ShouldReturnTrue_WhenSameType()
+    {
+        BinaryMessageDeserializer<BinaryMessage> deserializer1 = new();
+        BinaryMessageDeserializer<BinaryMessage> deserializer2 = new();
+
+        bool result = Equals(deserializer1, deserializer2);
+
+        result.ShouldBeTrue();
+    }
+
+    [Fact]
     [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
     public void Equals_ShouldReturnFalse_WhenOtherIsNull()
     {
@@ -229,6 +258,15 @@ public class BinaryMessageDeserializerTests
 
         deserializer.Equals(null).ShouldBeFalse();
         deserializer.Equals((object?)null).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GetHashCode_ShouldReturnSameValue_WhenEqual()
+    {
+        BinaryMessageDeserializer<BinaryMessage> deserializer1 = new();
+        BinaryMessageDeserializer<BinaryMessage> deserializer2 = new();
+
+        deserializer1.GetHashCode().ShouldBe(deserializer2.GetHashCode());
     }
 
     private sealed class InheritedBinaryMessage : BinaryMessage;

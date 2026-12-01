@@ -1,6 +1,7 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using Newtonsoft.Json;
 using Shouldly;
 using Silverback.Messaging.Configuration;
@@ -38,8 +39,9 @@ public class NewtonsoftJsonMessageDeserializerBuilderTests
     public void UseModel_ShouldSetSerializerType_WhenPassingType()
     {
         NewtonsoftJsonMessageDeserializerBuilder builder = new();
+        Type messageType = typeof(TestEventOne);
 
-        IMessageDeserializer deserializer = builder.UseModel<TestEventOne>().Build();
+        IMessageDeserializer deserializer = builder.UseModel(messageType).Build();
 
         deserializer.ShouldBeOfType<NewtonsoftJsonMessageDeserializer<TestEventOne>>();
     }

@@ -64,7 +64,9 @@ internal static class JsonSerializerOptionsComparer
             return true;
 
         return ComparedProperties.All(property => PropertyValuesEqual(property.GetValue(x), property.GetValue(y))) &&
-               GetEffectiveResolvers(x).SequenceEqual(GetEffectiveResolvers(y), ResolverEqualityComparer.Instance);
+               GetEffectiveResolvers(x, IsSourceGenReflectionFallbackEnabled).SequenceEqual(
+                   GetEffectiveResolvers(y, IsSourceGenReflectionFallbackEnabled),
+                   ResolverEqualityComparer.Instance);
     }
 
     // The collections, such as the converters, are compared item by item, since each options instance has its own list instance, which
@@ -78,8 +80,10 @@ internal static class JsonSerializerOptionsComparer
     }
 
     // With the .NET 6 compatibility switch enabled, a context set directly as TypeInfoResolver (not in a chain) falls back to reflection
-    private static IEnumerable<IJsonTypeInfoResolver?> GetEffectiveResolvers(JsonSerializerOptions options) =>
-        IsSourceGenReflectionFallbackEnabled && options.TypeInfoResolver is JsonSerializerContext context
+    internal static IEnumerable<IJsonTypeInfoResolver?> GetEffectiveResolvers(
+        JsonSerializerOptions options,
+        bool isSourceGenReflectionFallbackEnabled) =>
+        isSourceGenReflectionFallbackEnabled && options.TypeInfoResolver is JsonSerializerContext context
             ? [context, JsonSerializerOptions.Default.TypeInfoResolver]
             : GetResolvers(options.TypeInfoResolver);
 
@@ -98,7 +102,7 @@ internal static class JsonSerializerOptionsComparer
         return [resolver];
     }
 
-    private sealed class ResolverEqualityComparer : IEqualityComparer<IJsonTypeInfoResolver?>
+    internal sealed class ResolverEqualityComparer : IEqualityComparer<IJsonTypeInfoResolver?>
     {
         public static ResolverEqualityComparer Instance { get; } = new();
 
