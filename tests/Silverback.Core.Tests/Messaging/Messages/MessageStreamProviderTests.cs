@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1068,14 +1069,138 @@ public class MessageStreamProviderTests
     }
 
     [Fact]
+    [SuppressMessage("Usage", "CA2263:Prefer generic overload when type is known", Justification = "Testing the non-generic overload")]
     public void CreateStream_ShouldReturnEquivalentInstance_WhenGenericAndNonGenericVersionsAreUsed()
     {
         MessageStreamProvider<IMessage> provider = new();
 
         IMessageStreamEnumerable<IEvent> stream1 = provider.CreateStream<IEvent>();
-        IMessageStreamEnumerable<object> stream2 = provider.CreateStream<IEvent>();
+        IMessageStreamEnumerable<object> stream2 = provider.CreateStream(typeof(IEvent));
 
         stream2.ShouldBeOfType(stream1.GetType());
+    }
+
+    [Fact]
+    public void IsCompletedOrAborted_ShouldReturnFalse_WhenNotCompletedOrAborted()
+    {
+        MessageStreamProvider<IMessage> provider = new();
+
+        provider.IsCompletedOrAborted.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void IsCompletedOrAborted_ShouldReturnTrue_WhenAborted()
+    {
+        MessageStreamProvider<IMessage> provider = new();
+
+        provider.Abort();
+
+        provider.IsCompletedOrAborted.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task IsCompletedOrAborted_ShouldReturnTrue_WhenCompleted()
+    {
+        MessageStreamProvider<IMessage> provider = new();
+
+        await provider.CompleteAsync().AsTask().WaitAsync(Timeout);
+
+        provider.IsCompletedOrAborted.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Abort_ShouldThrow_WhenAlreadyCompleted()
+    {
+        MessageStreamProvider<IMessage> provider = new();
+        await provider.CompleteAsync().AsTask().WaitAsync(Timeout);
+
+        Action act = provider.Abort;
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The streams are already completed.");
+    }
+
+    [Fact]
+    public async Task CompleteAsync_ShouldNotThrow_WhenAlreadyCompleted()
+    {
+        MessageStreamProvider<IMessage> provider = new();
+        await provider.CompleteAsync().AsTask().WaitAsync(Timeout);
+
+        Exception? exception = await Record.ExceptionAsync(() => provider.CompleteAsync().AsTask().WaitAsync(Timeout));
+
+        exception.ShouldBeNull();
+        provider.IsCompletedOrAborted.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task CompleteAsync_ShouldReturnImmediately_WhenAlreadyCompleting()
+    {
+        MessageStreamProvider<IMessage> provider = new();
+        ILazyMessageStreamEnumerable<TestEventOne> lazyStream = provider.CreateLazyStream<TestEventOne>();
+        Task<int> pendingPushTask = provider.PushAsync(new TestEventOne());
+        await using IAsyncEnumerator<TestEventOne> enumerator = lazyStream.Stream.ShouldNotBeNull().GetAsyncEnumerator();
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+
+        // The completion waits for the subscriber to pull the next message
+        Task completeTask = provider.CompleteAsync().AsTask();
+        Task reentrantCompleteTask = provider.CompleteAsync().AsTask();
+
+        reentrantCompleteTask.IsCompletedSuccessfully.ShouldBeTrue();
+        completeTask.IsCompleted.ShouldBeFalse();
+        provider.IsCompletedOrAborted.ShouldBeFalse();
+
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeFalse();
+        (await pendingPushTask.WaitAsync(Timeout)).ShouldBe(1);
+        await completeTask.WaitAsync(Timeout);
+        provider.IsCompletedOrAborted.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Abort_ShouldReturnImmediately_WhenCompleting()
+    {
+        MessageStreamProvider<IMessage> provider = new();
+        ILazyMessageStreamEnumerable<TestEventOne> lazyStream = provider.CreateLazyStream<TestEventOne>();
+        Task<int> pendingPushTask = provider.PushAsync(new TestEventOne());
+        await using IAsyncEnumerator<TestEventOne> enumerator = lazyStream.Stream.ShouldNotBeNull().GetAsyncEnumerator();
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+
+        // The completion waits for the subscriber to pull the next message
+        Task completeTask = provider.CompleteAsync().AsTask();
+        await Task.Run(provider.Abort).WaitAsync(Timeout);
+
+        pendingPushTask.IsCompleted.ShouldBeFalse();
+        provider.IsCompletedOrAborted.ShouldBeFalse();
+
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeFalse();
+        (await pendingPushTask.WaitAsync(Timeout)).ShouldBe(1);
+        await completeTask.WaitAsync(Timeout);
+        provider.IsCompletedOrAborted.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task PushAsync_ShouldNotPushMessage_WhenCancellationIsRequested()
+    {
+        MessageStreamProvider<IMessage> provider = new();
+        ILazyMessageStreamEnumerable<TestEventOne> lazyStream = provider.CreateLazyStream<TestEventOne>();
+        using CancellationTokenSource cancellationTokenSource = new();
+        await cancellationTokenSource.CancelAsync();
+
+        int pushedCount = await provider
+            .PushAsync(new TestEventOne(), false, cancellationToken: cancellationTokenSource.Token)
+            .WaitAsync(Timeout);
+
+        pushedCount.ShouldBe(0);
+        lazyStream.Stream.ShouldBeNull();
+    }
+
+    [Fact]
+    public void Dispose_ShouldNotThrow_WhenCalledTwice()
+    {
+        MessageStreamProvider<IMessage> provider = new();
+        provider.Dispose();
+
+        Exception? exception = Record.Exception(provider.Dispose);
+
+        exception.ShouldBeNull();
     }
 
     private static async Task AbortAndWaitForPendingPushAsync(MessageStreamProvider provider, Task pendingPushTask)
