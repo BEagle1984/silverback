@@ -130,15 +130,11 @@ internal sealed class ConsumeLoopHandler : IDisposable
         if (stopping.IsCompleted)
             return Task.CompletedTask;
 
-        TaskCompletionSource<bool>? completion = _pendingPollTaskCompletionSource;
-
-        if (completion == null)
-        {
-            TaskCompletionSource<bool> newCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            // The only caller serializes the calls under the assignment lock, but the exchange keeps the method safe without it
-            completion = Interlocked.CompareExchange(ref _pendingPollTaskCompletionSource, newCompletion, null) ?? newCompletion;
-        }
+        // Joins the wait already pending, if any. The only caller serializes the calls under the assignment lock, but the exchange keeps
+        // the method safe without it.
+        TaskCompletionSource<bool> newCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> completion =
+            Interlocked.CompareExchange(ref _pendingPollTaskCompletionSource, newCompletion, null) ?? newCompletion;
 
         // Stopping also completes the wait if the last poll finished before this request was registered
         return Task.WhenAny(completion.Task, stopping);
@@ -266,12 +262,8 @@ internal sealed class ConsumeLoopHandler : IDisposable
         }
     }
 
-    private void NotifyPollCompleted()
-    {
-        // Null only if two loops overlapping on a stop and start cleared the field concurrently
-        if (_pendingPollTaskCompletionSource != null)
-            Interlocked.Exchange(ref _pendingPollTaskCompletionSource, null)?.TrySetResult(true);
-    }
+    // Two loops overlapping on a stop and a start can notify concurrently: the exchange completes the pending wait only once
+    private void NotifyPollCompleted() => Interlocked.Exchange(ref _pendingPollTaskCompletionSource, null)?.TrySetResult(true);
 
     [SuppressMessage("Performance", "CA1848:Use the LoggerMessage delegates", Justification = "Temporary tracing")]
     private ConsumeResult<byte[]?, byte[]?>? Consume(IConfluentConsumerWrapper client, CancellationToken cancellationToken)
