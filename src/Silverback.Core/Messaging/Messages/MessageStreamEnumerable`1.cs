@@ -240,6 +240,7 @@ internal sealed class MessageStreamEnumerable<TMessage> : IMessageStreamEnumerab
         }
     }
 
+    [ExcludeFromCodeCoverage(Justification = "The stream is disposed before a push releases the write lock only when the push races the completion or the abort and the disposal of the stream, which the tests can't interleave deterministically")]
     private void ReleaseWriteLock()
     {
         try
@@ -248,7 +249,7 @@ internal sealed class MessageStreamEnumerable<TMessage> : IMessageStreamEnumerab
         }
         catch (ObjectDisposedException)
         {
-            // Ignore: the stream can be disposed as soon as it's aborted (e.g., when the push is canceled)
+            // Ignore: the stream can be disposed as soon as it's completed or aborted (e.g., when the push is canceled)
         }
     }
 
@@ -269,39 +270,52 @@ internal sealed class MessageStreamEnumerable<TMessage> : IMessageStreamEnumerab
         }
     }
 
-    [SuppressMessage("Minor Bug", "S2955:Generic parameters not constrained to reference types should not be compared to \"null\"", Justification = "The null check is intentional: it skips the null messages and is simply never true for a non-nullable value type")]
     private IEnumerable<TMessage> GetEnumerable()
     {
-        while (WaitForNextAsync(CancellationToken.None).SafeWait())
+        while (true)
         {
-            // Read the message once: the push clears it when it's canceled (e.g., by the abort)
-            TMessage? current = _current;
+            (bool hasNext, TMessage? message) = WaitForNextMessageAsync(CancellationToken.None).SafeWait();
 
-            if (!_hasCurrent || current == null)
-                continue;
+            if (!hasNext)
+                yield break;
 
             _onPullAction?.Invoke(_onPullActionArgument);
 
-            yield return current;
+            yield return message!;
         }
     }
 
     [SuppressMessage("Style", "VSTHRD200:Use \"Async\" suffix for async methods", Justification = "Reviewed")]
-    [SuppressMessage("Minor Bug", "S2955:Generic parameters not constrained to reference types should not be compared to \"null\"", Justification = "The null check is intentional: it skips the null messages and is simply never true for a non-nullable value type")]
     private async IAsyncEnumerable<TMessage> GetAsyncEnumerable([EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        while (await WaitForNextAsync(cancellationToken).ConfigureAwait(false))
+        while (true)
         {
-            // Read the message once: the push clears it when it's canceled (e.g., by the abort)
-            TMessage? current = _current;
+            (bool hasNext, TMessage? message) = await WaitForNextMessageAsync(cancellationToken).ConfigureAwait(false);
 
-            if (!_hasCurrent || current == null)
-                continue;
+            if (!hasNext)
+                yield break;
 
             _onPullAction?.Invoke(_onPullActionArgument);
 
-            yield return current;
+            yield return message!;
         }
+    }
+
+    // Waits for the next message, which is never null when HasNext is true. The message is read once and skipped if the push already
+    // cleared it, which it does when it's canceled (e.g., by the abort).
+    [ExcludeFromCodeCoverage(Justification = "A canceled push withdraws its message only when it races the subscriber reading it, which the tests can't interleave deterministically")]
+    [SuppressMessage("Minor Bug", "S2955:Generic parameters not constrained to reference types should not be compared to \"null\"", Justification = "The null check is intentional: it skips the message withdrawn by a canceled push, and is simply never true for a non-nullable value type")]
+    private async ValueTask<(bool HasNext, TMessage? Message)> WaitForNextMessageAsync(CancellationToken cancellationToken)
+    {
+        while (await WaitForNextAsync(cancellationToken).ConfigureAwait(false))
+        {
+            TMessage? current = _current;
+
+            if (_hasCurrent && current != null)
+                return (true, current);
+        }
+
+        return (false, default);
     }
 
     [SuppressMessage("ReSharper", "InconsistentlySynchronizedField", Justification = "The lock is important to avoid multiple complete/abort, here is not important")]

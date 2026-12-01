@@ -434,6 +434,22 @@ public class MessageStreamEnumerableTests
     }
 
     [Fact]
+    public async Task GetAsyncEnumerator_ShouldInvokeOnPullAction_WhenMessageIsPulled()
+    {
+        MessageStreamEnumerable<Message> stream = new();
+        await using IAsyncEnumerator<Message> enumerator = stream.GetAsyncEnumerator();
+        List<object?> pullActionArguments = [];
+
+        Task pushTask = stream.PushAsync(new Message(1), pullActionArguments.Add, "argument");
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+
+        enumerator.Current.Value.ShouldBe(1);
+        pullActionArguments.ShouldBe(["argument"]);
+
+        await AbortAndWaitForPendingPushAsync(stream, pushTask);
+    }
+
+    [Fact]
     public async Task GetEnumerator_ShouldEnumerateMessages_WhenUsingNonGenericEnumerator()
     {
         MessageStreamEnumerable<Message> stream = new();
