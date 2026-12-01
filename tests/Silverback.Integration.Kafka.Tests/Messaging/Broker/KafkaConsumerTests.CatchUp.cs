@@ -17,6 +17,18 @@ namespace Silverback.Tests.Integration.Kafka.Messaging.Broker;
 
 public partial class KafkaConsumerTests
 {
+    [Fact]
+    public void GetLastCommittedOffset_ShouldReturnOffsetPrecedingRollbackOffset() =>
+        KafkaConsumer.GetLastCommittedOffset(new KafkaOffset("topic", 0, 42)).ShouldBe(41);
+
+    [Fact]
+    public void GetLastCommittedOffset_ShouldReturnNull_WhenRollbackOffsetIsUnset() =>
+        KafkaConsumer.GetLastCommittedOffset(new KafkaOffset(new TopicPartition("topic", 0), Offset.Unset)).ShouldBeNull();
+
+    [Fact]
+    public void GetLastCommittedOffset_ShouldReturnNull_WhenPartitionIsNotTracked() =>
+        KafkaConsumer.GetLastCommittedOffset(null).ShouldBeNull();
+
     [Theory]
     [InlineData(CatchUpMode.Disconnect, 1)]
     [InlineData(CatchUpMode.KeepConsuming, 0)]

@@ -231,6 +231,11 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         return _catchUp.WaitUntilCaughtUpAsync(cancellationToken);
     }
 
+    // The rollback offset is the first uncommitted one. It's null only if it's read outside the assignment lock between the untracking and
+    // the re-tracking of the partition by a concurrent Seek.
+    internal static long? GetLastCommittedOffset(KafkaOffset? rollbackOffset) =>
+        rollbackOffset is { IsSpecial: false } ? rollbackOffset.Offset.Value - 1 : null;
+
     internal IReadOnlyCollection<TopicPartitionOffset> OnPartitionsAssigned(IReadOnlyCollection<TopicPartitionOffset> topicPartitionOffsets)
     {
         // The assignment is never rejected: Confluent.Kafka requires the cooperative one to be returned unchanged, and a rejected
@@ -518,6 +523,21 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
             NotifyIfCaughtUp(notification);
         }
+    }
+
+    // Must be called while holding the assignment lock. The partition doesn't need to be consumed any further before disconnecting.
+    internal void PauseAtEndCore(TopicPartition topicPartition)
+    {
+        // A revoked partition is reached only if the revocation races with a reader checking the last record before the end, outside
+        // the assignment lock
+        if (_catchUp.Mode != CatchUpMode.Disconnect || _catchUpPausedPartitions.Contains(topicPartition) ||
+            !IsNotRevoked(topicPartition) || Client.Status != ClientStatus.Initialized)
+        {
+            return;
+        }
+
+        Client.Pause([topicPartition]);
+        _catchUpPausedPartitions.Add(topicPartition);
     }
 
     // Called by the channel reader after a record (or the end of the partition, with a null offset) is read, while catching up. The
@@ -837,11 +857,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             .Max();
 
         // Read after the sequences in the store: a sequence committed and removed from the store meanwhile is reflected here
-        KafkaOffset? rollbackOffset = _offsets.GetRollbackOffset(topicPartition);
-
-        // Null only if this read, done outside the assignment lock, falls between the untracking and the re-tracking of the partition by
-        // a concurrent Seek
-        long? lastCommittedOffset = rollbackOffset is { IsSpecial: false } ? rollbackOffset.Offset.Value - 1 : null;
+        long? lastCommittedOffset = GetLastCommittedOffset(_offsets.GetRollbackOffset(topicPartition));
 
         long? lastOffset = new[] { lastInFlightOffset, lastCommittedOffset }.Max();
 
@@ -1039,21 +1055,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     private bool IsCurrentChannelCore(PartitionChannel channel, Guid channelInstanceId, TopicPartition topicPartition) =>
         !channel.ReadCancellationToken.IsCancellationRequested && channel.InstanceId == channelInstanceId &&
         _channelsManager.GetChannel(topicPartition) == channel;
-
-    // Must be called while holding the assignment lock. The partition doesn't need to be consumed any further before disconnecting.
-    private void PauseAtEndCore(TopicPartition topicPartition)
-    {
-        // A revoked partition is reached only if the revocation races with a reader checking the last record before the end, outside
-        // the assignment lock
-        if (_catchUp.Mode != CatchUpMode.Disconnect || _catchUpPausedPartitions.Contains(topicPartition) ||
-            !IsNotRevoked(topicPartition) || Client.Status != ClientStatus.Initialized)
-        {
-            return;
-        }
-
-        Client.Pause([topicPartition]);
-        _catchUpPausedPartitions.Add(topicPartition);
-    }
 
     // The notification runs in its own task: it's triggered by the polling, the reading or the commit, which the disconnect waits for
     private void NotifyIfCaughtUp(CatchUpTracker.CaughtUpNotification? notification)
