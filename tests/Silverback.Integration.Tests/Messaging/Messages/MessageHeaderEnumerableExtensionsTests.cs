@@ -251,6 +251,21 @@ public class MessageHeaderEnumerableExtensionsTests
     }
 
     [Fact]
+    public void GetValue_ShouldThrow_WhenValueCannotBeConvertedAndThrowIfNotFoundIsTrue()
+    {
+        IEnumerable<MessageHeader> headers =
+        [
+            new("header1", "not-a-value")
+        ];
+
+        Action act = () => headers.GetValue<int>("header1", true);
+
+        InvalidOperationException exception = act.ShouldThrow<InvalidOperationException>();
+        exception.Message.ShouldBe("The 'header1' header cannot be converted to Int32.");
+        exception.InnerException.ShouldNotBeNull();
+    }
+
+    [Fact]
     public void GetValue_ShouldReturnNull_WhenHeaderDoesNotExistDespiteConversion()
     {
         IEnumerable<MessageHeader> headers =

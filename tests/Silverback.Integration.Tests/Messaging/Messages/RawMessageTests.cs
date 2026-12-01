@@ -66,6 +66,40 @@ public class RawMessageTests
     }
 
     [Fact]
+    public void ImplicitOperator_ShouldCreateMessageWithNullContent_WhenConvertingFromNullByteArray()
+    {
+        byte[]? content = null;
+
+        RawMessage message1 = content;
+        RawMessage<TestEventOne> message2 = content;
+
+        message1.Content.ShouldBeNull();
+        message2.Content.ShouldBeNull();
+    }
+
+    [Fact]
+    public void ImplicitOperator_ShouldReturnNull_WhenConvertingNullMessage()
+    {
+        RawMessage? message = null;
+
+        Stream? stream = message;
+        byte[]? bytes = message;
+
+        stream.ShouldBeNull();
+        bytes.ShouldBeNull();
+    }
+
+    [Fact]
+    public void FromByteArray_ShouldCreateMessageWithNullContent_WhenByteArrayIsNull()
+    {
+        RawMessage message1 = RawMessage.FromByteArray(null);
+        RawMessage<TestEventOne> message2 = RawMessage<TestEventOne>.FromByteArray(null);
+
+        message1.Content.ShouldBeNull();
+        message2.Content.ShouldBeNull();
+    }
+
+    [Fact]
     public void FromStream_ShouldCreateMessage()
     {
         Stream content1 = new MemoryStream([0x01, 0x02, 0x03]);

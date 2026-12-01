@@ -106,6 +106,32 @@ public class TombstoneMessageArgumentResolverTests
     }
 
     [Fact]
+    public void SkipInvocationIfNull_ShouldReturnTrue()
+    {
+        TombstoneMessageArgumentResolver resolver = new();
+
+        resolver.SkipInvocationIfNull.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void GetValue_ShouldReturnNull_WhenEnvelopeIsNotTombstone()
+    {
+        TombstoneMessageArgumentResolver resolver = new();
+        IInboundEnvelope envelope = new InboundEnvelope<TestEventOne>(
+            new RawInboundEnvelope(
+                (byte[]?)null,
+                [new MessageHeader(DefaultMessageHeaders.MessageKey, "42")],
+                TestConsumerEndpoint.GetDefault(),
+                Substitute.For<IConsumer>(),
+                new TestOffset()),
+            new TestEventOne());
+
+        object? value = resolver.GetValue(envelope, typeof(Tombstone));
+
+        value.ShouldBeNull();
+    }
+
+    [Fact]
     public void GetValue_ShouldReturnTombstone_WhenParameterTypeIsTombstone()
     {
         TombstoneMessageArgumentResolver resolver = new();

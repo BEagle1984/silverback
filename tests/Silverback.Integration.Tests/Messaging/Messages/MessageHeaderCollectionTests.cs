@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using Shouldly;
 using Silverback.Messaging.Messages;
@@ -12,6 +13,28 @@ namespace Silverback.Tests.Integration.Messaging.Messages;
 [SuppressMessage("Style", "IDE0028:Simplify collection initialization", Justification = "Make the tested method evident")]
 public class MessageHeaderCollectionTests
 {
+    [Fact]
+    public void Constructor_ShouldCopyHeaders()
+    {
+        List<MessageHeader> headers =
+        [
+            new("one", "1"),
+            new("two", "2")
+        ];
+
+        MessageHeaderCollection collection = new(headers);
+        collection.Add("three", "3");
+
+        collection.ShouldBe(
+            new[]
+            {
+                new MessageHeader("one", "1"),
+                new MessageHeader("two", "2"),
+                new MessageHeader("three", "3")
+            });
+        headers.Count.ShouldBe(2);
+    }
+
     [Fact]
     public void IntIndexer_ShouldReturnHeader()
     {
@@ -278,6 +301,26 @@ public class MessageHeaderCollectionTests
     }
 
     [Fact]
+    public void Replace_ShouldReplaceWithNullValue_WhenObjectValueIsNull()
+    {
+        MessageHeaderCollection collection = new()
+        {
+            { "one", "1" },
+            { "two", "2" }
+        };
+
+        int affected = collection.Replace("one", (object?)null);
+
+        affected.ShouldBe(1);
+        collection.ShouldBe(
+            new[]
+            {
+                new MessageHeader("one", null),
+                new MessageHeader("two", "2")
+            });
+    }
+
+    [Fact]
     public void Replace_ShouldConvertDateTimeToStringWithInvariantCulture()
     {
         MessageHeaderCollection collection = new()
@@ -445,6 +488,24 @@ public class MessageHeaderCollectionTests
                 new MessageHeader("one", "1"),
                 new MessageHeader("two", "2"),
                 new MessageHeader("three", "3")
+            });
+    }
+
+    [Fact]
+    public void AddIfNotExists_ShouldAddHeaderWithNullValue_WhenObjectValueIsNull()
+    {
+        MessageHeaderCollection collection = new()
+        {
+            { "one", "1" }
+        };
+
+        collection.AddIfNotExists("two", (object?)null);
+
+        collection.ShouldBe(
+            new[]
+            {
+                new MessageHeader("one", "1"),
+                new MessageHeader("two", null)
             });
     }
 
