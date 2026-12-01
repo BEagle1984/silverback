@@ -169,6 +169,34 @@ public class SubscribedMethodsCacheTests
         result.ShouldBeFalse();
     }
 
+    [Fact]
+    public void HasMessageStreamSubscriber_ShouldReturnTrueForEnvelope_WhenEnvelopeStreamSubscriberRegistered()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .AddDelegateSubscriber<IMessageStreamEnumerable<IEnvelope>>(_ => Task.CompletedTask));
+        SubscribedMethodsCache cache = serviceProvider.GetRequiredService<SubscribedMethodsCache>();
+
+        bool result = cache.HasMessageStreamSubscriber(new Envelope<TestEventOne>(), serviceProvider);
+
+        result.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void HasMessageStreamSubscriber_ShouldReturnFalse_WhenMessageIsNotEnvelope()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .AddDelegateSubscriber<IMessageStreamEnumerable<TestEventOne>>(_ => Task.CompletedTask));
+        SubscribedMethodsCache cache = serviceProvider.GetRequiredService<SubscribedMethodsCache>();
+
+        bool result = cache.HasMessageStreamSubscriber(new TestEventOne(), serviceProvider);
+
+        result.ShouldBeFalse();
+    }
+
     private record BaseEvent;
 
     private record BaseEventOne : BaseEvent;

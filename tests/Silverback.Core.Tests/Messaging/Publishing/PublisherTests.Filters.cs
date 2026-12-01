@@ -10,6 +10,7 @@ using Silverback.Configuration;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
 using Silverback.Messaging.Subscribers;
+using Silverback.Messaging.Subscribers.Subscriptions;
 using Silverback.Tests.Logging;
 using Xunit;
 
@@ -52,6 +53,35 @@ public partial class PublisherTests
 
         filteredSubscriber.ReceivedEnvelopes.Count.ShouldBe(2);
         filteredSubscriber.ReceivedMessages.Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task PublishAndPublishAsync_ShouldThrow_WhenAllSubscribersFilteredOutAndThrowIfUnhandled()
+    {
+        TestingCollection<TestEventOne> messages = [];
+        DelegateSubscriptionOptions options = new() { Filters = [new RejectAllFilter()] };
+
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .AddDelegateSubscriber<TestEventOne>(Handle, options)
+            .AddDelegateSubscriber<TestEventOne>(Handle, options));
+
+        void Handle(TestEventOne message) => messages.Add(message);
+
+        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
+
+        Action act = () => publisher.Publish(new TestEventOne(), true);
+        Func<Task> actAsync = () => publisher.PublishAsync(new TestEventOne(), true);
+
+        act.ShouldThrow<UnhandledMessageException>();
+        await actAsync.ShouldThrowAsync<UnhandledMessageException>();
+        messages.ShouldBeEmpty();
+    }
+
+    private sealed class RejectAllFilter : IMessageFilter
+    {
+        public bool MustProcess(object message) => false;
     }
 
     private sealed class EventOneFilterAttribute : MessageFilterAttribute

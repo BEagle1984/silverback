@@ -7,6 +7,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Publishing;
+using Silverback.Messaging.Subscribers;
+using Silverback.Messaging.Subscribers.ArgumentResolvers;
 using Silverback.Tests.Logging;
 using Xunit;
 
@@ -104,5 +106,44 @@ public partial class PublisherTests
         await act1.ShouldThrowAsync<InvalidOperationException>();
         await act2.ShouldThrowAsync<InvalidOperationException>();
         messages.Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task PublishAndPublishAsync_ShouldThrow_WhenMessageArgumentResolverIsNeitherSingleNorStream()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .AddDelegateSubscriber<UnsupportedMessageParameter>(Handle)
+            .Services
+            .AddSingleton<IArgumentResolver, UnsupportedMessageArgumentResolver>());
+
+        static void Handle(UnsupportedMessageParameter message)
+        {
+            // Never invoked
+        }
+
+        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
+
+        Action act = () => publisher.Publish(new TestEventOne());
+        Func<Task> actAsync = () => publisher.PublishAsync(new TestEventOne());
+
+        act.ShouldThrow<SubscribedMethodInvocationException>().Message.ShouldStartWith(
+            "The message argument resolver " +
+            "(Silverback.Tests.Core.Messaging.Publishing.PublisherTests+UnsupportedMessageArgumentResolver) " +
+            "must implement either ISingleMessageArgumentResolver");
+        (await actAsync.ShouldThrowAsync<SubscribedMethodInvocationException>()).Message.ShouldStartWith(
+            "The message argument resolver " +
+            "(Silverback.Tests.Core.Messaging.Publishing.PublisherTests+UnsupportedMessageArgumentResolver) " +
+            "must implement either ISingleMessageArgumentResolver");
+    }
+
+    private sealed class UnsupportedMessageParameter;
+
+    private sealed class UnsupportedMessageArgumentResolver : IMessageArgumentResolver
+    {
+        public bool CanResolve(Type parameterType) => parameterType == typeof(UnsupportedMessageParameter);
+
+        public Type GetMessageType(Type parameterType) => typeof(TestEventOne);
     }
 }
