@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System.Diagnostics.CodeAnalysis;
 using Shouldly;
 using Silverback.Messaging.Messages;
 using Silverback.Tests.Types.Domain;
@@ -122,6 +123,75 @@ public class StringMessageTests
         bool result = message1.Equals(message2);
 
         result.ShouldBeFalse();
+    }
+
+    [Fact]
+    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
+    public void Equals_ShouldReturnFalse_WhenOtherIsNull()
+    {
+        StringMessage message = new("test");
+
+        message.Equals(null).ShouldBeFalse();
+        message.Equals((object?)null).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void Equals_ShouldReturnTrue_WhenSameInstance()
+    {
+        StringMessage message = new("test");
+        StringMessage sameMessage = message;
+
+        message.Equals(sameMessage).ShouldBeTrue();
+        message.Equals((object)sameMessage).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void Equals_ShouldReturnTrue_WhenObjectWithSameTypeAndContent()
+    {
+        StringMessage<TestEventOne> message1 = new("test");
+        object message2 = new StringMessage<TestEventOne>("test");
+
+        bool result = message1.Equals(message2);
+
+        result.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void Equals_ShouldReturnFalse_WhenObjectOfDifferentType()
+    {
+        StringMessage<TestEventOne> message1 = new("test");
+        object message2 = new StringMessage<TestEventTwo>("test");
+
+        bool result = message1.Equals(message2);
+
+        result.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GetHashCode_ShouldReturnSameValue_WhenSameContent()
+    {
+        StringMessage message1 = new("test");
+        StringMessage message2 = new("test");
+
+        message1.GetHashCode().ShouldBe(message2.GetHashCode());
+    }
+
+    [Fact]
+    public void GetHashCode_ShouldReturnZero_WhenContentIsNull()
+    {
+        StringMessage message = new(null);
+
+        message.GetHashCode().ShouldBe(0);
+    }
+
+    [Fact]
+    public void ImplicitOperator_ShouldReturnNull_WhenConvertingNullMessage()
+    {
+        StringMessage? message = null;
+
+        string? content = message;
+
+        content.ShouldBeNull();
     }
 
     [Fact]

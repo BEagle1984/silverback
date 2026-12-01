@@ -69,6 +69,28 @@ public class HeaderAttributeHelperTests
     }
 
     [Fact]
+    public void GetHeaders_ShouldReturnEmptyCollection_WhenMessageIsNull()
+    {
+        IEnumerable<MessageHeader> result = HeaderAttributeHelper.GetHeaders(null);
+
+        result.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void SetFromHeaders_ShouldNotThrow_WhenMessageIsNull()
+    {
+        MessageHeaderCollection headers = new()
+        {
+            { "x-string", "string1" }
+        };
+
+        Action act = () => HeaderAttributeHelper.SetFromHeaders(null, headers);
+
+        act.ShouldNotThrow();
+        headers.ShouldBe([new MessageHeader("x-string", "string1")]);
+    }
+
+    [Fact]
     public void SetFromHeaders_ShouldMapFromDecoratedMessage()
     {
         MessageHeaderCollection headers = new()
