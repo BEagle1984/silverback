@@ -70,8 +70,7 @@ public sealed class StringMessageDeserializerBuilder
     ///     The <see cref="IMessageDeserializer" />.
     /// </returns>
     public IMessageDeserializer Build() =>
-        (IMessageDeserializer?)Activator.CreateInstance(
+        (IMessageDeserializer)Activator.CreateInstance(
             typeof(StringMessageDeserializer<>).MakeGenericType(_type),
-            _encoding) ??
-        throw new InvalidOperationException("Failed to create the StringMessageDeserializer instance.");
+            _encoding)!;
 }
