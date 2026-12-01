@@ -135,10 +135,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
             // The acknowledgment of the message failed while the reader awaited its sequence (e.g. timed out) and surfaced as a
             // cancellation through the failed processing (e.g. stopped by the error policy): rethrow the acknowledgment failure, which
             // disconnects the client, otherwise the reader would exit as canceled, leaving the deliveries pending
-            await consumedMessage.TaskCompletionSource.Task.ConfigureAwait(false);
-
-            // Never reached, since the task is faulted, but the catch can't fall through without assigning the context
-            throw;
+            context = await RethrowAcknowledgmentFailureAsync(consumedMessage.TaskCompletionSource.Task).ConfigureAwait(false);
         }
 
         ConsumerChannel.PendingState state = channel.Defer(consumedMessage, out int replayCount);
@@ -183,6 +180,14 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
                 await AcknowledgeUntrackedAsync(consumedMessage).ConfigureAwait(false);
                 return;
         }
+    }
+
+    // Returns a context only to let the caller assign it, since awaiting the faulted acknowledgment always throws
+    [ExcludeFromCodeCoverage(Justification = "The end of the method is unreachable, since awaiting the faulted acknowledgment always throws")]
+    private static async Task<ConsumerPipelineContext> RethrowAcknowledgmentFailureAsync(Task acknowledgmentTask)
+    {
+        await acknowledgmentTask.ConfigureAwait(false);
+        throw new InvalidOperationException("The acknowledgment didn't fail.");
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]

@@ -171,7 +171,7 @@ internal sealed class MessageStreamProvider<TMessage> : MessageStreamProvider
     /// <inheritdoc cref="MessageStreamProvider.Abort" />
     public override void Abort()
     {
-        if (_isAborting || _isCompleting) // prevent deadlocking on reentry (it's a very optimistic approach, could harden later)
+        if (IsAbortingOrCompleting())
             return;
 
         _completeSemaphore.Wait();
@@ -396,6 +396,10 @@ internal sealed class MessageStreamProvider<TMessage> : MessageStreamProvider
 
         return processingTasks;
     }
+
+    // Prevents deadlocking on reentry (it's a very optimistic approach, could harden later)
+    [ExcludeFromCodeCoverage(Justification = "Unlike a completion in progress, which is tested, the abort finds another abort in progress only when called concurrently, which the tests can't interleave deterministically")]
+    private bool IsAbortingOrCompleting() => _isAborting || _isCompleting;
 
     // No stream is detached and no further message is pushed once the streams are being aborted or completed: the pending pushes are
     // left to the abort or the completion. The streams stay closed also if the completion fails or is canceled, which must then be retried

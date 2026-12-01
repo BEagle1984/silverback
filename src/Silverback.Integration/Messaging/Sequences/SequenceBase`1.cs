@@ -485,7 +485,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
                 throw new OperationCanceledException("The sequence timed out.");
             }
 
-            ResetTimeout();
+            ResetTimeoutIfPending();
             InitTimeoutTimer();
         }
 
@@ -853,13 +853,13 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     // Completed, or being completed (e.g. by the max wait time), as opposed to aborted
     private bool IsBeingCompleted() => !IsAborted && (IsCompleting || IsComplete);
 
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    private async ValueTask<bool> EnforceTimeoutAsync()
-    {
-        // Check again, since a message added concurrently might have extended the sliding timeout since the timer loop checked it
-        if (!IsTimeoutElapsed())
-            return false;
+    // Checks the timeout again, since a message added concurrently might have extended the sliding timeout since the timer loop checked it
+    [ExcludeFromCodeCoverage(Justification = "The timeout is no longer elapsed when checked again only when a message added concurrently extends it in between, which the tests can't interleave deterministically")]
+    private ValueTask EnforceTimeoutIfStillElapsedAsync() => IsTimeoutElapsed() ? EnforceTimeoutAsync() : ValueTask.CompletedTask;
 
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
+    private async ValueTask EnforceTimeoutAsync()
+    {
         try
         {
             _logger.LogSequenceTimeoutElapsed(this);
@@ -869,8 +869,6 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         {
             _logger.LogSequenceTimeoutError(this, ex);
         }
-
-        return true;
     }
 
     private async ValueTask CompleteCoreAsync(CancellationToken cancellationToken = default)
@@ -894,13 +892,17 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         }
     }
 
+    // Doesn't extend the timeout of the sequence aborted concurrently, since the message was checked for being pending
+    [ExcludeFromCodeCoverage(Justification = "The sequence is no longer pending here only when it's aborted or completed concurrently after the check at the beginning of the add, which the tests can't interleave deterministically")]
+    private void ResetTimeoutIfPending()
+    {
+        if (IsPending)
+            ResetTimeout();
+    }
+
     // Called only when the timeout is enforced
     private void ResetTimeout()
     {
-        // Don't extend the timeout of the sequence aborted concurrently, since the message was checked for being pending
-        if (!IsPending)
-            return;
-
         if (TimeoutMode == SequenceTimeoutMode.Absolute && _timeoutExpiration != DateTime.MaxValue)
             return;
 
@@ -926,7 +928,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
                     if (IsTimeoutElapsed())
                     {
                         if (!IsCompleting)
-                            await EnforceTimeoutAsync().ConfigureAwait(false);
+                            await EnforceTimeoutIfStillElapsedAsync().ConfigureAwait(false);
 
                         await Task.Delay(retryInterval).ConfigureAwait(false);
                         continue;
