@@ -39,7 +39,7 @@ public sealed class BinaryMessageSerializer : IBinaryMessageSerializer, IEquatab
     }
 
     /// <inheritdoc cref="IEquatable{T}.Equals(T)" />
-    public bool Equals(BinaryMessageSerializer? other) => true;
+    public bool Equals(BinaryMessageSerializer? other) => other is not null;
 
     /// <inheritdoc cref="object.Equals(object)" />
     public override bool Equals(object? obj)

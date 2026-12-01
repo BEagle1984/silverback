@@ -221,5 +221,15 @@ public class BinaryMessageDeserializerTests
         result.ShouldBeFalse();
     }
 
+    [Fact]
+    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
+    public void Equals_ShouldReturnFalse_WhenOtherIsNull()
+    {
+        BinaryMessageDeserializer<BinaryMessage> deserializer = new();
+
+        deserializer.Equals(null).ShouldBeFalse();
+        deserializer.Equals((object?)null).ShouldBeFalse();
+    }
+
     private sealed class InheritedBinaryMessage : BinaryMessage;
 }
