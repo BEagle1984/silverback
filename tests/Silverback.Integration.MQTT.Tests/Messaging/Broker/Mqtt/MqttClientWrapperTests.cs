@@ -607,6 +607,57 @@ public class MqttClientWrapperTests
     }
 
     [Fact]
+    public async Task DisconnectAsync_ShouldDisconnectNativeClient_WhenConnectionAttemptCompletesAfterCancellation()
+    {
+        await using SubscriberHarness harness = new();
+        harness.BlockNextConnection();
+        await harness.Client.ConnectAsync();
+        await harness.ConnectionStarted.Task.WaitAsync(Timeout);
+
+        Task disconnectTask = harness.Client.DisconnectAsync().AsTask();
+
+        // Give the disconnect the time to complete, if it doesn't wait for the connection attempt
+        await Task.WhenAny(disconnectTask, Task.Delay(100));
+        harness.ReleaseConnection();
+        await disconnectTask.WaitAsync(Timeout);
+
+        harness.NativeCalls.ShouldContain("Disconnect");
+        harness.Client.IsConnected.ShouldBeFalse();
+        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+
+        await harness.ConnectAsync();
+
+        harness.Client.IsConnected.ShouldBeTrue();
+        CountSubscribeCalls(harness).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task DisconnectAsync_ShouldDisconnectNativeClient_WhenReconnectionAttemptCompletesAfterCancellation()
+    {
+        await using SubscriberHarness harness = new();
+        await harness.ConnectAsync();
+        harness.BlockNextConnection();
+        harness.DropConnection();
+        await harness.ConnectionStarted.Task.WaitAsync(Timeout);
+
+        Task disconnectTask = harness.Client.DisconnectAsync().AsTask();
+
+        // Give the disconnect the time to complete, if it doesn't wait for the reconnection attempt
+        await Task.WhenAny(disconnectTask, Task.Delay(100));
+        harness.ReleaseConnection();
+        await disconnectTask.WaitAsync(Timeout);
+
+        harness.NativeCalls.ShouldContain("Disconnect");
+        harness.Client.IsConnected.ShouldBeFalse();
+        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+
+        await harness.Client.ConnectAsync();
+        await WaitUntilAsync(() => CountSubscribeCalls(harness) == 2);
+
+        harness.Client.IsConnected.ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task ConnectAsync_ShouldLogErrorAndRetry_WhenClientIsNotConnectedAfterConnecting()
     {
         await using SubscriberHarness harness = new();
@@ -1193,11 +1244,15 @@ public class MqttClientWrapperTests
         // FailPendingSubscribe returns
         private readonly TaskCompletionSource<MqttClientSubscribeResult> _pendingSubscribe = new();
 
+        private readonly TaskCompletionSource _connectionGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         private bool _isConnected;
 
         private bool _connectionUnavailable;
 
         private int _connectionAttempts;
+
+        private bool _blockNextConnection;
 
         public SubscriberHarness(
             Func<MqttClientConfiguration, MqttClientConfiguration>? configure = null,
@@ -1208,23 +1263,7 @@ public class MqttClientWrapperTests
         {
             _nativeClient.IsConnected.Returns(_ => _isConnected);
 
-            _nativeClient.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>()).Returns(_ =>
-            {
-                Interlocked.Increment(ref _connectionAttempts);
-
-                if (_connectionUnavailable)
-                    throw new InvalidOperationException("The broker is unavailable.");
-
-                if (ReportNotConnectedOnce)
-                {
-                    ReportNotConnectedOnce = false;
-                    return new MqttClientConnectResult();
-                }
-
-                _isConnected = true;
-
-                return new MqttClientConnectResult();
-            });
+            _nativeClient.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>()).Returns(_ => ConnectNativeClientAsync());
 
             _nativeClient.SubscribeAsync(Arg.Any<MqttClientSubscribeOptions>(), Arg.Any<CancellationToken>()).Returns(call =>
             {
@@ -1339,6 +1378,8 @@ public class MqttClientWrapperTests
 
         public TaskCompletionSource<bool> SubscribeStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        public TaskCompletionSource ConnectionStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public Exception? DisconnectException { get; set; }
 
         // The number of the next subscriptions to fail, timing out
@@ -1354,6 +1395,12 @@ public class MqttClientWrapperTests
 
         public void FailPendingSubscribe(Exception exception) => _pendingSubscribe.SetException(exception);
 
+        // The next connection attempt completes only when released, regardless of the cancellation, like MQTTnet once it received the
+        // CONNACK
+        public void BlockNextConnection() => _blockNextConnection = true;
+
+        public void ReleaseConnection() => _connectionGate.TrySetResult();
+
         public void LoseConnection()
         {
             _connectionUnavailable = true;
@@ -1365,8 +1412,34 @@ public class MqttClientWrapperTests
 
         public async ValueTask DisposeAsync()
         {
+            ReleaseConnection();
             await Client.DisposeAsync();
             _nativeClient.Dispose();
+        }
+
+        private async Task<MqttClientConnectResult> ConnectNativeClientAsync()
+        {
+            Interlocked.Increment(ref _connectionAttempts);
+
+            if (_connectionUnavailable)
+                throw new InvalidOperationException("The broker is unavailable.");
+
+            if (_blockNextConnection)
+            {
+                _blockNextConnection = false;
+                ConnectionStarted.TrySetResult();
+                await _connectionGate.Task;
+            }
+
+            if (ReportNotConnectedOnce)
+            {
+                ReportNotConnectedOnce = false;
+                return new MqttClientConnectResult();
+            }
+
+            _isConnected = true;
+
+            return new MqttClientConnectResult();
         }
     }
 
