@@ -82,7 +82,5 @@ public sealed class StringMessageDeserializer<T> : IMessageDeserializer, IEquata
     /// <inheritdoc cref="object.GetHashCode" />
     public override int GetHashCode() => (int)Encoding;
 
-    private object CreateStringMessage(string? message) =>
-        Activator.CreateInstance(_type, message) ??
-        throw new InvalidOperationException($"The type '{_type.FullName}' could not be created.");
+    private object CreateStringMessage(string? message) => Activator.CreateInstance(_type, message)!;
 }
