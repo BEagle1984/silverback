@@ -45,7 +45,7 @@ public sealed class BinaryMessageDeserializer<TModel> : IBinaryMessageDeserializ
     public IMessageSerializer GetCompatibleSerializer() => new BinaryMessageSerializer();
 
     /// <inheritdoc cref="IEquatable{T}.Equals(T)" />
-    public bool Equals(BinaryMessageDeserializer<TModel>? other) => true;
+    public bool Equals(BinaryMessageDeserializer<TModel>? other) => other is not null;
 
     /// <inheritdoc cref="object.Equals(object)" />
     public override bool Equals(object? obj)

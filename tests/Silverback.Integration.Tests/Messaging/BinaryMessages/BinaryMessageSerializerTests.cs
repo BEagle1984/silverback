@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
 using System.Threading.Tasks;
@@ -165,6 +166,16 @@ public class BinaryMessageSerializerTests
         bool result = Equals(serializer1, serializer2);
 
         result.ShouldBeTrue();
+    }
+
+    [Fact]
+    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
+    public void Equals_ShouldReturnFalse_WhenOtherIsNull()
+    {
+        BinaryMessageSerializer serializer = new();
+
+        serializer.Equals(null).ShouldBeFalse();
+        serializer.Equals((object?)null).ShouldBeFalse();
     }
 
     private sealed class InheritedBinaryMessage : BinaryMessage;
