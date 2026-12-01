@@ -145,8 +145,7 @@ public sealed record KafkaConsumerEndpointConfiguration : ConsumerEndpointConfig
     private void ValidatePartitionsAssignment()
     {
         if (TopicPartitions.Any(topicPartition => topicPartition.Partition == Partition.Any) &&
-            TopicPartitions.Any(topicPartition => topicPartition.Partition != Partition.Any) &&
-            PartitionOffsetsProvider == null)
+            TopicPartitions.Any(topicPartition => topicPartition.Partition != Partition.Any))
         {
             throw new BrokerConfigurationException(
                 $"{nameof(PartitionOffsetsProvider)} is required when mixing Partition.Any with static partition assignments.");
