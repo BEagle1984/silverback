@@ -76,5 +76,15 @@ public abstract class SilverbackCryptoStream : Stream
         CryptoStream.WriteAsync(buffer, cancellationToken);
 
     /// <inheritdoc cref="Stream.Close" />
-    public override void Close() => CryptoStream.Close();
+    public override void Close()
+    {
+        try
+        {
+            CryptoStream.Close();
+        }
+        finally
+        {
+            base.Close();
+        }
+    }
 }
