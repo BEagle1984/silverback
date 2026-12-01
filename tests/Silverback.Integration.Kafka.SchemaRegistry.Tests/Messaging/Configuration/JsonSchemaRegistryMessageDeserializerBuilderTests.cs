@@ -28,7 +28,9 @@ public class JsonSchemaRegistryMessageDeserializerBuilderTests
     [Fact]
     public void UseModel_ShouldSetSerializerType_WhenPassingType()
     {
-        IMessageDeserializer serializer = GetValidBuilder().UseModel<TestEventOne>().Build();
+        Type messageType = typeof(TestEventOne);
+
+        IMessageDeserializer serializer = GetValidBuilder().UseModel(messageType).Build();
 
         serializer.ShouldBeOfType<JsonSchemaRegistryMessageDeserializer<TestEventOne>>();
     }
@@ -68,6 +70,18 @@ public class JsonSchemaRegistryMessageDeserializerBuilderTests
         JsonSchemaRegistryMessageDeserializer<TestEventThree> jsonUsingSchemaRegistryMessageDeserializer = serializer.ShouldBeOfType<JsonSchemaRegistryMessageDeserializer<TestEventThree>>();
         jsonUsingSchemaRegistryMessageDeserializer.JsonDeserializerConfig.ShouldNotBeNull();
         jsonUsingSchemaRegistryMessageDeserializer.JsonDeserializerConfig.SubjectNameStrategy.ShouldBe(SubjectNameStrategy.TopicRecord);
+    }
+
+    [Fact]
+    public void ConfigureSchemaGenerator_ShouldSetJsonSchemaGeneratorSettings()
+    {
+        IMessageDeserializer serializer = GetValidBuilder()
+            .ConfigureSchemaGenerator(settings => settings.FlattenInheritanceHierarchy = true)
+            .Build();
+
+        JsonSchemaRegistryMessageDeserializer<TestEventThree> jsonUsingSchemaRegistryMessageDeserializer = serializer.ShouldBeOfType<JsonSchemaRegistryMessageDeserializer<TestEventThree>>();
+        jsonUsingSchemaRegistryMessageDeserializer.JsonSchemaGeneratorSettings.ShouldNotBeNull();
+        jsonUsingSchemaRegistryMessageDeserializer.JsonSchemaGeneratorSettings.FlattenInheritanceHierarchy.ShouldBeTrue();
     }
 
     [Fact]

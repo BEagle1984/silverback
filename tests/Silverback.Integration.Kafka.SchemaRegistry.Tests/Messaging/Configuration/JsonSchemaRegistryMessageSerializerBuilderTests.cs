@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using NJsonSchema.NewtonsoftJson.Generation;
 using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Configuration;
@@ -27,7 +28,9 @@ public class JsonSchemaRegistryMessageSerializerBuilderTests
     [Fact]
     public void UseModel_ShouldSetSerializerType_WhenPassingType()
     {
-        IMessageSerializer serializer = GetValidBuilder().UseModel<TestEventOne>().Build();
+        Type messageType = typeof(TestEventOne);
+
+        IMessageSerializer serializer = GetValidBuilder().UseModel(messageType).Build();
 
         serializer.ShouldBeOfType<JsonSchemaRegistryMessageSerializer<TestEventOne>>();
     }
@@ -93,6 +96,18 @@ public class JsonSchemaRegistryMessageSerializerBuilderTests
         JsonSchemaRegistryMessageSerializer<TestEventOne> jsonUsingSchemaRegistryMessageSerializer = serializer.ShouldBeOfType<JsonSchemaRegistryMessageSerializer<TestEventOne>>();
         jsonUsingSchemaRegistryMessageSerializer.JsonSerializerConfig.ShouldNotBeNull();
         jsonUsingSchemaRegistryMessageSerializer.JsonSerializerConfig.AutoRegisterSchemas.ShouldBe(false);
+    }
+
+    [Fact]
+    public void ConfigureSchemaGenerator_ShouldSetJsonSchemaGeneratorSettings()
+    {
+        IMessageSerializer serializer = GetValidBuilder()
+            .ConfigureSchemaGenerator(generatorSettings => generatorSettings.FlattenInheritanceHierarchy = true)
+            .Build();
+
+        JsonSchemaRegistryMessageSerializer<TestEventThree> jsonUsingSchemaRegistryMessageSerializer = serializer.ShouldBeOfType<JsonSchemaRegistryMessageSerializer<TestEventThree>>();
+        NewtonsoftJsonSchemaGeneratorSettings settings = jsonUsingSchemaRegistryMessageSerializer.JsonSchemaGeneratorSettings.ShouldBeOfType<NewtonsoftJsonSchemaGeneratorSettings>();
+        settings.FlattenInheritanceHierarchy.ShouldBeTrue();
     }
 
     private JsonSchemaRegistryMessageSerializerBuilder GetValidBuilder() =>

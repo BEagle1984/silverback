@@ -57,6 +57,31 @@ public class SchemaRegistryMessageSerializerTests
     }
 
     [Fact]
+    public async Task SerializeAsync_ShouldReturnNull_WhenMessageIsNull()
+    {
+        IAsyncSerializer<TestEventOne> confluentSerializer = Substitute.For<IAsyncSerializer<TestEventOne>>();
+        CustomSerializer serializer = new(_schemaRegistryClient, confluentSerializer);
+
+        Stream? serialized = await serializer.SerializeAsync(null, [], TestProducerEndpoint.GetDefault());
+
+        serialized.ShouldBeNull();
+        await confluentSerializer.DidNotReceiveWithAnyArgs().SerializeAsync(null!, default);
+    }
+
+    [Fact]
+    public async Task SerializeAsync_ShouldReturnSameStream_WhenMessageIsStream()
+    {
+        IAsyncSerializer<TestEventOne> confluentSerializer = Substitute.For<IAsyncSerializer<TestEventOne>>();
+        CustomSerializer serializer = new(_schemaRegistryClient, confluentSerializer);
+        using MemoryStream messageStream = new([0x01, 0x02, 0x03]);
+
+        Stream? serialized = await serializer.SerializeAsync(messageStream, [], TestProducerEndpoint.GetDefault());
+
+        serialized.ShouldBeSameAs(messageStream);
+        await confluentSerializer.DidNotReceiveWithAnyArgs().SerializeAsync(null!, default);
+    }
+
+    [Fact]
     public async Task SerializeAsync_ShouldNotShareByteArray()
     {
         byte[] messageBytes = [0x01, 0x02, 0x03];
