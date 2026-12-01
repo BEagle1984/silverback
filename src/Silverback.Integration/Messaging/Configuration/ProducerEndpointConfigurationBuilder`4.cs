@@ -214,7 +214,8 @@ public abstract partial class ProducerEndpointConfigurationBuilder<TMessage, TCo
 
         configuration = configuration with
         {
-            Serializer = _serializer ?? configuration.Serializer,
+            // The constructor always sets the serializer, according to TMessage
+            Serializer = _serializer!,
             MessageType = typeof(TMessage),
             Strategy = _strategy ?? configuration.Strategy,
             Chunk = _chunkSize == null

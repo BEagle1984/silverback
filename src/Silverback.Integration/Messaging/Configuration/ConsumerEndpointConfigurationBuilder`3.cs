@@ -205,7 +205,8 @@ public abstract partial class ConsumerEndpointConfigurationBuilder<TMessage, TCo
 
         configuration = configuration with
         {
-            Deserializer = _deserializer ?? configuration.Deserializer,
+            // The constructor always sets the deserializer, according to TMessage
+            Deserializer = _deserializer!,
             ErrorPolicy = _errorPolicy ?? configuration.ErrorPolicy,
             Batch = _batchSize == null
                 ? configuration.Batch
