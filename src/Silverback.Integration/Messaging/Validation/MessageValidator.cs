@@ -20,7 +20,7 @@ internal static class MessageValidator
         MessageValidationMode validationMode,
         [NotNullWhen(false)] out string? validationErrors)
     {
-        bool validMessage = TryValidateObject(message, out IReadOnlyList<ValidationResult> results);
+        bool validMessage = TryValidateObject(message, new VisitedReferences(), out IReadOnlyList<ValidationResult> results);
 
         if (validMessage)
         {
@@ -38,19 +38,24 @@ internal static class MessageValidator
         return false;
     }
 
-    private static bool TryValidateObject(object obj, out IReadOnlyList<ValidationResult> validationResults)
+    private static bool TryValidateObject(
+        object obj,
+        VisitedReferences visitedReferences,
+        out IReadOnlyList<ValidationResult> validationResults)
     {
         ValidationContext validationContext = new(obj);
 
         List<ValidationResult> results = [];
         validationResults = results;
         bool result = Validator.TryValidateObject(obj, validationContext, results, true);
-        bool nestedObjectsResult = ValidateNestedObjects(obj, results);
+
+        visitedReferences.ValidatedObjects.Add(obj);
+        bool nestedObjectsResult = ValidateNestedObjects(obj, results, visitedReferences);
 
         return result && nestedObjectsResult;
     }
 
-    private static bool ValidateNestedObjects(object obj, List<ValidationResult> results)
+    private static bool ValidateNestedObjects(object obj, List<ValidationResult> results, VisitedReferences visitedReferences)
     {
         bool result = true;
 
@@ -63,24 +68,28 @@ internal static class MessageValidator
 
             if (value is IEnumerable<object> valueEnumerable)
             {
-                result &= ValidateNestedEnumerable(valueEnumerable, results);
+                if (visitedReferences.EnumeratedCollections.Add(valueEnumerable))
+                    result &= ValidateNestedEnumerable(valueEnumerable, results, visitedReferences);
             }
             else
             {
-                result &= ValidateNestedObject(value, results);
+                result &= ValidateNestedObject(value, results, visitedReferences);
             }
         }
 
         return result;
     }
 
-    private static bool ValidateNestedEnumerable(IEnumerable<object> enumerable, List<ValidationResult> results)
+    private static bool ValidateNestedEnumerable(
+        IEnumerable<object> enumerable,
+        List<ValidationResult> results,
+        VisitedReferences visitedReferences)
     {
         bool result = true;
 
         foreach (object valueItem in enumerable)
         {
-            bool nextResult = ValidateNestedObject(valueItem, results);
+            bool nextResult = ValidateNestedObject(valueItem, results, visitedReferences);
             if (result)
                 result = nextResult;
         }
@@ -88,10 +97,13 @@ internal static class MessageValidator
         return result;
     }
 
-    private static bool ValidateNestedObject(object obj, List<ValidationResult> results)
+    private static bool ValidateNestedObject(object obj, List<ValidationResult> results, VisitedReferences visitedReferences)
     {
-        if (TryValidateObject(obj, out IReadOnlyList<ValidationResult> nestedResults))
+        if (visitedReferences.ValidatedObjects.Contains(obj) ||
+            TryValidateObject(obj, visitedReferences, out IReadOnlyList<ValidationResult> nestedResults))
+        {
             return true;
+        }
 
         results.AddRange(nestedResults);
         return false;
@@ -134,5 +146,15 @@ internal static class MessageValidator
         }
 
         return true;
+    }
+
+    // Each object is validated and each collection enumerated once, even when referenced multiple times: a reference back to an object
+    // being validated (a cycle in the object graph) would otherwise recurse forever, and a shared object or collection would be visited
+    // once per reference
+    private sealed class VisitedReferences
+    {
+        public HashSet<object> ValidatedObjects { get; } = new(ReferenceEqualityComparer.Instance);
+
+        public HashSet<object> EnumeratedCollections { get; } = new(ReferenceEqualityComparer.Instance);
     }
 }
