@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Shouldly;
 using Silverback.Messaging.Encryption;
+using Silverback.Tests.Integration.TestTypes;
 using Silverback.Util;
 using Xunit;
 
@@ -477,6 +478,75 @@ public class SymmetricEncryptStreamTests
         act.ShouldThrow<ArgumentNullException>();
     }
 
+    [Fact]
+    public void Constructor_ShouldThrow_WhenKeyNotSet()
+    {
+        Action act = () => _ = new SymmetricEncryptStream(new MemoryStream(ClearTextMessage), new SymmetricEncryptionSettings());
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The encryption key is not set.");
+    }
+
+    [Fact]
+    public void Dispose_ShouldDisposeInnerStreamAndClearGeneratedIV_WhenGeneratedIVNotRead()
+    {
+        IReadOnlyList<byte[]> initializationVectors = DisposeTrackingAes.TrackReturnedInitializationVectors();
+        MemoryStream innerStream = new(ClearTextMessage);
+        using DerivedEncryptStream cryptoStream = new(
+            innerStream,
+            new SymmetricEncryptionSettings
+            {
+                AlgorithmName = DisposeTrackingAes.AlgorithmName,
+                Key = GenerateKey(256)
+            });
+
+        initializationVectors.ShouldAllBe(initializationVector => initializationVector.Any(value => value != 0));
+
+        cryptoStream.DisposeManagedResources();
+
+        innerStream.CanRead.ShouldBeFalse();
+        initializationVectors.ShouldContain(initializationVector => initializationVector.All(value => value == 0));
+    }
+
+    [Fact]
+    public void Dispose_ShouldDisposeInnerStream_WhenGeneratedIVAlreadyRead()
+    {
+        MemoryStream innerStream = new(ClearTextMessage);
+        using DerivedEncryptStream cryptoStream = new(innerStream, new SymmetricEncryptionSettings { Key = GenerateKey(256) });
+        cryptoStream.ReadAll();
+
+        cryptoStream.DisposeManagedResources();
+
+        innerStream.CanRead.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void Dispose_ShouldDisposeCryptoTransform()
+    {
+        IReadOnlyList<DisposeTrackingCryptoTransform> transforms = DisposeTrackingAes.TrackCreatedTransforms();
+        SymmetricEncryptStream cryptoStream = new(
+            new MemoryStream(ClearTextMessage),
+            new SymmetricEncryptionSettings
+            {
+                AlgorithmName = DisposeTrackingAes.AlgorithmName,
+                Key = GenerateKey(256)
+            });
+
+        cryptoStream.Dispose();
+
+        transforms.ShouldHaveSingleItem().IsDisposed.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void Dispose_ShouldNotDisposeInnerStream_WhenNotDisposing()
+    {
+        MemoryStream innerStream = new(ClearTextMessage);
+        using DerivedEncryptStream cryptoStream = new(innerStream, new SymmetricEncryptionSettings { Key = GenerateKey(256) });
+
+        cryptoStream.DisposeUnmanagedResources();
+
+        innerStream.CanRead.ShouldBeTrue();
+    }
+
     private static void AssertUntouched(byte[] buffer, int offset, int count)
     {
         buffer.Take(offset).ShouldAllBe(value => value == Filler);
@@ -491,4 +561,18 @@ public class SymmetricEncryptStreamTests
 
     private static byte[] GenerateKey(int size, int seed = 1) =>
         [.. Enumerable.Range(seed, seed + (size / 8) - 1).Select(n => (byte)n)];
+
+    private sealed class DerivedEncryptStream : SymmetricEncryptStream
+    {
+        public DerivedEncryptStream(Stream stream, SymmetricEncryptionSettings settings)
+            : base(stream, settings)
+        {
+        }
+
+        // Bypasses Close, which would close the inner stream through the CryptoStream before Dispose(bool) runs
+        public void DisposeManagedResources() => Dispose(true);
+
+        // Simulates the call of a finalizer, which must not touch the managed resources
+        public void DisposeUnmanagedResources() => Dispose(false);
+    }
 }
