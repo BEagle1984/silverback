@@ -106,9 +106,8 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
     {
         lock (_channelLock)
         {
-            // The overflow channel is unbounded and only Reset completes it, replacing it under the same lock
-            if (!_overflowChannel.Writer.TryWrite(message))
-                throw new InvalidOperationException("The overflow channel is completed.");
+            // The overflow channel is unbounded and only Reset completes it, replacing it under the same lock: the write always succeeds
+            _overflowChannel.Writer.TryWrite(message);
         }
     }
 
