@@ -527,6 +527,45 @@ public class MqttClientWrapperTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The hook runs, and is awaited, before the disposal")]
+    public async Task ConnectionLost_ShouldNotNotifyAgain_WhenClientIsDisconnectedBeforeConnectionLossIsNotified()
+    {
+        HookLogger logger = new();
+        await using ProducerHarness harness = new(logger: logger);
+        int notifications = 0;
+        harness.Client.Disconnected.AddHandler(_ =>
+        {
+            Interlocked.Increment(ref notifications);
+
+            return ValueTask.CompletedTask;
+        });
+        await harness.ConnectAsync();
+        TaskCompletionSource<bool> disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // The client is disconnected by the time the connection loop, which detected the lost connection, would notify it
+        logger.OnLog(
+            MqttLogEvents.ConnectionLost,
+            () =>
+            {
+                try
+                {
+                    disconnected.SetResult(harness.Client.DisconnectAsync().AsTask().Wait(Timeout));
+                }
+                catch (Exception ex)
+                {
+                    disconnected.SetException(ex);
+                }
+            });
+        harness.LoseConnection();
+
+        (await disconnected.Task.WaitAsync(Timeout)).ShouldBeTrue();
+
+        // Give the connection loop the time to notify the lost connection, if it doesn't check the cancellation first
+        await Task.Delay(200);
+        notifications.ShouldBe(1);
+    }
+
+    [Fact]
     public async Task ConnectionLost_ShouldRetryCleanup_WhenDisconnectedHandlerFails()
     {
         await using ProducerHarness harness = new();
@@ -1465,7 +1504,8 @@ public class MqttClientWrapperTests
 
         public ProducerHarness(
             TimeSpan? timeout = null,
-            Action<MqttProducerEndpointConfigurationBuilder<string>>? configureEndpoint = null)
+            Action<MqttProducerEndpointConfigurationBuilder<string>>? configureEndpoint = null,
+            ISilverbackLogger? logger = null)
         {
             _nativeClient.IsConnected.Returns(_ => _isConnected);
 
@@ -1532,7 +1572,7 @@ public class MqttClientWrapperTests
                 _nativeClient,
                 configuration,
                 Substitute.For<IBrokerClientCallbacksInvoker>(),
-                Logger);
+                logger ?? Logger);
             IBrokerBehaviorsProvider<IProducerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IProducerBehavior>>();
             behaviors.GetBehaviorsList().Returns([]);
             Producer = new MqttProducer(
@@ -1623,6 +1663,35 @@ public class MqttClientWrapperTests
             await Client.DisposeAsync();
             Producer.Dispose();
             _nativeClient.Dispose();
+        }
+    }
+
+    // Runs the registered action (once) when the specified event is logged, to deterministically reproduce specific
+    // interleavings
+    private sealed class HookLogger : ISilverbackLogger, ILogger
+    {
+        private readonly ConcurrentDictionary<int, Action> _hooks = new();
+
+        public ILogger InnerLogger => this;
+
+        public void OnLog(LogEvent logEvent, Action action) => _hooks[logEvent.EventId.Id] = action;
+
+        public bool IsEnabled(LogEvent logEvent) => true;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (_hooks.TryRemove(eventId.Id, out Action? action))
+                action.Invoke();
         }
     }
 }
