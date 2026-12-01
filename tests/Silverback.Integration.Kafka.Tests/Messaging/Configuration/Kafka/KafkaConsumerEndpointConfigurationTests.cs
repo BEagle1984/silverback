@@ -234,7 +234,8 @@ public class KafkaConsumerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         Exception exception = act.ShouldThrow<BrokerConfigurationException>();
-        exception.Message.ShouldBe("PartitionOffsetsProvider is required when mixing Partition.Any with static partition assignments.");
+        exception.Message.ShouldBe(
+            "Cannot mix Partition.Any with specific partitions. Use Partition.Any for all topics, or specific partitions for all topics.");
     }
 
     [Fact]
