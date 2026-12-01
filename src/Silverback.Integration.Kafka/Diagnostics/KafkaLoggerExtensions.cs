@@ -110,7 +110,7 @@ internal static partial class KafkaLoggerExtensions
             topicPartitionOffsetError.Topic,
             topicPartitionOffsetError.Partition,
             topicPartitionOffsetError.Offset,
-            GetErrorReason(topicPartitionOffsetError.Error),
+            topicPartitionOffsetError.Error.Reason,
             (int)topicPartitionOffsetError.Error.Code,
             consumer.DisplayName);
     }
@@ -122,7 +122,7 @@ internal static partial class KafkaLoggerExtensions
 
         ConfluentConsumerError(
             logger.InnerLogger,
-            GetErrorReason(error),
+            error.Reason,
             (int)error.Code,
             consumer.DisplayName);
     }
@@ -134,7 +134,7 @@ internal static partial class KafkaLoggerExtensions
 
         ConfluentConsumerFatalError(
             logger.InnerLogger,
-            GetErrorReason(error),
+            error.Reason,
             (int)error.Code,
             consumer.DisplayName);
     }
@@ -221,7 +221,7 @@ internal static partial class KafkaLoggerExtensions
 
         ConfluentProducerError(
             logger.InnerLogger,
-            GetErrorReason(error),
+            error.Reason,
             (int)error.Code,
             producer.DisplayName);
     }
@@ -233,7 +233,7 @@ internal static partial class KafkaLoggerExtensions
 
         ConfluentProducerFatalError(
             logger.InnerLogger,
-            GetErrorReason(error),
+            error.Reason,
             (int)error.Code,
             producer.DisplayName);
     }
@@ -317,7 +317,7 @@ internal static partial class KafkaLoggerExtensions
 
         ConfluentAdminClientError(
             logger.InnerLogger,
-            GetErrorReason(error),
+            error.Reason,
             (int)error.Code);
     }
 
@@ -328,7 +328,7 @@ internal static partial class KafkaLoggerExtensions
 
         ConfluentAdminClientFatalError(
             logger.InnerLogger,
-            GetErrorReason(error),
+            error.Reason,
             (int)error.Code);
     }
 
@@ -371,9 +371,6 @@ internal static partial class KafkaLoggerExtensions
 
         ConfluentAdminClientLogDebug(logger.InnerLogger, logMessage.Level.ToString(), logMessage.Message);
     }
-
-    private static string GetErrorReason(Error error) =>
-        !string.IsNullOrEmpty(error.Reason) ? error.Reason : error.Code.GetReason();
 
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when a message is consumed from a
