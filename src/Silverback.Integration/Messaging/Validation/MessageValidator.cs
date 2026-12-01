@@ -108,7 +108,9 @@ internal static class MessageValidator
 
     private static List<PropertyInfo> GetNestedObjectProperties(Type type)
     {
-        if (type.IsPrimitive || type.IsArray && type.HasElementType && type.GetElementType()!.IsPrimitive)
+        // The arrays that aren't enumerated as IEnumerable<object> (value type or multidimensional arrays) are skipped like the primitives:
+        // their properties would otherwise be validated, and SyncRoot returns the array itself, causing an infinite recursion
+        if (type.IsPrimitive || type.IsArray && (type.GetElementType()!.IsValueType || type.GetArrayRank() > 1))
             return [];
 
         return
