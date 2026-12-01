@@ -82,7 +82,6 @@ internal static class ActivitySources
         return activity;
     }
 
-    [SuppressMessage("Major Code Smell", "S3011:Reflection should not be used to increase accessibility of classes, methods, or fields", Justification = "The private fields of Activity are the only way to make the ambient activity continue the one created from the message headers")]
     public static void UpdateConsumeActivity(IRawInboundEnvelope envelope)
     {
         Activity? currentActivity = Activity.Current;
@@ -92,22 +91,14 @@ internal static class ActivitySources
 
         using Activity activity = StartConsumeActivity(envelope);
 
-        FieldInfo? traceStateField = typeof(Activity).GetField("_traceState", BindingFlags.NonPublic | BindingFlags.Instance);
-        traceStateField?.SetValue(currentActivity, activity.TraceStateString);
-        FieldInfo? idField = typeof(Activity).GetField("_id", BindingFlags.NonPublic | BindingFlags.Instance);
-        idField?.SetValue(currentActivity, activity.Id);
-        FieldInfo? rootIdField = typeof(Activity).GetField("_rootId", BindingFlags.NonPublic | BindingFlags.Instance);
-        rootIdField?.SetValue(currentActivity, activity.RootId);
-        FieldInfo? parentIdField = typeof(Activity).GetField("_parentId", BindingFlags.NonPublic | BindingFlags.Instance);
-        parentIdField?.SetValue(currentActivity, activity.ParentId);
-        FieldInfo? parentSpanIdField = typeof(Activity).GetField("_parentSpanId", BindingFlags.NonPublic | BindingFlags.Instance);
-        parentSpanIdField?.SetValue(currentActivity, activity.ParentSpanId.ToString());
-        FieldInfo? traceIdField = typeof(Activity).GetField("_traceId", BindingFlags.NonPublic | BindingFlags.Instance);
-        traceIdField?.SetValue(currentActivity, activity.TraceId.ToString());
-        FieldInfo? spanIdField = typeof(Activity).GetField("_spanId", BindingFlags.NonPublic | BindingFlags.Instance);
-        spanIdField?.SetValue(currentActivity, activity.SpanId.ToString());
-        PropertyInfo? hasRemoteParentProperty = typeof(Activity).GetProperty(nameof(Activity.HasRemoteParent));
-        hasRemoteParentProperty?.SetValue(currentActivity, activity.HasRemoteParent);
+        SetPrivateField(currentActivity, "_traceState", activity.TraceStateString);
+        SetPrivateField(currentActivity, "_id", activity.Id);
+        SetPrivateField(currentActivity, "_rootId", activity.RootId);
+        SetPrivateField(currentActivity, "_parentId", activity.ParentId);
+        SetPrivateField(currentActivity, "_parentSpanId", activity.ParentSpanId.ToString());
+        SetPrivateField(currentActivity, "_traceId", activity.TraceId.ToString());
+        SetPrivateField(currentActivity, "_spanId", activity.SpanId.ToString());
+        SetProperty(currentActivity, nameof(Activity.HasRemoteParent), activity.HasRemoteParent);
 
         currentActivity.SetEndpointName(envelope.Endpoint.RawName);
         currentActivity.ClearBaggage();
@@ -136,6 +127,15 @@ internal static class ActivitySources
 
         return activity;
     }
+
+    [SuppressMessage("Major Code Smell", "S3011:Reflection should not be used to increase accessibility of classes, methods, or fields", Justification = "The private fields of Activity are the only way to make the ambient activity continue the one created from the message headers")]
+    [ExcludeFromCodeCoverage(Justification = "The field is missing (and skipped) only if a future runtime changes the Activity implementation")]
+    private static void SetPrivateField(Activity activity, string fieldName, object? value) =>
+        typeof(Activity).GetField(fieldName, BindingFlags.NonPublic | BindingFlags.Instance)?.SetValue(activity, value);
+
+    [ExcludeFromCodeCoverage(Justification = "The property is missing (and skipped) only if a future runtime changes the Activity implementation")]
+    private static void SetProperty(Activity activity, string propertyName, object? value) =>
+        typeof(Activity).GetProperty(propertyName)?.SetValue(activity, value);
 
     private static void AddBaggageFromHeaders(this Activity activity, MessageHeaderCollection headers)
     {
