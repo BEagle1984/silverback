@@ -73,6 +73,17 @@ public class ProducerEndpointConfigurationTests
     }
 
     [Fact]
+    public void Validate_ShouldThrow_WhenMessageTypeIsNull()
+    {
+        TestProducerEndpointConfiguration configuration = GetValidConfiguration() with { MessageType = null! };
+
+        Action act = configuration.Validate;
+
+        Exception exception = act.ShouldThrow<BrokerConfigurationException>();
+        exception.Message.ShouldBe("MessageType is required.");
+    }
+
+    [Fact]
     public void Validate_ShouldThrow_WhenStrategyIsNull()
     {
         TestProducerEndpointConfiguration configuration = GetValidConfiguration() with { Strategy = null! };

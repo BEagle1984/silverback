@@ -148,6 +148,31 @@ public class BrokerClientCallbacksInvokerTests
     }
 
     [Fact]
+    public void Invoke_ShouldLogAndThrowInvocationException_WhenCallbacksCannotBeResolved()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddLoggerSubstitute()
+            .AddSilverback()
+            .WithConnectionToMessageBroker()
+            .AddTransientBrokerClientCallback(_ => throw new InvalidOperationException("test")));
+
+        IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
+        LoggerSubstitute<BrokerClientCallbacksInvoker> logger = (LoggerSubstitute<BrokerClientCallbacksInvoker>)serviceProvider
+            .GetRequiredService<ILogger<BrokerClientCallbacksInvoker>>();
+
+        Action act = () => invoker.Invoke<ICallbackOne>(handler => handler.Handle());
+
+        BrokerClientCallbackInvocationException exception = act.ShouldThrow<BrokerClientCallbackInvocationException>();
+        exception.Message.ShouldStartWith("Error occurred invoking the callbacks of type ICallbackOne.");
+        exception.InnerException.ShouldBeOfType<InvalidOperationException>();
+        logger.Received(
+            LogLevel.Error,
+            typeof(BrokerClientCallbackInvocationException),
+            "Error occurred invoking callback handlers",
+            1103);
+    }
+
+    [Fact]
     public void Invoke_ShouldInvokeCallbackDuringShutdown()
     {
         CallbackOneHandlerOne callbackOneHandlerOne = new();
@@ -323,6 +348,57 @@ public class BrokerClientCallbacksInvokerTests
             typeof(BrokerClientCallbackInvocationException),
             "Error occurred invoking callback handlers",
             1103);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ShouldLogAndThrowInvocationException_WhenCallbacksCannotBeResolved()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddLoggerSubstitute()
+            .AddSilverback()
+            .WithConnectionToMessageBroker()
+            .AddTransientBrokerClientCallback(_ => throw new InvalidOperationException("test")));
+
+        IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
+        LoggerSubstitute<BrokerClientCallbacksInvoker> logger = (LoggerSubstitute<BrokerClientCallbacksInvoker>)serviceProvider
+            .GetRequiredService<ILogger<BrokerClientCallbacksInvoker>>();
+
+        Func<Task> act = () => invoker.InvokeAsync<ICallbackOneAsync>(handler => handler.HandleAsync()).AsTask();
+
+        BrokerClientCallbackInvocationException exception = await act.ShouldThrowAsync<BrokerClientCallbackInvocationException>();
+        exception.Message.ShouldStartWith("Error occurred invoking the callbacks of type ICallbackOneAsync.");
+        exception.InnerException.ShouldBeOfType<InvalidOperationException>();
+        logger.Received(
+            LogLevel.Error,
+            typeof(BrokerClientCallbackInvocationException),
+            "Error occurred invoking callback handlers",
+            1103);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ShouldDisposeScope_WhenScopeIsNotAsyncDisposable()
+    {
+        CallbackOneHandlerOneAsync callbackOneHandlerOne = new();
+        IServiceProvider scopedServiceProvider = Substitute.For<IServiceProvider>();
+        scopedServiceProvider
+            .GetService(typeof(IEnumerable<IBrokerClientCallback>))
+            .Returns(new[] { callbackOneHandlerOne });
+
+        IServiceScope scope = Substitute.For<IServiceScope>();
+        scope.ServiceProvider.Returns(scopedServiceProvider);
+
+        IServiceScopeFactory serviceScopeFactory = Substitute.For<IServiceScopeFactory>();
+        serviceScopeFactory.CreateScope().Returns(scope);
+
+        IBrokerClientCallbacksInvoker invoker = new BrokerClientCallbacksInvoker(
+            serviceScopeFactory,
+            new FakeHostApplicationLifetime(),
+            new SilverbackLoggerSubstitute<BrokerClientCallbacksInvoker>());
+
+        await invoker.InvokeAsync<ICallbackOneAsync>(handler => handler.HandleAsync());
+
+        callbackOneHandlerOne.CallCount.ShouldBe(1);
+        scope.Received(1).Dispose();
     }
 
     [Fact]

@@ -160,4 +160,15 @@ public class ErrorPolicyChainBuilderTests
         movePolicy.EndpointName.ShouldBe("topic1");
         movePolicy.MaxFailedAttempts.ShouldBe(42);
     }
+
+    [Fact]
+    public void Build_ShouldThrow_WhenNoPolicyIsAdded()
+    {
+        ErrorPolicyBuilder builder = new();
+
+        Action act = () => builder.Build();
+
+        Exception exception = act.ShouldThrow<SilverbackConfigurationException>();
+        exception.Message.ShouldBe("At least one error policy is required.");
+    }
 }
