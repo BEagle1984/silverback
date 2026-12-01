@@ -435,24 +435,17 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
 
     private bool TryTakeReplayCore([NotNullWhen(true)] out ConsumedApplicationMessage? message)
     {
-        message = null;
-
         if (_replayPendingCount == 0)
-            return false;
-
-        for (LinkedListNode<ConsumedApplicationMessage>? node = _pendingMessages.First; node != null; node = node.Next)
         {
-            if (!node.Value.IsReplayPending)
-                continue;
-
-            message = node.Value;
-            _replayPendingCount--;
-            message.ResetForReplay();
-            _currentMessage = message;
-            return true;
+            message = null;
+            return false;
         }
 
-        // Never reached: the count matches the pending messages flagged for replay
-        return false;
+        // The count matches the pending messages flagged for replay
+        message = _pendingMessages.First(pendingMessage => pendingMessage.IsReplayPending);
+        _replayPendingCount--;
+        message.ResetForReplay();
+        _currentMessage = message;
+        return true;
     }
 }
