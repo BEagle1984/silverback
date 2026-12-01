@@ -297,6 +297,34 @@ public class ActivitySourcesTests
     }
 
     [Fact]
+    public void GetCurrentProduceActivity_ShouldReturnCurrentProduceActivity()
+    {
+        using Activity activity = ActivitySources.StartProduceActivity(CreateOutboundEnvelope([]));
+
+        Activity? currentProduceActivity = ActivitySources.GetCurrentProduceActivity();
+
+        currentProduceActivity.ShouldBeSameAs(activity);
+    }
+
+    [Fact]
+    public void GetCurrentProduceActivity_ShouldReturnNull_WhenCurrentActivityIsNotProduceActivity()
+    {
+        using Activity activity = new Activity("Other").Start();
+
+        Activity? currentProduceActivity = ActivitySources.GetCurrentProduceActivity();
+
+        currentProduceActivity.ShouldBeNull();
+    }
+
+    [Fact]
+    public void GetCurrentProduceActivity_ShouldReturnNull_WhenNoActivityIsRunning()
+    {
+        Activity? currentProduceActivity = ActivitySources.GetCurrentProduceActivity();
+
+        currentProduceActivity.ShouldBeNull();
+    }
+
+    [Fact]
     public void StopPreservingCurrent_ShouldKeepCurrentActivity()
     {
         using Activity parentActivity = new Activity("Parent").Start();
