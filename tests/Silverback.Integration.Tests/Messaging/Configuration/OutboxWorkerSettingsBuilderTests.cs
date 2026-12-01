@@ -141,6 +141,26 @@ public class OutboxWorkerSettingsBuilderTests
     }
 
     [Fact]
+    public void WithIncrementalRetryDelay_ShouldNotChangeSettings_WhenArgumentIsInvalid()
+    {
+        OutboxWorkerSettingsBuilder builder = new();
+        builder
+            .ProcessOutbox(_ => new TestOutboxSettingsBuilder())
+            .WithExponentialRetryDelay(TimeSpan.FromMinutes(42), 2.0, TimeSpan.FromHours(42));
+
+        Action act = () => builder.WithIncrementalRetryDelay(TimeSpan.FromSeconds(1), TimeSpan.Zero);
+
+        act.ShouldThrow<ArgumentOutOfRangeException>();
+
+        OutboxWorkerSettings settings = builder.Build();
+
+        settings.InitialRetryDelay.ShouldBe(TimeSpan.FromMinutes(42));
+        settings.RetryDelayIncrement.ShouldBe(TimeSpan.Zero);
+        settings.RetryDelayFactor.ShouldBe(2.0);
+        settings.MaxRetryDelay.ShouldBe(TimeSpan.FromHours(42));
+    }
+
+    [Fact]
     public void WithExponentialRetryDelay_ShouldSetInitialDelayAndFactor()
     {
         OutboxWorkerSettingsBuilder builder = new();
@@ -194,6 +214,26 @@ public class OutboxWorkerSettingsBuilderTests
         Action act = () => builder.WithExponentialRetryDelay(TimeSpan.FromMinutes(42), value);
 
         act.ShouldThrow<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void WithExponentialRetryDelay_ShouldNotChangeSettings_WhenArgumentIsInvalid()
+    {
+        OutboxWorkerSettingsBuilder builder = new();
+        builder
+            .ProcessOutbox(_ => new TestOutboxSettingsBuilder())
+            .WithIncrementalRetryDelay(TimeSpan.FromMinutes(42), TimeSpan.FromDays(42), TimeSpan.FromHours(42));
+
+        Action act = () => builder.WithExponentialRetryDelay(TimeSpan.FromSeconds(1), 0);
+
+        act.ShouldThrow<ArgumentOutOfRangeException>();
+
+        OutboxWorkerSettings settings = builder.Build();
+
+        settings.InitialRetryDelay.ShouldBe(TimeSpan.FromMinutes(42));
+        settings.RetryDelayIncrement.ShouldBe(TimeSpan.FromDays(42));
+        settings.RetryDelayFactor.ShouldBe(1.0);
+        settings.MaxRetryDelay.ShouldBe(TimeSpan.FromHours(42));
     }
 
     [Fact]
