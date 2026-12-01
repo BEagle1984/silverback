@@ -137,9 +137,8 @@ public sealed class JsonMessageDeserializerBuilder
     ///     The <see cref="IMessageDeserializer" />.
     /// </returns>
     public IMessageDeserializer Build() =>
-        (IMessageDeserializer?)Activator.CreateInstance(
+        (IMessageDeserializer)Activator.CreateInstance(
             typeof(JsonMessageDeserializer<>).MakeGenericType(_messageType),
             _options,
-            _typeHeaderBehavior) ??
-        throw new InvalidOperationException("Failed to create the JsonMessageDeserializer instance.");
+            _typeHeaderBehavior)!;
 }

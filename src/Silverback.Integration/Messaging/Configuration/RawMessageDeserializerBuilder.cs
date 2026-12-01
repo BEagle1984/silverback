@@ -53,6 +53,5 @@ public sealed class RawMessageDeserializerBuilder
     ///     The <see cref="IMessageDeserializer" />.
     /// </returns>
     public IMessageDeserializer Build() =>
-        (IMessageDeserializer?)Activator.CreateInstance(typeof(RawMessageDeserializer<>).MakeGenericType(_type)) ??
-        throw new InvalidOperationException("Failed to create the RawMessageDeserializer instance.");
+        (IMessageDeserializer)Activator.CreateInstance(typeof(RawMessageDeserializer<>).MakeGenericType(_type))!;
 }
