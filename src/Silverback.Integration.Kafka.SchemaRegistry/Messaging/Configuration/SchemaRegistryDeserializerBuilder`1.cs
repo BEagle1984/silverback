@@ -23,7 +23,7 @@ public abstract class SchemaRegistryDeserializerBuilder<TBuilder>
 
     private Type? _messageType;
 
-    private KafkaSchemaRegistryConfiguration? _schemaRegistryConfiguration = new();
+    private KafkaSchemaRegistryConfiguration _schemaRegistryConfiguration = new();
 
     /// <summary>
     ///     Initializes a new instance of the <see cref="SchemaRegistryDeserializerBuilder{TBuilder}" /> class.
@@ -128,9 +128,6 @@ public abstract class SchemaRegistryDeserializerBuilder<TBuilder>
     {
         if (_messageType == null)
             throw new SilverbackConfigurationException("The message type is required. Call UseModel to set it.");
-
-        if (_schemaRegistryConfiguration == null)
-            throw new SilverbackConfigurationException("The schema registry configuration is required. Call ConnectToSchemaRegistry to set it.");
 
         _schemaRegistryConfiguration.Validate();
 

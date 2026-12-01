@@ -73,9 +73,8 @@ public class AvroMessageDeserializerBuilder : SchemaRegistryDeserializerBuilder<
 
     /// <inheritdoc cref="SchemaRegistryDeserializerBuilder{TBuilder}.BuildCore" />
     protected override IMessageDeserializer BuildCore(Type messageType, ISchemaRegistryClient schemaRegistryClient) =>
-        (IMessageDeserializer?)Activator.CreateInstance(
+        (IMessageDeserializer)Activator.CreateInstance(
             typeof(AvroMessageDeserializer<>).MakeGenericType(messageType),
             schemaRegistryClient,
-            _avroDeserializerConfig)
-        ?? throw new InvalidOperationException("The AvroMessageDeserializer could not be created.");
+            _avroDeserializerConfig)!;
 }

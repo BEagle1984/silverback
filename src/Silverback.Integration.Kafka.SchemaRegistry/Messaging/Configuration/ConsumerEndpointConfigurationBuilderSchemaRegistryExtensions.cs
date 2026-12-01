@@ -133,9 +133,7 @@ public static class ConsumerEndpointConfigurationBuilderSchemaRegistryExtensions
         endpointBuilder.DisableMessageValidation(); // Implicit
 
         ProtobufMessageDeserializerBuilder deserializerBuilder = new(endpointBuilder.ServiceProvider.GetRequiredService<IConfluentSchemaRegistryClientFactory>());
-
-        if (typeof(TMessage) != typeof(object))
-            deserializerBuilder.UseModel<TMessage>();
+        deserializerBuilder.UseModel<TMessage>();
 
         deserializerBuilderAction?.Invoke(deserializerBuilder);
         return endpointBuilder.DeserializeUsing(deserializerBuilder.Build());

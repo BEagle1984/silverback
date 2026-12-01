@@ -73,9 +73,8 @@ public class AvroMessageSerializerBuilder : SchemaRegistrySerializerBuilder<Avro
 
     /// <inheritdoc cref="SchemaRegistrySerializerBuilder{TBuilder}.BuildCore" />
     protected override IMessageSerializer BuildCore(Type messageType, ISchemaRegistryClient schemaRegistryClient) =>
-        (IMessageSerializer?)Activator.CreateInstance(
+        (IMessageSerializer)Activator.CreateInstance(
             typeof(AvroMessageSerializer<>).MakeGenericType(messageType),
             schemaRegistryClient,
-            _avroSerializerConfig) ??
-        throw new InvalidOperationException("The AvroMessageSerializer could not be created.");
+            _avroSerializerConfig)!;
 }

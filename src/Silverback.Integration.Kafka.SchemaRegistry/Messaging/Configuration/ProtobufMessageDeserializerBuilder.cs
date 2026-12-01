@@ -78,10 +78,9 @@ public class ProtobufMessageDeserializerBuilder : SchemaRegistryDeserializerBuil
 
         ProtobufMessageTypeValidator.Validate(messageType);
 
-        return (IMessageDeserializer?)Activator.CreateInstance(
-                   typeof(ProtobufMessageDeserializer<>).MakeGenericType(messageType),
-                   schemaRegistryClient,
-                   _protobufDeserializerConfig)
-               ?? throw new InvalidOperationException("The ProtobufMessageDeserializer could not be created.");
+        return (IMessageDeserializer)Activator.CreateInstance(
+            typeof(ProtobufMessageDeserializer<>).MakeGenericType(messageType),
+            schemaRegistryClient,
+            _protobufDeserializerConfig)!;
     }
 }

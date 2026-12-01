@@ -78,10 +78,9 @@ public class ProtobufMessageSerializerBuilder : SchemaRegistrySerializerBuilder<
 
         ProtobufMessageTypeValidator.Validate(messageType);
 
-        return (IMessageSerializer?)Activator.CreateInstance(
-                   typeof(ProtobufMessageSerializer<>).MakeGenericType(messageType),
-                   schemaRegistryClient,
-                   _protobufSerializerConfig) ??
-               throw new InvalidOperationException("The ProtobufMessageSerializer could not be created.");
+        return (IMessageSerializer)Activator.CreateInstance(
+            typeof(ProtobufMessageSerializer<>).MakeGenericType(messageType),
+            schemaRegistryClient,
+            _protobufSerializerConfig)!;
     }
 }
