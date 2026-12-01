@@ -298,7 +298,6 @@ internal sealed class MessageStreamProvider<TMessage> : MessageStreamProvider
         _disposed = true;
     }
 
-    [SuppressMessage("Minor Bug", "S2955:Generic parameters not constrained to reference types should not be compared to \"null\"", Justification = "The null check is intentional: a null message is never pushed, and the check is simply never true for a non-nullable value type")]
     private static bool PushIfCompatibleType(
         ILazyMessageStreamEnumerable lazyStream,
         TMessage message,
@@ -308,7 +307,8 @@ internal sealed class MessageStreamProvider<TMessage> : MessageStreamProvider
         CancellationToken cancellationToken,
         out Task messageProcessingTask)
     {
-        if (message == null || IsFiltered(lazyStream.Filters, message))
+        // The message isn't null, since PushAsync rejects a null message
+        if (IsFiltered(lazyStream.Filters, message!))
         {
             messageProcessingTask = Task.CompletedTask;
             return false;

@@ -150,7 +150,12 @@ internal class Publisher : IPublisher
     // IReadOnlyList<T>), whose element type may be of the array element type.
     private static bool MayBeCovariantArrayOfType(Type arrayType, Type otherType)
     {
-        if (!arrayType.IsArray || arrayType.GetElementType() is not { IsValueType: false } elementType)
+        if (!arrayType.IsArray)
+            return false;
+
+        Type elementType = arrayType.GetElementType()!;
+
+        if (elementType.IsValueType)
             return false;
 
         if (otherType.IsArray)
@@ -305,7 +310,7 @@ internal class Publisher : IPublisher
 
         if (IsIncompatibleNullResult(invocationResult, resultType))
         {
-            _logger.LogSubscriberResultDiscarded(invocationResult.DeclaredResultType?.FullName, resultType.FullName!);
+            _logger.LogSubscriberResultDiscarded(invocationResult.DeclaredResultType!.FullName, resultType.FullName!);
             return results;
         }
 
