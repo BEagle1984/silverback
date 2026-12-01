@@ -46,7 +46,5 @@ public sealed class RawMessageDeserializer<T> : IMessageDeserializer, IEquatable
     /// <inheritdoc cref="object.GetHashCode" />
     public override int GetHashCode() => 42;
 
-    private object CreateRawMessage(Stream? content) =>
-        Activator.CreateInstance(_type, content) ??
-        throw new InvalidOperationException($"The type '{_type.FullName}' could not be created.");
+    private object CreateRawMessage(Stream? content) => Activator.CreateInstance(_type, content)!;
 }
