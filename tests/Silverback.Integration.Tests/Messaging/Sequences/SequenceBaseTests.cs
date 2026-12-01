@@ -1420,6 +1420,25 @@ public class SequenceBaseTests
     }
 
     [Fact]
+    public async Task AddAsync_ShouldNotEnforceTimeout_WhileSequenceIsCompleting()
+    {
+        using TimeoutTrackingTestSequence sequence = new(CreateContext(new HookLogger()), TimeSpan.FromMilliseconds(200), false);
+        FieldInfo isCompletingField = typeof(SequenceBase<IRawInboundEnvelope>)
+            .GetField("_isCompleting", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        // Completing before the add starts the timer, which therefore never sees the sequence pending and not completing
+        isCompletingField.SetValue(sequence, true);
+        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await Task.Delay(600);
+
+        sequence.TimeoutElapsedCount.ShouldBe(0);
+
+        // The timer keeps checking and enforces the timeout once the sequence is no longer completing (e.g. the completion failed)
+        isCompletingField.SetValue(sequence, false);
+        await sequence.TimeoutElapsed.WaitAsync(Timeout);
+    }
+
+    [Fact]
     public async Task AddAsync_ShouldLogErrorAndEnforceTimeoutAgain_WhenTimeoutHandlingFails()
     {
         HookLogger logger = new();
