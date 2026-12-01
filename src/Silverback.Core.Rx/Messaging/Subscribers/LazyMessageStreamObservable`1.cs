@@ -41,16 +41,15 @@ internal sealed class LazyMessageStreamObservable<TMessage> : ILazyStreamArgumen
         // rethrow it from here, which is invoked by the subscriber's processing task, so that the subscriber fails as if it threw it
         ExceptionDispatchInfo? observerException = hasThrown ? null : _observable?.ObserverException;
 
-        if (observerException == null)
+        if (observerException != null)
         {
-            lazyStreamArgumentValue?.NotifySubscriberCompleted(hasThrown, isCanceled);
-            return;
+            lazyStreamArgumentValue?.NotifySubscriberCompleted(
+                true,
+                isCanceled && observerException.SourceException is OperationCanceledException);
+
+            observerException.Throw();
         }
 
-        lazyStreamArgumentValue?.NotifySubscriberCompleted(
-            true,
-            isCanceled && observerException.SourceException is OperationCanceledException);
-
-        observerException.Throw();
+        lazyStreamArgumentValue?.NotifySubscriberCompleted(hasThrown, isCanceled);
     }
 }
