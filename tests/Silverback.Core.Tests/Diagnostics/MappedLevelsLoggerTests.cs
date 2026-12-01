@@ -20,6 +20,19 @@ public class MappedLevelsLoggerTests
 
     private static readonly EventId OtherEventId = new(43);
 
+    [Fact]
+    public void BeginScope_ShouldReturnInnerLoggerScope()
+    {
+        ILogger<MappedLevelsLoggerTests> logger = Substitute.For<ILogger<MappedLevelsLoggerTests>>();
+        IDisposable scope = Substitute.For<IDisposable>();
+        logger.BeginScope("state").Returns(scope);
+        MappedLevelsLogger<MappedLevelsLoggerTests> mappedLevelsLogger = new([], logger);
+
+        IDisposable? result = mappedLevelsLogger.BeginScope("state");
+
+        result.ShouldBeSameAs(scope);
+    }
+
     [Theory]
     [InlineData(LogLevel.Debug, false)]
     [InlineData(LogLevel.Information, true)]

@@ -339,6 +339,26 @@ public class StreamExtensionsTests
         result.ShouldBe([0x01, 0x02, 0x03]);
     }
 
+    [Fact]
+    public async Task ReadAsync_ShouldReturnNull_WhenStreamIsNull()
+    {
+        Stream? input = null;
+
+        byte[]? result = await input.ReadAsync(5);
+
+        result.ShouldBeNull();
+    }
+
+    [Fact]
+    public void Read_ShouldReturnNull_WhenStreamIsNull()
+    {
+        Stream? input = null;
+
+        byte[]? result = input.Read(5);
+
+        result.ShouldBeNull();
+    }
+
     private static MemoryStream CreateMemoryStream(MemoryStreamKind kind, byte[] buffer) =>
         kind switch
         {

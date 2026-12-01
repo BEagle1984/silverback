@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Shouldly;
 using Silverback.Background;
@@ -231,15 +232,85 @@ public class RecurringDistributedBackgroundServiceTests
         executions.ShouldBeGreaterThan(executionsBeforePause);
     }
 
+    [Fact]
+    public async Task StartAsync_ShouldSleepBetweenExecutions()
+    {
+        LoggerSubstitute<RecurringDistributedBackgroundService> logger = new(LogLevel.Trace);
+        TaskCompletionSource executedTwice = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int executions = 0;
+
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback());
+        IDistributedLockFactory lockFactory = serviceProvider.GetRequiredService<IDistributedLockFactory>();
+
+        using TestRecurringDistributedBackgroundService service = new(
+            _ =>
+            {
+                if (Interlocked.Increment(ref executions) == 2)
+                    executedTwice.TrySetResult();
+
+                return Task.CompletedTask;
+            },
+            lockFactory.GetDistributedLock(null, serviceProvider),
+            TimeSpan.FromMilliseconds(10),
+            CreateSilverbackLogger(logger));
+        await service.StartAsync(CancellationToken.None);
+
+        await executedTwice.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await service.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        logger.Received(LogLevel.Debug, null, eventId: 52);
+    }
+
+    [Fact]
+    public async Task StartAsync_ShouldExecuteJobAgainWithoutSleeping_WhenIntervalIsZero()
+    {
+        LoggerSubstitute<RecurringDistributedBackgroundService> logger = new(LogLevel.Trace);
+        TaskCompletionSource executedThreeTimes = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int executions = 0;
+
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback());
+        IDistributedLockFactory lockFactory = serviceProvider.GetRequiredService<IDistributedLockFactory>();
+
+        using TestRecurringDistributedBackgroundService service = new(
+            _ =>
+            {
+                if (Interlocked.Increment(ref executions) == 3)
+                    executedThreeTimes.TrySetResult();
+
+                return Task.CompletedTask;
+            },
+            lockFactory.GetDistributedLock(null, serviceProvider),
+            TimeSpan.Zero,
+            CreateSilverbackLogger(logger));
+        await service.StartAsync(CancellationToken.None);
+
+        await executedThreeTimes.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await service.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        logger.DidNotReceive(LogLevel.Debug, null, eventId: 52);
+    }
+
+    private static SilverbackLogger<RecurringDistributedBackgroundService> CreateSilverbackLogger(
+        LoggerSubstitute<RecurringDistributedBackgroundService> logger) =>
+        new(new MappedLevelsLogger<RecurringDistributedBackgroundService>([], logger));
+
     private sealed class TestRecurringDistributedBackgroundService : RecurringDistributedBackgroundService
     {
         private readonly Func<CancellationToken, Task> _task;
 
-        public TestRecurringDistributedBackgroundService(Func<CancellationToken, Task> task, IDistributedLock distributedLock)
+        public TestRecurringDistributedBackgroundService(
+            Func<CancellationToken, Task> task,
+            IDistributedLock distributedLock,
+            TimeSpan? interval = null,
+            ISilverbackLogger<RecurringDistributedBackgroundService>? logger = null)
             : base(
-                TimeSpan.FromMilliseconds(100),
+                interval ?? TimeSpan.FromMilliseconds(100),
                 distributedLock,
-                Substitute.For<ISilverbackLogger<RecurringDistributedBackgroundService>>())
+                logger ?? Substitute.For<ISilverbackLogger<RecurringDistributedBackgroundService>>())
         {
             DistributedLock = distributedLock;
             _task = task;

@@ -678,11 +678,12 @@ public partial class SilverbackBuilderTests
     }
 
     [Fact]
+    [SuppressMessage("Usage", "CA2263:Prefer generic overload when type is known", Justification = "Testing the non-generic overload")]
     public void AddSingletonSubscriber_ShouldRegisterSubscriber_WhenTypeAndInstanceAreSpecified()
     {
         SilverbackBuilder builder = new ServiceCollection()
             .AddSilverback()
-            .AddSingletonSubscriber(new TestSubscriber());
+            .AddSingletonSubscriber(typeof(TestSubscriber), new TestSubscriber());
 
         builder.Services.ShouldContain(service => service.ServiceType == typeof(TestSubscriber) &&
                                                   service.ImplementationInstance != null &&
@@ -695,11 +696,12 @@ public partial class SilverbackBuilderTests
     }
 
     [Fact]
+    [SuppressMessage("Usage", "CA2263:Prefer generic overload when type is known", Justification = "Testing the non-generic overload")]
     public void AddSingletonSubscriber_ShouldRegisterSubscriber_WhenTypeAndInstanceAndPublicMethodsFlagAreSpecified()
     {
         SilverbackBuilder builder = new ServiceCollection()
             .AddSilverback()
-            .AddSingletonSubscriber(new TestSubscriber(), false);
+            .AddSingletonSubscriber(typeof(TestSubscriber), new TestSubscriber(), false);
 
         builder.Services.ShouldContain(service => service.ServiceType == typeof(TestSubscriber) &&
                                                   service.ImplementationInstance != null &&
@@ -712,11 +714,13 @@ public partial class SilverbackBuilderTests
     }
 
     [Fact]
+    [SuppressMessage("Usage", "CA2263:Prefer generic overload when type is known", Justification = "Testing the non-generic overload")]
     public void AddSingletonSubscriber_ShouldRegisterSubscriber_WhenTypeAndInstanceAndOptionsAreSpecified()
     {
         SilverbackBuilder builder = new ServiceCollection()
             .AddSilverback()
             .AddSingletonSubscriber(
+                typeof(TestSubscriber),
                 new TestSubscriber(),
                 new TypeSubscriptionOptions
                 {

@@ -189,6 +189,40 @@ public class SilverbackContextTests
     }
 
     [Fact]
+    public void TryGetObject_ShouldThrow_WhenStoredObjectIsOfDifferentType()
+    {
+        SilverbackContext context = new(Substitute.For<IServiceProvider>());
+        context.SetObject(ObjectTypeId, "string");
+
+        Action act = () => context.TryGetObject(ObjectTypeId, out Uri? _);
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe(
+            "The object with type id aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee is not of type System.Uri.");
+    }
+
+    [Fact]
+    public void GetOrAddObject_ShouldThrow_WhenFactoryReturnsNull()
+    {
+        SilverbackContext context = new(Substitute.For<IServiceProvider>());
+
+        Action act = () => context.GetOrAddObject<object>(ObjectTypeId, () => null!);
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The factory returned null.");
+        context.TryGetObject(ObjectTypeId, out object? _).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GetOrAddObject_ShouldThrow_WhenFactoryReturnsNullAndArgumentIsPassed()
+    {
+        SilverbackContext context = new(Substitute.For<IServiceProvider>());
+
+        Action act = () => context.GetOrAddObject<object, string>(ObjectTypeId, _ => null!, "123");
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The factory returned null.");
+        context.TryGetObject(ObjectTypeId, out object? _).ShouldBeFalse();
+    }
+
+    [Fact]
     public void GetOrAddObject_ShouldAddNewObject_WhenNotExistsAndArgumentIsPassed()
     {
         object obj = new();
