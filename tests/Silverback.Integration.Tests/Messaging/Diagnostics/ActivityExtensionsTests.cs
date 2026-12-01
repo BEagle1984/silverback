@@ -1,6 +1,7 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using Shouldly;
@@ -142,6 +143,82 @@ public class ActivityExtensionsTests
     }
 
     [Fact]
+    public void SetMessageHeaders_ShouldThrow_WhenActivityNotStarted()
+    {
+        MessageHeaderCollection headers = [];
+        Activity activity = new("test");
+
+        Action act = () => activity.SetMessageHeaders(headers);
+
+        act.ShouldThrow<InvalidOperationException>();
+        headers.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public void SetTraceIdAndState_ShouldNotSetParentIdOrState_WhenTraceIdIsNullOrEmpty(string? traceId)
+    {
+        Activity activity = new("test");
+        activity.SetTraceIdAndState(traceId, "state=1");
+        activity.Start();
+
+        activity.ParentId.ShouldBeNull();
+        activity.TraceStateString.ShouldBeNull();
+    }
+
+    [Fact]
+    public void StartWithTraceId_ShouldReturnNull_WhenSourceHasNoListeners()
+    {
+        using ActivitySource activitySource = new($"{nameof(ActivityExtensionsTests)}.{Guid.NewGuid():N}");
+
+        Activity? activity = activitySource.StartWithTraceId(
+            "test",
+            ActivityKind.Consumer,
+            "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+            null);
+
+        activity.ShouldBeNull();
+    }
+
+    [Fact]
+    public void StartWithTraceId_ShouldContinueTrace_WhenTraceIdIsValid()
+    {
+        using ActivitySource activitySource = new($"{nameof(ActivityExtensionsTests)}.{Guid.NewGuid():N}");
+        using ActivityListener listener = CreateListener(activitySource);
+
+        using Activity? activity = activitySource.StartWithTraceId(
+            "test",
+            ActivityKind.Consumer,
+            "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+            "state=1");
+
+        activity.ShouldNotBeNull();
+        activity.TraceId.ToString().ShouldBe("0af7651916cd43dd8448eb211c80319c");
+        activity.ParentSpanId.ToString().ShouldBe("b7ad6b7169203331");
+        activity.TraceStateString.ShouldBe("state=1");
+        activity.HasRemoteParent.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("invalid")]
+    public void StartWithTraceId_ShouldStartNewTrace_WhenTraceIdIsNullOrInvalid(string? traceId)
+    {
+        using ActivitySource activitySource = new($"{nameof(ActivityExtensionsTests)}.{Guid.NewGuid():N}");
+        using ActivityListener listener = CreateListener(activitySource);
+
+        using Activity? activity = activitySource.StartWithTraceId("test", ActivityKind.Consumer, traceId, "state=1");
+
+        activity.ShouldNotBeNull();
+        activity.OperationName.ShouldBe("test");
+        activity.Kind.ShouldBe(ActivityKind.Consumer);
+        activity.ParentSpanId.ShouldBe(default);
+        activity.HasRemoteParent.ShouldBeFalse();
+        activity.TraceStateString.ShouldBeNull();
+    }
+
+    [Fact]
     public void SetTraceIdAndState_ShouldSetActivityParentId()
     {
         Activity activity = new("test");
@@ -161,5 +238,18 @@ public class ActivityExtensionsTests
         activity.SetEndpointName("MyEndpoint");
 
         activity.Tags.ShouldContain(pair => pair.Key == ActivityTagNames.MessageDestination && pair.Value == "MyEndpoint");
+    }
+
+    private static ActivityListener CreateListener(ActivitySource activitySource)
+    {
+        ActivityListener listener = new()
+        {
+            ShouldListenTo = source => source == activitySource,
+            Sample = (ref _) => ActivitySamplingResult.AllDataAndRecorded
+        };
+
+        ActivitySource.AddActivityListener(listener);
+
+        return listener;
     }
 }

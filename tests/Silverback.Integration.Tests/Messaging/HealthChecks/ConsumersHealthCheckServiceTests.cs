@@ -122,6 +122,21 @@ public class ConsumersHealthCheckServiceTests
     }
 
     [Fact]
+    public async Task GetDisconnectedConsumersAsync_ShouldNotReturnConsumer_WhenLastStatusChangeHasNoTimestamp()
+    {
+        IConsumer consumerWithoutTimestamp = CreateStoppedConsumer("no-timestamp", null);
+        IConsumer consumerStoppedLongAgo = CreateStoppedConsumer("stopped-long-ago", DateTime.UtcNow.AddHours(-1));
+        ConsumerCollection consumerCollection = [consumerWithoutTimestamp, consumerStoppedLongAgo];
+        ConsumersHealthCheckService service = new(consumerCollection, Substitute.For<IHostApplicationLifetime>());
+
+        IReadOnlyCollection<IConsumer> result = await service.GetDisconnectedConsumersAsync(
+            ConsumerStatus.Connected,
+            TimeSpan.FromMinutes(1));
+
+        result.ShouldBe([consumerStoppedLongAgo]);
+    }
+
+    [Fact]
     public async Task GetDisconnectedConsumersAsync_ShouldReturnCollection_WhenGracePeriodElapsed()
     {
         ConsumerCollection consumerCollection = [_stoppedConsumer, _startedConsumer, _connectedConsumer, _consumingConsumer];
@@ -142,5 +157,22 @@ public class ConsumersHealthCheckServiceTests
 
         result.Count.ShouldBe(2);
         result.ShouldBe([_stoppedConsumer, _startedConsumer], true);
+    }
+
+    private static IConsumer CreateStoppedConsumer(string name, DateTime? lastStatusChangeTimestamp)
+    {
+        IConsumerStatusChange statusChange = Substitute.For<IConsumerStatusChange>();
+        statusChange.Status.Returns(ConsumerStatus.Stopped);
+        statusChange.Timestamp.Returns(lastStatusChangeTimestamp);
+
+        IConsumerStatusInfo statusInfo = Substitute.For<IConsumerStatusInfo>();
+        statusInfo.Status.Returns(ConsumerStatus.Stopped);
+        statusInfo.History.Returns([statusChange]);
+
+        IConsumer consumer = Substitute.For<IConsumer>();
+        consumer.Name.Returns(name);
+        consumer.StatusInfo.Returns(statusInfo);
+
+        return consumer;
     }
 }

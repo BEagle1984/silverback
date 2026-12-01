@@ -114,6 +114,31 @@ public class OutboxHealthCheckTests
         HealthCheckResult result = await healthCheck.CheckHealthAsync(context);
 
         result.Status.ShouldBe(HealthStatus.Unhealthy);
+        result.Description.ShouldBe("The outbox exceeded the configured limits (max message age: 00:00:30, max queue length: 100).");
+    }
+
+    [Fact]
+    public async Task CheckHealthAsync_ShouldReturnUnhealthyWithoutMaxQueueLength_WhenQueueIsTooOldAndMaxQueueLengthNotSet()
+    {
+        IOutboxReader outboxReader = Substitute.For<IOutboxReader>();
+        outboxReader.GetMaxAgeAsync().Returns(Task.FromResult(TimeSpan.FromSeconds(31)));
+
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddKafka()
+                .AddInMemoryOutbox())
+            .Services
+            .AddSingleton(outboxReader)
+            .AddHealthChecks()
+            .AddOutboxCheck(TimeSpan.FromSeconds(30)));
+
+        (IHealthCheck healthCheck, HealthCheckContext context) = GetHealthCheck(serviceProvider);
+
+        HealthCheckResult result = await healthCheck.CheckHealthAsync(context);
+
+        result.Status.ShouldBe(HealthStatus.Unhealthy);
+        result.Description.ShouldBe("The outbox exceeded the configured limits (max message age: 00:00:30, max queue length: -).");
     }
 
     [Fact]
