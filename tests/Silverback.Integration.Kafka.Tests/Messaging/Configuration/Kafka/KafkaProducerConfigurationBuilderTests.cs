@@ -81,6 +81,24 @@ public class KafkaProducerConfigurationBuilderTests
     }
 
     [Fact]
+    public void Produce_ShouldAddNamedEndpointsWithoutMessageType()
+    {
+        KafkaProducerConfigurationBuilder builder = GetBuilderWithValidConfiguration();
+
+        builder
+            .Produce("id1", endpoint => endpoint.ProduceTo("topic1"))
+            .Produce("id1", endpoint => endpoint.ProduceTo("topic2"));
+
+        KafkaProducerConfiguration configuration = builder.Build();
+        configuration.Endpoints.Count.ShouldBe(1);
+        KafkaProducerEndpointConfiguration endpoint = configuration.Endpoints.Single();
+        endpoint.MessageType.ShouldBe(typeof(object));
+        endpoint.FriendlyName.ShouldBe("id1");
+        KafkaStaticProducerEndpointResolver resolver = endpoint.EndpointResolver.ShouldBeOfType<KafkaStaticProducerEndpointResolver>();
+        resolver.TopicPartition.ShouldBe(new TopicPartition("topic1", Partition.Any));
+    }
+
+    [Fact]
     public void Produce_ShouldIgnoreEndpointsWithSameId()
     {
         KafkaProducerConfigurationBuilder builder = GetBuilderWithValidConfiguration();

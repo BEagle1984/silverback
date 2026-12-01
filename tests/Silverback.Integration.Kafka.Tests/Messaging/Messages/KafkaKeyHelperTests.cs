@@ -80,6 +80,22 @@ public class KafkaKeyHelperTests
     }
 
     [Fact]
+    public void GetMessageKey_ShouldReturnNull_WhenSingleKeyMemberIsNull()
+    {
+        SingleKeyMemberMessage message = new()
+        {
+            Id = Guid.NewGuid(),
+            One = null,
+            Two = "2",
+            Three = "3"
+        };
+
+        string? key = KafkaKeyHelper.GetMessageKey(message);
+
+        key.ShouldBeNull();
+    }
+
+    [Fact]
     public void GetMessageKey_ShouldReturnNull_WhenAllKeyMembersAreEmptyStrings()
     {
         MultipleKeyMembersMessage message = new()

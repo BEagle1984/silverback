@@ -560,6 +560,84 @@ public class KafkaConsumerConfigurationBuilderTests
         configuration.SaslOauthbearerAssertionClaimJtiInclude.ShouldBe(false);
     }
 
+    [Fact]
+    public void NotifyWhenCaughtUp_ShouldSetCatchUpMode()
+    {
+        KafkaConsumerConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        builder.NotifyWhenCaughtUp();
+
+        KafkaConsumerConfiguration configuration = builder.Build();
+        configuration.CatchUpMode.ShouldBe(CatchUpMode.KeepConsuming);
+    }
+
+    [Fact]
+    public void DisconnectWhenCaughtUp_ShouldSetCatchUpMode()
+    {
+        KafkaConsumerConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        builder.DisconnectWhenCaughtUp();
+
+        KafkaConsumerConfiguration configuration = builder.Build();
+        configuration.CatchUpMode.ShouldBe(CatchUpMode.Disconnect);
+    }
+
+    [Fact]
+    public void AutoResetOffsetToEarliest_ShouldSetAutoOffsetReset()
+    {
+        KafkaConsumerConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        builder.AutoResetOffsetToEarliest();
+
+        KafkaConsumerConfiguration configuration = builder.Build();
+        configuration.AutoOffsetReset.ShouldBe(AutoOffsetReset.Earliest);
+    }
+
+    [Fact]
+    public void AutoResetOffsetToLatest_ShouldSetAutoOffsetReset()
+    {
+        KafkaConsumerConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        builder.AutoResetOffsetToLatest();
+
+        KafkaConsumerConfiguration configuration = builder.Build();
+        configuration.AutoOffsetReset.ShouldBe(AutoOffsetReset.Latest);
+    }
+
+    [Fact]
+    public void DisableAutoOffsetReset_ShouldSetAutoOffsetReset()
+    {
+        KafkaConsumerConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        builder.DisableAutoOffsetReset();
+
+        KafkaConsumerConfiguration configuration = builder.Build();
+        configuration.AutoOffsetReset.ShouldBe(AutoOffsetReset.Error);
+    }
+
+    [Fact]
+    public void EnableCheckCrcs_ShouldSetCheckCrcs()
+    {
+        KafkaConsumerConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        builder.EnableCheckCrcs();
+
+        KafkaConsumerConfiguration configuration = builder.Build();
+        configuration.CheckCrcs.ShouldBe(true);
+    }
+
+    [Fact]
+    public void DisableCheckCrcs_ShouldSetCheckCrcs()
+    {
+        KafkaConsumerConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+        builder.EnableCheckCrcs();
+
+        builder.DisableCheckCrcs();
+
+        KafkaConsumerConfiguration configuration = builder.Build();
+        configuration.CheckCrcs.ShouldBe(false);
+    }
+
     private static KafkaConsumerConfigurationBuilder GetBuilderWithValidConfigurationAndEndpoint() =>
         GetBuilderWithValidConfiguration().Consume(endpoint => endpoint.ConsumeFrom("topic"));
 
