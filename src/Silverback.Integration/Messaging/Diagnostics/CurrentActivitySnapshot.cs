@@ -29,16 +29,14 @@ internal readonly struct CurrentActivitySnapshot
     // Must be called on the thread that captured the snapshot
     public void Restore()
     {
-        // Already current again, e.g. set by Activity.Stop, which restores the activity that was current when the stopped one was started
+        // The setter raises Activity.CurrentChanged, unlike restoring the execution context, but refuses a stopped activity, including one
+        // stopped by another thread after the check (e.g. the consume activity of the first message of a streamed sequence)
+        if (Activity.Current != _activity && _activity is not { IsStopped: true })
+            Activity.Current = _activity;
+
+        // Current again, set above or e.g. by Activity.Stop, which restores the activity that was current when the stopped one was started
         if (Activity.Current == _activity)
             return;
-
-        // The setter raises Activity.CurrentChanged, unlike restoring the execution context
-        if (_activity is not { IsStopped: true })
-        {
-            Activity.Current = _activity;
-            return;
-        }
 
         if (_executionContext != null)
         {
