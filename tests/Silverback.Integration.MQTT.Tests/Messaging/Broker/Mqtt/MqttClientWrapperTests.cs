@@ -341,6 +341,41 @@ public class MqttClientWrapperTests
         await Should.ThrowAsync<ProduceException>(() => harness.ProduceAsync(1).WaitAsync(Timeout));
     }
 
+    [Fact]
+    public async Task ConnectAsync_ShouldNotFlowCallerExecutionContextToConnectionAndPublishLoops()
+    {
+        Guid objectTypeId = Guid.NewGuid();
+        await using ProducerHarness harness = new();
+        harness.ReleasePublish.TrySetResult(true);
+        TaskCompletionSource<bool> isCallerContextVisibleInConnectionLoop = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Client.Subscribed.AddHandler(_ =>
+        {
+            isCallerContextVisibleInConnectionLoop.TrySetResult(IsCallerContextVisible(objectTypeId));
+
+            return ValueTask.CompletedTask;
+        });
+
+        await ConnectWithCallerContextAsync(harness, objectTypeId);
+
+        TaskCompletionSource<bool> isCallerContextVisibleInPublishLoop = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Produce(
+            1,
+            _ => isCallerContextVisibleInPublishLoop.SetResult(IsCallerContextVisible(objectTypeId)),
+            isCallerContextVisibleInPublishLoop.SetException);
+
+        (await isCallerContextVisibleInPublishLoop.Task.WaitAsync(Timeout)).ShouldBeFalse();
+        (await isCallerContextVisibleInConnectionLoop.Task.WaitAsync(Timeout)).ShouldBeFalse();
+
+        // The async local function scopes the caller's context to the connect: the message is produced from a clean context
+        static async Task ConnectWithCallerContextAsync(ProducerHarness harness, Guid objectTypeId)
+        {
+            using Activity callerActivity = new Activity("caller").Start();
+            new SilverbackContext(Substitute.For<IServiceProvider>()).SetObject(objectTypeId, new object());
+
+            await harness.ConnectAsync();
+        }
+    }
+
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The registration is disposed first")]
     [Fact]
     public async Task DisconnectAsync_ShouldFlushQueuedMessagesInOrder_AndRejectNewMessages()
@@ -1262,6 +1297,9 @@ public class MqttClientWrapperTests
     }
 
     private static int CountSubscribeCalls(SubscriberHarness harness) => harness.NativeCalls.Count(call => call == "Subscribe");
+
+    private static bool IsCallerContextVisible(Guid objectTypeId) =>
+        Activity.Current != null || new SilverbackContext(Substitute.For<IServiceProvider>()).TryGetObject(objectTypeId, out _);
 
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
