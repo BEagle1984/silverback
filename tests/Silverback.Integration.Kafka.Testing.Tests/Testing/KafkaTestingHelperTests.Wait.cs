@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Broker.Kafka.Mocks;
+using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Testing;
 using Silverback.Tests.Logging;
 using Xunit;
@@ -153,6 +154,37 @@ public partial class KafkaTestingHelperTests
             .WaitAsync(TestTimeout);
 
         logger.Received(LogLevel.Warning, typeof(OperationCanceledException), CommitTimeoutMessage);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WaitUntilAllMessagesAreCommittedAsync_ShouldPreferConsumerEndpointFriendlyNameOverTopicName(
+        bool registerFriendlyNameMatchFirst)
+    {
+        IMockedConsumerGroup group = Substitute.For<IMockedConsumerGroup>();
+        await using StartedServiceProvider serviceProvider = await CreateServiceProviderAsync(
+            clients =>
+            {
+                if (registerFriendlyNameMatchFirst)
+                    clients.AddConsumer("consumer1", ConfigureFriendlyNameMatch).AddConsumer("consumer2", ConfigureTopicNameMatch);
+                else
+                    clients.AddConsumer("consumer2", ConfigureTopicNameMatch).AddConsumer("consumer1", ConfigureFriendlyNameMatch);
+            },
+            services => services.AddSingleton(CreateConsumerGroupsSubstitute(group)));
+        KafkaTestingHelper helper = CreateHelper(serviceProvider);
+
+        await helper.WaitUntilAllMessagesAreCommittedAsync(TestTimeout, "shared").AsTask().WaitAsync(TestTimeout);
+
+        GetWaitedTopicNames(group, nameof(IMockedConsumerGroup.WaitUntilAllMessagesAreCommittedAsync)).ShouldBe(["topic1"]);
+
+        static void ConfigureFriendlyNameMatch(KafkaConsumerConfigurationBuilder consumer) => consumer
+            .WithGroupId("group1")
+            .Consume("shared", endpoint => endpoint.ConsumeFrom("topic1"));
+
+        static void ConfigureTopicNameMatch(KafkaConsumerConfigurationBuilder consumer) => consumer
+            .WithGroupId("group2")
+            .Consume("other", endpoint => endpoint.ConsumeFrom("shared"));
     }
 
     [Fact]

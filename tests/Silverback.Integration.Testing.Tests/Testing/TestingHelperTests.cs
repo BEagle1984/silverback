@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -74,6 +75,24 @@ public partial class TestingHelperTests
         string rawName = testingHelper.GetRawName("shared");
 
         rawName.ShouldBe("producer-topic");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GetEndpointRawName_ShouldPreferConsumerEndpointFriendlyNameOverRawName(bool registerFriendlyNameMatchFirst)
+    {
+        IConsumer friendlyNameConsumer = CreateConsumer("consumer1", "topic1", "shared");
+        IConsumer rawNameConsumer = CreateConsumer("consumer2", "shared", "endpoint2");
+        TestTestingHelper testingHelper = CreateTestingHelper(
+            services => services.AddSingleton<IConsumerCollection>(
+                registerFriendlyNameMatchFirst
+                    ? new TestConsumerCollection { friendlyNameConsumer, rawNameConsumer }
+                    : new TestConsumerCollection { rawNameConsumer, friendlyNameConsumer }));
+
+        string rawName = testingHelper.GetRawName("shared");
+
+        rawName.ShouldBe("topic1");
     }
 
     [Theory]
@@ -158,6 +177,12 @@ public partial class TestingHelperTests
     private sealed record TestOutboxSettings : OutboxSettings
     {
         public override DistributedLockSettings? GetCompatibleLockSettings() => null;
+    }
+
+    // Enumerates the consumers in the order they are added, unlike the ConsumerCollection
+    private sealed class TestConsumerCollection : List<IConsumer>, IConsumerCollection
+    {
+        public IConsumer this[string name] => this.First(consumer => consumer.Name == name);
     }
 
     private sealed class TestProducerCollection : List<IProducer>, IProducerCollection
