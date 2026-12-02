@@ -115,6 +115,21 @@ dotnet test --solution Silverback.slnx
 - E2E and extended integration tests may be organized by feature or use case. This exception does not apply to unit test projects,
   including unit tests that exercise several collaborating components.
 
+## Test coverage
+
+- The unit tests are expected to cover all the production code: new and changed code normally reaches 100% line and branch coverage.
+  `./coverage.ps1 -UnitOnly` measures the unit tests alone. Sonar reports the coverage of each pull request's new code, E2E tests
+  included, except for the pull requests from forks.
+- Add E2E tests where the behavior emerges from several components working together, such as the consumer pipeline, the sequences or
+  the mocked brokers. The tests against a real database are E2E tests tagged `Dependency=Docker`. Add extended tests (`tests/extended`)
+  only where the feedback of the real broker or client library is critical, such as rebalancing or a Confluent.Kafka or MQTTnet upgrade.
+- Exclude from the coverage, with `[ExcludeFromCodeCoverage(Justification = "...")]`, only the code that no meaningful test can reach:
+  e.g. a defensive catch of an exception that can't be provoked, a fallback for a future runtime change, or a race that can't be
+  interleaved deterministically. Generated code is already excluded (see [Commands](#commands)).
+- When covering a path would take a test that is disproportionately expensive or complex, or that would only restate the
+  implementation, don't force it: point out the gap and discuss it. Never add test hooks, seams or wider visibility to the production
+  code only to reach the coverage.
+
 ## Release notes
 
 - Write each entry in `docs/changelog/*.md` for the users, who don't know the internals. State what was added, changed or fixed as they
