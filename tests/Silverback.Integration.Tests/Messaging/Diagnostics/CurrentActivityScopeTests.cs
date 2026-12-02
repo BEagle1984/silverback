@@ -39,7 +39,7 @@ public class CurrentActivityScopeTests
     }
 
     [Fact]
-    public async Task Dispose_ShouldClearCurrentActivity_WhenPreviousActivityIsStopped()
+    public async Task Dispose_ShouldRestorePreviousActivity_WhenPreviousActivityIsStopped()
     {
         // The current activity of a thread whose execution context captured an activity that was stopped in another flow
         Activity staleActivity = new Activity("Stale").Start();
@@ -53,7 +53,7 @@ public class CurrentActivityScopeTests
             Activity.Current.ShouldBe(activity);
         }
 
-        Activity.Current.ShouldBeNull();
+        Activity.Current.ShouldBeSameAs(staleActivity);
     }
 
     // Starts the activity without making it the current one in this flow

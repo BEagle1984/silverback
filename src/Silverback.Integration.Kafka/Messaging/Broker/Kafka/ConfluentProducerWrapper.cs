@@ -274,8 +274,16 @@ internal class ConfluentProducerWrapper : BrokerClient, IConfluentProducerWrappe
         }
     }
 
-    private ConfluentProducerInstance CreateConfluentProducerInstance() =>
-        new(_producerBuilder.Build(), Configuration.AreDeliveryReportsEnabled);
+    // The Confluent producer starts the thread that invokes the delivery handlers, which must not inherit the async context of the caller
+    // (e.g. the produce activity, when the producer is recreated while producing after a fatal error), or the logs and the activities of
+    // the delivery reports of all the following messages would be correlated with it
+    private ConfluentProducerInstance CreateConfluentProducerInstance()
+    {
+        using (ExecutionContext.SuppressFlow())
+        {
+            return new ConfluentProducerInstance(_producerBuilder.Build(), Configuration.AreDeliveryReportsEnabled);
+        }
+    }
 
     private void DisposeFailedConfluentProducer(IProducer<byte[]?, byte[]?> confluentProducer)
     {

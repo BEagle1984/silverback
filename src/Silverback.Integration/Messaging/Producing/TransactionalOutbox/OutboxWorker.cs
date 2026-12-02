@@ -130,7 +130,7 @@ public sealed class OutboxWorker : IOutboxWorker, IDisposable
     private void ProcessMessage(OutboxMessage outboxMessage)
     {
         bool countAdded = false;
-        Activity? previousActivity = Activity.Current;
+        Diagnostics.CurrentActivitySnapshot previousSnapshot = Diagnostics.CurrentActivitySnapshot.Capture();
         Activity? activity = null;
 
         try
@@ -175,7 +175,7 @@ public sealed class OutboxWorker : IOutboxWorker, IDisposable
         {
             // The activity is still running, but it must not be the parent of the next message's activity (this method is synchronous,
             // so the change to the execution context would otherwise flow back to the caller)
-            Diagnostics.ActivitySources.RestoreCurrent(previousActivity);
+            previousSnapshot.Restore();
         }
     }
 

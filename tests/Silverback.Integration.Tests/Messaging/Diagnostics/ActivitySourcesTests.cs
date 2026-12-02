@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Broker;
@@ -338,7 +339,27 @@ public class ActivitySourcesTests
     }
 
     [Fact]
-    public void StopPreservingCurrent_ShouldClearCurrentActivity_WhenStoppingCurrentActivity()
+    public async Task StopPreservingCurrent_ShouldKeepCurrentActivity_WhenCurrentActivityIsStopped()
+    {
+        // The current activity of a flow whose activity was stopped in another flow (e.g. the subscriber of a streamed sequence)
+        Activity staleActivity = new Activity("Stale").Start();
+        await Task.Run(staleActivity.Stop);
+        Activity activity = await Task.Run(
+            () =>
+            {
+                // Started without a previous activity, which Activity.Stop would otherwise set as current
+                Activity.Current = null;
+                return new Activity("Produce").Start();
+            });
+
+        activity.StopPreservingCurrent();
+
+        activity.IsStopped.ShouldBeTrue();
+        Activity.Current.ShouldBeSameAs(staleActivity);
+    }
+
+    [Fact]
+    public void StopPreservingCurrent_ShouldRestorePreviouslyCurrentActivity_WhenStoppingCurrentActivity()
     {
         using Activity parentActivity = new Activity("Parent").Start();
         using Activity activity = new Activity("Produce").Start();
@@ -346,30 +367,7 @@ public class ActivitySourcesTests
         activity.StopPreservingCurrent();
 
         activity.IsStopped.ShouldBeTrue();
-        Activity.Current.ShouldBeNull();
-    }
-
-    [Fact]
-    public void RestoreCurrent_ShouldSetPreviousActivity()
-    {
-        using Activity previousActivity = new Activity("Previous").Start();
-        using Activity activity = new Activity("Produce").Start();
-
-        ActivitySources.RestoreCurrent(previousActivity);
-
-        Activity.Current.ShouldBe(previousActivity);
-    }
-
-    [Fact]
-    public void RestoreCurrent_ShouldClearCurrentActivity_WhenPreviousActivityIsStopped()
-    {
-        Activity previousActivity = new Activity("Previous").Start();
-        previousActivity.Stop();
-        using Activity activity = new Activity("Produce").Start();
-
-        ActivitySources.RestoreCurrent(previousActivity);
-
-        Activity.Current.ShouldBeNull();
+        Activity.Current.ShouldBe(parentActivity);
     }
 
     private static IOutboundEnvelope CreateOutboundEnvelope(MessageHeaderCollection headers) =>

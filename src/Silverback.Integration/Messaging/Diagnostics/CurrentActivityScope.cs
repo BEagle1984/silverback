@@ -10,30 +10,29 @@ namespace Silverback.Messaging.Diagnostics;
 // broker acknowledgment) are still correlated with it. The activity must not be stopped yet, otherwise it cannot be set as current.
 internal readonly struct CurrentActivityScope : IDisposable
 {
-    private readonly Activity? _previousActivity;
+    private readonly CurrentActivitySnapshot _previousSnapshot;
 
     private readonly bool _isSwapped;
 
-    private CurrentActivityScope(Activity? previousActivity)
+    private CurrentActivityScope(CurrentActivitySnapshot previousSnapshot)
     {
-        _previousActivity = previousActivity;
+        _previousSnapshot = previousSnapshot;
         _isSwapped = true;
     }
 
     public static CurrentActivityScope Enter(Activity? activity)
     {
-        Activity? previousActivity = Activity.Current;
-
-        if (activity == null || activity == previousActivity)
+        if (activity == null || activity == Activity.Current)
             return default;
 
+        CurrentActivitySnapshot previousSnapshot = CurrentActivitySnapshot.Capture();
         Activity.Current = activity;
-        return new CurrentActivityScope(previousActivity);
+        return new CurrentActivityScope(previousSnapshot);
     }
 
     public void Dispose()
     {
         if (_isSwapped)
-            ActivitySources.RestoreCurrent(_previousActivity);
+            _previousSnapshot.Restore();
     }
 }

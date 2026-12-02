@@ -97,6 +97,34 @@ public class ConfluentProducerWrapperTests
     }
 
     [Fact]
+    public async Task ProduceAsync_ShouldRecreateProducerWithoutCallerExecutionContext_WhenFatalErrorOccurs()
+    {
+        ReportDeliveriesSynchronously(_confluentProducer1, CreateFatalError());
+        ReportDeliveriesSynchronously(_confluentProducer2);
+        List<bool> isFlowSuppressedOnBuild = [];
+        _producerBuilder.Build().Returns(
+            _ =>
+            {
+                isFlowSuppressedOnBuild.Add(ExecutionContext.IsFlowSuppressed());
+                return _confluentProducer1;
+            },
+            _ =>
+            {
+                isFlowSuppressedOnBuild.Add(ExecutionContext.IsFlowSuppressed());
+                return _confluentProducer2;
+            });
+        ConfluentProducerWrapper producer = await CreateConnectedProducerAsync();
+
+        Func<Task> act = () => producer.ProduceAsync(TopicPartition, new Message<byte[]?, byte[]?>(), CancellationToken.None);
+
+        await act.ShouldThrowAsync<KafkaException>();
+        await producer.ProduceAsync(TopicPartition, new Message<byte[]?, byte[]?>(), CancellationToken.None);
+
+        isFlowSuppressedOnBuild.ShouldBe([true, true]);
+        ExecutionContext.IsFlowSuppressed().ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task ProduceAsync_ShouldNotDisposeProducer_WhenNonFatalErrorOccurs()
     {
         ReportDeliveriesSynchronously(_confluentProducer1, new Error(ErrorCode.MsgSizeTooLarge));
