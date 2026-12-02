@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Configuration;
@@ -19,21 +20,24 @@ public abstract partial class TestingHelper
 
     /// <inheritdoc cref="ITestingHelper.GetConsumerForEndpoint" />
     public IConsumer GetConsumerForEndpoint(string endpointName) =>
-        _consumers?.FirstOrDefault(consumer => consumer.EndpointsConfiguration.Any(endpoint =>
-            endpoint.RawName == endpointName || endpoint.FriendlyName == endpointName)) ??
+        _consumers?.FirstOrDefault(consumer => consumer.EndpointsConfiguration.Any(endpoint => endpoint.FriendlyName == endpointName)) ??
+        _consumers?.FirstOrDefault(consumer => consumer.EndpointsConfiguration.Any(endpoint => endpoint.RawName == endpointName)) ??
         throw new InvalidOperationException($"No consumer found for endpoint '{endpointName}'.");
 
     /// <summary>
     ///     Returns the <see cref="ConsumerEndpointConfiguration" /> for the specified endpoint.
     /// </summary>
     /// <param name="endpointName">
-    ///     The endpoint name. It could be either the topic/queue name or the friendly name.
+    ///     The endpoint name. It could be either the topic/queue name or the friendly name. An endpoint with the specified friendly name
+    ///     takes precedence over an endpoint with the specified topic/queue name.
     /// </param>
     /// <returns>
-    ///     The <see cref="ConsumerEndpointConfiguration" />.
+    ///     The <see cref="ConsumerEndpointConfiguration" />, or <c>null</c> if no endpoint matches.
     /// </returns>
     protected ConsumerEndpointConfiguration? GetConsumerEndpointConfiguration(string endpointName) =>
-        _consumers?
-            .SelectMany(consumer => consumer.EndpointsConfiguration)
-            .FirstOrDefault(configuration => configuration.RawName == endpointName || configuration.FriendlyName == endpointName);
+        GetConsumerEndpointConfigurations().FirstOrDefault(configuration => configuration.FriendlyName == endpointName) ??
+        GetConsumerEndpointConfigurations().FirstOrDefault(configuration => configuration.RawName == endpointName);
+
+    private IEnumerable<ConsumerEndpointConfiguration> GetConsumerEndpointConfigurations() =>
+        _consumers?.SelectMany(consumer => consumer.EndpointsConfiguration) ?? [];
 }

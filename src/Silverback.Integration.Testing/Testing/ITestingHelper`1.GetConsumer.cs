@@ -28,10 +28,11 @@ public partial interface ITestingHelper
     ///     Gets the existing consumer connected to specified endpoint.
     /// </summary>
     /// <param name="endpointName">
-    ///     The endpoint name. It could be either the topic/queue name or the friendly name.
+    ///     The endpoint name. It could be either the topic/queue name or the friendly name. An endpoint with the specified friendly name
+    ///     takes precedence over an endpoint with the specified topic/queue name.
     /// </param>
     /// <returns>
-    ///     The <see cref="IProducer" />.
+    ///     The <see cref="IConsumer" />.
     /// </returns>
     /// <exception cref="System.InvalidOperationException">
     ///     No consumer is configured for the specified endpoint.

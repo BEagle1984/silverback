@@ -74,6 +74,24 @@ public partial class TestingHelperTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public void GetConsumerForEndpoint_ShouldPreferFriendlyNameOverRawName(bool registerFriendlyNameMatchFirst)
+    {
+        IConsumer friendlyNameConsumer = CreateConsumer("consumer1", "topic1", "shared");
+        IConsumer rawNameConsumer = CreateConsumer("consumer2", "shared", "endpoint2");
+        TestTestingHelper testingHelper = CreateTestingHelper(
+            services => services.AddSingleton<IConsumerCollection>(
+                registerFriendlyNameMatchFirst
+                    ? new TestConsumerCollection { friendlyNameConsumer, rawNameConsumer }
+                    : new TestConsumerCollection { rawNameConsumer, friendlyNameConsumer }));
+
+        IConsumer consumer = testingHelper.GetConsumerForEndpoint("shared");
+
+        consumer.ShouldBeSameAs(friendlyNameConsumer);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public void GetConsumerForEndpoint_ShouldThrow_WhenNoConsumerMatchesEndpoint(bool registerConsumers)
     {
         TestTestingHelper testingHelper = registerConsumers
