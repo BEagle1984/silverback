@@ -105,6 +105,22 @@ dotnet test --solution Silverback.slnx
   report in the operating system's temporary directory (it takes about 1.5 minutes). Fix the warnings, or suppress false positives with
   `[SuppressMessage("ReSharper", "<InspectionId>", Justification = "...")]`, as the surrounding code does.
 
+## Concurrency
+
+- Treat as concurrency-sensitive any code that reads state another thread can change, and any code that changes or relies on the
+  execution context (`Activity.Current`, `SilverbackContext` or other `AsyncLocal` values, `ExecutionContext` capture, restore and flow
+  suppression). For each read followed by a dependent action (check-then-act), consider another thread changing the state in between.
+- Recurring hazards in this codebase:
+  - Broker callbacks (delivery reports, rebalance, connection events) run on other threads, and can run synchronously on the caller's
+    thread when the broker (or the mock) acknowledges before the call returns.
+  - The consumer pipeline stops a message's consume activity while the subscribers of a streamed sequence may still keep it as current.
+  - `Activity.Current` silently refuses a stopped activity, while `Activity.Stop` sets the previously current one back unconditionally,
+    even on another thread.
+  - Synchronous code that changes `Activity.Current` or another `AsyncLocal` value leaks the change to its caller, unlike an async method.
+  - A long-running loop or background task started with `Task.Run` or a client library inherits the starter's execution context unless
+    it's started inside `ExecutionContext.SuppressFlow()`.
+- A review of such code tries to reproduce the suspected interleavings with an experiment, instead of checking only the listed scenarios.
+
 ## Test organization
 
 - Unit tests have one test class per production type, named `<ProductionType>Tests`, in the corresponding unit test project. Mirror the
