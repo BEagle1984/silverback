@@ -25,20 +25,24 @@ internal static class ActivitySources
         Activity.Current is { OperationName: ProduceActivityName } activity ? activity : null;
 
     // Activity.Stop sets the current activity of the calling thread to the one that was current when the activity was started, which
-    // pollutes the thread when the activity is stopped from another thread (e.g. the one delivering the broker acknowledgment)
+    // pollutes the thread when the activity isn't the current one (e.g. when it's stopped from the thread delivering the broker
+    // acknowledgment, or from the caller of a synchronous produce acknowledged before the produce returned)
     public static void StopPreservingCurrent(this Activity activity)
     {
-        Activity? current = Activity.Current;
+        // Stopped in the flow where it's current (e.g. by the outbox worker, when the message is acknowledged before the produce returns):
+        // the activity that was current before it was started is current again, as for any stopped activity, instead of the stopped one
+        if (Activity.Current == activity)
+        {
+            activity.Stop();
+            return;
+        }
+
+        CurrentActivitySnapshot snapshot = CurrentActivitySnapshot.Capture();
 
         activity.Stop();
 
-        RestoreCurrent(current);
+        snapshot.Restore();
     }
-
-    // Restores the activity that was current before another one was set. Activity.Current ignores a stopped activity and would keep the
-    // other one current, so no activity is set instead (e.g. on a broker thread whose execution context captured an activity that ended).
-    public static void RestoreCurrent(Activity? previousActivity) =>
-        Activity.Current = previousActivity is { IsStopped: true } ? null : previousActivity;
 
     public static Activity StartProduceActivity(IOutboundEnvelope envelope) =>
         StartProduceActivity(envelope.Headers, envelope.EndpointConfiguration.RawName);

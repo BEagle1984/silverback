@@ -263,6 +263,23 @@ public class ProducerTests
     }
 
     [Fact]
+    public async Task Produce_ShouldKeepCallerCurrentActivity_WhenCurrentActivityIsStoppedAndMessageIsAcknowledgedSynchronously()
+    {
+        // The current activity of the subscriber of a streamed sequence, which keeps the consume activity of the first message as current
+        // after it was stopped
+        Activity callerActivity = new Activity("Consume").Start();
+        await Task.Run(callerActivity.Stop);
+        using TestProducer producer = new(new ActivityProducerBehavior());
+        producer.OnProduceCore = producedMessage => producedMessage.Succeed(new TestOffset());
+        CallbacksRecorder callbacks = new();
+
+        callbacks.Produce(producer);
+
+        callbacks.SuccessIdentifiers.ShouldHaveSingleItem();
+        Activity.Current.ShouldBeSameAs(callerActivity);
+    }
+
+    [Fact]
     public void Produce_ShouldInvokeOnSuccessOnceAfterAllMessagesAreAcknowledged_WhenFinalActionIsInvokedMultipleTimes()
     {
         using TestProducer producer = new(new MultipleProduceBehavior(3));
