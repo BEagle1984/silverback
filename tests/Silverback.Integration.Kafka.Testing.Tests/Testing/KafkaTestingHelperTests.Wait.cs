@@ -156,10 +156,16 @@ public partial class KafkaTestingHelperTests
         logger.Received(LogLevel.Warning, typeof(OperationCanceledException), CommitTimeoutMessage);
     }
 
+    // The consumers are enumerated in the order of the dictionary keyed by their names, which depends on both the names and the
+    // registration order, so both are swapped to cover either enumeration order
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
+    [InlineData("consumer1", "consumer2", true)]
+    [InlineData("consumer1", "consumer2", false)]
+    [InlineData("consumer2", "consumer1", true)]
+    [InlineData("consumer2", "consumer1", false)]
     public async Task WaitUntilAllMessagesAreCommittedAsync_ShouldPreferConsumerEndpointFriendlyNameOverTopicName(
+        string friendlyNameConsumerName,
+        string topicNameConsumerName,
         bool registerFriendlyNameMatchFirst)
     {
         IMockedConsumerGroup group = Substitute.For<IMockedConsumerGroup>();
@@ -167,9 +173,17 @@ public partial class KafkaTestingHelperTests
             clients =>
             {
                 if (registerFriendlyNameMatchFirst)
-                    clients.AddConsumer("consumer1", ConfigureFriendlyNameMatch).AddConsumer("consumer2", ConfigureTopicNameMatch);
+                {
+                    clients
+                        .AddConsumer(friendlyNameConsumerName, ConfigureFriendlyNameMatch)
+                        .AddConsumer(topicNameConsumerName, ConfigureTopicNameMatch);
+                }
                 else
-                    clients.AddConsumer("consumer2", ConfigureTopicNameMatch).AddConsumer("consumer1", ConfigureFriendlyNameMatch);
+                {
+                    clients
+                        .AddConsumer(topicNameConsumerName, ConfigureTopicNameMatch)
+                        .AddConsumer(friendlyNameConsumerName, ConfigureFriendlyNameMatch);
+                }
             },
             services => services.AddSingleton(CreateConsumerGroupsSubstitute(group)));
         KafkaTestingHelper helper = CreateHelper(serviceProvider);
