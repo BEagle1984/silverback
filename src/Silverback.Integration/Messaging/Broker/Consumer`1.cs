@@ -180,19 +180,25 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
             return;
         }
 
-        Task.Run(async () =>
-            {
-                try
+        // The reconnect outlives the caller, which may be processing the consumed message (e.g. the error policies): it must not
+        // inherit its async context, or its activity and the objects stored in its SilverbackContext would leak into the reconnected
+        // client
+        using (ExecutionContext.SuppressFlow())
+        {
+            Task.Run(async () =>
                 {
-                    await WaitUntilConsumingStoppedAsync().ConfigureAwait(false);
-                    await Client.ReconnectAsync().ConfigureAwait(false);
-                }
-                finally
-                {
-                    Interlocked.Exchange(ref _isReconnecting, 0);
-                }
-            })
-            .FireAndForget();
+                    try
+                    {
+                        await WaitUntilConsumingStoppedAsync().ConfigureAwait(false);
+                        await Client.ReconnectAsync().ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(ref _isReconnecting, 0);
+                    }
+                })
+                .FireAndForget();
+        }
     }
 
     /// <inheritdoc cref="IConsumer.StartAsync" />

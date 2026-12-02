@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -421,6 +422,30 @@ public class ConsumerTests
     }
 
     [Fact]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task TriggerReconnectAsync_ShouldNotFlowCallerExecutionContextToReconnect()
+    {
+        Guid objectTypeId = Guid.NewGuid();
+        using TestConsumer consumer = CreateConsumer();
+        TaskCompletionSource<bool> isCallerContextVisibleInReconnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.Client.ReconnectAsync().Returns(_ =>
+        {
+            isCallerContextVisibleInReconnect.TrySetResult(IsCallerContextVisible(objectTypeId));
+
+            return ValueTask.CompletedTask;
+        });
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+        // The reconnect is triggered by the error policies, while processing the consumed message
+        using Activity consumeActivity = new Activity("consume").Start();
+        new SilverbackContext(Substitute.For<IServiceProvider>()).SetObject(objectTypeId, new object());
+
+        await consumer.TriggerReconnectAsync().AsTask().WaitAsync(Timeout);
+
+        (await isCallerContextVisibleInReconnect.Task.WaitAsync(Timeout)).ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task ClientDisconnecting_ShouldStopConsumer_WhenStartIsPending()
     {
         using TestConsumer consumer = CreateConsumer();
@@ -617,6 +642,9 @@ public class ConsumerTests
 
         return new TestConsumer(client, behaviorsProvider, new SilverbackLoggerSubstitute<IConsumer>());
     }
+
+    private static bool IsCallerContextVisible(Guid objectTypeId) =>
+        Activity.Current != null || new SilverbackContext(Substitute.For<IServiceProvider>()).TryGetObject(objectTypeId, out _);
 
     private sealed class TestConsumer : Consumer<TestOffset>
     {

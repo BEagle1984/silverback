@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
@@ -171,8 +170,13 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
         CancellationToken publishCancellationToken = _publishCancellationTokenSource.Token;
         ChannelReader<QueuedMessage> reader = _publishQueueChannel.Reader;
 
-        Task.Run(() => ConnectAndKeepConnectionAliveAsync(connectionCancellationToken), CancellationToken.None).FireAndForget();
-        _publishTask = Task.Run(() => ProcessPublishQueueAsync(reader, connectionCancellationToken, publishCancellationToken), CancellationToken.None);
+        // The loops outlive the caller: they must not inherit its async context, or its activity and the objects stored in its
+        // SilverbackContext would leak into the connection callbacks and the produce callbacks
+        using (ExecutionContext.SuppressFlow())
+        {
+            Task.Run(() => ConnectAndKeepConnectionAliveAsync(connectionCancellationToken), CancellationToken.None).FireAndForget();
+            _publishTask = Task.Run(() => ProcessPublishQueueAsync(reader, connectionCancellationToken, publishCancellationToken), CancellationToken.None);
+        }
 
         return default;
     }
@@ -248,9 +252,6 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
     private async Task ConnectAndKeepConnectionAliveAsync(CancellationToken cancellationToken)
     {
-        // Clear the current activity to ensure we don't propagate the previous traceId
-        Activity.Current = null;
-
         bool isFirstTry = true;
 
         // Owned by this loop, which ends when the client is disconnected: connecting it again starts a new loop
