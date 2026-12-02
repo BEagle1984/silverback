@@ -262,8 +262,11 @@ public class ProducerTests
         produceActivity.IsStopped.ShouldBeTrue();
     }
 
-    [Fact]
-    public async Task Produce_ShouldKeepCallerCurrentActivity_WhenCurrentActivityIsStoppedAndMessageIsAcknowledgedSynchronously()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Produce_ShouldKeepCallerCurrentActivity_WhenCurrentActivityIsStoppedAndMessageIsAcknowledgedSynchronously(
+        bool suppressFlow)
     {
         // The current activity of the subscriber of a streamed sequence, which keeps the consume activity of the first message as current
         // after it was stopped
@@ -273,7 +276,17 @@ public class ProducerTests
         producer.OnProduceCore = producedMessage => producedMessage.Succeed(new TestOffset());
         CallbacksRecorder callbacks = new();
 
-        callbacks.Produce(producer);
+        if (suppressFlow)
+        {
+            using (ExecutionContext.SuppressFlow())
+            {
+                callbacks.Produce(producer);
+            }
+        }
+        else
+        {
+            callbacks.Produce(producer);
+        }
 
         callbacks.SuccessIdentifiers.ShouldHaveSingleItem();
         Activity.Current.ShouldBeSameAs(callerActivity);
