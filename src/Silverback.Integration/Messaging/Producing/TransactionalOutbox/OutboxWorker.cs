@@ -173,8 +173,8 @@ public sealed class OutboxWorker : IOutboxWorker, IDisposable
         }
         finally
         {
-            // The activity is still running, but it must not be the parent of the next message's activity (this method is synchronous,
-            // so the change to the execution context would otherwise flow back to the caller)
+            // The activity might still be running (it's stopped in the callbacks), but it must not be the parent of the next message's
+            // activity (this method is synchronous, so the change to the execution context would otherwise flow back to the caller)
             previousSnapshot.Restore();
         }
     }
