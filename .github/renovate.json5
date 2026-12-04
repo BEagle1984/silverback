@@ -16,6 +16,11 @@
   // global.json (.NET SDK). Docker images (docker-compose.yaml, Dockerfiles) are deliberately not updated.
   enabledManagers: ["nuget", "github-actions"],
 
+  // Both release lines get the updates: main and the release/<major>.x branches (e.g. release/6.x), each with its own PRs, which
+  // are never forward-ported. The configuration is read from the default branch and applies to all of them. A frozen line (e.g.
+  // release/5.x once main moved to 6.x) has to be excluded from the pattern.
+  baseBranchPatterns: ["$default", "/^release\\/\\d+\\.x$/"],
+
   // The dependency dashboard issue is enabled by config:recommended
   timezone: "Europe/Zurich",
   // All of Friday: the hosted app runs about every 4 hours, so a short window would get a single run
@@ -26,7 +31,7 @@
   prHourlyLimit: 0,
   prConcurrentLimit: 0,
 
-  // The main ruleset requires the branch to be up to date with main
+  // The branch ruleset requires the branch to be up to date with its base branch
   rebaseWhen: "behind-base-branch",
 
   // Native GitHub auto-merge: the PR merges (rebase) when the required checks pass and the approval is there. The approval of the

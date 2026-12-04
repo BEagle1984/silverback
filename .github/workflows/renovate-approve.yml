@@ -1,7 +1,7 @@
 name: renovate-approve
 
 # Approves the Renovate pull requests that are meant to be automerged (they carry the "automerge" label, see
-# .github/renovate.json5), because the main ruleset requires an approving review. The native auto-merge then merges them when the
+# .github/renovate.json5), because the branch ruleset requires an approving review. The native auto-merge then merges them when the
 # required checks pass. Renovate rebases its branches to keep them up to date and each push dismisses the approval, so the
 # workflow runs on every push (synchronize) and approves again.
 on:

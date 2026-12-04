@@ -1,0 +1,67 @@
+name: nightly
+
+# Runs the extended integration tests nightly on main and on each release line of a later major (e.g. release/6.x while main is
+# on 5.x), since the schedule runs only on the default branch. Each line gets a run of its own, on its own commit and with its own
+# workflow file: the release workflow looks for the runs on the tagged commit, and a single run with a matrix would count as a
+# run of the main commit, failing when either line fails. The release lines of an earlier major are frozen.
+on:
+  schedule:
+    - cron: '23 0 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  extended-integration-tests:
+    runs-on: ubuntu-latest
+    # The runs start together, but each can take up to its own timeout after waiting for a manual run on the same branch
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      # To start the workflow runs and wait for them
+      actions: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The started runs don't notify anyone when they fail (unlike the scheduled ones), so this run waits for them and fails
+      # in their place
+      - name: Run the extended integration tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          main_major=$(grep -m1 -oP '<BaseVersion>\K\d+' Directory.Build.props)
+          release_branches=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/release/" \
+            --jq '.[].ref | ltrimstr("refs/heads/")')
+
+          branches=(main)
+          for branch in $release_branches; do
+            if [[ "$branch" =~ ^release/([0-9]+)\.x$ ]] && (( BASH_REMATCH[1] > main_major )); then
+              branches+=("$branch")
+            fi
+          done
+
+          run_ids=()
+          for branch in "${branches[@]}"; do
+            run_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/extended-integration-tests.yml/dispatches" \
+              -f ref="$branch" \
+              -F return_run_details=true \
+              --jq '.workflow_run_id // empty')
+            if [ -z "$run_id" ]; then
+              echo "::error::The run on $branch was started, but GitHub didn't return its id."
+              exit 1
+            fi
+
+            echo "Started the extended integration tests on $branch: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
+            run_ids+=("$run_id")
+          done
+
+          failed=0
+          for i in "${!branches[@]}"; do
+            if ! gh run watch "${run_ids[$i]}" --repo "$GITHUB_REPOSITORY" --exit-status --interval 60 > /dev/null; then
+              run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/${run_ids[$i]}"
+              echo "::error::The extended integration tests failed on ${branches[$i]}: $run_url"
+              failed=1
+            fi
+          done
+
+          exit $failed

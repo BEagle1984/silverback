@@ -2,8 +2,10 @@ name: release
 
 # Releases the version of the pushed tag (e.g. v5.7.0 or v5.8.0-beta.1): checks it, makes sure that the continuous and extended
 # integration tests passed on the tagged commit, prepares the packages, the release date commit, the documentation and the
-# release notes, then (after approval) pushes the packages and publishes the rest. To resume a failed release, use "Re-run
-# failed jobs": re-running all the jobs fails the checks once the packages are pushed.
+# release notes, then (after approval) pushes the packages and publishes the rest. The tag must be on main or on the
+# release/<major>.x branch of its major, and only the highest stable version deploys the documentation and becomes the latest
+# GitHub release. To resume a failed release, use "Re-run failed jobs": re-running all the jobs fails the checks once the
+# packages are pushed.
 on:
   push:
     tags:
@@ -26,12 +28,14 @@ jobs:
       pages: read
     outputs:
       version: ${{ steps.check.outputs.version }}
+      branch: ${{ steps.check.outputs.branch }}
+      latest: ${{ steps.check.outputs.latest }}
       continuous_state: ${{ steps.check.outputs.continuous_state }}
       continuous_run_id: ${{ steps.check.outputs.continuous_run_id }}
       extended_state: ${{ steps.check.outputs.extended_state }}
       extended_run_id: ${{ steps.check.outputs.extended_run_id }}
     steps:
-      # The full history is needed to check that the tagged commit is on main
+      # The full history is needed to check that the tagged commit is on its release line
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -132,7 +136,8 @@ jobs:
       - name: Write the release date
         shell: pwsh
         run: ./docs/set-release-date.ps1 -Version $env:VERSION
-      # Built before committing the date: the API pages link to the sources of the current commit, which has to be on GitHub
+      # Built before committing the date: the API pages link to the sources of the current commit, which has to be on GitHub.
+      # It's built even when it isn't deployed, since the GitHub release notes take their links from it.
       - name: Build the documentation
         uses: ./.github/actions/build-docs
         with:
@@ -152,9 +157,17 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit --message "docs: add release date for v$VERSION" -- docs/changelog
           git bundle create "$RUNNER_TEMP/release/release.bundle" "$GITHUB_SHA..HEAD"
+      # The notes of the latest version link to the documentation. Those without links are written for any version, in case a
+      # higher stable version is released before the GitHub release is published (see the publish job).
       - name: Write the GitHub release notes
         shell: pwsh
-        run: ./docs/publish-release-notes.ps1 -Version $env:VERSION -OutputPath "$env:RUNNER_TEMP/release/notes.md"
+        env:
+          LATEST: ${{ needs.check.outputs.latest }}
+        run: |
+          ./docs/publish-release-notes.ps1 -Version $env:VERSION -OutputPath "$env:RUNNER_TEMP/release/notes.md" -Latest:$false
+          if ($env:LATEST -eq 'true') {
+              ./docs/publish-release-notes.ps1 -Version $env:VERSION -OutputPath "$env:RUNNER_TEMP/release/notes-latest.md" -Latest
+          }
       - name: Upload the release
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -164,6 +177,7 @@ jobs:
       # A regular artifact, turned into the Pages artifact only when deploying: the Pages artifacts expire after a day, which
       # could be shorter than the wait for the approval
       - name: Upload the site
+        if: needs.check.outputs.latest == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: site
@@ -217,9 +231,11 @@ jobs:
             --source https://api.nuget.org/v3/index.json \
             --skip-duplicate
 
+  # A higher stable version can be released while this one waits for the approval, or before a failed job is re-run, so pages
+  # and publish check again whether the version is the latest one right before using it
   pages:
-    needs: nuget
-    if: ${{ !cancelled() && needs.nuget.result == 'success' }}
+    needs: [check, nuget]
+    if: ${{ !cancelled() && needs.nuget.result == 'success' && needs.check.outputs.latest == 'true' }}
     runs-on: ubuntu-latest
     # Shared with the documentation workflow, to deploy one site at a time
     concurrency:
@@ -229,35 +245,62 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     permissions:
+      contents: read
       pages: write
       id-token: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+      - name: Check that the version is still the latest
+        id: latest
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $latest = ./.github/scripts/test-latest-release.ps1 -Version $env:VERSION
+          if (-not $latest) {
+              Write-Host "A higher stable version was released in the meantime: v$env:VERSION doesn't deploy the documentation."
+          }
+
+          "latest=$($latest.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       - name: Download the site
+        if: steps.latest.outputs.latest == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: site
           path: ${{ runner.temp }}/site
       # deploy-pages fails if several artifacts have the same name, so each run attempt uploads its own
       - name: Upload the site
+        if: steps.latest.outputs.latest == 'true'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           name: github-pages-${{ github.run_attempt }}
           path: ${{ runner.temp }}/site
       - name: Deploy the documentation
+        if: steps.latest.outputs.latest == 'true'
         id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
 
+  # Runs after the documentation is deployed, or right after the packages when it isn't (pages is skipped)
   publish:
-    needs: [check, pages]
-    if: ${{ !cancelled() && needs.pages.result == 'success' }}
+    needs: [check, nuget, pages]
+    if: >-
+      !cancelled() &&
+      needs.nuget.result == 'success' &&
+      (needs.pages.result == 'success' || (needs.pages.result == 'skipped' && needs.check.outputs.latest != 'true'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
     env:
       VERSION: ${{ needs.check.outputs.version }}
+      BRANCH: ${{ needs.check.outputs.branch }}
+      LATEST: ${{ needs.check.outputs.latest }}
       GH_TOKEN: ${{ github.token }}
     steps:
       # The full history is needed to verify the bundle, whose prerequisite is the tagged commit
@@ -272,7 +315,10 @@ jobs:
           path: ${{ runner.temp }}/release
       - name: Publish the GitHub release
         shell: pwsh
-        run: ./docs/publish-release-notes.ps1 -Version $env:VERSION -NotesPath "$env:RUNNER_TEMP/release/notes.md"
+        run: |
+          $latest = $env:LATEST -eq 'true' -and (./.github/scripts/test-latest-release.ps1 -Version $env:VERSION)
+          $notesFileName = if ($latest) { "notes-latest.md" } else { "notes.md" }
+          ./docs/publish-release-notes.ps1 -Version $env:VERSION -NotesPath "$env:RUNNER_TEMP/release/$notesFileName" -Latest:$latest
       - name: Open the release date pull request
         run: |
           bundle="$RUNNER_TEMP/release/release.bundle"
@@ -281,7 +327,8 @@ jobs:
             exit 0
           fi
 
-          branch="release/$VERSION"
+          # Not under release/, which is reserved for the release lines
+          branch="release-date/$VERSION"
           git bundle verify "$bundle"
           git fetch "$bundle" HEAD
           git push origin "FETCH_HEAD:refs/heads/$branch"
@@ -292,7 +339,7 @@ jobs:
           fi
 
           gh pr create \
-            --base main \
+            --base "$BRANCH" \
             --head "$branch" \
             --title "docs: add release date for v$VERSION" \
             --body "Adds the release date of v$VERSION to the release notes. Opened by the release workflow."

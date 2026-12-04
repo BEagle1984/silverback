@@ -5,7 +5,8 @@ description: Open a new Silverback release (for example 5.7.0) by bumping the ve
 
 # Start a new release
 
-Opening a release touches two files. Work on `main` from the repository root unless told otherwise.
+Opening a release touches two files. Work on `main` from the repository root unless told otherwise: a release of the next major
+goes on its release line (e.g. `release/6.x`, see the release lines in `AGENTS.md`).
 
 Start with a patch version (5.6.1) when the release begins with a fix, and a minor version (5.7.0) when it begins with a feature. If a feature lands later in a patch release, promote it to the next minor version by repeating both steps on the existing chapter instead of adding a new one.
 
@@ -17,7 +18,9 @@ In `Directory.Build.props`, set `BaseVersion` to the new version, keeping the `$
 <BaseVersion>5.7.0$(BaseVersionSuffix)</BaseVersion>
 ```
 
-Leave `BaseVersionSuffix` as it is unless the user asks for a pre-release (for example `-beta.1`).
+Leave `BaseVersionSuffix` as it is unless the user asks for a pre-release (for example `-beta.1`). On `main` a pre-release's chapter
+is renamed for each pre-release, up to the final version, while on the next major's line each pre-release gets a chapter of its own
+(for example `6.0.0-alpha.2` above `6.0.0-alpha.1`).
 
 If the current version has no release notes date yet (see below) and its `v<version>` tag doesn't exist, it was never released
 (the release workflow adds the date through a pull request, so a released version can still lack it on `main` for a while): ask whether to rename that chapter to the new version instead of adding another one.

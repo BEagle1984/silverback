@@ -98,14 +98,45 @@ try {
 
     Write-Host "The tag matches the version '$version'."
 
-    Write-Step "Checking that $sha is on main"
-    Invoke-Native git fetch --quiet origin main
-    & git merge-base --is-ancestor $sha origin/main
-    if ($LASTEXITCODE -ne 0) {
-        throw "The tagged commit $sha isn't on main."
+    # A release line is either main or a release/<major>.x branch (e.g. release/6.x for the next major, or release/5.x once the
+    # previous major is moved off main). The branch is the base of the release date pull request. The release/<major>.x branch is
+    # checked first: once main moved to the next major, the commits of the previous major are reachable from both.
+    $major = $version.Split('.')[0]
+    $releaseLineBranch = "release/$major.x"
+    Write-Step "Checking that $sha is on $releaseLineBranch or main"
+    Invoke-Native git fetch --quiet origin "+refs/heads/main:refs/remotes/origin/main" "+refs/heads/release/*:refs/remotes/origin/release/*"
+    $branch = $null
+    foreach ($candidate in @($releaseLineBranch, "main")) {
+        & git rev-parse --quiet --verify "refs/remotes/origin/$candidate" | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            continue
+        }
+
+        & git merge-base --is-ancestor $sha "origin/$candidate"
+        if ($LASTEXITCODE -eq 0) {
+            $branch = $candidate
+            break
+        }
     }
 
-    Write-Host "The tagged commit is on main."
+    $global:LASTEXITCODE = 0
+    if (-not $branch) {
+        throw "The tagged commit $sha is neither on main nor on $releaseLineBranch."
+    }
+
+    Write-Host "The tagged commit is on $branch."
+
+    # Only the highest stable version deploys the documentation and becomes the "Latest" GitHub release, so that a release of an
+    # older line or a prerelease of the next major doesn't replace the documentation of the current one. The release workflow
+    # checks it again before deploying, since a higher version can be released while this one waits for the approval.
+    Write-Step "Checking whether $Tag is the latest release"
+    $isLatest = & (Join-Path $PSScriptRoot "test-latest-release.ps1") -Version $version
+    if ($isLatest) {
+        Write-Host "$Tag is the latest release: it deploys the documentation and becomes the latest GitHub release."
+    }
+    else {
+        Write-Host "$Tag isn't the latest stable release: it doesn't deploy the documentation."
+    }
 
     Write-Step "Checking the release notes"
     & (Join-Path $repositoryPath "docs" "set-release-date.ps1") -Version $version -Check
@@ -140,7 +171,7 @@ try {
 
     $pagesEnvironment = Invoke-Native gh api "repos/$repository/environments/github-pages" | ConvertFrom-Json
     $pagesPolicy = $pagesEnvironment.deployment_branch_policy
-    if ($null -ne $pagesPolicy) {
+    if ($isLatest -and $null -ne $pagesPolicy) {
         $tagPolicies = @()
         if ($pagesPolicy.custom_branch_policies) {
             $tagPolicies = @(
@@ -187,6 +218,8 @@ try {
 
     Write-Step "Outputs"
     Set-Output "version" $version
+    Set-Output "branch" $branch
+    Set-Output "latest" $(if ($isLatest) { "true" } else { "false" })
     Set-Output "continuous_state" $continuous.State
     Set-Output "continuous_run_id" $continuous.RunId
     Set-Output "extended_state" $extended.State
