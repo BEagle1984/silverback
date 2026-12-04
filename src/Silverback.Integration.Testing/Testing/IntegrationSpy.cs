@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using Silverback.Messaging.Messages;
 
 namespace Silverback.Testing;
@@ -19,15 +20,19 @@ public class IntegrationSpy : IIntegrationSpy
     private readonly ConcurrentQueue<IInboundEnvelope> _inboundEnvelopes = new();
 
     /// <inheritdoc cref="IIntegrationSpy.OutboundEnvelopes" />
+    [SuppressMessage("Critical Code Smell", "S2365:Properties should not make collection or array copies", Justification = "Returns a snapshot by design, since the envelopes are added concurrently")]
     public IReadOnlyList<IOutboundEnvelope> OutboundEnvelopes => [.. _outboundEnvelopes];
 
     /// <inheritdoc cref="IIntegrationSpy.RawOutboundEnvelopes" />
+    [SuppressMessage("Critical Code Smell", "S2365:Properties should not make collection or array copies", Justification = "Returns a snapshot by design, since the envelopes are added concurrently")]
     public IReadOnlyList<IOutboundEnvelope> RawOutboundEnvelopes => [.. _rawOutboundEnvelopes];
 
     /// <inheritdoc cref="IIntegrationSpy.RawInboundEnvelopes" />
+    [SuppressMessage("Critical Code Smell", "S2365:Properties should not make collection or array copies", Justification = "Returns a snapshot by design, since the envelopes are added concurrently")]
     public IReadOnlyList<IRawInboundEnvelope> RawInboundEnvelopes => [.. _rawInboundEnvelopes];
 
     /// <inheritdoc cref="IIntegrationSpy.InboundEnvelopes" />
+    [SuppressMessage("Critical Code Smell", "S2365:Properties should not make collection or array copies", Justification = "Returns a snapshot by design, since the envelopes are added concurrently")]
     public IReadOnlyList<IInboundEnvelope> InboundEnvelopes => [.. _inboundEnvelopes];
 
     /// <summary>

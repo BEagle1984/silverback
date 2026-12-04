@@ -115,6 +115,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
     public ConsumerConfig Config { get; }
 
     // A copy, like the one returned by Confluent.Kafka, that the concurrent revocations can't modify
+    [SuppressMessage("Critical Code Smell", "S2365:Properties should not make collection or array copies", Justification = "The property and its mutable List type are defined by IConsumer")]
     public List<TopicPartition> Assignment
     {
         get
@@ -128,6 +129,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
     // A copy, like the one returned by Confluent.Kafka: the subscription is replaced, never modified, since the rebalance reads it
     // concurrently
+    [SuppressMessage("Critical Code Smell", "S2365:Properties should not make collection or array copies", Justification = "The property and its mutable List type are defined by IConsumer")]
     public List<string> Subscription => [.. _subscription];
 
     public IConsumerGroupMetadata ConsumerGroupMetadata { get; }
