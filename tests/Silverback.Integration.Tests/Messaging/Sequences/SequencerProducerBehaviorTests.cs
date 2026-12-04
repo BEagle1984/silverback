@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using NSubstitute;
@@ -82,6 +83,32 @@ public class SequencerProducerBehaviorTests
         skippedSequenceWriter.DidNotReceive().ProcessMessageAsync(Arg.Any<IOutboundEnvelope>());
         otherSequenceWriter.DidNotReceive().CanHandle(Arg.Any<IOutboundEnvelope>());
         otherSequenceWriter.DidNotReceive().ProcessMessageAsync(Arg.Any<IOutboundEnvelope>());
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldPassCancellationTokenToWriterEnumeration()
+    {
+        ProducerPipelineContext context = CreateContext();
+        using CancellationTokenSource cancellationTokenSource = new();
+        CancellationToken enumerationToken = CancellationToken.None;
+
+        ISequenceWriter sequenceWriter = Substitute.For<ISequenceWriter>();
+        sequenceWriter.CanHandle(context.Envelope).Returns(true);
+        sequenceWriter.ProcessMessageAsync(context.Envelope).Returns(GetEnvelopesAsync());
+
+        await new SequencerProducerBehavior([sequenceWriter]).HandleAsync(
+            context,
+            (_, _) => ValueTask.CompletedTask,
+            cancellationTokenSource.Token);
+
+        enumerationToken.ShouldBe(cancellationTokenSource.Token);
+
+        async IAsyncEnumerable<IOutboundEnvelope> GetEnvelopesAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            enumerationToken = cancellationToken;
+            await Task.Yield();
+            yield return CreateEnvelope();
+        }
     }
 
     private static ProducerPipelineContext CreateContext()
