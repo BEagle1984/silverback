@@ -179,27 +179,36 @@ lives in [Silverback.Tools.Generators.Common](tools/Silverback.Tools.Generators.
 
 Build automation is defined in [the main workflow](.github/workflows/continuous.yml), [the Sonar workflow](.github/workflows/sonar.yml),
 [the samples and extended tests build workflow](.github/workflows/other-projects.yml),
-[the nightly extended integration tests workflow](.github/workflows/extended-integration-tests.yml),
-[the release workflow](.github/workflows/release.yml) and [the documentation workflow](.github/workflows/docs.yml).
+[the extended integration tests workflow](.github/workflows/extended-integration-tests.yml), started on `main` and on the next
+major's line by [the nightly workflow](.github/workflows/nightly.yml), [the release workflow](.github/workflows/release.yml) and
+[the documentation workflow](.github/workflows/docs.yml).
 
 ### Releasing
 
-1. Run [release.ps1](release.ps1) on `main`. It reads the version from `BaseVersion` and `BaseVersionSuffix` in
-   [Directory.Build.props](Directory.Build.props), checks that `main` is clean and in sync with `origin` and that the release
+Each major version is a release line: `main`, or a `release/<major>.x` branch (e.g. `release/6.x` while the next major is
+developed alongside the current one on `main`, or `release/5.x` once `main` moved to the next major).
+
+1. Run [release.ps1](release.ps1) on the release line's branch. It reads the version from `BaseVersion` and `BaseVersionSuffix` in
+   [Directory.Build.props](Directory.Build.props), checks that the branch is clean and in sync with `origin` and that the release
    notes in `docs/changelog` contain the version's section, with the heading
    `## [1.2.3-beta.1](https://github.com/BEagle1984/silverback/releases/tag/v1.2.3-beta.1)` (a prerelease section is renamed
-   for each prerelease, up to the final version). After confirmation, it tags the commit (e.g. `v1.2.3`) and pushes the tag.
-2. The [release workflow](.github/workflows/release.yml) checks the version, the release notes, nuget.org and the GitHub release,
-   waits for or runs the continuous and extended integration tests on the tagged commit, then packs the packages and builds
-   the documentation with the release date.
+   for each prerelease, up to the final version, except on the next major's line, which keeps one section per prerelease).
+   After confirmation, it tags the commit (e.g. `v1.2.3`) and pushes the tag.
+2. The [release workflow](.github/workflows/release.yml) checks the version, the release line, the release notes, nuget.org and
+   the GitHub release, waits for or runs the continuous and extended integration tests on the tagged commit, then packs the
+   packages and builds the documentation with the release date.
 3. Approve the `nuget` environment deployment in the workflow run: the workflow pushes the packages to nuget.org (via trusted
-   publishing), publishes the documentation and the GitHub release, and opens a pull request with the release date.
-4. Merge the release date pull request, before renaming the release notes section for the next prerelease. It is opened by the
-   workflow, so the `continuous` workflow doesn't run on it and merging it needs the ruleset bypass.
+   publishing), publishes the documentation and the GitHub release, and opens a pull request with the release date against the
+   release line's branch. Only the highest stable version publishes the documentation and becomes the latest GitHub release,
+   checked again after the approval: the prereleases and the releases of an older line don't.
+4. Merge the release date pull request, before renaming or adding the release notes section for the next prerelease. It is
+   opened by the workflow, so the `continuous` workflow doesn't run on it and merging it needs the ruleset bypass.
 
 A failed release is resumed with "Re-run failed jobs" (if the tests failed, re-run the failed test workflow first). The release
 date is the day (UTC) the release is prepared, before the approval. Use the [documentation workflow](.github/workflows/docs.yml)
-on `main` to republish the documentation between releases.
+on `main` to republish the documentation between releases, or on the latest release tag while the latest stable major isn't on
+`main`. A tag predates its release date pull request, so the documentation built from it lacks that release's date and the later
+documentation fixes until the next release or the swap.
 
 ## Community
 

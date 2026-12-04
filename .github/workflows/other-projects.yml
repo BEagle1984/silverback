@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+      # The release lines (e.g. release/6.x)
+      - 'release/**'
   pull_request:
   workflow_dispatch:
 

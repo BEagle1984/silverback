@@ -1,8 +1,9 @@
 [CmdletBinding()]
 param()
 
-# Tags the current commit of main with the version in Directory.Build.props and pushes the tag, which starts the release
-# workflow (.github/workflows/release.yml). See the Releasing section of the README.
+# Tags the current commit of a release line (main or a release/<major>.x branch, e.g. release/6.x) with the version in
+# Directory.Build.props and pushes the tag, which starts the release workflow (.github/workflows/release.yml). See the Releasing
+# section of the README.
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
@@ -19,26 +20,27 @@ function Invoke-Git {
 
 Push-Location $PSScriptRoot
 try {
-    $branch = (Invoke-Git branch --show-current | Out-String).Trim()
-    if ($branch -ne "main") {
-        throw "The release must be tagged on main, but the current branch is '$branch'."
-    }
-
     if (Invoke-Git status --porcelain) {
         throw "The working tree has uncommitted changes."
-    }
-
-    Invoke-Git fetch --quiet --tags origin main | Out-Null
-    $head = (Invoke-Git rev-parse HEAD | Out-String).Trim()
-    $remoteHead = (Invoke-Git rev-parse origin/main | Out-String).Trim()
-    if ($head -ne $remoteHead) {
-        throw "The local main ($($head.Substring(0, 9))) isn't in sync with origin/main ($($remoteHead.Substring(0, 9)))."
     }
 
     # Quoted, otherwise PowerShell splits the argument at the colon
     $version = (& dotnet msbuild src/Silverback.Core/Silverback.Core.csproj "-getProperty:Version" -nologo | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
         throw "Could not determine the version from Directory.Build.props (got '$version')."
+    }
+
+    $branch = (Invoke-Git branch --show-current | Out-String).Trim()
+    $releaseLineBranch = "release/$($version.Split('.')[0]).x"
+    if ($branch -ne "main" -and $branch -ne $releaseLineBranch) {
+        throw "The version $version must be released from main or $releaseLineBranch, but the current branch is '$branch'."
+    }
+
+    Invoke-Git fetch --quiet --tags origin $branch | Out-Null
+    $head = (Invoke-Git rev-parse HEAD | Out-String).Trim()
+    $remoteHead = (Invoke-Git rev-parse "origin/$branch" | Out-String).Trim()
+    if ($head -ne $remoteHead) {
+        throw "The local $branch ($($head.Substring(0, 9))) isn't in sync with origin/$branch ($($remoteHead.Substring(0, 9)))."
     }
 
     $tag = "v$version"

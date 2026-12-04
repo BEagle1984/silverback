@@ -7,7 +7,13 @@ param(
     [string] $OutputPath,
 
     # Publish the release notes previously written with -OutputPath, instead of converting them again
-    [string] $NotesPath
+    [string] $NotesPath,
+
+    # Whether the version is the latest release, whose documentation is on the site: the release notes link to it and a new GitHub
+    # release becomes the latest one. Otherwise the notes don't link to the site and a new release leaves the current latest
+    # release as it is (GitHub would otherwise pick the most recent one, e.g. a patch of an older major). Defaults to whether the
+    # version is at least as high as the highest published stable release.
+    [switch] $Latest
 )
 
 Set-StrictMode -Version Latest
@@ -97,7 +103,8 @@ function Get-ApiManifest {
 }
 
 function Get-ContentPageLinks {
-    param([string] $Path)
+    # -NameOnly maps each page to its name instead of a link to the site
+    param([string] $Path, [switch] $NameOnly)
 
     $links = @{}
     if (-not (Test-Path -LiteralPath $Path)) {
@@ -115,7 +122,7 @@ function Get-ContentPageLinks {
             $name = $Matches[1]
         }
         elseif ($line -match '^  href: (.+)$' -and $uid -and -not (Test-ApiUid $uid)) {
-            $links[$uid] = "[$name](https://silverback-messaging.net/$($Matches[1]))"
+            $links[$uid] = if ($NameOnly) { $name } else { "[$name](https://silverback-messaging.net/$($Matches[1]))" }
         }
     }
 
@@ -235,6 +242,17 @@ if ($OutputPath -and $NotesPath) {
     throw "-OutputPath and -NotesPath can't be combined."
 }
 
+if ($Latest -and $isPrerelease) {
+    throw "The prerelease '$Version' can't be the latest release."
+}
+
+$isLatest = if ($PSBoundParameters.ContainsKey("Latest")) {
+    $Latest.IsPresent
+}
+else {
+    & (Join-Path $repositoryPath ".github" "scripts" "test-latest-release.ps1") -Version $Version
+}
+
 # The .NET file APIs resolve the relative paths against the process directory, not the current PowerShell location
 if ($OutputPath) {
     $OutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
@@ -252,10 +270,19 @@ else {
     Write-Step "Reading the release notes"
     $section = Get-ReleaseSection (Join-Path $changelogPath "$changelogFileName.md") $Version
     $apiManifest = Get-ApiManifest (Join-Path $PSScriptRoot "api" ".manifest")
-    $contentPageLinks = Get-ContentPageLinks (Join-Path $PSScriptRoot "_site" "xrefmap.yml")
-    $anchor = $Version.ToLowerInvariant() -replace '[^0-9a-z-]', ''
-    $notes = (ConvertTo-GitHubMarkdown $section $apiManifest $contentPageLinks) +
-        "`n`nSee [docs](https://silverback-messaging.net/changelog/$changelogFileName.html#$anchor) for details.`n"
+
+    # Only the latest version deploys the documentation, so the section of another one and the pages it references may not be
+    # on the site
+    $contentPageLinks = Get-ContentPageLinks (Join-Path $PSScriptRoot "_site" "xrefmap.yml") -NameOnly:(-not $isLatest)
+    $notes = ConvertTo-GitHubMarkdown $section $apiManifest $contentPageLinks
+
+    if (-not $isLatest) {
+        $notes += "`n"
+    }
+    else {
+        $anchor = $Version.ToLowerInvariant() -replace '[^0-9a-z-]', ''
+        $notes += "`n`nSee [docs](https://silverback-messaging.net/changelog/$changelogFileName.html#$anchor) for details.`n"
+    }
 }
 
 Write-Host $notes
@@ -290,7 +317,9 @@ try {
         }
     }
     else {
-        $createArguments = @("release", "create", $tag, "--verify-tag", "--title", $tag, "--notes-file", $notesFilePath)
+        $latestValue = if ($isLatest) { "true" } else { "false" }
+        $createArguments = @(
+            "release", "create", $tag, "--verify-tag", "--title", $tag, "--notes-file", $notesFilePath, "--latest=$latestValue")
         if ($isPrerelease) {
             $createArguments += "--prerelease"
         }

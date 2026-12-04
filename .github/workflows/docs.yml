@@ -1,7 +1,10 @@
 name: docs
 
-# Republishes the documentation between releases (the release workflow publishes it with each release). Run it on main, after
-# merging the release date pull request: the github-pages environment only accepts main and the release tags.
+# Republishes the documentation between releases (the release workflow publishes it with each release of the latest stable
+# version). Run it on main, after merging the release date pull request, or on the latest release tag while the latest stable
+# major isn't on main (e.g. a GA released from its release line before the swap): the github-pages environment only accepts main
+# and the release tags. A tag predates its release date pull request, so the site built from it lacks that release's date and the
+# later documentation fixes.
 on:
   workflow_dispatch:
 
@@ -29,6 +32,27 @@ jobs:
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: '10.0.x'
+      # The site documents the latest stable major, which a branch of another major would replace
+      - name: Check the major version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (dotnet msbuild src/Silverback.Core/Silverback.Core.csproj "-getProperty:Version" -nologo | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) {
+              throw "Could not determine the version from Directory.Build.props."
+          }
+
+          $latestVersion = ./.github/scripts/get-latest-stable-version.ps1
+          if ($null -eq $latestVersion) {
+              throw "There is no stable release whose documentation could be republished."
+          }
+
+          if ($version.Split('.')[0] -ne [string] $latestVersion.Major) {
+              throw "The branch is on version $version, but the documentation is of the latest stable major ($latestVersion)."
+          }
+
+          Write-Host "The branch is on version $version, of the latest stable major ($latestVersion)."
       - name: Build the documentation
         uses: ./.github/actions/build-docs
         with:
