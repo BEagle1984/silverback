@@ -1120,6 +1120,57 @@ public class MessageStreamProviderTests
     }
 
     [Fact]
+    public async Task AbortIfPending_ShouldAbortEnumeration_WhenNotCompleted()
+    {
+        MessageStreamProvider<IMessage> provider = new();
+        IMessageStreamEnumerable<IMessage> stream = provider.CreateStream<IMessage>();
+        Task<List<IMessage>> enumerationTask = Task.Run(stream.ToList);
+
+        provider.AbortIfPending();
+
+        await ShouldBeCanceledAsync(enumerationTask);
+        provider.IsCompletedOrAborted.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task AbortIfPending_ShouldNotThrow_WhenAlreadyCompleted()
+    {
+        MessageStreamProvider<IMessage> provider = new();
+        IMessageStreamEnumerable<IMessage> stream = provider.CreateStream<IMessage>();
+        Task<List<IMessage>> enumerationTask = Task.Run(stream.ToList);
+        await provider.CompleteAsync().AsTask().WaitAsync(Timeout);
+
+        Exception? exception = Record.Exception(provider.AbortIfPending);
+
+        exception.ShouldBeNull();
+        (await enumerationTask.WaitAsync(Timeout)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task AbortIfPending_ShouldNotThrow_WhenAlreadyCompletedAndDisposed()
+    {
+        MessageStreamProvider<IMessage> provider = new();
+        await provider.CompleteAsync().AsTask().WaitAsync(Timeout);
+        provider.Dispose();
+
+        Exception? exception = Record.Exception(provider.AbortIfPending);
+
+        exception.ShouldBeNull();
+    }
+
+    [Fact]
+    public void AbortIfPending_ShouldNotThrow_WhenAlreadyAborted()
+    {
+        MessageStreamProvider<IMessage> provider = new();
+        provider.Abort();
+
+        Exception? exception = Record.Exception(provider.AbortIfPending);
+
+        exception.ShouldBeNull();
+        provider.IsCompletedOrAborted.ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task CompleteAsync_ShouldNotThrow_WhenAlreadyCompleted()
     {
         MessageStreamProvider<IMessage> provider = new();

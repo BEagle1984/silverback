@@ -164,41 +164,17 @@ internal sealed class MessageStreamProvider<TMessage> : MessageStreamProvider
     /// <inheritdoc cref="MessageStreamProvider.AbortIfPending" />
     public override void AbortIfPending()
     {
+        // Check before taking the semaphore as well: the completed streams may also be disposed, along with the semaphore. A completion
+        // ending after this check is reported by the returned value, which is ignored.
         if (!_completed)
-            Abort();
+            AbortUnlessCompletedCore();
     }
 
     /// <inheritdoc cref="MessageStreamProvider.Abort" />
     public override void Abort()
     {
-        if (IsAbortingOrCompleting())
-            return;
-
-        _completeSemaphore.Wait();
-
-        try
-        {
-            if (_completed)
-                throw new InvalidOperationException("The streams are already completed.");
-
-            if (_aborted)
-                return;
-
-            _isAborting = true;
-
-            // Unlike the completion, don't wait for the message being pushed to be delivered to all the streams: the abort rolls back the
-            // messages or applies the error policies to them, while the abort committing them (the subscribers stopped enumerating) decides
-            // for the message being pushed according to whether a subscriber pulled it (see SequenceBase)
-            Close();
-            _lazyStreams.ForEach(lazyStream => lazyStream.Abort());
-
-            _aborted = true;
-        }
-        finally
-        {
-            _isAborting = false;
-            _completeSemaphore.Release();
-        }
+        if (!AbortUnlessCompletedCore())
+            throw new InvalidOperationException("The streams are already completed.");
     }
 
     /// <inheritdoc cref="MessageStreamProvider.CompleteAsync" />
@@ -395,6 +371,42 @@ internal sealed class MessageStreamProvider<TMessage> : MessageStreamProvider
         }
 
         return processingTasks;
+    }
+
+    // Returns false if the streams are already completed, which is checked holding the semaphore that serializes the abort with the
+    // completion. The abort is skipped, without reporting it, while the streams are being aborted or completed.
+    private bool AbortUnlessCompletedCore()
+    {
+        if (IsAbortingOrCompleting())
+            return true;
+
+        _completeSemaphore.Wait();
+
+        try
+        {
+            if (_completed)
+                return false;
+
+            if (_aborted)
+                return true;
+
+            _isAborting = true;
+
+            // Unlike the completion, don't wait for the message being pushed to be delivered to all the streams: the abort rolls back the
+            // messages or applies the error policies to them, while the abort committing them (the subscribers stopped enumerating) decides
+            // for the message being pushed according to whether a subscriber pulled it (see SequenceBase)
+            Close();
+            _lazyStreams.ForEach(lazyStream => lazyStream.Abort());
+
+            _aborted = true;
+
+            return true;
+        }
+        finally
+        {
+            _isAborting = false;
+            _completeSemaphore.Release();
+        }
     }
 
     // Prevents deadlocking on reentry (it's a very optimistic approach, could harden later)
