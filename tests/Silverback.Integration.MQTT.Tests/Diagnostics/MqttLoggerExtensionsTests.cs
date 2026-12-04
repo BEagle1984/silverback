@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using MQTTnet;
 using MQTTnet.Exceptions;
 using MQTTnet.Packets;
+using MQTTnet.Protocol;
 using NSubstitute;
 using Shouldly;
 using Silverback.Collections;
@@ -232,6 +233,35 @@ public sealed class MqttLoggerExtensionsTests : IDisposable
             null,
             "Connection to MQTT lost; the client will try to reconnect | ClientName: client1, ClientId: id1, Broker: Unspecified/test-broker:1234",
             4023);
+    }
+
+    [Theory]
+    [InlineData(null, null, "-")]
+    [InlineData(MqttDisconnectReasonCode.SessionTakenOver, null, "SessionTakenOver")]
+    [InlineData(MqttDisconnectReasonCode.SessionTakenOver, "", "SessionTakenOver")]
+    [InlineData(MqttDisconnectReasonCode.SessionTakenOver, "Another client connected", "SessionTakenOver: Another client connected")]
+    public void LogConnectionLostReason_ShouldLog(MqttDisconnectReasonCode? reason, string? reasonString, string expectedReason)
+    {
+        _silverbackLogger.LogConnectionLostReason(_mqttClientWrapper, reason, reasonString, null);
+
+        _loggerSubstitute.Received(
+            LogLevel.Information,
+            null,
+            $"Cause of the lost MQTT connection | ClientName: client1, ClientId: id1, Broker: Unspecified/test-broker:1234, Reason: {expectedReason}",
+            4025);
+    }
+
+    [Fact]
+    public void LogConnectionLostReason_ShouldLogException()
+    {
+        _silverbackLogger.LogConnectionLostReason(_mqttClientWrapper, null, null, new MqttCommunicationException("Connection reset."));
+
+        _loggerSubstitute.Received(
+            LogLevel.Information,
+            typeof(MqttCommunicationException),
+            "Cause of the lost MQTT connection | ClientName: client1, ClientId: id1, Broker: Unspecified/test-broker:1234, Reason: -",
+            4025,
+            "Connection reset.");
     }
 
     [Fact]

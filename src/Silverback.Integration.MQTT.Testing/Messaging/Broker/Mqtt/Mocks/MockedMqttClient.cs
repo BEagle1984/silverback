@@ -26,6 +26,8 @@ public sealed class MockedMqttClient : IMqttClient
 
     private readonly IMockedMqttOptions _mockOptions;
 
+    private readonly Action<MqttDisconnectPacket>? _onDisconnectPacketReceived;
+
     private bool _connecting;
 
     private bool _isDisposed;
@@ -43,6 +45,16 @@ public sealed class MockedMqttClient : IMqttClient
     {
         _broker = Check.NotNull(broker);
         _mockOptions = Check.NotNull(mockOptions);
+    }
+
+    // Reports the DISCONNECT packets sent by the broker, like the client created by MqttNetClientFactory
+    internal MockedMqttClient(
+        IInMemoryMqttBroker broker,
+        IMockedMqttOptions mockOptions,
+        Action<MqttDisconnectPacket> onDisconnectPacketReceived)
+        : this(broker, mockOptions)
+    {
+        _onDisconnectPacketReceived = onDisconnectPacketReceived;
     }
 
     /// <inheritdoc cref="IMqttClient.ApplicationMessageReceivedAsync" />
@@ -176,13 +188,33 @@ public sealed class MockedMqttClient : IMqttClient
     // brokers just close the connection.
     internal void OnSessionTakenOver()
     {
-        MqttClientDisconnectReason reason = Options?.ProtocolVersion >= MqttProtocolVersion.V500
+        bool isDisconnectPacketSent = Options?.ProtocolVersion >= MqttProtocolVersion.V500;
+        MqttClientDisconnectReason reason = isDisconnectPacketSent
             ? MqttClientDisconnectReason.SessionTakenOver
             : MqttClientDisconnectReason.NormalDisconnection;
 
         MqttClientDisconnectedEventArgs eventArgs = new(true, null, reason, "", [], null);
 
-        Task.Run(() => DisconnectedAsync?.Invoke(eventArgs) ?? Task.CompletedTask).FireAndForget();
+        // The packet is reported before the event, as MQTTnet does, but only after the broker reset IsConnected. The execution context of
+        // the client taking over the session (e.g. its Activity) must not flow into the handlers.
+        using (ExecutionContext.SuppressFlow())
+        {
+            Task.Run(
+                    () =>
+                    {
+                        if (isDisconnectPacketSent)
+                        {
+                            _onDisconnectPacketReceived?.Invoke(
+                                new MqttDisconnectPacket
+                                {
+                                    ReasonCode = MqttDisconnectReasonCode.SessionTakenOver
+                                });
+                        }
+
+                        return DisconnectedAsync?.Invoke(eventArgs) ?? Task.CompletedTask;
+                    })
+                .FireAndForget();
+        }
     }
 
     [SuppressMessage("Usage", "VSTHRD110", MessageId = "Observe result of async calls", Justification = "False positive")]

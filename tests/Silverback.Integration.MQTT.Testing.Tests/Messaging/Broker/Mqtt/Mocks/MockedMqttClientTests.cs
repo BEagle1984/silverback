@@ -2,12 +2,15 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MQTTnet;
 using MQTTnet.Exceptions;
+using MQTTnet.Formatter;
+using MQTTnet.Packets;
 using MQTTnet.Protocol;
 using NSubstitute;
 using Shouldly;
@@ -182,6 +185,61 @@ public class MockedMqttClientTests
 
         MqttClientDisconnectedEventArgs eventArgs = await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
         eventArgs.Reason.ShouldBe(MqttClientDisconnectReason.NormalDisconnection);
+    }
+
+    [Theory]
+    [InlineData(MqttProtocolVersion.V500, 1)]
+    [InlineData(MqttProtocolVersion.V311, 0)]
+    public async Task OnSessionTakenOver_ShouldReportDisconnectPacketBeforeDisconnectedEventOnlyForMqtt5(
+        MqttProtocolVersion protocolVersion,
+        int expectedReportedPacketsCount)
+    {
+        using InMemoryMqttBroker broker = new();
+        IMockedMqttOptions mockOptions = Substitute.For<IMockedMqttOptions>();
+        mockOptions.ConnectionDelay.Returns(TimeSpan.Zero);
+        ConcurrentQueue<MqttDisconnectPacket> reportedPackets = new();
+        using MockedMqttClient client = new(broker, mockOptions, reportedPackets.Enqueue);
+        TaskCompletionSource<int> disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.DisconnectedAsync += _ =>
+        {
+            disconnected.TrySetResult(reportedPackets.Count);
+            return Task.CompletedTask;
+        };
+        await client.ConnectAsync(
+            new MqttClientOptionsBuilder()
+                .WithClientId("client")
+                .WithTcpServer("server")
+                .WithProtocolVersion(protocolVersion)
+                .Build());
+
+        client.OnSessionTakenOver();
+
+        int reportedPacketsCountAtDisconnection = await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        reportedPacketsCountAtDisconnection.ShouldBe(expectedReportedPacketsCount);
+        reportedPackets.ShouldAllBe(packet => packet.ReasonCode == MqttDisconnectReasonCode.SessionTakenOver);
+    }
+
+    [Fact]
+    public async Task OnSessionTakenOver_ShouldNotFlowExecutionContextOfCaller()
+    {
+        using InMemoryMqttBroker broker = new();
+        IMockedMqttOptions mockOptions = Substitute.For<IMockedMqttOptions>();
+        mockOptions.ConnectionDelay.Returns(TimeSpan.Zero);
+        AsyncLocal<string?> callerContext = new();
+        TaskCompletionSource<string?> reportedContext = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using MockedMqttClient client = new(broker, mockOptions, _ => reportedContext.TrySetResult(callerContext.Value));
+        await client.ConnectAsync(
+            new MqttClientOptionsBuilder()
+                .WithClientId("client")
+                .WithTcpServer("server")
+                .WithProtocolVersion(MqttProtocolVersion.V500)
+                .Build());
+        callerContext.Value = "taking over";
+
+        client.OnSessionTakenOver();
+
+        string? context = await reportedContext.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        context.ShouldBeNull();
     }
 
     [Fact]
