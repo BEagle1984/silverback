@@ -82,7 +82,7 @@ public sealed class OutboxWorker : IOutboxWorker, IDisposable
         try
         {
             int index = 0;
-            await foreach (OutboxMessage outboxMessage in outboxMessages.ConfigureAwait(false))
+            await foreach (OutboxMessage outboxMessage in outboxMessages.WithCancellation(stoppingToken).ConfigureAwait(false))
             {
                 _logger.LogProcessingOutboxStoredMessage(++index);
 
@@ -104,6 +104,11 @@ public sealed class OutboxWorker : IOutboxWorker, IDisposable
         catch (OperationCanceledException)
         {
             throw;
+        }
+        catch (Exception ex) when (stoppingToken.IsCancellationRequested)
+        {
+            // Once canceled, any failure is a cancellation: a reader observing the token may throw its own exception type
+            throw new OperationCanceledException("The outbox processing was canceled.", ex, stoppingToken);
         }
         catch (Exception ex)
         {

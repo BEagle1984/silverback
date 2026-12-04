@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using NSubstitute;
@@ -462,6 +463,73 @@ public class OutboxWorkerTests
     }
 
     [Fact]
+    public async Task ProcessOutboxAsync_ShouldStopReadingAndAcknowledgeProducedMessages_WhenCanceled()
+    {
+        using CancellationTokenSource cancellationTokenSource = new();
+        OutboxMessage outboxMessage = new([0x01], null, "one");
+
+        IOutboxReader outboxReader = Substitute.For<IOutboxReader>();
+        outboxReader.GetAsync(Arg.Any<int>())
+            .Returns(new DisposableAsyncEnumerable<OutboxMessage>(ReadUntilCanceledAsync(outboxMessage)));
+
+        List<OutboxMessage>? acknowledgedMessages = null;
+        outboxReader
+            .When(reader => reader.AcknowledgeAsync(Arg.Any<IEnumerable<OutboxMessage>>()))
+            .Do(callInfo => acknowledgedMessages = [.. callInfo.Arg<IEnumerable<OutboxMessage>>()]);
+
+        TaskCompletionSource produceTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _producer1
+            .When(producer => producer.RawProduce(
+                Arg.Any<byte[]>(),
+                Arg.Any<IReadOnlyCollection<MessageHeader>>(),
+                Arg.Any<Action<IBrokerMessageIdentifier?, (OutboxMessage, Activity)>>(),
+                Arg.Any<Action<Exception, (OutboxMessage, Activity)>>(),
+                Arg.Any<(OutboxMessage, Activity)>()))
+            .Do(callInfo => Task.Run(async () =>
+            {
+                await produceTaskCompletionSource.Task;
+                callInfo.ArgAt<Action<IBrokerMessageIdentifier?, (OutboxMessage, Activity)>>(2)
+                    .Invoke(null, callInfo.ArgAt<(OutboxMessage, Activity)>(4));
+            }).FireAndForget());
+
+        OutboxWorker outboxWorker = new(
+            new OutboxWorkerSettings(new InMemoryOutboxSettings()),
+            outboxReader,
+            _producerCollection,
+            _logger);
+
+        Task processTask = outboxWorker.ProcessOutboxAsync(cancellationTokenSource.Token);
+        await cancellationTokenSource.CancelAsync();
+        produceTaskCompletionSource.SetResult();
+
+        Exception? exception = await Record.ExceptionAsync(() => processTask.WaitAsync(TimeSpan.FromSeconds(10)));
+        exception.ShouldBeAssignableTo<OperationCanceledException>();
+        AssertReceivedCalls(_producer1, 1);
+        acknowledgedMessages.ShouldBe([outboxMessage]);
+    }
+
+    [Fact]
+    public async Task ProcessOutboxAsync_ShouldThrowOperationCanceledException_WhenReaderThrowsOtherExceptionOnCancellation()
+    {
+        using CancellationTokenSource cancellationTokenSource = new();
+        IOutboxReader outboxReader = Substitute.For<IOutboxReader>();
+        outboxReader.GetAsync(Arg.Any<int>())
+            .Returns(new DisposableAsyncEnumerable<OutboxMessage>(ThrowWhenCanceledAsync()));
+
+        OutboxWorker outboxWorker = new(
+            new OutboxWorkerSettings(new InMemoryOutboxSettings()),
+            outboxReader,
+            _producerCollection,
+            _logger);
+
+        Task processTask = outboxWorker.ProcessOutboxAsync(cancellationTokenSource.Token);
+        await cancellationTokenSource.CancelAsync();
+
+        Exception? exception = await Record.ExceptionAsync(() => processTask.WaitAsync(TimeSpan.FromSeconds(10)));
+        exception.ShouldBeOfType<OperationCanceledException>().InnerException.ShouldBeOfType<InvalidOperationException>();
+    }
+
+    [Fact]
     public async Task ProcessOutboxAsync_ShouldWaitForPendingProduces_WhenGetProducerThrows()
     {
         _producer1
@@ -604,6 +672,30 @@ public class OutboxWorkerTests
         AssertReceivedCalls(_producer1, 1);
         AssertReceivedCalls(_producer2, 1);
         (await outboxWorker.GetLengthAsync()).ShouldBe(2);
+    }
+
+    private static async IAsyncEnumerable<OutboxMessage> ReadUntilCanceledAsync(
+        OutboxMessage outboxMessage,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        yield return outboxMessage;
+
+        await Task.Delay(Timeout.Infinite, cancellationToken);
+    }
+
+    private static async IAsyncEnumerable<OutboxMessage> ThrowWhenCanceledAsync(
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw new InvalidOperationException("Storage error on cancellation");
+        }
+
+        yield break;
     }
 
     private static void AssertReceivedCalls(IProducer producer, int requiredNumberOfCalls) =>

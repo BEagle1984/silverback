@@ -50,7 +50,7 @@ public class SequencerProducerBehavior : IProducerBehavior
 
             IAsyncEnumerable<IOutboundEnvelope> envelopesEnumerable = sequenceWriter.ProcessMessageAsync(context.Envelope);
 
-            await foreach (IOutboundEnvelope envelope in envelopesEnumerable.ConfigureAwait(false))
+            await foreach (IOutboundEnvelope envelope in envelopesEnumerable.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
                 ProducerPipelineContext newContext = context.Clone(envelope);
                 await next(newContext, cancellationToken).ConfigureAwait(false);
