@@ -51,6 +51,8 @@ jobs:
       #   log lines into the functions' return values
       # - S6698 (password in docker-compose.yaml): it's the password of the local PostgreSQL used by the tests
       # The coverage excludes the scripts and the build-time generator tools, which no test covers
+      # Outside the pull requests (gated by the SonarCloud check), fail when the quality gate is red: a rule that SonarCloud
+      # activates or extends can raise new-code issues on lines the analyzed commit didn't touch
       - name: Prepare code analysis on SonarCloud
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -63,6 +65,7 @@ jobs:
             /n:silverback \
             /v:"$version" \
             /d:sonar.token="$SONAR_TOKEN" \
+            /d:sonar.qualitygate.wait=${{ github.event_name != 'pull_request' }} \
             /d:sonar.exclusions="**/obj/**,**/*.dll,docs/**,.claude/**" \
             /d:sonar.coverage.exclusions="**/*.ps1,tools/**" \
             /d:sonar.issue.ignore.multicriteria="generics,cancellation,obsolete,markers,writehost,password" \
