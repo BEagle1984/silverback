@@ -9,8 +9,10 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using MQTTnet;
+using MQTTnet.Exceptions;
 using MQTTnet.Internal;
 using MQTTnet.Packets;
+using MQTTnet.Protocol;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Configuration.Mqtt;
@@ -79,6 +81,7 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
         SubscribedTopicsFilters = _subscribedTopicsFilters;
 
         _mqttClient.ApplicationMessageReceivedAsync += OnMessageReceivedAsync;
+        _mqttClient.DisconnectedAsync += OnNativeClientDisconnectedAsync;
     }
 
     // Excludes the topic filters rejected by the broker at the last subscription
@@ -157,6 +160,11 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
             _logger.LogUnsubscriptionRejected(item.TopicFilter, item.ResultCode, this);
         }
     }
+
+    // Invoked by MQTTnet on its receive path, before it closes the connection. The broker never sends a DISCONNECT packet in response
+    // to the client's.
+    public void OnDisconnectPacketReceived(MqttDisconnectPacket disconnectPacket) =>
+        LogConnectionLostReason(disconnectPacket.ReasonCode, disconnectPacket.ReasonString, null);
 
     protected override ValueTask ConnectCoreAsync()
     {
@@ -552,6 +560,31 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
     private Task OnMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs messageReceivedEventArgs) =>
         MessageReceived.InvokeAsync(messageReceivedEventArgs).AsTask();
+
+    // The reason in the event args is the one MQTTnet holds, which may come from an earlier connection: only the exception is current.
+    // A connection closed by a DISCONNECT packet, by the peer without one, or by Silverback has no exception, except when a pending
+    // request (e.g. a keep-alive ping) failed because of the DISCONNECT packet, which was already logged.
+    private Task OnNativeClientDisconnectedAsync(MqttClientDisconnectedEventArgs eventArgs)
+    {
+        if (eventArgs is { ClientWasConnected: true, Exception: not (null or MqttClientUnexpectedDisconnectReceivedException) })
+            LogConnectionLostReason(null, null, eventArgs.Exception);
+
+        return Task.CompletedTask;
+    }
+
+    // MQTTnet would skip the Disconnected handlers registered after this one, or break its receive loop, if a logging provider threw
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A failing logger must not affect the MQTT client")]
+    private void LogConnectionLostReason(MqttDisconnectReasonCode? reason, string? reasonString, Exception? exception)
+    {
+        try
+        {
+            _logger.LogConnectionLostReason(this, reason, reasonString, exception);
+        }
+        catch (Exception)
+        {
+            // Ignore
+        }
+    }
 
     private sealed class ConnectionSetup
     {

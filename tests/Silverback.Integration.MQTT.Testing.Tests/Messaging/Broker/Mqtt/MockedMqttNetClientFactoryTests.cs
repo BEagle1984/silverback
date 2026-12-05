@@ -4,6 +4,9 @@
 using System;
 using System.Threading.Tasks;
 using MQTTnet;
+using MQTTnet.Formatter;
+using MQTTnet.Packets;
+using MQTTnet.Protocol;
 using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Broker.Mqtt;
@@ -36,6 +39,38 @@ public class MockedMqttNetClientFactoryTests
     }
 
     [Fact]
+    public async Task CreateClient_ShouldReturnMockedClientReportingDisconnectPackets()
+    {
+        IMockedMqttOptions options = Substitute.For<IMockedMqttOptions>();
+        options.ConnectionDelay.Returns(TimeSpan.Zero);
+        IDisconnectPacketReportingMqttNetClientFactory factory = new MockedMqttNetClientFactory(Substitute.For<IInMemoryMqttBroker>(), options);
+        TaskCompletionSource<MqttDisconnectPacket> reportedPacket = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using IMqttClient client = factory.CreateClient(packet => reportedPacket.TrySetResult(packet));
+        await client.ConnectAsync(
+            new MqttClientOptionsBuilder()
+                .WithClientId("client")
+                .WithTcpServer("server")
+                .WithProtocolVersion(MqttProtocolVersion.V500)
+                .Build());
+        client.ShouldBeOfType<MockedMqttClient>().OnSessionTakenOver();
+
+        MqttDisconnectPacket disconnectPacket = await reportedPacket.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        disconnectPacket.ReasonCode.ShouldBe(MqttDisconnectReasonCode.SessionTakenOver);
+    }
+
+    [Fact]
+    public void CreateClient_ShouldUseClientOfSubclass_WhenSubclassReimplementsInterface()
+    {
+        IMqttClient customClient = Substitute.For<IMqttClient>();
+        IDisconnectPacketReportingMqttNetClientFactory factory = new CustomMockedMqttNetClientFactory(customClient);
+
+        IMqttClient client = factory.CreateClient(_ => { });
+
+        client.ShouldBeSameAs(customClient);
+    }
+
+    [Fact]
     public void CreateClient_ShouldReturnNewClientEachTime()
     {
         MockedMqttNetClientFactory factory = new(Substitute.For<IInMemoryMqttBroker>(), Substitute.For<IMockedMqttOptions>());
@@ -44,5 +79,18 @@ public class MockedMqttNetClientFactoryTests
         using IMqttClient client2 = factory.CreateClient();
 
         client1.ShouldNotBeSameAs(client2);
+    }
+
+    private sealed class CustomMockedMqttNetClientFactory : MockedMqttNetClientFactory, IMqttNetClientFactory
+    {
+        private readonly IMqttClient _client;
+
+        public CustomMockedMqttNetClientFactory(IMqttClient client)
+            : base(Substitute.For<IInMemoryMqttBroker>(), Substitute.For<IMockedMqttOptions>())
+        {
+            _client = client;
+        }
+
+        public new IMqttClient CreateClient() => _client;
     }
 }

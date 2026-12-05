@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Microsoft.Extensions.Logging;
 using MQTTnet;
+using MQTTnet.Protocol;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Mqtt;
 
@@ -75,6 +76,20 @@ internal static partial class MqttLoggerExtensions
             client.DisplayName,
             client.Configuration.ClientId,
             GetBroker(client));
+
+    public static void LogConnectionLostReason(
+        this ISilverbackLogger logger,
+        MqttClientWrapper client,
+        MqttDisconnectReasonCode? reason,
+        string? reasonString,
+        Exception? exception) =>
+        ConnectionLostReason(
+            logger.InnerLogger,
+            client.DisplayName,
+            client.Configuration.ClientId,
+            GetBroker(client),
+            reason == null ? "-" : FormatDisconnectReason(reason.Value, reasonString),
+            exception);
 
     public static void LogReconnected(this ISilverbackLogger logger, MqttClientWrapper client) =>
         Reconnected(
@@ -201,6 +216,9 @@ internal static partial class MqttLoggerExtensions
     private static string GetBroker(MqttClientWrapper client) =>
         client.Configuration.Channel is { } channel ? channel.ToString() : "";
 
+    private static string FormatDisconnectReason(MqttDisconnectReasonCode reason, string? reasonString) =>
+        string.IsNullOrEmpty(reasonString) ? reason.ToString() : $"{reason}: {reasonString}";
+
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Can't do anything but swallow all exceptions")]
     private static string FormatMqttClientMessage(string message, object[]? parameters)
     {
@@ -300,6 +318,25 @@ internal static partial class MqttLoggerExtensions
         "Connection to MQTT lost; the client will try to reconnect | ClientName: {ClientName}, ClientId: {ClientId}, Broker: {Broker}",
         EventName = "Silverback.Integration.MQTT_ConnectionLost")]
     private static partial void ConnectionLost(ILogger logger, string clientName, string clientId, string broker);
+
+    /// <summary>
+    ///     Gets the <see cref="LogEvent" /> representing the log that is written when the MQTT broker closes the connection with a DISCONNECT
+    ///     packet (MQTT 5 only, e.g. <c>SessionTakenOver</c> when another client connects with the same client id) or when an error breaks
+    ///     the connection (e.g. a keep-alive timeout, logged with the reason <c>-</c>). The DISCONNECT packet isn't reported by the clients
+    ///     created by a custom <see cref="IMqttNetClientFactory" />.
+    /// </summary>
+    [LoggerMessage(
+        4025,
+        LogLevel.Information,
+        "Cause of the lost MQTT connection | ClientName: {ClientName}, ClientId: {ClientId}, Broker: {Broker}, Reason: {Reason}",
+        EventName = "Silverback.Integration.MQTT_ConnectionLostReason")]
+    private static partial void ConnectionLostReason(
+        ILogger logger,
+        string clientName,
+        string clientId,
+        string broker,
+        string reason,
+        Exception? exception);
 
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when the connection to the MQTT

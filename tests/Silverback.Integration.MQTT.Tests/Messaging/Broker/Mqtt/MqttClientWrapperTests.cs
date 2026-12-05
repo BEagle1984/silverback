@@ -15,6 +15,7 @@ using MQTTnet;
 using MQTTnet.Exceptions;
 using MQTTnet.Formatter;
 using MQTTnet.Packets;
+using MQTTnet.Protocol;
 using NSubstitute;
 using Shouldly;
 using Silverback.Diagnostics;
@@ -1296,6 +1297,144 @@ public class MqttClientWrapperTests
             "Success callback failed.");
     }
 
+    [Theory]
+    [InlineData(null, "SessionTakenOver")]
+    [InlineData("Another client connected", "SessionTakenOver: Another client connected")]
+    public async Task OnDisconnectPacketReceived_ShouldLogReason(string? reasonString, string expectedReason)
+    {
+        LoggerSubstitute<MqttClientWrapperTests> loggerSubstitute = new(LogLevel.Trace);
+        await using MqttClientWrapper client = CreateClientWrapper(Substitute.For<IMqttClient>(), CreateLogger(loggerSubstitute));
+
+        client.OnDisconnectPacketReceived(
+            new MqttDisconnectPacket
+            {
+                ReasonCode = MqttDisconnectReasonCode.SessionTakenOver,
+                ReasonString = reasonString
+            });
+
+        loggerSubstitute.Received(
+            LogLevel.Information,
+            null,
+            $"Cause of the lost MQTT connection | ClientName: client1, ClientId: test-client, Broker: Unspecified/test-broker:1883, Reason: {expectedReason}",
+            4025);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The action is invoked before the disposal")]
+    public async Task OnDisconnectPacketReceived_ShouldNotThrow_WhenLoggerThrows()
+    {
+        ISilverbackLogger logger = Substitute.For<ISilverbackLogger>();
+        logger.InnerLogger.Returns(new ThrowingLogger());
+        await using MqttClientWrapper client = CreateClientWrapper(Substitute.For<IMqttClient>(), logger);
+
+        Action act = () => client.OnDisconnectPacketReceived(new MqttDisconnectPacket());
+
+        act.ShouldNotThrow();
+    }
+
+    [Fact]
+    public async Task ConnectionLost_ShouldLogException()
+    {
+        IMqttClient nativeClient = Substitute.For<IMqttClient>();
+        LoggerSubstitute<MqttClientWrapperTests> loggerSubstitute = new(LogLevel.Trace);
+        await using MqttClientWrapper client = CreateClientWrapper(nativeClient, CreateLogger(loggerSubstitute));
+
+        nativeClient.DisconnectedAsync += Raise.Event<Func<MqttClientDisconnectedEventArgs, Task>>(
+            new MqttClientDisconnectedEventArgs(
+                true,
+                null,
+                MqttClientDisconnectReason.SessionTakenOver,
+                "Stale reason",
+                [],
+                new MqttCommunicationException("Connection reset.")));
+
+        loggerSubstitute.Received(
+            LogLevel.Information,
+            typeof(MqttCommunicationException),
+            "Cause of the lost MQTT connection | ClientName: client1, ClientId: test-client, Broker: Unspecified/test-broker:1883, Reason: -",
+            4025,
+            "Connection reset.");
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ConnectionLost_ShouldNotLog_WhenNoExceptionOrClientWasNotConnected(bool clientWasConnected, bool hasException)
+    {
+        IMqttClient nativeClient = Substitute.For<IMqttClient>();
+        LoggerSubstitute<MqttClientWrapperTests> loggerSubstitute = new(LogLevel.Trace);
+        await using MqttClientWrapper client = CreateClientWrapper(nativeClient, CreateLogger(loggerSubstitute));
+
+        nativeClient.DisconnectedAsync += Raise.Event<Func<MqttClientDisconnectedEventArgs, Task>>(
+            new MqttClientDisconnectedEventArgs(
+                clientWasConnected,
+                null,
+                MqttClientDisconnectReason.SessionTakenOver,
+                "Stale reason",
+                [],
+                hasException ? new MqttCommunicationException("Connection reset.") : null));
+
+        loggerSubstitute.DidNotReceive(LogLevel.Information, null, null, 4025);
+        loggerSubstitute.DidNotReceive(LogLevel.Information, typeof(MqttCommunicationException), null, 4025);
+    }
+
+    [Fact]
+    public async Task ConnectionLost_ShouldNotLogException_WhenCausedByDisconnectPacket()
+    {
+        IMqttClient nativeClient = Substitute.For<IMqttClient>();
+        LoggerSubstitute<MqttClientWrapperTests> loggerSubstitute = new(LogLevel.Trace);
+        await using MqttClientWrapper client = CreateClientWrapper(nativeClient, CreateLogger(loggerSubstitute));
+
+        nativeClient.DisconnectedAsync += Raise.Event<Func<MqttClientDisconnectedEventArgs, Task>>(
+            new MqttClientDisconnectedEventArgs(
+                true,
+                null,
+                MqttClientDisconnectReason.SessionTakenOver,
+                null,
+                [],
+                new MqttClientUnexpectedDisconnectReceivedException(
+                    new MqttDisconnectPacket
+                    {
+                        ReasonCode = MqttDisconnectReasonCode.SessionTakenOver
+                    })));
+
+        loggerSubstitute.DidNotReceive(LogLevel.Information, typeof(MqttClientUnexpectedDisconnectReceivedException), null, 4025);
+    }
+
+    [Fact]
+    public async Task ConnectionLost_ShouldInvokeNextNativeHandlers_WhenLoggerThrows()
+    {
+        IMqttClient nativeClient = Substitute.For<IMqttClient>();
+        ISilverbackLogger logger = Substitute.For<ISilverbackLogger>();
+        logger.InnerLogger.Returns(new ThrowingLogger());
+        await using MqttClientWrapper client = CreateClientWrapper(nativeClient, logger);
+        bool isNextHandlerInvoked = false;
+        nativeClient.DisconnectedAsync += _ =>
+        {
+            isNextHandlerInvoked = true;
+            return Task.CompletedTask;
+        };
+
+        nativeClient.DisconnectedAsync += Raise.Event<Func<MqttClientDisconnectedEventArgs, Task>>(
+            new MqttClientDisconnectedEventArgs(true, null, MqttClientDisconnectReason.NormalDisconnection, null, [], new MqttCommunicationException("Connection reset.")));
+
+        isNextHandlerInvoked.ShouldBeTrue();
+    }
+
+    private static MqttClientWrapper CreateClientWrapper(IMqttClient nativeClient, ISilverbackLogger logger)
+    {
+        MqttClientConfiguration configuration = new MqttClientConfigurationBuilder(Substitute.For<IServiceProvider>())
+            .ConnectViaTcp("test-broker")
+            .WithClientId("test-client")
+            .Consume(endpoint => endpoint.ConsumeFrom("topic1"))
+            .Build();
+
+        return new MqttClientWrapper("client1", nativeClient, configuration, Substitute.For<IBrokerClientCallbacksInvoker>(), logger);
+    }
+
+    private static SilverbackLogger<MqttClientWrapperTests> CreateLogger(LoggerSubstitute<MqttClientWrapperTests> loggerSubstitute) =>
+        new(new MappedLevelsLogger<MqttClientWrapperTests>([], loggerSubstitute));
+
     private static int CountSubscribeCalls(SubscriberHarness harness) => harness.NativeCalls.Count(call => call == "Subscribe");
 
     private static bool IsCallerContextVisible(Guid objectTypeId) =>
@@ -1706,6 +1845,17 @@ public class MqttClientWrapperTests
 
     // Runs the registered action (once) when the specified event is logged, to deterministically reproduce specific
     // interleavings
+    private sealed class ThrowingLogger : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            throw new InvalidOperationException("Logging failed.");
+    }
+
     private sealed class HookLogger : ISilverbackLogger, ILogger
     {
         private readonly ConcurrentDictionary<int, Action> _hooks = new();
