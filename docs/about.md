@@ -10,7 +10,7 @@ Silverback is an open-source message bus and broker integration library for .NET
 
 - **Source code:** [github.com/BEagle1984/silverback](https://github.com/BEagle1984/silverback)
 - **Packages:** [nuget.org](https://www.nuget.org/packages?q=Silverback)
-- **Release notes:** <xref:releases-500>
+- **Release notes:** <xref:releases-600>
 
 ## License
 
