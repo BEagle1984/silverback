@@ -19,8 +19,6 @@ namespace Silverback.Tests.Integration.Kafka.Testing.Messaging.Broker.Kafka.Mock
 
 public partial class MockedConsumerGroupTests
 {
-    private static readonly TimeSpan RaceTimeout = TimeSpan.FromSeconds(5);
-
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -53,16 +51,23 @@ public partial class MockedConsumerGroupTests
         TopicPartition[] original = [.. assignment];
         original.Length.ShouldBe(4);
 
+        TaskCompletionSource<bool> readDuringCallback = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // A callback must also permit group reads from another thread. The result is asserted by the test, since the group
+        // swallows the exceptions of the callbacks.
         first.PartitionsRevokedHandler = (_, partitions) =>
         {
-            // A callback must also permit group reads from another thread
-            Task.Run(() => fixture.Group.GetAssignment(first)).Wait(RaceTimeout).ShouldBeTrue();
+            readDuringCallback.TrySetResult(Task.Run(() => fixture.Group.GetAssignment(first)).Wait(WaitTimeout));
 
             return partitions;
         };
 
         MockedConfluentConsumer joining = fixture.CreateConsumer(strategy);
         joining.Subscribe("topic");
+
+        (await readDuringCallback.Task.WaitAsync(WaitTimeout * 2))
+            .ShouldBeTrue("The group couldn't be read while the revoked callback was running");
+
         await fixture.AssignAllAsync();
 
         fixture.Group.GetAssignment(first).Count.ShouldBe(2);
@@ -84,7 +89,7 @@ public partial class MockedConsumerGroupTests
         consumer.PartitionsAssignedHandler = (_, partitions) =>
         {
             callbackStarted.TrySetResult();
-            releaseCallback.Wait(RaceTimeout).ShouldBeTrue();
+            releaseCallback.Wait(WaitTimeout).ShouldBeTrue();
 
             return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
         };
@@ -95,15 +100,15 @@ public partial class MockedConsumerGroupTests
 
         try
         {
-            await callbackStarted.Task.WaitAsync(RaceTimeout);
-            await Task.Run(() => fixture.Group.Remove(consumer)).WaitAsync(RaceTimeout);
+            await callbackStarted.Task.WaitAsync(WaitTimeout);
+            await Task.Run(() => fixture.Group.Remove(consumer)).WaitAsync(WaitTimeout);
         }
         finally
         {
             releaseCallback.Set();
         }
 
-        (await assignment.WaitAsync(RaceTimeout)).ShouldBeFalse();
+        (await assignment.WaitAsync(WaitTimeout)).ShouldBeFalse();
         consumer.PartitionsAssigned.ShouldBeFalse();
         consumer.Assignment.ShouldBeEmpty();
     }
@@ -127,7 +132,7 @@ public partial class MockedConsumerGroupTests
         first.PartitionsRevokedHandler = (_, partitions) =>
         {
             if (Interlocked.Exchange(ref revoked, 1) == 0)
-                leavingRemovedDuringCallback.TrySetResult(Task.Run(leaving.Dispose).Wait(RaceTimeout));
+                leavingRemovedDuringCallback.TrySetResult(Task.Run(leaving.Dispose).Wait(WaitTimeout));
 
             return partitions;
         };
@@ -135,7 +140,7 @@ public partial class MockedConsumerGroupTests
         MockedConfluentConsumer joining = fixture.CreateConsumer();
         joining.Subscribe("topic");
 
-        (await leavingRemovedDuringCallback.Task.WaitAsync(RaceTimeout * 2))
+        (await leavingRemovedDuringCallback.Task.WaitAsync(WaitTimeout * 2))
             .ShouldBeTrue("The consumer couldn't leave the group while the revoked callback was running");
 
         await fixture.AssignAllAsync();
@@ -169,7 +174,7 @@ public partial class MockedConsumerGroupTests
         MockedConfluentConsumer joining = fixture.CreateConsumer();
         joining.Subscribe("topic");
 
-        await otherRevoked.Task.WaitAsync(RaceTimeout);
+        await otherRevoked.Task.WaitAsync(WaitTimeout);
         await fixture.WaitUntilAssignmentCanStartAsync();
 
         fixture.Group.IsRebalancing.ShouldBeFalse();
@@ -195,16 +200,16 @@ public partial class MockedConsumerGroupTests
                 return;
 
             inspectionStarted.TrySetResult();
-            releaseInspection.Wait(RaceTimeout).ShouldBeTrue();
+            releaseInspection.Wait(WaitTimeout).ShouldBeTrue();
         };
 
-        using CancellationTokenSource timeout = new(RaceTimeout);
+        using CancellationTokenSource timeout = new(WaitTimeout);
         Task inspection = Task.Run(async () => await fixture.Group.WaitUntilAllMessagesAreConsumedAsync([], timeout.Token));
 
         try
         {
-            await inspectionStarted.Task.WaitAsync(RaceTimeout);
-            await Task.Run(leaving.Dispose).WaitAsync(RaceTimeout);
+            await inspectionStarted.Task.WaitAsync(WaitTimeout);
+            await Task.Run(leaving.Dispose).WaitAsync(WaitTimeout);
         }
         finally
         {
@@ -212,7 +217,7 @@ public partial class MockedConsumerGroupTests
         }
 
         await fixture.AssignAllAsync();
-        await inspection.WaitAsync(RaceTimeout);
+        await inspection.WaitAsync(WaitTimeout);
 
         fixture.Group.GetAssignment(first).Count.ShouldBe(4);
         fixture.Group.GetAssignment(leaving).ShouldBeEmpty();
@@ -238,15 +243,15 @@ public partial class MockedConsumerGroupTests
                 return;
 
             inspectionStarted.TrySetResult();
-            releaseInspection.Wait(RaceTimeout).ShouldBeTrue();
+            releaseInspection.Wait(WaitTimeout).ShouldBeTrue();
         };
 
-        using CancellationTokenSource timeout = new(RaceTimeout);
+        using CancellationTokenSource timeout = new(WaitTimeout);
         Task inspection = Task.Run(async () => await fixture.Group.WaitUntilAllMessagesAreConsumedAsync([], timeout.Token));
 
         try
         {
-            await inspectionStarted.Task.WaitAsync(RaceTimeout);
+            await inspectionStarted.Task.WaitAsync(WaitTimeout);
             fixture.Produce("joining-topic");
             joining.Subscribe("joining-topic");
             await fixture.AssignAllAsync();
@@ -262,12 +267,12 @@ public partial class MockedConsumerGroupTests
             releaseInspection.Set();
         }
 
-        Task completed = await Task.WhenAny(inspection, joiningConsumerInspected.Task).WaitAsync(RaceTimeout);
+        Task completed = await Task.WhenAny(inspection, joiningConsumerInspected.Task).WaitAsync(WaitTimeout);
         completed.ShouldBeSameAs(joiningConsumerInspected.Task);
         inspection.IsCompleted.ShouldBeFalse();
 
         joining.StoreOffset(new TopicPartitionOffset("joining-topic", 0, 1));
-        await inspection.WaitAsync(RaceTimeout);
+        await inspection.WaitAsync(WaitTimeout);
     }
 
     private sealed class GroupRaceFixture : IAsyncDisposable
@@ -311,7 +316,7 @@ public partial class MockedConsumerGroupTests
 
         public async Task AssignAllAsync()
         {
-            using CancellationTokenSource timeout = new(RaceTimeout);
+            using CancellationTokenSource timeout = new(WaitTimeout);
 
             while (Group.IsRebalancing || Group.IsRebalanceScheduled ||
                    _consumers.Where(consumer => !consumer.IsDisposed && consumer.Subscription.Count > 0)
@@ -323,7 +328,7 @@ public partial class MockedConsumerGroupTests
 
         public async Task WaitUntilAssignmentCanStartAsync()
         {
-            using CancellationTokenSource timeout = new(RaceTimeout);
+            using CancellationTokenSource timeout = new(WaitTimeout);
 
             while (Group.IsRebalancing || Group.IsRebalanceScheduled)
             {
@@ -333,7 +338,7 @@ public partial class MockedConsumerGroupTests
 
         public async ValueTask DisposeAsync()
         {
-            using CancellationTokenSource timeout = new(RaceTimeout);
+            using CancellationTokenSource timeout = new(WaitTimeout);
 
             while (Group.IsRebalanceScheduled)
             {
