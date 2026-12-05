@@ -19,6 +19,10 @@ public partial class MockedConsumerGroupTests
 {
     private const string BootstrapServers = "PLAINTEXT://mock";
 
+    // The rebalances rely on the thread pool, which the tests running in parallel may starve: the timeout only detects what never
+    // completes, like the default timeout of the testing helpers
+    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(30);
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -37,7 +41,7 @@ public partial class MockedConsumerGroupTests
         consumer.Assign(new TopicPartitionOffset(partition, 0));
         consumer.Consume(TimeSpan.FromSeconds(1)).ShouldNotBeNull();
 
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
+        using CancellationTokenSource timeout = new(WaitTimeout);
         Task wait = group.WaitUntilAllMessagesAreConsumedAsync([], timeout.Token).AsTask();
         Task committedWait = group.WaitUntilAllMessagesAreCommittedAsync([], timeout.Token).AsTask();
 
@@ -305,7 +309,7 @@ public partial class MockedConsumerGroupTests
         consumer.Consume(TimeSpan.FromSeconds(1)).ShouldNotBeNull();
         consumer.Consume(TimeSpan.FromSeconds(1)).ShouldNotBeNull();
 
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
+        using CancellationTokenSource timeout = new(WaitTimeout);
         consumer.StoreOffset(new TopicPartitionOffset(otherPartition, 1));
         await group.WaitUntilAllMessagesAreConsumedAsync(["other"], timeout.Token);
 
@@ -332,7 +336,7 @@ public partial class MockedConsumerGroupTests
         TopicPartition partition = new("topic", 0);
         topics.Get("topic", consumer.Config).Push(0, new Message<byte[]?, byte[]?> { Value = [1] }, Guid.Empty);
         consumer.Assign(new TopicPartitionOffset(partition, 0));
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
+        using CancellationTokenSource timeout = new(WaitTimeout);
 
         Task wait = group.WaitUntilAllMessagesAreConsumedAsync([], timeout.Token).AsTask();
 
@@ -345,7 +349,15 @@ public partial class MockedConsumerGroupTests
         await wait;
 
         // The consumer that left the group completes its (empty) assignment once the triggered rebalance is over
-        SpinWait.SpinUntil(() => consumer.EnsurePartitionsAssigned(CancellationToken.None), TimeSpan.FromSeconds(5)).ShouldBeTrue();
+        using CancellationTokenSource assignmentTimeout = new(WaitTimeout);
+
+        while (!assignmentTimeout.IsCancellationRequested && !consumer.EnsurePartitionsAssigned(CancellationToken.None))
+        {
+            await Task.Delay(10, CancellationToken.None);
+        }
+
+        consumer.PartitionsAssigned.ShouldBeTrue();
+
         consumer.Assignment.ShouldBeEmpty();
         consumer.Consume(TimeSpan.FromMilliseconds(50)).ShouldBeNull();
     }
@@ -453,8 +465,10 @@ public partial class MockedConsumerGroupTests
             consumerGroup,
             options);
 
+    // Like the KafkaConsumer's consume loop, the blocking Consume runs on a dedicated thread: on a thread pool thread it would add to
+    // the starvation that the tests running in parallel may cause, delaying the continuations the mocked rebalance relies on
     private static Task StartConsumer(MockedConfluentConsumer consumer, CancellationToken cancellationToken) =>
-        Task.Run(
+        Task.Factory.StartNew(
             () =>
             {
                 try
@@ -466,11 +480,13 @@ public partial class MockedConsumerGroupTests
                     // Expected when stopping the background consume loop.
                 }
             },
-            CancellationToken.None);
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
 
     private static async Task WaitUntilAllPartitionsAreAssignedAsync(MockedConsumerGroup consumerGroup)
     {
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
+        using CancellationTokenSource timeout = new(WaitTimeout);
         await consumerGroup.WaitUntilAllMessagesAreConsumedAsync([], timeout.Token);
     }
 
