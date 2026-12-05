@@ -7,9 +7,8 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
-using Ductus.FluentDocker.Builders;
-using Ductus.FluentDocker.Model.Builders;
-using Ductus.FluentDocker.Services;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Configurations;
 using Shouldly;
 using Xunit;
 
@@ -17,7 +16,7 @@ namespace Silverback.Tests.Extended.Integration.TestHost;
 
 public sealed class ContainerTestRun : IAsyncDisposable
 {
-    private readonly List<IContainerService> _containers = [];
+    private readonly List<WorkerContainer> _containers = [];
 
     private readonly ITestOutputHelper _output;
 
@@ -34,47 +33,56 @@ public sealed class ContainerTestRun : IAsyncDisposable
 
     public string Artifacts { get; }
 
-    public static Task<string> LogsAsync(IContainerService container) =>
+    public static Task<string> LogsAsync(WorkerContainer container) =>
         DockerTestsFixture.RunDockerAsync(TimeSpan.FromSeconds(20), "logs", "--timestamps", container.Name);
 
-    public async Task<IContainerService> StartAsync(string member, params string[] environment)
+    public async Task<WorkerContainer> StartAsync(string member, params string[] environment)
     {
         string name = $"{Prefix}-{member}";
-        IContainerService container = new Builder()
-            .UseContainer()
-            .UseImage(DockerTestsFixture.WorkerImage)
+        ContainerBuilder builder = new ContainerBuilder(DockerTestsFixture.WorkerImage)
             .WithName(name)
-            .UseNetwork("silverback_default")
-            .Mount(Artifacts, "/evidence", MountType.ReadWrite)
-            .UseCapability("SYS_PTRACE")
-            .WithEnvironment(["PREFIX=" + Prefix, "MEMBER=" + member, .. environment])
-            .Build();
+            .WithNetwork("silverback_default")
+            .WithBindMount(Artifacts, "/evidence", AccessMode.ReadWrite)
+            .WithCreateParameterModifier(parameters => parameters.HostConfig!.CapAdd = ["SYS_PTRACE"])
+            .WithEnvironment("PREFIX", Prefix)
+            .WithEnvironment("MEMBER", member);
 
+        foreach (string variable in environment)
+        {
+            string[] parts = variable.Split('=', 2);
+
+            if (parts.Length != 2)
+                throw new ArgumentException($"Expected KEY=VALUE, got '{variable}'.", nameof(environment));
+
+            builder = builder.WithEnvironment(parts[0], parts[1]);
+        }
+
+        WorkerContainer container = new(name, builder.Build());
         _containers.Add(container);
         await File.WriteAllTextAsync(Path.Combine(Artifacts, $"{member}-settings.json"), JsonSerializer.Serialize(environment));
-        await Task.Run(() => container.Start());
+        await container.StartAsync();
         _output.WriteLine($"Started {name}");
 
         return container;
     }
 
-    public async Task StopAsync(IContainerService container, bool requireSuccess = true)
+    public async Task StopAsync(WorkerContainer container, bool requireSuccess = true)
     {
-        await Task.Run(container.Stop).WaitAsync(TimeSpan.FromSeconds(40));
+        await container.StopAsync().WaitAsync(TimeSpan.FromSeconds(40));
 
         if (requireSuccess)
-            container.GetConfiguration(true).State.ExitCode.ShouldBe(0, $"{container.Name} should shut down gracefully");
+            (await container.GetExitCodeAsync()).ShouldBe(0, $"{container.Name} should shut down gracefully");
 
         _output.WriteLine($"Stopped {container.Name}");
     }
 
-    public async Task WaitForLogAsync(IContainerService container, string marker, TimeSpan timeout)
+    public async Task WaitForLogAsync(WorkerContainer container, string marker, TimeSpan timeout)
     {
         DateTime deadline = DateTime.UtcNow + timeout;
 
         while (DateTime.UtcNow < deadline)
         {
-            container.GetConfiguration(true).State.Running.ShouldBeTrue($"{container.Name} exited before '{marker}'");
+            (await container.IsRunningAsync()).ShouldBeTrue($"{container.Name} exited before '{marker}'");
 
             if ((await LogsAsync(container)).Contains(marker, StringComparison.Ordinal))
                 return;
@@ -85,9 +93,9 @@ public sealed class ContainerTestRun : IAsyncDisposable
         throw new TimeoutException($"{container.Name} did not report '{marker}'. Artifacts: {Artifacts}. {await LogsAsync(container)}");
     }
 
-    public async Task CaptureDiagnosticsAsync(IContainerService container)
+    public async Task CaptureDiagnosticsAsync(WorkerContainer container)
     {
-        if (!container.GetConfiguration(true).State.Running)
+        if (!await container.IsRunningAsync())
             return;
 
         try
@@ -117,11 +125,11 @@ public sealed class ContainerTestRun : IAsyncDisposable
     {
         List<Exception> errors = [];
 
-        foreach (IContainerService container in _containers.AsEnumerable().Reverse())
+        foreach (WorkerContainer container in _containers.AsEnumerable().Reverse())
         {
             try
             {
-                if (container.GetConfiguration(true).State.Running)
+                if (await container.IsRunningAsync())
                 {
                     // A container still running during disposal usually means the assertion failed before normal shutdown
                     await CaptureDiagnosticsAsync(container);
@@ -142,7 +150,7 @@ public sealed class ContainerTestRun : IAsyncDisposable
             {
                 try
                 {
-                    container.Dispose();
+                    await container.DisposeAsync();
                 }
                 catch (Exception exception)
                 {

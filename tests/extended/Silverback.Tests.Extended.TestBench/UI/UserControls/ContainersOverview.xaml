@@ -37,7 +37,7 @@
                         <DataGridTemplateColumn Header="Container">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBox Text="{Binding ContainerService.Name, Converter={StaticResource ContainerNameShortener} , Mode=OneWay}"
+                                    <TextBox Text="{Binding Name, Converter={StaticResource ContainerNameShortener} , Mode=OneWay}"
                                              Style="{StaticResource ReadOnlyTextBox}" />
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>

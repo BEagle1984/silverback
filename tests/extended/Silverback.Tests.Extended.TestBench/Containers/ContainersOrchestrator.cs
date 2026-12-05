@@ -4,11 +4,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
-using Ductus.FluentDocker.Builders;
-using Ductus.FluentDocker.Common;
-using Ductus.FluentDocker.Model.Builders;
-using Ductus.FluentDocker.Services;
+using Docker.DotNet;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Configurations;
+using DotNet.Testcontainers.Containers;
 using Microsoft.Extensions.Logging;
 using Silverback.Tests.Extended.TestBench.Producer;
 using Silverback.Tests.Extended.TestBench.Utils;
@@ -23,6 +26,8 @@ public sealed class ContainersOrchestrator : IDisposable
 
     private readonly Dictionary<string, int> _containersCounters = [];
 
+    private readonly List<ContainerInstanceViewModel> _containers = [];
+
     private readonly MainViewModel _mainViewModel;
 
     private readonly MessagesTracker _messagesTracker;
@@ -31,7 +36,7 @@ public sealed class ContainersOrchestrator : IDisposable
 
     private readonly ILoggerFactory _loggerFactory;
 
-    private readonly System.Threading.Lock _syncRoot = new();
+    private readonly SemaphoreSlim _semaphore = new(1, 1);
 
     private bool _disposed;
 
@@ -46,116 +51,147 @@ public sealed class ContainersOrchestrator : IDisposable
         _loggerFactory = loggerFactory;
     }
 
-    public void InitDefaultInstances() => SetInstances(InitialInstancesCount);
+    public Task InitDefaultInstancesAsync() => SetInstancesAsync(InitialInstancesCount);
 
-    public void SetInstances(int count) => SetInstances(DockerImagesBuilder.DefaultImage, count);
+    public Task SetInstancesAsync(int count) => SetInstancesAsync(DockerImagesBuilder.DefaultImage, count);
 
-    public void SetInstances(DockerImage dockerImage, int count)
-    {
-        if (_disposed)
-            return;
-
-        lock (_syncRoot)
+    public Task SetInstancesAsync(DockerImage dockerImage, int count) =>
+        ExecuteExclusivelyAsync(async () =>
         {
-            ContainerInstanceViewModel[] existingContainers = GetExistingContainers(dockerImage.Name, dockerImage.Tag);
+            ContainerInstanceViewModel[] existingContainers = GetExistingContainers(dockerImage);
 
             if (existingContainers.Length < count)
-                IncrementInstances(dockerImage, count, existingContainers);
+                await IncrementInstancesAsync(dockerImage, count, existingContainers).ConfigureAwait(false);
             else if (existingContainers.Length > count)
-                DecrementInstances(dockerImage, count, existingContainers);
-        }
-    }
+                await DecrementInstancesAsync(dockerImage, count, existingContainers).ConfigureAwait(false);
+        });
 
-    public void ScaleOut() => ScaleOut(DockerImagesBuilder.DefaultImage);
+    public Task ScaleOutAsync() => ScaleOutAsync(DockerImagesBuilder.DefaultImage);
 
-    public void ScaleOut(DockerImage dockerImage)
-    {
-        if (_disposed)
-            return;
-
-        lock (_syncRoot)
+    public Task ScaleOutAsync(DockerImage dockerImage) =>
+        ExecuteExclusivelyAsync(() =>
         {
-            ContainerInstanceViewModel[] existingContainers = GetExistingContainers(dockerImage.Name, dockerImage.Tag);
-            IncrementInstances(dockerImage, existingContainers.Length + 1, existingContainers);
-        }
-    }
+            ContainerInstanceViewModel[] existingContainers = GetExistingContainers(dockerImage);
+            return IncrementInstancesAsync(dockerImage, existingContainers.Length + 1, existingContainers);
+        });
 
-    public void ScaleIn() => ScaleIn(DockerImagesBuilder.DefaultImage);
+    public Task ScaleInAsync() => ScaleInAsync(DockerImagesBuilder.DefaultImage);
 
-    public void ScaleIn(DockerImage dockerImage)
-    {
-        if (_disposed)
-            return;
-
-        lock (_syncRoot)
+    public Task ScaleInAsync(DockerImage dockerImage) =>
+        ExecuteExclusivelyAsync(() =>
         {
-            ContainerInstanceViewModel[] existingContainers = GetExistingContainers(dockerImage.Name, dockerImage.Tag);
+            ContainerInstanceViewModel[] existingContainers = GetExistingContainers(dockerImage);
 
-            if (existingContainers.Length == 0)
-                return;
+            return existingContainers.Length == 0
+                ? Task.CompletedTask
+                : DecrementInstancesAsync(dockerImage, existingContainers.Length - 1, existingContainers);
+        });
 
-            DecrementInstances(dockerImage, existingContainers.Length - 1, existingContainers);
-        }
-    }
+    // Called on the UI thread when the host is disposed. It blocks until the containers are stopped, so the work runs on the thread
+    // pool and nothing it waits for (including a scaling operation in progress) may need the UI thread.
+    public void Dispose() => Task.Run(DisposeCoreAsync).GetAwaiter().GetResult();
 
-    public void Dispose()
+    private static async Task<IContainer> StartContainerAsync(DockerImage dockerImage, string containerName, bool isRetry = false)
     {
-        _disposed = true;
+        IContainer container = new ContainerBuilder($"{dockerImage.Name}:{dockerImage.Tag}")
+            .WithName(containerName)
+            .WithBindMount(FileSystemHelper.LogsFolder, "/logs", AccessMode.ReadWrite)
+            .WithEnvironment("CONTAINER_NAME", containerName)
+            .WithEnvironment("LOG_PATH", $"/logs/{containerName}.log")
+            .WithNetwork("silverback_default")
+            .Build();
 
-        lock (_syncRoot)
-        {
-            foreach (ContainerInstanceViewModel container in _mainViewModel.ContainerInstances)
-            {
-                StopContainer(container);
-            }
-        }
-    }
-
-    private static IContainerService StartContainer(string imageName, string imageTag, string containerName, bool isRetry = false)
-    {
         try
         {
-            return new Builder()
-                .UseContainer()
-                .UseImage($"{imageName}:{imageTag}")
-                .WithName(containerName)
-                .ExposePort(80)
-                .WaitForPort("80/tcp", 10_000)
-                .Mount(FileSystemHelper.LogsFolder, "/logs", MountType.ReadWrite)
-                .WithEnvironment(
-                    $"CONTAINER_NAME={containerName}",
-                    $"LOG_PATH=/logs/{containerName}.log")
-                .UseNetwork("silverback_default")
-                .Build()
-                .Start();
+            await container.StartAsync().ConfigureAwait(false);
+
+            return container;
         }
-        catch (FluentDockerException)
+        catch (DockerApiException exception) when (exception.StatusCode == HttpStatusCode.Conflict && !isRetry)
         {
-            if (isRetry)
-                throw;
+            await container.DisposeAsync().ConfigureAwait(false);
 
-            // Try stopping the container if it was already running
-            new Hosts().Discover(true).FirstOrDefault()?
-                .GetContainers().FirstOrDefault(container => container.Name == containerName)?
-                .Dispose();
+            // A container with the same name is left over from a previous session (e.g. the reaper didn't remove it yet)
+            await RemoveContainerAsync(containerName).ConfigureAwait(false);
 
-            return StartContainer(imageName, imageTag, containerName, true);
+            return await StartContainerAsync(dockerImage, containerName, true).ConfigureAwait(false);
+        }
+        catch
+        {
+            await container.DisposeAsync().ConfigureAwait(false);
+            throw;
         }
     }
 
-    private static void StopContainer(ContainerInstanceViewModel container) =>
-        container.Stop();
+    private static async Task RemoveContainerAsync(string containerName)
+    {
+        using DockerClient dockerClient = TestcontainersSettings.OS.DockerEndpointAuthConfig
+            .GetDockerClientBuilder(ResourceReaper.DefaultSessionId)
+            .Build();
 
-    private ContainerInstanceViewModel[] GetExistingContainers(string imageName, string imageTag) =>
+        try
+        {
+            await dockerClient.Containers.RemoveContainerAsync(
+                    containerName,
+                    new Docker.DotNet.Models.ContainerRemoveParameters { Force = true, RemoveVolumes = true })
+                .ConfigureAwait(false);
+        }
+        catch (DockerContainerNotFoundException)
+        {
+            // Removed by the reaper in the meantime
+        }
+    }
+
+    private async Task ExecuteExclusivelyAsync(Func<Task> action)
+    {
+        await _semaphore.WaitAsync().ConfigureAwait(false);
+
+        try
+        {
+            if (_disposed)
+                return;
+
+            await action().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            // The scaling operations are fired and forgotten by the UI commands and the random scaler
+            _logger.LogError(exception, "Failed to scale the containers");
+            throw;
+        }
+        finally
+        {
+            _semaphore.Release();
+        }
+    }
+
+    private async Task DisposeCoreAsync()
+    {
+        await _semaphore.WaitAsync().ConfigureAwait(false);
+
+        try
+        {
+            if (_disposed)
+                return;
+
+            _disposed = true;
+
+            await Task.WhenAll(_containers.Select(container => container.StopAsync())).ConfigureAwait(false);
+        }
+        finally
+        {
+            _semaphore.Release();
+        }
+    }
+
+    // Oldest first, so that scaling in stops the oldest containers
+    private ContainerInstanceViewModel[] GetExistingContainers(DockerImage dockerImage) =>
     [
-        .. _mainViewModel.ContainerInstances
-            .Reverse()
-            .Where(
-                container => container.ContainerService.Image.Name == imageName && container.ContainerService.Image.Tag == imageTag &&
-                             container.Status == ContainerStatus.Running)
+        .. _containers
+            .Where(container => container.Image == dockerImage && container.Status == ContainerStatus.Running)
     ];
 
-    private void IncrementInstances(DockerImage dockerImage, int count, ContainerInstanceViewModel[] existingContainers)
+    private async Task IncrementInstancesAsync(DockerImage dockerImage, int count, ContainerInstanceViewModel[] existingContainers)
     {
         _logger.LogInformation(
             "Increasing {ImageName} instances from {CurrentCount} to {DesiredCount}",
@@ -166,22 +202,26 @@ public sealed class ContainersOrchestrator : IDisposable
         for (int i = 0; i < count - existingContainers.Length; i++)
         {
             string containerName = $"{dockerImage.Name}-{GetNextContainerIndex(dockerImage.Name)}";
-            IContainerService containerService = StartContainer(dockerImage.Name, dockerImage.Tag, containerName);
+            IContainer container = await StartContainerAsync(dockerImage, containerName).ConfigureAwait(false);
 
-            Application.Current.Dispatcher.Invoke(
-                () => _mainViewModel.ContainerInstances.Insert(
-                    0,
-                    new ContainerInstanceViewModel(
-                        containerService,
-                        _messagesTracker,
-                        _mainViewModel,
-                        _loggerFactory)));
+            ContainerInstanceViewModel containerInstance = new(
+                containerName,
+                dockerImage,
+                container,
+                _messagesTracker,
+                _mainViewModel,
+                _loggerFactory);
 
-            _logger.LogInformation("Started container {ContainerName}", containerService.Name);
+            _containers.Add(containerInstance);
+
+            // Not awaited: the UI thread may be blocked waiting for this operation to complete (see Dispose)
+            _ = Application.Current.Dispatcher.InvokeAsync(() => _mainViewModel.ContainerInstances.Insert(0, containerInstance));
+
+            _logger.LogInformation("Started container {ContainerName}", containerName);
         }
     }
 
-    private void DecrementInstances(DockerImage dockerImage, int count, ContainerInstanceViewModel[] existingContainers)
+    private async Task DecrementInstancesAsync(DockerImage dockerImage, int count, ContainerInstanceViewModel[] existingContainers)
     {
         _logger.LogInformation(
             "Decrementing {ImageName} instances from {CurrentCount} to {DesiredCount}",
@@ -191,7 +231,7 @@ public sealed class ContainersOrchestrator : IDisposable
 
         foreach (ContainerInstanceViewModel container in existingContainers.Take(existingContainers.Length - count))
         {
-            StopContainer(container);
+            await container.StopAsync().ConfigureAwait(false);
         }
     }
 

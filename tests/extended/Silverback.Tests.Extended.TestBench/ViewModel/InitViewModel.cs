@@ -112,7 +112,7 @@ public class InitViewModel : ViewModelBase
                 0.1);
 
             await ExecuteStepAsync(
-                () => Task.Run(() => _containersOrchestrator.InitDefaultInstances()),
+                _containersOrchestrator.InitDefaultInstancesAsync,
                 true,
                 "Starting containers",
                 0.2);

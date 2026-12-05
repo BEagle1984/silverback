@@ -10,7 +10,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using Confluent.Kafka;
-using Ductus.FluentDocker.Services;
 using Microsoft.Extensions.Logging;
 using Silverback.Tests.Extended.TestBench.Producer;
 using Silverback.Tests.Extended.TestBench.Utils;
@@ -23,8 +22,6 @@ namespace Silverback.Tests.Extended.TestBench.Containers;
 
 public sealed partial class ContainerLogParser : IDisposable
 {
-    private readonly IContainerService _containerService;
-
     private readonly ContainerInstanceViewModel _container;
 
     private readonly MainViewModel _mainViewModel;
@@ -42,7 +39,6 @@ public sealed partial class ContainerLogParser : IDisposable
         MessagesTracker messagesTracker,
         ILogger<ContainerLogParser> logger)
     {
-        _containerService = containerInstance.ContainerService;
         _container = containerInstance;
         _mainViewModel = mainViewModel;
         _messagesTracker = messagesTracker;
@@ -106,7 +102,7 @@ public sealed partial class ContainerLogParser : IDisposable
 
     private async Task TailLogAsync(CancellationToken stoppingToken)
     {
-        string logPath = Path.Combine(FileSystemHelper.LogsFolder, $"{_containerService.Name}.log");
+        string logPath = Path.Combine(FileSystemHelper.LogsFolder, $"{_container.Name}.log");
 
         try
         {

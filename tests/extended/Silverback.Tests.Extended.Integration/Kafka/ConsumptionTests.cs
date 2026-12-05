@@ -7,7 +7,6 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
-using Ductus.FluentDocker.Services;
 using Shouldly;
 using Silverback.Tests.Extended.Integration.TestHost;
 using Silverback.Tests.Extended.Integration.TestHost.Kafka;
@@ -56,12 +55,12 @@ public class ConsumptionTests
             "STALL_SECONDS=20"
         ];
 
-        IContainerService producer = await run.StartAsync("producer", ["ROLE=producer", .. settings]);
+        WorkerContainer producer = await run.StartAsync("producer", ["ROLE=producer", .. settings]);
         await run.WaitForLogAsync(producer, "PRODUCED", TimeSpan.FromSeconds(30));
 
         // Wait until the primary is assigned and processing before the first member joins, otherwise (with the consumer protocol) the
         // joining members could take their partitions without revoking any from the primary
-        IContainerService primary = await run.StartAsync("primary", settings);
+        WorkerContainer primary = await run.StartAsync("primary", settings);
         await WaitForCounterAsync(run, primary, "assignments", TimeSpan.FromSeconds(60));
         await WaitForCounterAsync(run, primary, "processed", TimeSpan.FromSeconds(30));
 
@@ -71,7 +70,7 @@ public class ConsumptionTests
         {
             // Wait for the assignment, not just the first progress report, to make sure that the member joined the group (with the
             // consumer protocol the broker assigns the partitions incrementally, at the following heartbeats)
-            IContainerService joining = await run.StartAsync("joining-" + index, settings);
+            WorkerContainer joining = await run.StartAsync("joining-" + index, settings);
             await WaitForCounterAsync(run, joining, "assignments", TimeSpan.FromSeconds(60));
             await MonitorAsync(run, primary, TimeSpan.FromSeconds(10));
             await run.StopAsync(joining);
@@ -108,10 +107,10 @@ public class ConsumptionTests
             "MAX_POLL_MS=300000"
         ];
 
-        IContainerService producer = await run.StartAsync("producer", ["ROLE=producer", .. settings]);
+        WorkerContainer producer = await run.StartAsync("producer", ["ROLE=producer", .. settings]);
         await run.WaitForLogAsync(producer, "PRODUCED", TimeSpan.FromSeconds(30));
 
-        IContainerService consumer = await run.StartAsync("control", settings);
+        WorkerContainer consumer = await run.StartAsync("control", settings);
         await run.WaitForLogAsync(consumer, "STALL_CANDIDATE", TimeSpan.FromSeconds(30));
 
         Directory.GetFiles(run.Artifacts, "*-candidate.txt").ShouldNotBeEmpty();
@@ -126,7 +125,7 @@ public class ConsumptionTests
         await run.StopAsync(producer, false);
     }
 
-    private static async Task MonitorAsync(ContainerTestRun run, IContainerService primary, TimeSpan duration)
+    private static async Task MonitorAsync(ContainerTestRun run, WorkerContainer primary, TimeSpan duration)
     {
         DateTime deadline = DateTime.UtcNow + duration;
 
@@ -142,7 +141,7 @@ public class ConsumptionTests
             string logs = await ContainerTestRun.LogsAsync(primary);
 
             logs.ShouldNotContain("maximum poll interval");
-            primary.GetConfiguration(true).State.Running.ShouldBeTrue();
+            (await primary.IsRunningAsync()).ShouldBeTrue();
 
             await Task.Delay(500);
         }
@@ -150,7 +149,7 @@ public class ConsumptionTests
 
     private static async Task WaitForCounterAsync(
         ContainerTestRun run,
-        IContainerService container,
+        WorkerContainer container,
         string counter,
         TimeSpan timeout)
     {
@@ -158,7 +157,7 @@ public class ConsumptionTests
 
         while (DateTime.UtcNow < deadline)
         {
-            container.GetConfiguration(true).State.Running.ShouldBeTrue($"{container.Name} exited before reporting {counter}");
+            (await container.IsRunningAsync()).ShouldBeTrue($"{container.Name} exited before reporting {counter}");
 
             if (ReadCounter(await ContainerTestRun.LogsAsync(container), counter) > 0)
                 return;

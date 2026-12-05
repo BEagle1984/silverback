@@ -9,7 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="coverlet.MTP"/>
-    <PackageReference Include="Ductus.FluentDocker"/>
     <PackageReference Include="JetBrains.Annotations"/>
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite"/>
     <PackageReference Include="Microsoft.Testing.Extensions.HangDump"/>
