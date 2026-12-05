@@ -235,8 +235,10 @@ public class MockedConsumerGroupsCollectionTests
             consumerGroup,
             options);
 
+    // Like the KafkaConsumer's consume loop, the blocking Consume runs on a dedicated thread, so as not to starve the thread pool the
+    // mocked rebalance relies on
     private static Task StartConsumer(MockedConfluentConsumer consumer, CancellationToken cancellationToken) =>
-        Task.Run(
+        Task.Factory.StartNew(
             () =>
             {
                 try
@@ -248,11 +250,15 @@ public class MockedConsumerGroupsCollectionTests
                     // Expected when stopping the background consume loop
                 }
             },
-            CancellationToken.None);
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
 
+    // The timeout only detects a group that never settles, like the default timeout of the testing helpers: the rebalance relies on
+    // the thread pool, which the tests running in parallel may starve
     private static async Task WaitUntilAllPartitionsAreAssignedAsync(MockedConsumerGroup consumerGroup)
     {
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(30));
         await consumerGroup.WaitUntilAllMessagesAreConsumedAsync([], timeout.Token);
     }
 }
