@@ -4,7 +4,6 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading.Tasks;
-using Ductus.FluentDocker.Services;
 using Shouldly;
 using Silverback.Tests.Extended.Integration.TestHost;
 using Silverback.Tests.Extended.Integration.TestHost.Kafka;
@@ -66,12 +65,12 @@ public class RebalanceTests
             "WORKLOAD=" + workload
         ];
 
-        IContainerService primary = await run.StartAsync("primary", settings);
+        WorkerContainer primary = await run.StartAsync("primary", settings);
         await run.WaitForLogAsync(primary, "PROCESSED", TimeSpan.FromSeconds(30));
 
         for (int index = 0; index < 2; index++)
         {
-            IContainerService joining = await run.StartAsync("joining-" + index, settings);
+            WorkerContainer joining = await run.StartAsync("joining-" + index, settings);
             await run.WaitForLogAsync(joining, "ASSIGNED", TimeSpan.FromSeconds(30));
             await Task.Delay(500);
             await run.StopAsync(joining);

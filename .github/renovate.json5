@@ -89,7 +89,6 @@
       matchPackageNames: [
         "BenchmarkDotNet",
         "coverlet.MTP",
-        "Ductus.FluentDocker",
         "MartinCostello.Logging.XUnit.v3",
         "Microsoft.Testing.Extensions.*",
         "Microsoft.VisualStudio.Threading.Analyzers",
@@ -100,6 +99,8 @@
         "Shouldly",
         "StyleCop.Analyzers",
         "Swashbuckle.AspNetCore",
+        "Testcontainers",
+        "Testcontainers.*",
         "xunit.v3",
         // dotnet tools (.config/dotnet-tools.json)
         "dotnet-reportgenerator-globaltool",
@@ -245,6 +246,12 @@
       matchUpdateTypes: ["major"],
       matchPackageNames: ["Microsoft.Testing.Extensions.*"],
       groupName: "testing platform",
+    },
+    // The Testcontainers modules require the same major of Testcontainers
+    {
+      matchUpdateTypes: ["major"],
+      matchPackageNames: ["Testcontainers", "Testcontainers.*"],
+      groupName: "testcontainers",
     },
   ],
 }

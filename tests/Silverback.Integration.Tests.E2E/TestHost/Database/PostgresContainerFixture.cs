@@ -3,22 +3,22 @@
 
 using System;
 using System.Data.Common;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Net;
 using System.Threading.Tasks;
-using Ductus.FluentDocker.Builders;
-using Ductus.FluentDocker.Services;
-using Ductus.FluentDocker.Services.Extensions;
 using Npgsql;
+using Testcontainers.PostgreSql;
 
 namespace Silverback.Tests.Integration.E2E.TestHost.Database;
 
-public sealed class PostgresContainerFixture : IDisposable
+public sealed class PostgresContainerFixture : IAsyncDisposable
 {
-    private static readonly TimeSpan ConnectionTimeout = TimeSpan.FromMinutes(1);
+    private const string Image = "postgres:18";
 
-    private IContainerService? _postgresContainer;
+    // The image's VOLUME path: the tmpfs must cover it exactly, otherwise Docker still creates an anonymous volume for it. Update it
+    // together with the image tag.
+    private const string DataPath = "/var/lib/postgresql";
+
+    private PostgreSqlContainer? _postgresContainer;
 
     private string? _connectionString;
 
@@ -27,53 +27,24 @@ public sealed class PostgresContainerFixture : IDisposable
     {
         string connectionString = await EnsureContainerInitializedAsync();
 
-        // Create a new database
         string databaseName = Guid.NewGuid().ToString("N");
-        await using NpgsqlConnection connection = new(connectionString.Replace("{database}", "default", StringComparison.Ordinal));
-        connection.Open();
+        await using NpgsqlConnection connection = new(connectionString);
+        await connection.OpenAsync();
         await using DbCommand command = connection.CreateCommand();
         command.CommandText = $"CREATE DATABASE \"{databaseName}\"";
         await command.ExecuteNonQueryAsync();
         await connection.CloseAsync();
 
-        return connectionString.Replace("{database}", databaseName, StringComparison.Ordinal);
+        return new NpgsqlConnectionStringBuilder(connectionString) { Database = databaseName }.ConnectionString;
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
         if (_postgresContainer == null)
             return;
 
-        _postgresContainer.Stop();
-        _postgresContainer.Dispose();
+        await _postgresContainer.DisposeAsync();
         _postgresContainer = null;
-    }
-
-    // On Linux, Docker reports the binding address of the published port (0.0.0.0 or ::), which can't be connected to
-    private static IPAddress GetConnectableAddress(IPAddress address) =>
-        address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any) ? IPAddress.Loopback : address;
-
-    private static async Task WaitForConnectionAsync(string connectionString)
-    {
-        bool connected = false;
-        Stopwatch stopwatch = Stopwatch.StartNew();
-
-        while (!connected && stopwatch.Elapsed < ConnectionTimeout)
-        {
-            try
-            {
-                await using NpgsqlConnection connection = new(connectionString);
-                await connection.OpenAsync();
-                connected = true;
-            }
-            catch (NpgsqlException)
-            {
-                await Task.Delay(100);
-            }
-        }
-
-        if (!connected)
-            throw new TimeoutException("Could not connect to the database");
     }
 
     private async Task<string> EnsureContainerInitializedAsync()
@@ -81,20 +52,27 @@ public sealed class PostgresContainerFixture : IDisposable
         if (_connectionString != null)
             return _connectionString;
 
-        _postgresContainer = new Builder().UseContainer()
-            .UseImage("postgres")
-            .ExposePort(5432)
-            .WithEnvironment("POSTGRES_PASSWORD=silverback", "POSTGRES_DB=default")
-            .WaitForPort("5432/tcp", 30_000)
-            .Build()
-            .Start();
+        PostgreSqlContainer postgresContainer = new PostgreSqlBuilder(Image)
+            .WithTmpfsMount(DataPath)
+            .Build();
 
-        IPEndPoint hostExposedEndpoint = _postgresContainer.ToHostExposedEndpoint("5432/tcp");
-        _connectionString = $"User ID=postgres;Password=silverback;" +
-                            $"Host={GetConnectableAddress(hostExposedEndpoint.Address)};Port={hostExposedEndpoint.Port};" +
-                            "Database={database};Pooling=true;Maximum Pool Size=100;Connection Lifetime=0;";
+        try
+        {
+            await postgresContainer.StartAsync();
+        }
+        catch
+        {
+            await postgresContainer.DisposeAsync();
+            throw;
+        }
 
-        await WaitForConnectionAsync(_connectionString.Replace("{database}", "default", StringComparison.Ordinal));
+        _postgresContainer = postgresContainer;
+        _connectionString = new NpgsqlConnectionStringBuilder(postgresContainer.GetConnectionString())
+        {
+            Pooling = true,
+            MaxPoolSize = 100,
+            ConnectionLifetime = 0
+        }.ConnectionString;
 
         return _connectionString;
     }

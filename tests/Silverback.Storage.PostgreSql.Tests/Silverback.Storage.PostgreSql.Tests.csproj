@@ -9,13 +9,13 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="coverlet.MTP"/>
-    <PackageReference Include="Ductus.FluentDocker"/>
     <PackageReference Include="Microsoft.Testing.Extensions.HangDump"/>
     <PackageReference Include="Microsoft.Testing.Extensions.TrxReport"/>
     <PackageReference Include="Npgsql"/>
     <PackageReference Include="NSubstitute"/>
     <PackageReference Include="SharpCompress"/>
     <PackageReference Include="Shouldly"/>
+    <PackageReference Include="Testcontainers.PostgreSql"/>
     <PackageReference Include="xunit.v3"/>
   </ItemGroup>
   <ItemGroup>

@@ -50,7 +50,7 @@ public class MainViewModel : ViewModelBase
 
             foreach (ContainerInstanceViewModel container in args.NewItems!)
             {
-                logsViewModel.ContainerFilterValues.Add(container.ContainerService.Name);
+                logsViewModel.ContainerFilterValues.Add(container.Name);
             }
         };
     }

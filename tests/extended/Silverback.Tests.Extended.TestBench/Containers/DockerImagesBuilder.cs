@@ -48,7 +48,7 @@ public class DockerImagesBuilder
         _logger.LogInformation("Building {ImageName} Docker image", image.Name);
 
         // Built with the Docker CLI because the base images must always be pulled (a stale cached SDK image doesn't
-        // satisfy the SDK version required by global.json), and the FluentDocker image builder ignores AlwaysPull()
+        // satisfy the SDK version required by global.json)
         using Process process = new();
         process.StartInfo.FileName = "docker";
         process.StartInfo.ArgumentList.Add("build");

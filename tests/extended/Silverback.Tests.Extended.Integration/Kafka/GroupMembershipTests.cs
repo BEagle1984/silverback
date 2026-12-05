@@ -12,7 +12,6 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
-using Ductus.FluentDocker.Services;
 using Shouldly;
 using Silverback.Tests.Extended.Integration.TestHost;
 using Silverback.Tests.Extended.Integration.TestHost.Kafka;
@@ -74,12 +73,12 @@ public partial class GroupMembershipTests
         await using ContinuousProducer producer = new(run.Prefix + "-records");
         string[] settings = CreateSettings(groupProtocol, partitionAssignmentStrategy, autoCommit);
 
-        IContainerService primary = await run.StartAsync("primary", settings);
+        WorkerContainer primary = await run.StartAsync("primary", settings);
         await WaitForAssignmentAsync(run, primary, assignment => assignment.Count == PartitionsCount, "every partition");
 
         // The records produced meanwhile keep the members busy, so that the leaving member has offsets to commit when its partitions
         // are revoked
-        IContainerService leaving = await run.StartAsync("leaving", settings);
+        WorkerContainer leaving = await run.StartAsync("leaving", settings);
         (_, HashSet<int> leavingPartitions) = await WaitUntilPartitionsAreSharedAsync(run, primary, leaving);
 
         Stopwatch stopwatch = Stopwatch.StartNew();
@@ -118,10 +117,10 @@ public partial class GroupMembershipTests
         // the static member
         string[] staticSettings = [.. settings, "GROUP_INSTANCE_ID=" + run.Prefix + "-static"];
 
-        IContainerService primary = await run.StartAsync("primary", settings);
+        WorkerContainer primary = await run.StartAsync("primary", settings);
         await WaitForAssignmentAsync(run, primary, assignment => assignment.Count == PartitionsCount, "every partition");
 
-        IContainerService member = await run.StartAsync("static", staticSettings);
+        WorkerContainer member = await run.StartAsync("static", staticSettings);
         (_, HashSet<int> staticPartitions) = await WaitUntilPartitionsAreSharedAsync(run, primary, member);
         int primaryEventsCount = (await ReadRebalanceEventsAsync(run, primary)).Count;
 
@@ -132,7 +131,7 @@ public partial class GroupMembershipTests
         (await ReadRebalanceEventsAsync(run, primary)).Skip(primaryEventsCount).ShouldBeEmpty(
             "the static member should keep its membership, instead of leaving the group and triggering a rebalance");
 
-        IContainerService restarted = await run.StartAsync("static-restarted", staticSettings);
+        WorkerContainer restarted = await run.StartAsync("static-restarted", staticSettings);
         await WaitForAssignmentAsync(run, restarted, assignment => assignment.Count > 0, "its partitions");
         TimeSpan absence = stopwatch.Elapsed;
 
@@ -163,7 +162,7 @@ public partial class GroupMembershipTests
 
     private static async Task WaitForAssignmentAsync(
         ContainerTestRun run,
-        IContainerService member,
+        WorkerContainer member,
         Func<HashSet<int>, bool> condition,
         string description)
     {
@@ -171,7 +170,7 @@ public partial class GroupMembershipTests
 
         while (true)
         {
-            member.GetConfiguration(true).State.Running.ShouldBeTrue($"{member.Name} exited before being assigned {description}");
+            (await member.IsRunningAsync()).ShouldBeTrue($"{member.Name} exited before being assigned {description}");
 
             IReadOnlyList<RebalanceEvent> events = await ReadRebalanceEventsAsync(run, member);
             HashSet<int> assignment = GetAssignment(events);
@@ -194,8 +193,8 @@ public partial class GroupMembershipTests
     // notified of a rebalance that doesn't change its assignment (e.g. an empty incremental assignment)
     private static async Task<(HashSet<int> First, HashSet<int> Second)> WaitUntilPartitionsAreSharedAsync(
         ContainerTestRun run,
-        IContainerService first,
-        IContainerService second)
+        WorkerContainer first,
+        WorkerContainer second)
     {
         Stopwatch stopwatch = Stopwatch.StartNew();
         Stopwatch quietStopwatch = Stopwatch.StartNew();
@@ -203,8 +202,8 @@ public partial class GroupMembershipTests
 
         while (true)
         {
-            first.GetConfiguration(true).State.Running.ShouldBeTrue($"{first.Name} exited before sharing the partitions");
-            second.GetConfiguration(true).State.Running.ShouldBeTrue($"{second.Name} exited before sharing the partitions");
+            (await first.IsRunningAsync()).ShouldBeTrue($"{first.Name} exited before sharing the partitions");
+            (await second.IsRunningAsync()).ShouldBeTrue($"{second.Name} exited before sharing the partitions");
 
             IReadOnlyList<RebalanceEvent> firstEvents = await ReadRebalanceEventsAsync(run, first);
             IReadOnlyList<RebalanceEvent> secondEvents = await ReadRebalanceEventsAsync(run, second);
@@ -241,7 +240,7 @@ public partial class GroupMembershipTests
     // Parses the lines that the worker writes in its partitions assigned and revoked callbacks, for example
     // "ASSIGNED <topic> [[0]], <topic> [[1]]" or "REVOKED <topic> [[0]] @12, <topic> [[1]] @Unset [-1001]", prefixed by the timestamp
     // of the Docker logs
-    private static async Task<IReadOnlyList<RebalanceEvent>> ReadRebalanceEventsAsync(ContainerTestRun run, IContainerService member)
+    private static async Task<IReadOnlyList<RebalanceEvent>> ReadRebalanceEventsAsync(ContainerTestRun run, WorkerContainer member)
     {
         string topic = run.Prefix + "-records";
         string logs = await ContainerTestRun.LogsAsync(member);

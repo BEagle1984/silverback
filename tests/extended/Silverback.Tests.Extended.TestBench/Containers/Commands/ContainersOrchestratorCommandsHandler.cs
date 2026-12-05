@@ -17,10 +17,10 @@ public class ContainersOrchestratorCommandsHandler
     }
 
     [SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Required by the framework")]
-    public void Handle(ScaleInCommand command) => Task.Run(_orchestrator.ScaleIn);
+    public void Handle(ScaleInCommand command) => Task.Run(_orchestrator.ScaleInAsync);
 
     [SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "Required by the framework")]
-    public void Handle(ScaleOutCommand command) => Task.Run(_orchestrator.ScaleOut);
+    public void Handle(ScaleOutCommand command) => Task.Run(_orchestrator.ScaleOutAsync);
 
-    public void Handle(SetInstancesCommand command) => Task.Run(() => _orchestrator.SetInstances(command.Instances));
+    public void Handle(SetInstancesCommand command) => Task.Run(() => _orchestrator.SetInstancesAsync(command.Instances));
 }

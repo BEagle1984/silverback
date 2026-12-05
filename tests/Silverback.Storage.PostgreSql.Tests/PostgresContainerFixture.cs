@@ -3,91 +3,69 @@
 
 using System;
 using System.Data.Common;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Net;
 using System.Threading.Tasks;
-using Ductus.FluentDocker.Builders;
-using Ductus.FluentDocker.Services;
-using Ductus.FluentDocker.Services.Extensions;
 using Npgsql;
+using Testcontainers.PostgreSql;
 using Xunit;
 
 namespace Silverback.Tests.Storage.PostgreSql;
 
 public class PostgresContainerFixture : IAsyncLifetime
 {
-    private static readonly TimeSpan ConnectionTimeout = TimeSpan.FromMinutes(1);
+    private const string Image = "postgres:18";
 
-    private readonly IContainerService _postgresContainer;
+    // The image's VOLUME path: the tmpfs must cover it exactly, otherwise Docker still creates an anonymous volume for it. Update it
+    // together with the image tag.
+    private const string DataPath = "/var/lib/postgresql";
 
-    private readonly string _connectionString;
+    private readonly PostgreSqlContainer _postgresContainer = new PostgreSqlBuilder(Image)
+        .WithTmpfsMount(DataPath)
+        .Build();
 
-    public PostgresContainerFixture()
+    private string ConnectionString
     {
-        _postgresContainer = new Builder().UseContainer()
-            .UseImage("postgres")
-            .ExposePort(5432)
-            .WithEnvironment("POSTGRES_PASSWORD=silverback", "POSTGRES_DB=default")
-            .WaitForPort("5432/tcp", 30_000)
-            .Build()
-            .Start();
-
-        IPEndPoint hostExposedEndpoint = _postgresContainer.ToHostExposedEndpoint("5432/tcp");
-        _connectionString = $"User ID=postgres;Password=silverback;" +
-                            $"Host={GetConnectableAddress(hostExposedEndpoint.Address)};Port={hostExposedEndpoint.Port};" +
-                            "Database={database};Pooling=true;Maximum Pool Size=100;Connection Lifetime=0;";
+        get => field ?? throw new InvalidOperationException("The container is not started.");
+        set;
     }
 
     [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "Test code")]
     public string GetNewConnectionString()
     {
-        // Create a new database
         string databaseName = Guid.NewGuid().ToString("N");
-        using NpgsqlConnection connection = new(_connectionString.Replace("{database}", "default", StringComparison.Ordinal));
+        using NpgsqlConnection connection = new(ConnectionString);
         connection.Open();
         using DbCommand command = connection.CreateCommand();
         command.CommandText = $"CREATE DATABASE \"{databaseName}\"";
         command.ExecuteNonQuery();
         connection.Close();
 
-        return _connectionString.Replace("{database}", databaseName, StringComparison.Ordinal);
+        return new NpgsqlConnectionStringBuilder(ConnectionString) { Database = databaseName }.ConnectionString;
     }
 
-    public ValueTask InitializeAsync() => new(WaitForConnectionAsync());
-
-    public ValueTask DisposeAsync()
+    public async ValueTask InitializeAsync()
     {
-        _postgresContainer.Stop();
-        _postgresContainer.Dispose();
-        GC.SuppressFinalize(this);
-        return ValueTask.CompletedTask;
-    }
-
-    // On Linux, Docker reports the binding address of the published port (0.0.0.0 or ::), which can't be connected to
-    private static IPAddress GetConnectableAddress(IPAddress address) =>
-        address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any) ? IPAddress.Loopback : address;
-
-    private async Task WaitForConnectionAsync()
-    {
-        bool connected = false;
-        Stopwatch stopwatch = Stopwatch.StartNew();
-
-        while (!connected && stopwatch.Elapsed < ConnectionTimeout)
+        try
         {
-            try
-            {
-                await using NpgsqlConnection connection = new(_connectionString.Replace("{database}", "default", StringComparison.Ordinal));
-                await connection.OpenAsync();
-                connected = true;
-            }
-            catch (NpgsqlException)
-            {
-                await Task.Delay(100);
-            }
+            await _postgresContainer.StartAsync();
+        }
+        catch
+        {
+            await _postgresContainer.DisposeAsync();
+            throw;
         }
 
-        if (!connected)
-            throw new TimeoutException("Could not connect to the database");
+        ConnectionString = new NpgsqlConnectionStringBuilder(_postgresContainer.GetConnectionString())
+        {
+            Pooling = true,
+            MaxPoolSize = 100,
+            ConnectionLifetime = 0
+        }.ConnectionString;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _postgresContainer.DisposeAsync();
+        GC.SuppressFinalize(this);
     }
 }

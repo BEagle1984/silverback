@@ -23,7 +23,7 @@ public class LogsViewModel : ViewModelBase
         .Where(
             entry => ApplyLevelFilter(entry.Level) &&
                      (ContainerFilter == "Any" ||
-                      entry.Container?.ContainerService.Name == ContainerFilter ||
+                      entry.Container?.Name == ContainerFilter ||
                       ContainerFilter == "Producer" && entry.Container is null) &&
                      (string.IsNullOrEmpty(TextFilter) || entry.Message.Contains(TextFilter, StringComparison.Ordinal)))
         .Take(200)

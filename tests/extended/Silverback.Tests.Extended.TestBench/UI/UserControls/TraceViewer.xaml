@@ -134,8 +134,8 @@
                         <DataGridTemplateColumn Header="Container">
                             <DataGridTemplateColumn.CellTemplate>
                                 <DataTemplate>
-                                    <TextBox Text="{Binding LogEntry.Container.ContainerService.Name, Converter={StaticResource ContainerNameShortener}, Mode=OneWay}"
-                                             Foreground="{Binding LogEntry.Container.ContainerService.Name, Converter={StaticResource ContainerNameToBrush}}"
+                                    <TextBox Text="{Binding LogEntry.Container.Name, Converter={StaticResource ContainerNameShortener}, Mode=OneWay}"
+                                             Foreground="{Binding LogEntry.Container.Name, Converter={StaticResource ContainerNameToBrush}}"
                                              Style="{StaticResource ReadOnlyTextBox}" />
                                 </DataTemplate>
                             </DataGridTemplateColumn.CellTemplate>
@@ -185,8 +185,8 @@
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" Grid.Column="0" Text="Container:" Style="{StaticResource Label}" />
                 <TextBox Grid.Row="0" Grid.Column="1"
-                         Text="{Binding LogEntry.Container.ContainerService.Name, Mode=OneWay}"
-                         Foreground="{Binding LogEntry.Container.ContainerService.Name, Converter={StaticResource ContainerNameToBrush}}"
+                         Text="{Binding LogEntry.Container.Name, Mode=OneWay}"
+                         Foreground="{Binding LogEntry.Container.Name, Converter={StaticResource ContainerNameToBrush}}"
                          Style="{StaticResource ReadOnlyTextBox}" />
                 <TextBlock Grid.Row="1" Grid.Column="0" Text="Timestamp:" Style="{StaticResource Label}" />
                 <TextBox Grid.Row="1" Grid.Column="1"

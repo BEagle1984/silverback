@@ -6,7 +6,7 @@ using System.Collections.ObjectModel;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using Confluent.Kafka;
-using Ductus.FluentDocker.Services;
+using DotNet.Testcontainers.Containers;
 using Microsoft.Extensions.Logging;
 using Silverback.Tests.Extended.TestBench.Containers;
 using Silverback.Tests.Extended.TestBench.Producer;
@@ -16,15 +16,25 @@ namespace Silverback.Tests.Extended.TestBench.ViewModel.Containers;
 
 public class ContainerInstanceViewModel : ViewModelBase
 {
+    private readonly IContainer _container;
+
     private readonly ILogger<ContainerInstanceViewModel> _logger;
 
+    private readonly System.Threading.Lock _stopLock = new();
+
+    private Task? _stopTask;
+
     public ContainerInstanceViewModel(
-        IContainerService containerService,
+        string name,
+        DockerImage image,
+        IContainer container,
         MessagesTracker messagesTracker,
         MainViewModel mainViewModel,
         ILoggerFactory loggerFactory)
     {
-        ContainerService = containerService;
+        Name = name;
+        Image = image;
+        _container = container;
         LogParser = new ContainerLogParser(
             this,
             mainViewModel,
@@ -34,13 +44,16 @@ public class ContainerInstanceViewModel : ViewModelBase
         _logger = loggerFactory.CreateLogger<ContainerInstanceViewModel>();
 
         StopCommand = new AsyncRelayCommand(
-            () => Task.Run(Stop),
+            StopAsync,
             () => Status == ContainerStatus.Running);
     }
 
     public ICommand StopCommand { get; }
 
-    public IContainerService ContainerService { get; }
+    // Not IContainer.Name, which Testcontainers reports with Docker's leading slash
+    public string Name { get; }
+
+    public DockerImage Image { get; }
 
     public ContainerLogParser LogParser { get; }
 
@@ -74,17 +87,44 @@ public class ContainerInstanceViewModel : ViewModelBase
         Status = ContainerStatus.Running;
     }
 
-    public void Stop()
-    {
-        Status = ContainerStatus.Stopping;
-        ContainerService.Dispose();
-
-        _logger.LogInformation("Stopped container {ContainerName}", ContainerService.Name);
-    }
-
     public void SetStopped(DateTime stopped)
     {
         Stopped = stopped;
         Status = ContainerStatus.Stopped;
+    }
+
+    // Both the Stop button and the orchestrator (scale in, shutdown) can stop the same container: they share a single stop
+    public Task StopAsync()
+    {
+        lock (_stopLock)
+        {
+            return _stopTask ??= Task.Run(StopCoreAsync);
+        }
+    }
+
+    private async Task StopCoreAsync()
+    {
+        // Stopped before being disposed, because DisposeAsync kills the container and the consumer wouldn't leave its group
+        try
+        {
+            Status = ContainerStatus.Stopping;
+            await _container.StopAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(exception, "Failed to stop container {ContainerName} gracefully", Name);
+        }
+
+        try
+        {
+            await _container.DisposeAsync().ConfigureAwait(false);
+
+            _logger.LogInformation("Stopped container {ContainerName}", Name);
+        }
+        catch (Exception exception)
+        {
+            // The resource reaper removes the container when the test bench exits
+            _logger.LogError(exception, "Failed to remove container {ContainerName}", Name);
+        }
     }
 }
