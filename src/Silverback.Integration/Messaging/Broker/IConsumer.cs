@@ -151,7 +151,7 @@ public interface IConsumer
 
     /// <summary>
     ///     <param>
-    ///         Notifies that an error occured while processing the specified messages.
+    ///         Notifies that an error occurred while processing the specified messages.
     ///     </param>
     ///     <param>
     ///         If necessary the information will be sent to the message broker to ensure that the message will
