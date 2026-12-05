@@ -12,9 +12,12 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="Microsoft.Extensions.Logging" />
+    <ProjectReference Include="../Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios/Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.csproj" />
     <ProjectReference Include="../../../src/Silverback.Core/Silverback.Core.csproj" />
-    <ProjectReference Include="../../../src/Silverback.Core.Model/Silverback.Core.Model.csproj" />
     <ProjectReference Include="../../../src/Silverback.Integration.Kafka/Silverback.Integration.Kafka.csproj" />
     <ProjectReference Include="../../../src/Silverback.Integration.Kafka.Testing/Silverback.Integration.Kafka.Testing.csproj" />
+    <ProjectReference Include="../../../src/Silverback.Integration.MQTT/Silverback.Integration.MQTT.csproj" />
+    <ProjectReference Include="../../../src/Silverback.Integration.MQTT.Testing/Silverback.Integration.MQTT.Testing.csproj" />
+    <ProjectReference Include="../../../src/Silverback.Storage.Memory/Silverback.Storage.Memory.csproj" />
   </ItemGroup>
 </Project>
