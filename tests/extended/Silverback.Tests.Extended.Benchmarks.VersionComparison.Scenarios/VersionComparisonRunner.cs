@@ -14,6 +14,7 @@ using BenchmarkDotNet.Jobs;
 using BenchmarkDotNet.Reports;
 using BenchmarkDotNet.Running;
 using BenchmarkDotNet.Toolchains.InProcess.Emit;
+using Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Common;
 
 namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios;
 
@@ -22,13 +23,33 @@ namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios;
 /// </summary>
 public static class VersionComparisonRunner
 {
+    /// <summary>
+    ///     The category of the benchmarks that run only against the mocked brokers.
+    /// </summary>
+    internal const string MockedBrokersCategory = "MockedBrokers";
+
+    /// <summary>
+    ///     The category of the benchmarks that run only against the real brokers (e.g. with fewer operations per iteration).
+    /// </summary>
+    internal const string RealBrokersCategory = "RealBrokers";
+
     private const string SmokeArgument = "--smoke";
+
+    private const string RealBrokersArgument = "--real-brokers";
+
+    // Passed to the benchmark process started in a container on the network of the real brokers
+    private const string InBrokersNetworkArgument = "--in-brokers-network";
 
     private const string ArtifactsArgument = "--artifacts";
 
     private const string FilterArgument = "--filter";
 
     private const string BenchmarkTypeArgument = "--benchmark-type";
+
+    private const string RealBrokersArtifactsFolder = "RealBrokers";
+
+    // Fewer warmup iterations with real brokers, whose iterations take seconds: the code is jitted within the first ones anyway
+    private const int RealBrokersWarmupCount = 5;
 
     internal static ISilverbackVersion Version
     {
@@ -37,15 +58,24 @@ public static class VersionComparisonRunner
         private set;
     }
 
+    internal static bool UseRealBrokers { get; private set; }
+
+    internal static string EntryAssemblyPath =>
+        Assembly.GetEntryAssembly()?.Location ?? throw new InvalidOperationException("The entry assembly is unknown.");
+
     /// <summary>
     ///     Runs the scenarios selected by the command line, e.g. <c>--filter "*MediatorBenchmark*"</c> (without arguments, the switcher
     ///     asks which ones to run). The additional <c>--smoke</c> argument runs each selected scenario once, just to prove that it runs.
+    ///     The <c>--real-brokers</c> argument runs the broker scenarios against real brokers in Docker containers instead of the mocks.
     /// </summary>
     /// <remarks>
     ///     When the scenarios are selected with <c>--filter</c>, each benchmark class runs in its own process: the scenarios run in
     ///     process, and the JIT, heap and thread pool state left by the previous scenarios would otherwise skew the times of the next ones.
     ///     The results are written to a folder per version (e.g. <c>BenchmarkDotNet.Artifacts/V5_10_2</c>), also below the path passed
-    ///     with <c>--artifacts</c>, since all versions run the same benchmark types.
+    ///     with <c>--artifacts</c>, since all versions run the same benchmark types. With <c>--real-brokers</c>, they are written below a
+    ///     <c>RealBrokers</c> folder (e.g. <c>BenchmarkDotNet.Artifacts/RealBrokers/V5_10_2</c>), and the message bus scenarios, which
+    ///     connect to no broker, are left out. The real brokers need <c>--filter</c>, since the benchmark process then runs in a container
+    ///     on the network of the brokers (see <see cref="RealBrokersEnvironment" />), where the switcher can't ask which scenarios to run.
     /// </remarks>
     /// <param name="version">
     ///     The <see cref="ISilverbackVersion" /> of the calling project.
@@ -59,14 +89,20 @@ public static class VersionComparisonRunner
 
         List<string> switcherArgs = NormalizeArguments(args);
         bool smoke = RemoveFlag(switcherArgs, SmokeArgument);
+        UseRealBrokers = RemoveFlag(switcherArgs, RealBrokersArgument);
+        bool inBrokersNetwork = RemoveFlag(switcherArgs, InBrokersNetworkArgument);
         string artifactsPath = RemoveOption(switcherArgs, ArtifactsArgument) ?? DefaultConfig.Instance.ArtifactsPath;
         string? benchmarkTypeName = RemoveOption(switcherArgs, BenchmarkTypeArgument);
         string[] filters = GetOptionValues(switcherArgs, FilterArgument);
 
-        if (benchmarkTypeName != null)
+        if (UseRealBrokers && !inBrokersNetwork)
+        {
+            RunInBrokersNetwork(args, filters, artifactsPath);
+        }
+        else if (benchmarkTypeName != null)
         {
             Type benchmarkType = typeof(VersionComparisonRunner).Assembly.GetType(benchmarkTypeName, throwOnError: true)!;
-            RunInProcess(BenchmarkSwitcher.FromTypes([benchmarkType]), switcherArgs, smoke, artifactsPath, version);
+            RunInProcess(BenchmarkSwitcher.FromTypes([benchmarkType]), switcherArgs, smoke, artifactsPath);
         }
         else if (filters.Length > 0)
         {
@@ -74,8 +110,7 @@ public static class VersionComparisonRunner
         }
         else
         {
-            BenchmarkSwitcher switcher = BenchmarkSwitcher.FromAssembly(typeof(VersionComparisonRunner).Assembly);
-            RunInProcess(switcher, switcherArgs, smoke, artifactsPath, version);
+            RunInProcess(BenchmarkSwitcher.FromTypes([.. GetBenchmarkTypes()]), switcherArgs, smoke, artifactsPath);
         }
     }
 
@@ -83,21 +118,52 @@ public static class VersionComparisonRunner
         BenchmarkSwitcher switcher,
         List<string> switcherArgs,
         bool smoke,
-        string artifactsPath,
-        ISilverbackVersion version)
+        string artifactsPath)
     {
         // The benchmarks run in process: the project that BenchmarkDotNet would otherwise generate imports the central package versions
         // of the repository, which pin the Silverback packages to the current version and break the projects referencing an older one.
         // The job is a mutator, so that it applies on top of the job of each benchmark class. The timeout of each benchmark case is raised
         // from the default 5 minutes, which a broker scenario (about 40 hosts per case) could exceed on a slower machine.
         Job job = (smoke ? Job.Dry : Job.Default).WithToolchain(new InProcessEmitToolchain(TimeSpan.FromHours(1), logOutput: true));
+
+        if (UseRealBrokers && !smoke)
+            job = job.WithWarmupCount(RealBrokersWarmupCount);
+
+        string versionArtifactsPath = UseRealBrokers
+            ? Path.Combine(artifactsPath, RealBrokersArtifactsFolder, GetVersionName(Version))
+            : Path.Combine(artifactsPath, GetVersionName(Version));
         IConfig config = DefaultConfig.Instance
             .AddJob(job.AsMutator())
-            .WithArtifactsPath(Path.Combine(artifactsPath, GetVersionName(version)));
+            .AddFilter(new SimpleFilter(MatchesBrokersMode))
+            .WithArtifactsPath(versionArtifactsPath);
 
-        IEnumerable<Summary> summaries = switcher.Run([.. switcherArgs], config);
+        Summary[] summaries = [.. switcher.Run([.. switcherArgs], config)];
 
-        if (summaries.Any(summary => summary.HasCriticalValidationErrors || summary.Reports.Any(report => !report.Success)))
+        if (!summaries.Any(summary => summary.Reports.Any()))
+        {
+            Console.Error.WriteLine("No benchmark ran.");
+            Environment.ExitCode = 1;
+        }
+        else if (summaries.Any(summary => summary.HasCriticalValidationErrors || summary.Reports.Any(report => !report.Success)))
+        {
+            Environment.ExitCode = 1;
+        }
+    }
+
+    private static void RunInBrokersNetwork(string[] args, string[] filters, string artifactsPath)
+    {
+        if (filters.Length == 0)
+        {
+            Console.Error.WriteLine($"The real brokers need {FilterArgument}, since the scenarios can't be selected interactively.");
+            Environment.ExitCode = 1;
+            return;
+        }
+
+        List<string> containerArgs = NormalizeArguments(args);
+        RemoveOption(containerArgs, ArtifactsArgument);
+        containerArgs.AddRange([InBrokersNetworkArgument, ArtifactsArgument, RealBrokersEnvironment.ContainerArtifactsPath]);
+
+        if (RealBrokersEnvironment.RunAsync(containerArgs, artifactsPath).GetAwaiter().GetResult() != 0)
             Environment.ExitCode = 1;
     }
 
@@ -109,8 +175,11 @@ public static class VersionComparisonRunner
 
         foreach (Type benchmarkType in GetBenchmarkTypes())
         {
-            if (!BenchmarkConverter.TypeToBenchmarks(benchmarkType).BenchmarksCases.Any(filter.Predicate))
+            if (!BenchmarkConverter.TypeToBenchmarks(benchmarkType).BenchmarksCases
+                    .Any(benchmarkCase => filter.Predicate(benchmarkCase) && MatchesBrokersMode(benchmarkCase)))
+            {
                 continue;
+            }
 
             anyMatch = true;
 
@@ -134,7 +203,11 @@ public static class VersionComparisonRunner
         typeof(VersionComparisonRunner).Assembly.GetTypes()
             .Where(type => type is { IsPublic: true, IsAbstract: false })
             .Where(type => type.GetMethods().Any(method => method.IsDefined(typeof(BenchmarkAttribute))))
+            .Where(type => !UseRealBrokers || type.IsSubclassOf(typeof(HostBenchmark)))
             .OrderBy(type => type.FullName, StringComparer.Ordinal);
+
+    private static bool MatchesBrokersMode(BenchmarkCase benchmarkCase) =>
+        !benchmarkCase.Descriptor.HasCategory(UseRealBrokers ? MockedBrokersCategory : RealBrokersCategory);
 
     private static int RunChildProcess(IEnumerable<string> args)
     {
@@ -146,11 +219,7 @@ public static class VersionComparisonRunner
 
         // When started via "dotnet <assembly>", the child is started the same way
         if (Path.GetFileNameWithoutExtension(processPath).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-        {
-            string entryAssemblyPath = Assembly.GetEntryAssembly()?.Location ??
-                                       throw new InvalidOperationException("The entry assembly is unknown.");
-            startInfo.ArgumentList.Add(entryAssemblyPath);
-        }
+            startInfo.ArgumentList.Add(EntryAssemblyPath);
 
         foreach (string arg in args)
         {

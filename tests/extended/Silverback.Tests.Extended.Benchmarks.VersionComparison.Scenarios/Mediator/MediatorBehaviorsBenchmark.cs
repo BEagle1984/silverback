@@ -13,8 +13,6 @@ namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Media
 ///     Measures the cost of publishing a message through five behaviors that only call the next handler, also in a new scope for every
 ///     message, like the consumer does for every consumed message.
 /// </summary>
-[SimpleJob]
-[MemoryDiagnoser]
 [SuppressMessage("ReSharper", "NotAccessedPositionalProperty.Local", Justification = "Test code")]
 public class MediatorBehaviorsBenchmark : BusBenchmark
 {

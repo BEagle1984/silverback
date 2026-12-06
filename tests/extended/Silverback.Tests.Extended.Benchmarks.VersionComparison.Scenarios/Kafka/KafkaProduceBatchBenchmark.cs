@@ -11,7 +11,7 @@ using Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Common;
 namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Kafka;
 
 /// <summary>
-///     Measures the cost of producing ~200 B JSON messages to the mocked Kafka broker as a single batch (awaiting them all at the end),
+///     Measures the cost of producing ~200 B JSON messages to Kafka as a single batch (awaiting them all at the end),
 ///     enumerated from an <c>IEnumerable</c> or an <c>IAsyncEnumerable</c>.
 /// </summary>
 /// <remarks>
@@ -19,7 +19,7 @@ namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Kafka
 ///     producers of its host) in an <c>AsyncLocal</c> set synchronously while publishing a batch, which would otherwise leak into the next
 ///     iteration and make it use the producers of the disposed host.
 /// </remarks>
-public class MockedKafkaProduceBatchBenchmark : HostBenchmark
+public class KafkaProduceBatchBenchmark : HostBenchmark
 {
     private const int OperationsCount = 30000;
 
@@ -35,9 +35,11 @@ public class MockedKafkaProduceBatchBenchmark : HostBenchmark
 
     protected override ScenarioSettings CreateSettings() => new()
     {
-        Broker = MockedBroker.Kafka,
+        Broker = BrokerType.Kafka,
         Produce = true
     };
+
+    protected override void OnHostStarted() => WarmUpProducer(Message);
 
     // An iterator rather than a collection, so that the messages are enumerated lazily, as from a stream
     private static IEnumerable<SampleMessage> GetMessages()

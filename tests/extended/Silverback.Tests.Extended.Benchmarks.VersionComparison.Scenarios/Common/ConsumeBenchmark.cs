@@ -3,15 +3,16 @@
 
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
 
 namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Common;
 
 /// <summary>
-///     The base class of the benchmarks measuring the cost of consuming a ~200 B JSON message from a mocked broker, which stands in for
-///     the client library. The messages are produced while the consumer is stopped, then the benchmark measures starting the consumer
-///     (reconnecting the client with MQTT) and waiting until the subscriber received all of them.
+///     The base class of the benchmarks measuring the cost of consuming a ~200 B JSON message from a broker
+///     (see <see cref="BrokerType" />). The messages are produced while the consumer is stopped, then the benchmark measures starting the
+///     consumer and waiting until the subscriber received all of them.
 /// </summary>
 /// <remarks>
 ///     The derived classes configure the consumer and register <see cref="Counter" />.<see cref="MessageCounter.Increment" /> or
@@ -19,7 +20,7 @@ namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Commo
 /// </remarks>
 public abstract class ConsumeBenchmark : HostBenchmark
 {
-    protected const int OperationsCount = 30000;
+    private const int OperationsCount = 30000;
 
     protected MessageCounter Counter { get; } = new();
 
@@ -54,13 +55,10 @@ public abstract class ConsumeBenchmark : HostBenchmark
 
         await Api.StopConsumingAsync();
 
-        SampleMessage message = SampleMessage.Create();
-
         using Activity? activity = StartProduceActivity();
 
-        for (int i = 0; i < OperationsCount; i++)
-        {
-            await Api.PublishAsync(message);
-        }
+        // Produced as a batch, since awaiting each message in turn would take minutes with a real broker (e.g. the Kafka producer
+        // lingers before sending)
+        await Api.PublishBatchAsync(Enumerable.Repeat(SampleMessage.Create(), OperationsCount));
     }
 }

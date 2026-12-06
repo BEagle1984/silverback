@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios;
@@ -40,4 +41,26 @@ public interface ISilverbackVersion
     ///     The <see cref="ISilverbackApi" />.
     /// </returns>
     ISilverbackApi GetApi(IServiceProvider serviceProvider, ScenarioSettings settings);
+
+    /// <summary>
+    ///     Prepares the real broker for a new host, before the host is built (e.g. creates the Kafka topic).
+    /// </summary>
+    /// <param name="settings">
+    ///     The settings of the scenario, with the <see cref="ScenarioSettings.RealBrokerEndpoint" /> set.
+    /// </param>
+    /// <returns>
+    ///     A <see cref="Task" /> representing the asynchronous operation.
+    /// </returns>
+    Task PrepareRealBrokerAsync(ScenarioSettings settings);
+
+    /// <summary>
+    ///     Deletes what <see cref="PrepareRealBrokerAsync" /> created for a host (e.g. the Kafka topic), after the host is disposed.
+    /// </summary>
+    /// <param name="settings">
+    ///     The settings that were passed to <see cref="PrepareRealBrokerAsync" />.
+    /// </param>
+    /// <returns>
+    ///     A <see cref="Task" /> representing the asynchronous operation.
+    /// </returns>
+    Task CleanUpRealBrokerAsync(ScenarioSettings settings);
 }

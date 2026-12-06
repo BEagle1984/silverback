@@ -14,12 +14,12 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="Microsoft.Extensions.Logging" />
-    <ProjectReference Include="../Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios/Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.csproj" />
     <PackageReference Include="Silverback.Core" VersionOverride="5.10.2" />
     <PackageReference Include="Silverback.Integration.Kafka" VersionOverride="5.10.2" />
     <PackageReference Include="Silverback.Integration.Kafka.Testing" VersionOverride="5.10.2" />
     <PackageReference Include="Silverback.Integration.MQTT" VersionOverride="5.10.2" />
     <PackageReference Include="Silverback.Integration.MQTT.Testing" VersionOverride="5.10.2" />
     <PackageReference Include="Silverback.Storage.Memory" VersionOverride="5.10.2" />
+    <ProjectReference Include="../Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios/Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.csproj" />
   </ItemGroup>
 </Project>

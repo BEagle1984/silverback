@@ -4,15 +4,20 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using Confluent.Kafka;
+using Confluent.Kafka.Admin;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration;
+using Silverback.Messaging.Producing.TransactionalOutbox;
 using Silverback.Messaging.Publishing;
-using Silverback.Testing;
 using Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios;
 
 namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Current;
@@ -23,8 +28,6 @@ namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Current;
 /// </summary>
 public sealed class SilverbackVersion : ISilverbackVersion
 {
-    private const string Topic = "benchmark";
-
     public void AddSilverback(IServiceCollection services, ScenarioSettings settings)
     {
         SilverbackBuilder silverbackBuilder = services.AddSilverback();
@@ -41,11 +44,11 @@ public sealed class SilverbackVersion : ISilverbackVersion
 
         switch (settings.Broker)
         {
-            case MockedBroker.Kafka:
-                AddMockedKafka(silverbackBuilder, settings);
+            case BrokerType.Kafka:
+                AddKafka(silverbackBuilder, settings);
                 break;
-            case MockedBroker.Mqtt:
-                AddMockedMqtt(silverbackBuilder, settings);
+            case BrokerType.Mqtt:
+                AddMqtt(silverbackBuilder, settings);
                 break;
         }
 
@@ -58,11 +61,54 @@ public sealed class SilverbackVersion : ISilverbackVersion
 
     public ISilverbackApi GetApi(IServiceProvider serviceProvider, ScenarioSettings settings) => new Api(serviceProvider, settings);
 
-    private static void AddMockedKafka(SilverbackBuilder silverbackBuilder, ScenarioSettings settings) => silverbackBuilder
+    public async Task PrepareRealBrokerAsync(ScenarioSettings settings)
+    {
+        if (settings.Broker != BrokerType.Kafka || settings.RealBrokerEndpoint == null)
+            return;
+
+        // Created up front, otherwise the consumer would wait for the producer to create it, and the first message would wait for its
+        // creation
+        using IAdminClient adminClient = CreateKafkaAdminClient(settings.RealBrokerEndpoint);
+
+        await adminClient.CreateTopicsAsync(
+        [
+            new TopicSpecification
+            {
+                Name = settings.Topic,
+                NumPartitions = 1,
+                ReplicationFactor = 1
+            }
+        ]);
+    }
+
+    public async Task CleanUpRealBrokerAsync(ScenarioSettings settings)
+    {
+        if (settings.Broker != BrokerType.Kafka || settings.RealBrokerEndpoint == null)
+            return;
+
+        using IAdminClient adminClient = CreateKafkaAdminClient(settings.RealBrokerEndpoint);
+
+        await adminClient.DeleteTopicsAsync([settings.Topic]);
+    }
+
+    private static string GetKafkaBootstrapServers(DnsEndPoint endpoint) => $"PLAINTEXT://{endpoint.Host}:{endpoint.Port}";
+
+    private static IAdminClient CreateKafkaAdminClient(DnsEndPoint endpoint) =>
+        new AdminClientBuilder(
+                new AdminClientConfig
+                {
+                    BootstrapServers = GetKafkaBootstrapServers(endpoint)
+                })
+            .Build();
+
+    private static void AddKafka(SilverbackBuilder silverbackBuilder, ScenarioSettings settings) => silverbackBuilder
         .WithConnectionToMessageBroker(
             options =>
             {
-                options.AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1));
+                if (settings.RealBrokerEndpoint == null)
+                    options.AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1));
+                else
+                    options.AddKafka();
 
                 if (settings.StoreToOutbox)
                 {
@@ -74,7 +120,10 @@ public sealed class SilverbackVersion : ISilverbackVersion
         .AddKafkaClients(
             clients =>
             {
-                clients.WithBootstrapServers("PLAINTEXT://benchmark");
+                clients.WithBootstrapServers(
+                    settings.RealBrokerEndpoint == null
+                        ? "PLAINTEXT://benchmark"
+                        : GetKafkaBootstrapServers(settings.RealBrokerEndpoint));
 
                 if (settings.Produce)
                 {
@@ -84,7 +133,7 @@ public sealed class SilverbackVersion : ISilverbackVersion
                             settings.StoreToOutbox ? "benchmark-outbox" : null,
                             endpoint =>
                             {
-                                endpoint.ProduceTo(Topic);
+                                endpoint.ProduceTo(settings.Topic);
 
                                 if (settings.StoreToOutbox)
                                     endpoint.StoreToOutbox(outbox => outbox.UseMemory());
@@ -95,12 +144,12 @@ public sealed class SilverbackVersion : ISilverbackVersion
                 {
                     clients.AddConsumer(
                         consumer => consumer
-                            .WithGroupId("benchmark")
+                            .WithGroupId(settings.Topic)
                             .AutoResetOffsetToEarliest()
                             .Consume<SampleMessage>(
                                 endpoint =>
                                 {
-                                    endpoint.ConsumeFrom(Topic);
+                                    endpoint.ConsumeFrom(settings.Topic);
 
                                     if (settings.ConsumeBatchSize != null)
                                         endpoint.EnableBatchProcessing(settings.ConsumeBatchSize.Value);
@@ -111,7 +160,7 @@ public sealed class SilverbackVersion : ISilverbackVersion
                 }
             });
 
-    private static void AddMockedMqtt(SilverbackBuilder silverbackBuilder, ScenarioSettings settings)
+    private static void AddMqtt(SilverbackBuilder silverbackBuilder, ScenarioSettings settings)
     {
         if (settings.StoreToOutbox || settings.ConsumeBatchSize != null || settings.AllowStreaming)
             throw new NotSupportedException("No MQTT scenario uses the outbox, the batch processing or the streaming.");
@@ -120,29 +169,40 @@ public sealed class SilverbackVersion : ISilverbackVersion
             .WithConnectionToMessageBroker(
                 options =>
                 {
-                    // By default, the mock delays each connection, which the consume scenario would measure when reconnecting the consumer
-                    options.AddMockedMqtt(mockOptions => mockOptions.DelayConnection(TimeSpan.Zero));
+                    // By default, the mock delays each connection, which would slow down the setup of every host
+                    if (settings.RealBrokerEndpoint == null)
+                        options.AddMockedMqtt(mockOptions => mockOptions.DelayConnection(TimeSpan.Zero));
+                    else
+                        options.AddMqtt();
                 })
             .AddMqttClients(
                 clients =>
                 {
-                    clients.ConnectViaTcp("benchmark");
+                    if (settings.RealBrokerEndpoint == null)
+                        clients.ConnectViaTcp("benchmark");
+                    else
+                        clients.ConnectViaTcp(settings.RealBrokerEndpoint.Host, settings.RealBrokerEndpoint.Port);
 
                     if (settings.Produce)
                     {
                         clients.AddClient(
                             client => client
-                                .WithClientId("benchmark-producer")
-                                .Produce<SampleMessage>(endpoint => endpoint.ProduceTo(Topic).WithAtLeastOnceQoS()));
+                                .WithClientId($"{settings.Topic}-producer")
+                                .Produce<SampleMessage>(
+                                    endpoint => endpoint
+                                        .ProduceTo(settings.Topic)
+                                        .WithAtLeastOnceQoS()));
                     }
 
                     if (settings.Consume)
                     {
                         clients.AddClient(
                             client => client
-                                .WithClientId("benchmark-consumer")
-                                .RequestPersistentSession()
-                                .Consume<SampleMessage>(endpoint => endpoint.ConsumeFrom(Topic).WithAtLeastOnceQoS()));
+                                .WithClientId($"{settings.Topic}-consumer")
+                                .Consume<SampleMessage>(
+                                    endpoint => endpoint
+                                        .ConsumeFrom(settings.Topic)
+                                        .WithAtLeastOnceQoS()));
                     }
                 });
     }
@@ -159,6 +219,8 @@ public sealed class SilverbackVersion : ISilverbackVersion
 
     private sealed class Api : ISilverbackApi
     {
+        private static readonly TimeSpan ConnectionTimeout = TimeSpan.FromMinutes(1);
+
         private readonly IServiceProvider _serviceProvider;
 
         private readonly ScenarioSettings _settings;
@@ -170,6 +232,15 @@ public sealed class SilverbackVersion : ISilverbackVersion
             _serviceProvider = serviceProvider;
             _settings = settings;
             _publisher = serviceProvider.GetRequiredService<IPublisher>();
+
+            if (settings.StoreToOutbox)
+                OutboxWorkerService = serviceProvider.GetServices<IHostedService>().OfType<OutboxWorkerService>().Single();
+        }
+
+        private OutboxWorkerService OutboxWorkerService
+        {
+            get => field ?? throw new InvalidOperationException("The scenario doesn't store the messages in the outbox.");
+            init;
         }
 
         public void Publish(object message) => _publisher.Publish(message);
@@ -185,32 +256,36 @@ public sealed class SilverbackVersion : ISilverbackVersion
 
         public async Task WaitUntilConnectedAsync()
         {
-            // The testing helper waits for the consumers only, while a producer fails to produce a batch until its client is initialized,
-            // and an MQTT client is initialized before it actually connects in the background
+            // A producer fails to produce a batch until its client is initialized, an MQTT client is initialized before it actually
+            // connects in the background, and a consumer is connected once its partitions are assigned or its topic is subscribed
             Stopwatch stopwatch = Stopwatch.StartNew();
 
             foreach (IBrokerClient client in _serviceProvider.GetRequiredService<IBrokerClientCollection>())
             {
-                while (client.Status != ClientStatus.Initialized || client is IMqttClientWrapper { IsConnected: false })
-                {
-                    if (stopwatch.Elapsed > TimeSpan.FromMinutes(1))
-                        throw new TimeoutException($"The client {client.DisplayName} didn't connect within the timeout.");
-
-                    await Task.Delay(10);
-                }
+                await WaitUntilAsync(
+                    () => client.Status == ClientStatus.Initialized && client is not IMqttClientWrapper { IsConnected: false },
+                    $"The client {client.DisplayName} didn't connect within the timeout.",
+                    stopwatch);
             }
 
-            await GetTestingHelper().WaitUntilConnectedAsync();
+            foreach (IConsumer consumer in _serviceProvider.GetRequiredService<IConsumerCollection>())
+            {
+                await WaitUntilAsync(
+                    () => consumer.StatusInfo.Status >= ConsumerStatus.Connected,
+                    $"The consumer {consumer.DisplayName} didn't connect within the timeout.",
+                    stopwatch);
+            }
         }
 
         public async Task StopConsumingAsync()
         {
             foreach (IConsumer consumer in _serviceProvider.GetRequiredService<IConsumerCollection>())
             {
-                if (_settings.Broker == MockedBroker.Mqtt)
-                    await consumer.Client.DisconnectAsync();
-                else
-                    await consumer.StopAsync();
+                await consumer.StopAsync();
+
+                // The Kafka client would otherwise keep fetching the messages produced in the meantime, before the measurement
+                if (consumer is IKafkaConsumer kafkaConsumer)
+                    kafkaConsumer.Pause([new TopicPartition(_settings.Topic, 0)]);
             }
         }
 
@@ -218,19 +293,38 @@ public sealed class SilverbackVersion : ISilverbackVersion
         {
             foreach (IConsumer consumer in _serviceProvider.GetRequiredService<IConsumerCollection>())
             {
-                if (_settings.Broker == MockedBroker.Mqtt)
-                    await consumer.Client.ConnectAsync();
-                else
-                    await consumer.StartAsync();
+                if (consumer is IKafkaConsumer kafkaConsumer)
+                    kafkaConsumer.Resume([new TopicPartition(_settings.Topic, 0)]);
+
+                await consumer.StartAsync();
             }
         }
 
-        public ValueTask PauseOutboxWorkerAsync() => GetTestingHelper().Outbox.PauseWorkerAsync();
+        public Task PauseOutboxWorkerAsync() => OutboxWorkerService.StopAsync(CancellationToken.None);
 
-        public ValueTask ProcessOutboxAsync() => GetTestingHelper().Outbox.ProcessAsync();
+        public async Task ProcessOutboxAsync(int messagesCount)
+        {
+            int maxPassesCount = (messagesCount + ScenarioSettings.OutboxBatchSize - 1) / ScenarioSettings.OutboxBatchSize;
+            int passesCount = 0;
 
-        private ITestingHelper GetTestingHelper() => _settings.Broker == MockedBroker.Mqtt
-            ? _serviceProvider.GetRequiredService<IMqttTestingHelper>()
-            : _serviceProvider.GetRequiredService<IKafkaTestingHelper>();
+            // Each pass produces a batch of messages, until the outbox is empty. A pass doesn't report the failed deliveries, whose
+            // messages stay in the outbox and would be produced again by the next pass.
+            while (await OutboxWorkerService.OutboxWorker.ProcessOutboxAsync(CancellationToken.None))
+            {
+                if (++passesCount > maxPassesCount)
+                    throw new InvalidOperationException("The outbox worker failed to produce some messages.");
+            }
+        }
+
+        private static async Task WaitUntilAsync(Func<bool> condition, string timeoutMessage, Stopwatch stopwatch)
+        {
+            while (!condition.Invoke())
+            {
+                if (stopwatch.Elapsed > ConnectionTimeout)
+                    throw new TimeoutException(timeoutMessage);
+
+                await Task.Delay(10);
+            }
+        }
     }
 }
