@@ -17,19 +17,6 @@ namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios;
 public sealed class ScenarioSettings
 {
     /// <summary>
-    ///     Gets the interval between the rounds of the outbox worker, short enough not to dominate the time measured when draining the
-    ///     outbox.
-    /// </summary>
-    public static TimeSpan OutboxWorkerInterval { get; } = TimeSpan.FromMilliseconds(10);
-
-    /// <summary>
-    ///     Gets the maximum number of messages the outbox worker produces per round, larger than the messages stored per iteration: the
-    ///     worker awaits the delivery reports at the end of each round, which some mocked producers delay (e.g. by 10 ms in 5.10.0), so
-    ///     smaller rounds would multiply this delay.
-    /// </summary>
-    public static int OutboxWorkerBatchSize { get; } = 100_000;
-
-    /// <summary>
     ///     Gets the types of the subscribers to be registered as singletons, in order. Silverback subscribes each type only once, ignoring
     ///     the duplicates.
     /// </summary>
@@ -61,8 +48,8 @@ public sealed class ScenarioSettings
     public bool Produce { get; init; }
 
     /// <summary>
-    ///     Gets a value indicating whether the producer endpoint stores the messages in the in-memory outbox, which an outbox worker
-    ///     polling every <see cref="OutboxWorkerInterval" /> produces.
+    ///     Gets a value indicating whether the producer endpoint stores the messages in the in-memory outbox, which an outbox worker with
+    ///     the default settings produces.
     /// </summary>
     public bool StoreToOutbox { get; init; }
 

@@ -10,7 +10,7 @@ $sourceFolder = Join-Path $benchmarkRoot $sourceName
 
 foreach ($version in $Versions) {
     if ($version -notmatch '^\d+\.\d+\.\d+$') {
-        throw "Expected a stable package version such as 5.10.0."
+        throw "Expected a stable package version such as 5.10.2."
     }
 
     $targetName = "Silverback.Tests.Extended.Benchmarks.VersionComparison.V" + $version.Replace(".", "_")

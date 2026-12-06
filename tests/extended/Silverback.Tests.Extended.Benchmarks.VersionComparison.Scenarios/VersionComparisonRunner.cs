@@ -44,7 +44,7 @@ public static class VersionComparisonRunner
     /// <remarks>
     ///     When the scenarios are selected with <c>--filter</c>, each benchmark class runs in its own process: the scenarios run in
     ///     process, and the JIT, heap and thread pool state left by the previous scenarios would otherwise skew the times of the next ones.
-    ///     The results are written to a folder per version (e.g. <c>BenchmarkDotNet.Artifacts/V5_10_0</c>), also below the path passed
+    ///     The results are written to a folder per version (e.g. <c>BenchmarkDotNet.Artifacts/V5_10_2</c>), also below the path passed
     ///     with <c>--artifacts</c>, since all versions run the same benchmark types.
     /// </remarks>
     /// <param name="version">
@@ -89,7 +89,7 @@ public static class VersionComparisonRunner
         // The benchmarks run in process: the project that BenchmarkDotNet would otherwise generate imports the central package versions
         // of the repository, which pin the Silverback packages to the current version and break the projects referencing an older one.
         // The job is a mutator, so that it applies on top of the job of each benchmark class. The timeout of each benchmark case is raised
-        // from the default 5 minutes, which a broker scenario (41 hosts per case) could exceed on a slower machine.
+        // from the default 5 minutes, which a broker scenario (about 40 hosts per case) could exceed on a slower machine.
         Job job = (smoke ? Job.Dry : Job.Default).WithToolchain(new InProcessEmitToolchain(TimeSpan.FromHours(1), logOutput: true));
         IConfig config = DefaultConfig.Instance
             .AddJob(job.AsMutator())

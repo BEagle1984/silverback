@@ -40,7 +40,21 @@ public abstract class BusBenchmark
     }
 
     [GlobalCleanup]
-    public void Cleanup() => _host?.Dispose();
+    public void Cleanup()
+    {
+        if (_host == null)
+            return;
+
+        try
+        {
+            _host.StopAsync().GetAwaiter().GetResult();
+        }
+        finally
+        {
+            _host.Dispose();
+            _host = null;
+        }
+    }
 
     protected abstract ScenarioSettings CreateSettings();
 }
