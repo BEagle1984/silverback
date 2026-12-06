@@ -12,6 +12,8 @@ namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Commo
 /// <summary>
 ///     The base class of the message bus benchmarks, which run against a single host started once for all the iterations.
 /// </summary>
+[SimpleJob]
+[MemoryDiagnoser]
 public abstract class BusBenchmark
 {
     private IHost? _host;

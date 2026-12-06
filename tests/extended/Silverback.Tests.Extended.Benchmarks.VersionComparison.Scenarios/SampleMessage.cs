@@ -6,7 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios;
 
 /// <summary>
-///     The message produced and consumed by the mocked broker benchmarks, serialized as JSON.
+///     The message produced and consumed by the broker benchmarks, serialized as JSON.
 /// </summary>
 [SuppressMessage("ReSharper", "NotAccessedPositionalProperty.Global", Justification = "Serialized as JSON")]
 public sealed record SampleMessage(string Id, string Name, string Payload)

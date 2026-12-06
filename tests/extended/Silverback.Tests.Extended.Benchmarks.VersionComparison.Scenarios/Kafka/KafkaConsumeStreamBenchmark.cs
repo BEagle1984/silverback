@@ -6,17 +6,17 @@ using Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Common;
 namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Kafka;
 
 /// <summary>
-///     Measures the cost of consuming a ~200 B JSON message from the mocked Kafka broker, in batches of 100 messages streamed to the
-///     subscriber as an <c>IAsyncEnumerable</c> (see <see cref="ConsumeBenchmark" />).
+///     Measures the cost of consuming a ~200 B JSON message from Kafka, as an unbounded stream, an <c>IAsyncEnumerable</c> of all the
+///     messages of the partition (see <see cref="ConsumeBenchmark" />).
 /// </summary>
-public class MockedKafkaConsumeBatchBenchmark : ConsumeBenchmark
+public class KafkaConsumeStreamBenchmark : ConsumeBenchmark
 {
     protected override ScenarioSettings CreateSettings() => new()
     {
-        Broker = MockedBroker.Kafka,
+        Broker = BrokerType.Kafka,
         Produce = true,
         Consume = true,
-        ConsumeBatchSize = 100,
+        AllowStreaming = true,
         StreamHandler = CountAsync
     };
 }

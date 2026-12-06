@@ -39,13 +39,16 @@ foreach ($version in $Versions) {
     $project.Project.PropertyGroup.AppendChild($pinning) | Out-Null
 
     # The references to the repository sources become references to the packages of the version, while the reference to the
-    # scenarios project is kept
+    # scenarios project is kept, after the package references
     foreach ($reference in @($project.SelectNodes("//ProjectReference[not(contains(@Include, 'VersionComparison.Scenarios'))]"))) {
         $package = $project.CreateElement("PackageReference")
         $package.SetAttribute("Include", [IO.Path]::GetFileNameWithoutExtension($reference.Include.Replace("\", "/")))
         $package.SetAttribute("VersionOverride", $version)
         $reference.ParentNode.ReplaceChild($package, $reference) | Out-Null
     }
+
+    $scenariosReference = $project.SelectSingleNode("//ProjectReference[contains(@Include, 'VersionComparison.Scenarios')]")
+    $scenariosReference.ParentNode.AppendChild($scenariosReference) | Out-Null
 
     $writerSettings = [Xml.XmlWriterSettings]::new()
     $writerSettings.Indent = $true

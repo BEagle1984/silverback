@@ -80,8 +80,8 @@ public interface ISilverbackApi
     Task WaitUntilConnectedAsync();
 
     /// <summary>
-    ///     Stops consuming, leaving the messages produced in the meantime on the broker: with Kafka the consumers are stopped, while with
-    ///     MQTT the consumer client is disconnected and its persistent session retains them.
+    ///     Stops the consumers, while their clients stay connected, so that the messages produced in the meantime wait to be consumed on
+    ///     the broker. The Kafka consumers also pause their partition, so that the client doesn't fetch the messages in the meantime.
     /// </summary>
     /// <returns>
     ///     A <see cref="Task" /> representing the asynchronous operation.
@@ -97,18 +97,26 @@ public interface ISilverbackApi
     Task StartConsumingAsync();
 
     /// <summary>
-    ///     Stops the outbox worker from processing the outbox at regular intervals.
+    ///     Stops the outbox worker from processing the outbox at regular intervals, so that only <see cref="ProcessOutboxAsync" />
+    ///     processes it.
     /// </summary>
     /// <returns>
-    ///     A <see cref="ValueTask" /> that completes when the worker is not processing the outbox anymore.
+    ///     A <see cref="Task" /> that completes when the worker is not processing the outbox anymore.
     /// </returns>
-    ValueTask PauseOutboxWorkerAsync();
+    Task PauseOutboxWorkerAsync();
 
     /// <summary>
     ///     Runs the outbox worker right away, until the outbox is empty.
     /// </summary>
+    /// <param name="messagesCount">
+    ///     The number of messages stored since the previous call, which the worker reads in batches of
+    ///     <see cref="ScenarioSettings.OutboxBatchSize" /> messages.
+    /// </param>
     /// <returns>
-    ///     A <see cref="ValueTask" /> representing the asynchronous operation.
+    ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
-    ValueTask ProcessOutboxAsync();
+    /// <exception cref="InvalidOperationException">
+    ///     The worker needed more batches than the stored messages fill, since some messages failed to be produced and were retried.
+    /// </exception>
+    Task ProcessOutboxAsync(int messagesCount);
 }
