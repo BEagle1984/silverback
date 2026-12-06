@@ -9,8 +9,11 @@ using System.Linq;
 using System.Reflection;
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Configs;
+using BenchmarkDotNet.ConsoleArguments;
+using BenchmarkDotNet.ConsoleArguments.ListBenchmarks;
 using BenchmarkDotNet.Filters;
 using BenchmarkDotNet.Jobs;
+using BenchmarkDotNet.Loggers;
 using BenchmarkDotNet.Reports;
 using BenchmarkDotNet.Running;
 using BenchmarkDotNet.Toolchains.InProcess.Emit;
@@ -69,13 +72,16 @@ public static class VersionComparisonRunner
     ///     The <c>--real-brokers</c> argument runs the broker scenarios against real brokers in Docker containers instead of the mocks.
     /// </summary>
     /// <remarks>
-    ///     When the scenarios are selected with <c>--filter</c>, each benchmark class runs in its own process: the scenarios run in
-    ///     process, and the JIT, heap and thread pool state left by the previous scenarios would otherwise skew the times of the next ones.
-    ///     The results are written to a folder per version (e.g. <c>BenchmarkDotNet.Artifacts/V5_10_2</c>), also below the path passed
-    ///     with <c>--artifacts</c>, since all versions run the same benchmark types. With <c>--real-brokers</c>, they are written below a
-    ///     <c>RealBrokers</c> folder (e.g. <c>BenchmarkDotNet.Artifacts/RealBrokers/V5_10_2</c>), and the message bus scenarios, which
-    ///     connect to no broker, are left out. The real brokers need <c>--filter</c>, since the benchmark process then runs in a container
-    ///     on the network of the brokers (see <see cref="RealBrokersEnvironment" />), where the switcher can't ask which scenarios to run.
+    ///     When the scenarios are selected on the command line (with <c>--filter</c> or another filter, e.g. <c>--anyCategories</c>), each
+    ///     benchmark class runs in its own process: the scenarios run in process, and the JIT, heap and thread pool state left by the
+    ///     previous scenarios would otherwise skew the times of the next ones. The results are written to a folder per version (e.g.
+    ///     <c>BenchmarkDotNet.Artifacts/V5_10_2</c>), also below the path passed with <c>--artifacts</c>, since all versions run the same
+    ///     benchmark types. With <c>--real-brokers</c>, they are written below a <c>RealBrokers</c> folder (e.g.
+    ///     <c>BenchmarkDotNet.Artifacts/RealBrokers/V5_10_2</c>), and the message bus scenarios, which connect to no broker, are left out.
+    ///     The real brokers need the scenarios to be selected on the command line, without response files, since the benchmark process then
+    ///     runs in a container on the network of the brokers (see <see cref="RealBrokersEnvironment" />), where the switcher can't ask
+    ///     which scenarios to run. The informational commands (<c>--list</c> and <c>--info</c>) run in this process, without starting the
+    ///     brokers.
     /// </remarks>
     /// <param name="version">
     ///     The <see cref="ISilverbackVersion" /> of the calling project.
@@ -93,7 +99,30 @@ public static class VersionComparisonRunner
         bool inBrokersNetwork = RemoveFlag(switcherArgs, InBrokersNetworkArgument);
         string artifactsPath = RemoveOption(switcherArgs, ArtifactsArgument) ?? DefaultConfig.Instance.ArtifactsPath;
         string? benchmarkTypeName = RemoveOption(switcherArgs, BenchmarkTypeArgument);
-        string[] filters = GetOptionValues(switcherArgs, FilterArgument);
+
+        // Parsed as the switcher parses them, so that the selection of the classes (e.g. with --anyCategories), the informational commands
+        // and the artifacts option are recognized in every form the switcher accepts
+        (bool isValid, IConfig? parsedConfig, CommandLineOptions? options) = ConfigParser.Parse([.. switcherArgs], NullLogger.Instance);
+        bool isInformational = options != null &&
+                               (options.PrintInformation || options.ListBenchmarkCaseMode != ListBenchmarkCaseMode.Disabled);
+
+        // Invalid arguments are left to the switcher, which prints the help, while the informational commands run nothing, so they need
+        // neither the brokers nor a process per class
+        if (!isValid || parsedConfig == null || options == null || isInformational)
+        {
+            RunInProcess(BenchmarkSwitcher.FromTypes([.. GetBenchmarkTypes()]), switcherArgs, smoke, artifactsPath, isInformational);
+            return;
+        }
+
+        // Any form of the artifacts option still parsed here would override the version folder
+        if (options.ArtifactsDirectory != null)
+        {
+            Console.Error.WriteLine($"Pass the artifacts path on the command line, as {ArtifactsArgument} <path>.");
+            Environment.ExitCode = 1;
+            return;
+        }
+
+        IFilter[] filters = [.. parsedConfig.GetFilters()];
 
         if (UseRealBrokers && !inBrokersNetwork)
         {
@@ -102,7 +131,7 @@ public static class VersionComparisonRunner
         else if (benchmarkTypeName != null)
         {
             Type benchmarkType = typeof(VersionComparisonRunner).Assembly.GetType(benchmarkTypeName, throwOnError: true)!;
-            RunInProcess(BenchmarkSwitcher.FromTypes([benchmarkType]), switcherArgs, smoke, artifactsPath);
+            RunInProcess(BenchmarkSwitcher.FromTypes([benchmarkType]), switcherArgs, smoke, artifactsPath, isInformational: false);
         }
         else if (filters.Length > 0)
         {
@@ -110,7 +139,7 @@ public static class VersionComparisonRunner
         }
         else
         {
-            RunInProcess(BenchmarkSwitcher.FromTypes([.. GetBenchmarkTypes()]), switcherArgs, smoke, artifactsPath);
+            RunInProcess(BenchmarkSwitcher.FromTypes([.. GetBenchmarkTypes()]), switcherArgs, smoke, artifactsPath, isInformational: false);
         }
     }
 
@@ -118,7 +147,8 @@ public static class VersionComparisonRunner
         BenchmarkSwitcher switcher,
         List<string> switcherArgs,
         bool smoke,
-        string artifactsPath)
+        string artifactsPath,
+        bool isInformational)
     {
         // The benchmarks run in process: the project that BenchmarkDotNet would otherwise generate imports the central package versions
         // of the repository, which pin the Silverback packages to the current version and break the projects referencing an older one.
@@ -139,6 +169,9 @@ public static class VersionComparisonRunner
 
         Summary[] summaries = [.. switcher.Run([.. switcherArgs], config)];
 
+        if (isInformational)
+            return;
+
         if (!summaries.Any(summary => summary.Reports.Any()))
         {
             Console.Error.WriteLine("No benchmark ran.");
@@ -150,12 +183,26 @@ public static class VersionComparisonRunner
         }
     }
 
-    private static void RunInBrokersNetwork(string[] args, string[] filters, string artifactsPath)
+    private static void RunInBrokersNetwork(string[] args, IFilter[] filters, string artifactsPath)
     {
         if (filters.Length == 0)
         {
-            Console.Error.WriteLine($"The real brokers need {FilterArgument}, since the scenarios can't be selected interactively.");
+            Console.Error.WriteLine(
+                $"The real brokers need {FilterArgument} (or another filter), since the scenarios can't be selected interactively.");
             Environment.ExitCode = 1;
+            return;
+        }
+
+        if (args.Any(arg => arg.StartsWith('@')))
+        {
+            Console.Error.WriteLine("The real brokers don't support response files, which the container can't read.");
+            Environment.ExitCode = 1;
+            return;
+        }
+
+        if (GetSelectedBenchmarkTypes(filters).Count == 0)
+        {
+            ReportNoMatch(args);
             return;
         }
 
@@ -167,36 +214,47 @@ public static class VersionComparisonRunner
             Environment.ExitCode = 1;
     }
 
-    private static void RunIsolated(string[] args, string[] filters)
+    private static void RunIsolated(string[] args, IFilter[] filters)
     {
-        GlobFilter filter = new(filters);
-        bool anyMatch = false;
+        List<Type> benchmarkTypes = GetSelectedBenchmarkTypes(filters);
+
+        if (benchmarkTypes.Count == 0)
+        {
+            ReportNoMatch(args);
+            return;
+        }
+
         List<string> failedTypeNames = [];
 
-        foreach (Type benchmarkType in GetBenchmarkTypes())
+        foreach (Type benchmarkType in benchmarkTypes)
         {
-            if (!BenchmarkConverter.TypeToBenchmarks(benchmarkType).BenchmarksCases
-                    .Any(benchmarkCase => filter.Predicate(benchmarkCase) && MatchesBrokersMode(benchmarkCase)))
-            {
-                continue;
-            }
-
-            anyMatch = true;
-
             if (RunChildProcess([.. args, BenchmarkTypeArgument, benchmarkType.FullName!]) != 0)
                 failedTypeNames.Add(benchmarkType.Name);
         }
 
-        if (!anyMatch)
-        {
-            Console.Error.WriteLine($"No benchmark matches the filter: {string.Join(" ", filters)}");
-            Environment.ExitCode = 1;
-        }
-        else if (failedTypeNames.Count > 0)
+        if (failedTypeNames.Count > 0)
         {
             Console.Error.WriteLine($"Failed: {string.Join(", ", failedTypeNames)}");
             Environment.ExitCode = 1;
         }
+    }
+
+    private static void ReportNoMatch(string[] args)
+    {
+        Console.Error.WriteLine($"No benchmark matches the arguments: {string.Join(" ", args)}");
+        Environment.ExitCode = 1;
+    }
+
+    private static List<Type> GetSelectedBenchmarkTypes(IFilter[] filters)
+    {
+        IFilter[] selectionFilters = [.. filters, new SimpleFilter(MatchesBrokersMode)];
+
+        return
+        [
+            .. GetBenchmarkTypes().Where(
+                benchmarkType => BenchmarkConverter.TypeToBenchmarks(benchmarkType).BenchmarksCases
+                    .Any(benchmarkCase => selectionFilters.All(filter => filter.Predicate(benchmarkCase))))
+        ];
     }
 
     private static IEnumerable<Type> GetBenchmarkTypes() =>
@@ -232,24 +290,19 @@ public static class VersionComparisonRunner
         return process.ExitCode;
     }
 
-    // BenchmarkDotNet also accepts the -f and -a aliases and the --option=value form, which would bypass the isolation and the version
-    // folder
+    // BenchmarkDotNet also accepts the -a alias and the --artifacts=value form, which would bypass the version folder (Run rejects the
+    // other forms, e.g. -a<path>)
     private static List<string> NormalizeArguments(IEnumerable<string> args)
     {
         List<string> normalizedArgs = [];
 
         foreach (string arg in args)
         {
-            if (arg.Equals("-f", StringComparison.Ordinal))
-            {
-                normalizedArgs.Add(FilterArgument);
-            }
-            else if (arg.Equals("-a", StringComparison.Ordinal))
+            if (arg.Equals("-a", StringComparison.OrdinalIgnoreCase))
             {
                 normalizedArgs.Add(ArtifactsArgument);
             }
-            else if (arg.StartsWith(FilterArgument + "=", StringComparison.OrdinalIgnoreCase) ||
-                     arg.StartsWith(ArtifactsArgument + "=", StringComparison.OrdinalIgnoreCase))
+            else if (arg.StartsWith(ArtifactsArgument + "=", StringComparison.OrdinalIgnoreCase))
             {
                 int separatorIndex = arg.IndexOf('=', StringComparison.Ordinal);
                 normalizedArgs.Add(arg[..separatorIndex]);
@@ -278,13 +331,6 @@ public static class VersionComparisonRunner
         args.RemoveRange(index, 2);
 
         return value;
-    }
-
-    private static string[] GetOptionValues(List<string> args, string option)
-    {
-        int index = args.FindIndex(arg => arg.Equals(option, StringComparison.OrdinalIgnoreCase));
-
-        return index < 0 ? [] : [.. args.Skip(index + 1).TakeWhile(arg => !arg.StartsWith('-'))];
     }
 
     private static string GetVersionName(ISilverbackVersion version)
