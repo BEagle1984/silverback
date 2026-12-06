@@ -165,7 +165,7 @@ The v4 documentation is still available at [silverback-messaging.net/v4](https:/
 ### Code and Documentation Generators
 
 The generator applications are included in the main solution. The configuration proxy generators write to standard output, while the
-documentation generators write Markdown files to the directory passed as argument and are run by `docs/build.ps1`. Shared generator support
+documentation generators write Markdown files to the directory passed as argument and are run by `site/build.ps1`. Shared generator support
 lives in [Silverback.Tools.Generators.Common](tools/Silverback.Tools.Generators.Common).
 
 | Tool                                                                       | Purpose                                                                                         |
@@ -175,7 +175,7 @@ lives in [Silverback.Tools.Generators.Common](tools/Silverback.Tools.Generators.
 | [Docs.Headers](tools/Silverback.Tools.Generators.Docs.Headers)             | Generate message-header reference tables                                                        |
 | [Docs.LogEvents](tools/Silverback.Tools.Generators.Docs.LogEvents)         | Generate log-event reference tables                                                             |
 | [Docs.Contributors](tools/Silverback.Tools.Generators.Docs.Contributors)   | Generate the contributors grid from the GitHub API                                              |
-| [docs/build.ps1](docs/build.ps1)                                           | Build and serve the DocFX documentation locally; run from the docs directory; supports -NoServe |
+| [site/build.ps1](site/build.ps1)                                           | Build and serve the DocFX documentation locally; run from the site directory; supports -NoServe |
 
 Build automation is defined in [the main workflow](.github/workflows/continuous.yml), [the Sonar workflow](.github/workflows/sonar.yml),
 [the samples and extended tests build workflow](.github/workflows/other-projects.yml),
@@ -190,7 +190,7 @@ developed alongside the current one on `main`, or `release/5.x` once `main` move
 
 1. Run [release.ps1](release.ps1) on the release line's branch. It reads the version from `BaseVersion` and `BaseVersionSuffix` in
    [Directory.Build.props](Directory.Build.props), checks that the branch is clean and in sync with `origin` and that the release
-   notes in `docs/changelog` contain the version's section, with the heading
+   notes in `site/changelog` contain the version's section, with the heading
    `## [1.2.3-beta.1](https://github.com/BEagle1984/silverback/releases/tag/v1.2.3-beta.1)` (a prerelease section is renamed
    for each prerelease, up to the final version, except on the next major's line, which keeps one section per prerelease).
    After confirmation, it tags the commit (e.g. `v1.2.3`) and pushes the tag.
