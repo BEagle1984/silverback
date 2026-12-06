@@ -7,7 +7,7 @@ description: "BenchmarkDotNet results comparing Silverback 5.10.0 with 5.9.0 and
 
 Silverback tries to improve the performance with every release and a huge effort is put into optimizing the code and the integration with the underlying libraries. The development of v5.0.0 especially focused on performance improvements in several areas and the results speak for themselves. There surely is still room for further optimizations, but the current state is already quite satisfying.
 
-The benchmarks were built with .NET 10 and run on a Windows 11 workstation (AMD Ryzen 9 9950X3D, 64 GB DDR5). They use [BenchmarkDotNet](https://benchmarkdotnet.org/), and the source code is available on [GitHub](https://github.com/BEagle1984/silverback/tree/main/tests/extended).
+The benchmarks were built with .NET 10 and run on a Windows 11 workstation (AMD Ryzen 9 9950X3D, 64 GB DDR5). They use [BenchmarkDotNet](https://benchmarkdotnet.org/), and the source code is available on [GitHub](https://github.com/BEagle1984/silverback/tree/v5.10.0/tests/extended).
 
 ## v5.10.0 vs. v5.9.0
 

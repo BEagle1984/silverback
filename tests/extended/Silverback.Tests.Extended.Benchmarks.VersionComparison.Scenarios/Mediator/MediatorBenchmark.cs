@@ -9,13 +9,14 @@ using Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Common;
 namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Mediator;
 
 /// <summary>
-///     Measures the cost of publishing a message to sync and async subscribers through the message bus. It's unchanged since the
-///     v5.0.0 vs. v4.6.2 comparison.
+///     Measures the cost of publishing a message to sync and async subscribers through the message bus, with the scenarios of the
+///     v5.0.0 vs. v4.6.2 comparison. The calls go through <see cref="ISilverbackApi" />, so the times aren't comparable with the
+///     published v5.0.0 vs. v4.6.2 numbers.
 /// </summary>
 /// <remarks>
 ///     Silverback subscribes each subscriber type only once, so the "multiple sync subscribers" and "multiple async subscribers"
-///     scenarios, which register the same type three times, invoke a single subscriber. The registrations are kept as they were, for
-///     the continuity of the comparison.
+///     scenarios, which register the same type three times, invoke a single subscriber. The registrations match the ones of the 4.6.2
+///     scenarios, for the continuity of the comparison.
 /// </remarks>
 [SimpleJob]
 [MemoryDiagnoser]

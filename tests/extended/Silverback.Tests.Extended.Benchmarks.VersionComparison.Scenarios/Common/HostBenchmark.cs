@@ -70,9 +70,15 @@ public abstract class HostBenchmark
         if (_host == null)
             return;
 
-        _host.StopAsync().GetAwaiter().GetResult();
-        _host.Dispose();
-        _host = null;
+        try
+        {
+            _host.StopAsync().GetAwaiter().GetResult();
+        }
+        finally
+        {
+            _host.Dispose();
+            _host = null;
+        }
     }
 
     protected abstract ScenarioSettings CreateSettings();
