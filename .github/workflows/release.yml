@@ -135,7 +135,7 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Write the release date
         shell: pwsh
-        run: ./docs/set-release-date.ps1 -Version $env:VERSION
+        run: ./site/set-release-date.ps1 -Version $env:VERSION
       # Built before committing the date: the API pages link to the sources of the current commit, which has to be on GitHub.
       # It's built even when it isn't deployed, since the GitHub release notes take their links from it.
       - name: Build the documentation
@@ -148,14 +148,14 @@ jobs:
       - name: Commit the release date
         run: |
           mkdir -p "$RUNNER_TEMP/release"
-          if git diff --quiet -- docs/changelog; then
+          if git diff --quiet -- site/changelog; then
             echo "The release date is already up to date."
             exit 0
           fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit --message "docs: add release date for v$VERSION" -- docs/changelog
+          git commit --message "docs: add release date for v$VERSION" -- site/changelog
           git bundle create "$RUNNER_TEMP/release/release.bundle" "$GITHUB_SHA..HEAD"
       # The notes of the latest version link to the documentation. Those without links are written for any version, in case a
       # higher stable version is released before the GitHub release is published (see the publish job).
@@ -164,9 +164,9 @@ jobs:
         env:
           LATEST: ${{ needs.check.outputs.latest }}
         run: |
-          ./docs/publish-release-notes.ps1 -Version $env:VERSION -OutputPath "$env:RUNNER_TEMP/release/notes.md" -Latest:$false
+          ./site/publish-release-notes.ps1 -Version $env:VERSION -OutputPath "$env:RUNNER_TEMP/release/notes.md" -Latest:$false
           if ($env:LATEST -eq 'true') {
-              ./docs/publish-release-notes.ps1 -Version $env:VERSION -OutputPath "$env:RUNNER_TEMP/release/notes-latest.md" -Latest
+              ./site/publish-release-notes.ps1 -Version $env:VERSION -OutputPath "$env:RUNNER_TEMP/release/notes-latest.md" -Latest
           }
       - name: Upload the release
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -318,7 +318,7 @@ jobs:
         run: |
           $latest = $env:LATEST -eq 'true' -and (./.github/scripts/test-latest-release.ps1 -Version $env:VERSION)
           $notesFileName = if ($latest) { "notes-latest.md" } else { "notes.md" }
-          ./docs/publish-release-notes.ps1 -Version $env:VERSION -NotesPath "$env:RUNNER_TEMP/release/$notesFileName" -Latest:$latest
+          ./site/publish-release-notes.ps1 -Version $env:VERSION -NotesPath "$env:RUNNER_TEMP/release/$notesFileName" -Latest:$latest
       - name: Open the release date pull request
         run: |
           bundle="$RUNNER_TEMP/release/release.bundle"

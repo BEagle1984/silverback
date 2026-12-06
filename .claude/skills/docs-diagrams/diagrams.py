@@ -1,4 +1,4 @@
-"""Generates the documentation diagrams (docs/images/diagrams/*.svg).
+"""Generates the documentation diagrams (site/images/diagrams/*.svg).
 
 Usage, from the repository root:
     python .claude/skills/docs-diagrams/diagrams.py [names...] [--out DIR] [--preview FILE]
@@ -40,7 +40,7 @@ DIAGRAMS = {}
 
 
 def diagram(name):
-    """Registers a function that builds and returns the Svg for docs/images/diagrams/<name>.svg."""
+    """Registers a function that builds and returns the Svg for site/images/diagrams/<name>.svg."""
     def register(func):
         DIAGRAMS[name] = func
         return func
@@ -326,7 +326,7 @@ def main():
     repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
     parser = argparse.ArgumentParser(description="Generate the documentation diagrams.")
     parser.add_argument("names", nargs="*", help=f"Diagrams to generate (default: all): {', '.join(DIAGRAMS)}")
-    parser.add_argument("--out", default=os.path.join(repo, "docs", "images", "diagrams"), help="Output directory")
+    parser.add_argument("--out", default=os.path.join(repo, "site", "images", "diagrams"), help="Output directory")
     parser.add_argument("--preview", help="Also write an HTML page showing the diagrams in both site themes")
     args = parser.parse_args()
 
