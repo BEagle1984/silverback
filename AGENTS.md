@@ -185,7 +185,9 @@ dotnet test --solution Silverback.slnx
 ## Design decisions
 
 - Record design decisions and their rationale in the GitHub issue that tracks the work, and summarize the ones that matter to readers of
-  the code in the PR description. Do not create ADRs unless explicitly asked.
+  the code in the PR description.
+- ADRs (`docs/adr/`) are reserved for foundational decisions that span features and are hard to reverse, surprising without context and
+  the result of a real trade-off. Always ask the user before writing one.
 
 ## Git
 
@@ -224,6 +226,11 @@ subscriber returns. Core also contains distributed locks, distributed background
 pluggable serializers, storage and similar components.
 
 ### Silverback.Integration: broker-agnostic bridge
+
+`Silverback.Integration` stays broker-agnostic so that more brokers can be added, but never at the cost of a broker's native strengths
+(for Kafka: throughput, partitioning, buffering). The abstractions define the contract and each broker meets it in its own way, not
+through a lowest common denominator. Kafka and MQTT, which differ a lot, are the check that the abstractions are general
+([ADR 0001](docs/adr/0001-broker-agnostic-integration.md)).
 
 - **Producing.** `OutboundRouterBehavior` is a bus behavior with sort index -100. It wraps each published message that matches a producer
   endpoint in an `IOutboundEnvelope` and hands it to the `IProducer`. `Producer` then runs the `IProducerBehavior` pipeline (activity,
