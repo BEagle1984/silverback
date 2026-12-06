@@ -97,11 +97,18 @@ public interface ISilverbackApi
     Task StartConsumingAsync();
 
     /// <summary>
-    ///     Checks whether the outbox worker has produced all the messages stored in the outbox.
+    ///     Stops the outbox worker from processing the outbox at regular intervals.
     /// </summary>
     /// <returns>
-    ///     A <see cref="ValueTask{TResult}" /> representing the asynchronous operation. The task result contains a value indicating
-    ///     whether the outbox is empty.
+    ///     A <see cref="ValueTask" /> that completes when the worker is not processing the outbox anymore.
     /// </returns>
-    ValueTask<bool> IsOutboxEmptyAsync();
+    ValueTask PauseOutboxWorkerAsync();
+
+    /// <summary>
+    ///     Runs the outbox worker right away, until the outbox is empty.
+    /// </summary>
+    /// <returns>
+    ///     A <see cref="ValueTask" /> representing the asynchronous operation.
+    /// </returns>
+    ValueTask ProcessOutboxAsync();
 }

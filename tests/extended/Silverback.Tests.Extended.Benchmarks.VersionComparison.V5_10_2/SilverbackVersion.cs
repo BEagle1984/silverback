@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,7 +15,7 @@ using Silverback.Messaging.Publishing;
 using Silverback.Testing;
 using Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios;
 
-namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.V5_10_0;
+namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.V5_10_2;
 
 /// <summary>
 ///     The calls of the scenarios to the public API of this Silverback version: the only code that differs between the version
@@ -67,11 +68,7 @@ public sealed class SilverbackVersion : ISilverbackVersion
                 {
                     options
                         .AddInMemoryOutbox()
-                        .AddOutboxWorker(
-                            worker => worker
-                                .ProcessOutbox(outbox => outbox.UseMemory())
-                                .WithInterval(ScenarioSettings.OutboxWorkerInterval)
-                                .WithBatchSize(ScenarioSettings.OutboxWorkerBatchSize));
+                        .AddOutboxWorker(worker => worker.ProcessOutbox(outbox => outbox.UseMemory()));
                 }
             })
         .AddKafkaClients(
@@ -190,13 +187,16 @@ public sealed class SilverbackVersion : ISilverbackVersion
         {
             // The testing helper waits for the consumers only, while a producer fails to produce a batch until its client is initialized,
             // and an MQTT client is initialized before it actually connects in the background
-            using CancellationTokenSource timeoutCancellationTokenSource = new(TimeSpan.FromMinutes(1));
+            Stopwatch stopwatch = Stopwatch.StartNew();
 
             foreach (IBrokerClient client in _serviceProvider.GetRequiredService<IBrokerClientCollection>())
             {
                 while (client.Status != ClientStatus.Initialized || client is IMqttClientWrapper { IsConnected: false })
                 {
-                    await Task.Delay(10, timeoutCancellationTokenSource.Token);
+                    if (stopwatch.Elapsed > TimeSpan.FromMinutes(1))
+                        throw new TimeoutException($"The client {client.DisplayName} didn't connect within the timeout.");
+
+                    await Task.Delay(10);
                 }
             }
 
@@ -225,7 +225,9 @@ public sealed class SilverbackVersion : ISilverbackVersion
             }
         }
 
-        public ValueTask<bool> IsOutboxEmptyAsync() => GetTestingHelper().IsOutboxEmptyAsync();
+        public ValueTask PauseOutboxWorkerAsync() => GetTestingHelper().Outbox.PauseWorkerAsync();
+
+        public ValueTask ProcessOutboxAsync() => GetTestingHelper().Outbox.ProcessAsync();
 
         private ITestingHelper GetTestingHelper() => _settings.Broker == MockedBroker.Mqtt
             ? _serviceProvider.GetRequiredService<IMqttTestingHelper>()

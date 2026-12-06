@@ -1,9 +1,6 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
-using System;
-using System.Diagnostics;
-using System.Threading;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
 using Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Common;
@@ -12,33 +9,35 @@ namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Kafka
 
 /// <summary>
 ///     Measures the cost of publishing a ~200 B JSON message to the in-memory outbox and producing it to the mocked Kafka broker via the
-///     outbox worker: the benchmark stores all the messages, then waits until the worker has emptied the outbox.
+///     outbox worker: the benchmark stores a chunk of messages, runs the worker until the outbox is empty, and repeats.
 /// </summary>
 /// <remarks>
-///     The worker produces the messages while they are being stored, so the measured time is the wall-clock time of storing and
-///     producing them all, ending with the backlog of the worker after the last message is stored. Between its rounds the worker waits
-///     <see cref="ScenarioSettings.OutboxWorkerInterval" /> (rounded up to the timer resolution, about 15 ms on Windows), and it awaits the
-///     delivery reports of each round, which some mocked producers delay (by 10 ms in 5.10.0).
+///     The scheduled processing of the worker is paused, so that storing and producing never overlap and the interval of the worker
+///     isn't measured. The worker reads and produces the messages in batches of the default size (1000), and awaits the delivery
+///     reports of each batch before removing its messages from the outbox. The in-memory outbox keeps the messages in a list and
+///     removes each one with a linear search and a shift of the following ones, so the chunks match the batch size: with all the
+///     messages stored at once, the cost per message would grow with <see cref="OperationsCount" />.
 /// </remarks>
 public class MockedKafkaOutboxBenchmark : HostBenchmark
 {
     private const int OperationsCount = 30000;
 
+    private const int ChunkSize = 1000;
+
     private static readonly SampleMessage Message = SampleMessage.Create();
-
-    private static readonly TimeSpan PollingInterval = TimeSpan.FromMilliseconds(1);
-
-    private static readonly TimeSpan Timeout = TimeSpan.FromMinutes(1);
 
     [Benchmark(Description = "Produce via outbox", OperationsPerInvoke = OperationsCount)]
     public async Task PublishAsync()
     {
-        for (int i = 0; i < OperationsCount; i++)
+        for (int chunk = 0; chunk < OperationsCount / ChunkSize; chunk++)
         {
-            await Api.PublishAsync(Message);
-        }
+            for (int i = 0; i < ChunkSize; i++)
+            {
+                await Api.PublishAsync(Message);
+            }
 
-        await WaitUntilOutboxIsEmptyAsync();
+            await Api.ProcessOutboxAsync();
+        }
     }
 
     protected override ScenarioSettings CreateSettings() => new()
@@ -48,23 +47,5 @@ public class MockedKafkaOutboxBenchmark : HostBenchmark
         StoreToOutbox = true
     };
 
-    // The testing helper's wait polls every 50 ms, which would add up to 50 ms to each iteration, while a Task.Delay can't wait less
-    // than the timer resolution: spin between the checks instead, few enough not to add measurable allocations
-    private async Task WaitUntilOutboxIsEmptyAsync()
-    {
-        Stopwatch stopwatch = Stopwatch.StartNew();
-
-        while (!await Api.IsOutboxEmptyAsync())
-        {
-            if (stopwatch.Elapsed > Timeout)
-                throw new TimeoutException("The outbox wasn't emptied within the timeout.");
-
-            TimeSpan nextCheck = stopwatch.Elapsed + PollingInterval;
-
-            while (stopwatch.Elapsed < nextCheck)
-            {
-                Thread.Yield();
-            }
-        }
-    }
+    protected override void OnHostStarted() => Api.PauseOutboxWorkerAsync().AsTask().GetAwaiter().GetResult();
 }

@@ -3,7 +3,7 @@
 
 using Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios;
 
-namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.V5_10_0;
+namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.V5_10_2;
 
 internal static class Program
 {

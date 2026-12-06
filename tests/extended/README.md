@@ -15,7 +15,7 @@ Open **Silverback.Tests.Extended.slnx** on Windows to build the interactive test
 | Silverback.Tests.Extended.Benchmarks | General implementation and pipeline benchmarks |
 | Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios | Version comparison scenarios, shared by the version projects |
 | Silverback.Tests.Extended.Benchmarks.VersionComparison.Current | Version comparison against the current repository sources |
-| Silverback.Tests.Extended.Benchmarks.VersionComparison.V5_10_0 | Version comparison against Silverback 5.10.0 |
+| Silverback.Tests.Extended.Benchmarks.VersionComparison.V5_10_2 | Version comparison against Silverback 5.10.2 |
 | Silverback.Tests.Extended.Benchmarks.VersionComparison.V4_6_2 | Standalone benchmarks against Silverback 4.6.2, predating the shared scenarios |
 
 Current-version projects reference the repository sources; no C# sources are linked. The historical version comparison projects intentionally use pinned NuGet packages. The general benchmark project is a friend assembly of `Silverback.Core`, `Silverback.Integration` and `Silverback.Integration.Kafka`. Run it with `dotnet run -c Release --project tests/extended/Silverback.Tests.Extended.Benchmarks -- --filter "*PublisherBenchmark*"`; the additional `--smoke` argument runs each selected benchmark once, just to prove that it runs.
@@ -130,7 +130,7 @@ All the scenarios run in process against the mocked brokers, so they need no Doc
 
 | Benchmark | Scenario |
 | --- | --- |
-| `MediatorBenchmark` | `Publish` and `PublishAsync` to one or several sync and async subscribers, unchanged since the v5.0.0 vs. v4.6.2 comparison (Silverback subscribes each type once, so the "multiple sync" and "multiple async" rows, which register the same subscriber type three times, invoke a single subscriber) |
+| `MediatorBenchmark` | `Publish` and `PublishAsync` to one or several sync and async subscribers, with the scenarios of the v5.0.0 vs. v4.6.2 comparison (Silverback subscribes each type once, so the "multiple sync" and "multiple async" rows, which register the same subscriber type three times, invoke a single subscriber) |
 | `MediatorBehaviorsBenchmark` | `PublishAsync` through 5 behaviors that only call the next handler, with and without a new service scope per message (as the consumer does for every message) |
 | `MockedKafkaProduceBenchmark` | Producing a ~200 B JSON message, with and without trace baggage |
 | `MockedKafkaProduceBatchBenchmark` | Producing a batch of 30,000 messages enumerated from an `IEnumerable` or an `IAsyncEnumerable` |
@@ -138,7 +138,7 @@ All the scenarios run in process against the mocked brokers, so they need no Doc
 | `MockedKafkaConsumeBenchmark` | Consuming one message at a time, with and without trace baggage |
 | `MockedKafkaConsumeBatchBenchmark` | Consuming batches of 100 messages |
 | `MockedKafkaConsumeStreamBenchmark` | Consuming an unbounded stream (`IAsyncEnumerable`) |
-| `MockedKafkaOutboxBenchmark` | Storing the messages in the in-memory outbox and waiting until the outbox worker has produced them all |
+| `MockedKafkaOutboxBenchmark` | Storing the messages in the in-memory outbox, then running the outbox worker until it has produced them all |
 | `MockedMqttProduceBenchmark` | Producing a ~200 B JSON message with QoS 1 |
 | `MockedMqttConsumeBenchmark` | Consuming with QoS 1, from the persistent session of a disconnected consumer client: the measurement includes reconnecting the client |
 
@@ -150,26 +150,26 @@ Run a version project in Release configuration from the repository root, selecti
 
 ```shell
 dotnet run -c Release --project tests/extended/Silverback.Tests.Extended.Benchmarks.VersionComparison.Current -- --filter "*"
-dotnet run -c Release --project tests/extended/Silverback.Tests.Extended.Benchmarks.VersionComparison.V5_10_0 -- --filter "*Kafka*"
+dotnet run -c Release --project tests/extended/Silverback.Tests.Extended.Benchmarks.VersionComparison.V5_10_2 -- --filter "*Kafka*"
 ```
 
-With `--filter`, each selected benchmark class runs in its own process, since the JIT, heap and thread pool state left by the previous scenarios would skew the times of the next ones (by up to about 30 % for the message bus). Without arguments, the switcher asks which scenarios to run, and runs them all in one process. The additional `--smoke` argument runs each selected scenario once, just to prove that it runs, and the process exits with a non-zero code if a scenario failed. The results are written to `BenchmarkDotNet.Artifacts/<version>/results` (e.g. `BenchmarkDotNet.Artifacts/V5_10_0/results`) under the working directory, since all the versions run the same benchmark types. Pass `--artifacts <path>` to keep the results of each pass apart: the version folder is created below it. A whole pass takes about 10 minutes.
+With `--filter`, each selected benchmark class runs in its own process, since the JIT, heap and thread pool state left by the previous scenarios would skew the times of the next ones (by up to about 30 % for the message bus). Without arguments, the switcher asks which scenarios to run, and runs them all in one process. The additional `--smoke` argument runs each selected scenario once, just to prove that it runs, and the process exits with a non-zero code if a scenario failed. The results are written to `BenchmarkDotNet.Artifacts/<version>/results` (e.g. `BenchmarkDotNet.Artifacts/V5_10_2/results`) under the working directory, since all the versions run the same benchmark types. Pass `--artifacts <path>` to keep the results of each pass apart: the version folder is created below it. A whole pass takes about 10 minutes.
 
 ### Methodology
 
-- Run the previous release and the current version in the same session on the same machine, alternating the passes (A/B/A/B), with nothing else running, and average the two passes of each version. Never reuse published numbers, which were measured in another session.
+- Run the previous release and the current version in the same session on the same machine, alternating the passes in a balanced order (A/B/B/A), with nothing else running, and average the two passes of each version. The order matters: in back-to-back passes of the outbox scenario on identical code, the second pass of each pair was up to about 10 % slower, whichever version ran second. Never reuse published numbers, which were measured in another session.
 - The scenarios call Silverback through `ISilverbackApi`, which adds a few nanoseconds per call compared with calling `IPublisher` directly. Every version pays the same cost, so the comparison holds, but the message bus times are not comparable with numbers measured by other benchmark code.
 - The allocations repeat to within a few bytes. The message bus times vary by up to about 9 % between the passes, while the broker scenario times vary much more, even within a pass (the standard deviation of the consume batch and stream scenarios reaches about 35 %). Lead with the allocations per message for the broker scenarios, and show the times only where the difference is clearly above the noise (today, the message bus). Some broker scenario iterations take about twice as long as the others (e.g. because of a garbage collection), which inflates the mean: compare the medians of the broker scenarios.
-- The mocked brokers stand in for the Confluent and MQTTnet clients, but their own cost can change between the versions, and it's included in the broker scenarios. For example, since v5.10.0 the mocked Kafka copies each produced message, as the Confluent client does. The Kafka produce scenarios also take different paths through the mock: in 5.10.0, a single message is produced via the mock's `ProduceAsync`, which completes synchronously, while a batch and the outbox worker use the callback-based `Produce`, whose delivery reports the 5.10.0 mock delays by 10 ms (a timer per message, removed in 5.10.1). Since 6.0, every message is produced via the callback-based `Produce`, which reports the delivery on the thread pool. Keep a caveat in the docs when the mocks changed, or measure the mock on its own.
-- The outbox worker produces the messages while they are being stored, so the outbox scenario measures the wall-clock time of storing and producing them all, ending with the backlog of the worker after the last message is stored. That backlog varies by up to about 100 ms per iteration, plus up to one worker interval (10 ms, rounded up to the timer resolution, which is about 15 ms on Windows) and the delivery delay of the mocked producer, if any, so the times of this scenario are especially noisy. The worker produces up to 100,000 messages per round, so that its last round produces all the remaining messages at once. The scenario checks every millisecond whether the outbox is empty, since the testing helper's wait would only check every 50 ms.
+- The mocked brokers stand in for the Confluent and MQTTnet clients, but their own cost is included in the broker scenarios and can change between the versions (e.g. the 5.10.0 mocked Kafka delayed each delivery report by 10 ms, which 5.10.1 removed). Before comparing, check what changed between the two versions in the testing packages and in the way the broker packages call the client, which decides the path through the mock. Keep a caveat in the docs when the mocks changed, or measure the mock on its own.
+- The outbox scenario pauses the scheduled processing of the outbox worker, so that storing and producing don't overlap and the interval of the worker isn't measured. It stores the messages in chunks of 1,000 and runs the worker after each chunk, until the outbox is empty. The worker reads and produces the messages in batches of the default size (1,000), and awaits the delivery reports of each batch before removing its messages from the outbox. The in-memory outbox keeps the messages in a list and removes each one with a linear search and a shift of the following ones: with all the messages stored at once, the cost per message would grow with their number. This cost is part of the measurement, so a change to the in-memory outbox shows in the results.
 
 ### Adding a version
 
-The comparison of a release uses the previous release as its baseline (e.g. 6.0.0 against 5.10.0):
+The comparison of a release uses the previous release as its baseline (e.g. 6.0.0 against 5.10.2):
 
 1. Scaffold the project of the new baseline with `./tests/extended/UpdateOlderVersions.ps1 -Versions <version>`, preferably right after its release, while the `Current` project still matches its API. The script accepts stable package versions and refuses to overwrite an existing project. It copies the `Current` project, replacing the references to the repository sources with the packages of that version.
 2. Port the generated `SilverbackVersion.cs` to the API of that version, if it changed since: the scenarios stay untouched.
 3. Add the project to `Silverback.Tests.Extended.slnx`, build the solution with `-c Release -warnaserror` and run `--smoke --filter "*"` to check that every scenario completes.
-4. Remove the version projects that are no longer compared.
+4. Remove the version projects that are no longer compared. The code behind a published comparison stays available at the release tag of its newer version (e.g. `v5.10.0` for the v5.10.0 vs. v5.9.0 numbers): when publishing new numbers, point the source code link of `site/performance.md` to the release tag of the newer version.
 
 When the Silverback API changes, only `Current/SilverbackVersion.cs` is updated. A scenario changed or added in the shared project applies to all the versions, so rerun both sides of the comparison. A scenario needing a new Silverback call extends `ScenarioSettings`, `ISilverbackVersion` or `ISilverbackApi`, and every version project implements it.
