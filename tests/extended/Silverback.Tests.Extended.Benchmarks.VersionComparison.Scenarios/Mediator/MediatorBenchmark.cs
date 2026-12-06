@@ -18,8 +18,6 @@ namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Media
 ///     scenarios, which register the same type three times, invoke a single subscriber. The registrations match the ones of the 4.6.2
 ///     scenarios, for the continuity of the comparison.
 /// </remarks>
-[SimpleJob]
-[MemoryDiagnoser]
 [SuppressMessage("ReSharper", "NotAccessedPositionalProperty.Local", Justification = "Test code")]
 public class MediatorBenchmark : BusBenchmark
 {

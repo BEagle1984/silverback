@@ -3,7 +3,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Net;
 using System.Threading.Tasks;
+using Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Common;
 
 namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios;
 
@@ -12,10 +14,16 @@ namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios;
 /// </summary>
 /// <remarks>
 ///     The broker endpoints produce and consume the <see cref="SampleMessage" /> on a single topic (a single partition with Kafka). With
-///     MQTT, the producer and the consumer are separate clients and both use QoS 1, and the consumer requests a persistent session.
+///     MQTT, the producer and the consumer are separate clients and both use QoS 1.
 /// </remarks>
 public sealed class ScenarioSettings
 {
+    /// <summary>
+    ///     The batch size of the outbox worker with its default settings, in all the compared versions. The outbox scenario stores its
+    ///     messages in chunks of this size.
+    /// </summary>
+    public const int OutboxBatchSize = 1000;
+
     /// <summary>
     ///     Gets the types of the subscribers to be registered as singletons, in order. Silverback subscribes each type only once, ignoring
     ///     the duplicates.
@@ -38,9 +46,20 @@ public sealed class ScenarioSettings
     public Func<IAsyncEnumerable<SampleMessage>, Task>? StreamHandler { get; init; }
 
     /// <summary>
-    ///     Gets the mocked broker to connect to.
+    ///     Gets the broker to connect to.
     /// </summary>
-    public MockedBroker Broker { get; init; }
+    public BrokerType Broker { get; init; }
+
+    /// <summary>
+    ///     Gets the endpoint of the real broker to connect to, or <c>null</c> to connect to the mocked one.
+    /// </summary>
+    public DnsEndPoint? RealBrokerEndpoint { get; private set; }
+
+    /// <summary>
+    ///     Gets the name of the topic, also used to name the Kafka consumer group and the MQTT clients. With a real broker, it's unique
+    ///     for each host, so that no state is shared across the iterations.
+    /// </summary>
+    public string Topic { get; private set; } = "benchmark";
 
     /// <summary>
     ///     Gets a value indicating whether a producer endpoint is configured.
@@ -68,4 +87,13 @@ public sealed class ScenarioSettings
     ///     (instead of being processed one by one or in batches).
     /// </summary>
     public bool AllowStreaming { get; init; }
+
+    /// <summary>
+    ///     Connects to the real broker (see <see cref="RealBrokersEnvironment" />), with a topic of its own.
+    /// </summary>
+    internal void UseRealBroker()
+    {
+        RealBrokerEndpoint = RealBrokersEnvironment.GetEndpoint(Broker);
+        Topic = $"benchmark-{Guid.NewGuid():N}";
+    }
 }

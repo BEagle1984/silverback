@@ -8,17 +8,16 @@ using Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Common;
 namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Kafka;
 
 /// <summary>
-///     Measures the cost of consuming a ~200 B JSON message from the mocked Kafka broker, one message at a time (see
-///     <see cref="ConsumeBenchmark" />).
+///     Measures the cost of consuming a ~200 B JSON message from Kafka, one message at a time (see <see cref="ConsumeBenchmark" />).
 /// </summary>
-public class MockedKafkaConsumeBenchmark : ConsumeBenchmark
+public class KafkaConsumeBenchmark : ConsumeBenchmark
 {
     [Params(false, true)]
     public bool TraceBaggage { get; set; }
 
     protected override ScenarioSettings CreateSettings() => new()
     {
-        Broker = MockedBroker.Kafka,
+        Broker = BrokerType.Kafka,
         Produce = true,
         Consume = true,
         MessageHandler = _ => Counter.Increment()

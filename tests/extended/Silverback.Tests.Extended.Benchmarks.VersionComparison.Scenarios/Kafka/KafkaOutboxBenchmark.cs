@@ -8,21 +8,19 @@ using Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Common;
 namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Kafka;
 
 /// <summary>
-///     Measures the cost of publishing a ~200 B JSON message to the in-memory outbox and producing it to the mocked Kafka broker via the
+///     Measures the cost of publishing a ~200 B JSON message to the in-memory outbox and producing it to Kafka via the
 ///     outbox worker: the benchmark stores a chunk of messages, runs the worker until the outbox is empty, and repeats.
 /// </summary>
 /// <remarks>
-///     The scheduled processing of the worker is paused, so that storing and producing never overlap and the interval of the worker
-///     isn't measured. The worker reads and produces the messages in batches of the default size (1000), and awaits the delivery
-///     reports of each batch before removing its messages from the outbox. The in-memory outbox keeps the messages in a list and
-///     removes each one with a linear search and a shift of the following ones, so the chunks match the batch size: with all the
-///     messages stored at once, the cost per message would grow with <see cref="OperationsCount" />.
+///     The scheduled processing of the worker is paused, so that only the benchmark runs it, and the chunks match the batch size of the
+///     worker, since the cost of removing a message from the in-memory outbox grows with the number of stored messages (see the README
+///     methodology).
 /// </remarks>
-public class MockedKafkaOutboxBenchmark : HostBenchmark
+public class KafkaOutboxBenchmark : HostBenchmark
 {
     private const int OperationsCount = 30000;
 
-    private const int ChunkSize = 1000;
+    private const int ChunkSize = ScenarioSettings.OutboxBatchSize;
 
     private static readonly SampleMessage Message = SampleMessage.Create();
 
@@ -36,16 +34,22 @@ public class MockedKafkaOutboxBenchmark : HostBenchmark
                 await Api.PublishAsync(Message);
             }
 
-            await Api.ProcessOutboxAsync();
+            await Api.ProcessOutboxAsync(ChunkSize);
         }
     }
 
     protected override ScenarioSettings CreateSettings() => new()
     {
-        Broker = MockedBroker.Kafka,
+        Broker = BrokerType.Kafka,
         Produce = true,
         StoreToOutbox = true
     };
 
-    protected override void OnHostStarted() => Api.PauseOutboxWorkerAsync().AsTask().GetAwaiter().GetResult();
+    protected override void OnHostStarted()
+    {
+        Api.PauseOutboxWorkerAsync().GetAwaiter().GetResult();
+
+        WarmUpProducer(Message);
+        Api.ProcessOutboxAsync(1).GetAwaiter().GetResult();
+    }
 }

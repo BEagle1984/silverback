@@ -8,14 +8,14 @@ using Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Common;
 namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Kafka;
 
 /// <summary>
-///     Measures the cost of publishing a ~64 KB JSON message to the mocked Kafka broker, where the copies of the message weigh more than
-///     the per-message overhead.
+///     Measures the cost of publishing a ~64 KB JSON message to Kafka, awaiting each message in turn, where the copies of the message
+///     weigh more than the per-message overhead.
 /// </summary>
 /// <remarks>
 ///     Fewer messages are produced per iteration than in the other scenarios, since the mocked topic retains them until the host is
 ///     disposed.
 /// </remarks>
-public class MockedKafkaProduceLargeMessageBenchmark : HostBenchmark
+public class KafkaProduceLargeMessageBenchmark : HostBenchmark
 {
     private const int OperationsCount = 1000;
 
@@ -32,7 +32,9 @@ public class MockedKafkaProduceLargeMessageBenchmark : HostBenchmark
 
     protected override ScenarioSettings CreateSettings() => new()
     {
-        Broker = MockedBroker.Kafka,
+        Broker = BrokerType.Kafka,
         Produce = true
     };
+
+    protected override void OnHostStarted() => WarmUpProducer(Message);
 }
