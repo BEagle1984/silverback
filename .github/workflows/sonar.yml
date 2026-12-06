@@ -68,7 +68,7 @@ jobs:
             /v:"$version" \
             /d:sonar.token="$SONAR_TOKEN" \
             /d:sonar.qualitygate.wait=${{ github.event_name != 'pull_request' }} \
-            /d:sonar.exclusions="**/obj/**,**/*.dll,docs/**,.claude/**" \
+            /d:sonar.exclusions="**/obj/**,**/*.dll,site/**,.claude/**" \
             /d:sonar.coverage.exclusions="**/*.ps1,tools/**" \
             /d:sonar.issue.ignore.multicriteria="generics,cancellation,obsolete,markers,writehost,password" \
             /d:sonar.issue.ignore.multicriteria.generics.ruleKey=csharpsquid:S2436 \

@@ -27,7 +27,7 @@ If the current version has no release notes date yet (see below) and its `v<vers
 
 ## 2. Add the release notes chapter
 
-The release notes live in `docs/changelog/<major>00.md` (`500.md` for 5.x, `600.md` for 6.x). Insert the new chapter directly under the `# Silverback <major> Release Notes` title, above the previous release:
+The release notes live in `site/changelog/<major>00.md` (`500.md` for 5.x, `600.md` for 6.x). Insert the new chapter directly under the `# Silverback <major> Release Notes` title, above the previous release:
 
 ```markdown
 ## [5.7.0](https://github.com/BEagle1984/silverback/releases/tag/v5.7.0)
@@ -39,7 +39,7 @@ The release notes live in `docs/changelog/<major>00.md` (`500.md` for 5.x, `600.
 
 ### New major version
 
-For a new major version, create `docs/changelog/<major>00.md` following the previous file's front matter and title (`uid: releases-<major>00`, `# Silverback <major> Release Notes`), add it at the top of `docs/changelog/toc.yml`, and update the links to the latest release notes (`<xref:releases-<major>00>` in `docs/about.md`). Ask before changing references in the migration guides.
+For a new major version, create `site/changelog/<major>00.md` following the previous file's front matter and title (`uid: releases-<major>00`, `# Silverback <major> Release Notes`), add it at the top of `site/changelog/toc.yml`, and update the links to the latest release notes (`<xref:releases-<major>00>` in `site/about.md`). Ask before changing references in the migration guides.
 
 ## 3. Commit
 

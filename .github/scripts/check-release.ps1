@@ -139,7 +139,7 @@ try {
     }
 
     Write-Step "Checking the release notes"
-    & (Join-Path $repositoryPath "docs" "set-release-date.ps1") -Version $version -Check
+    & (Join-Path $repositoryPath "site" "set-release-date.ps1") -Version $version -Check
 
     Write-Step "Checking that the GitHub release doesn't exist yet"
     & gh release view $Tag --repo $repository --json tagName 2>$null | Out-Null

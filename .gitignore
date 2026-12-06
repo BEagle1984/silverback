@@ -3,8 +3,8 @@
 # Edit at https://www.gitignore.io/?templates=jekyll,visualstudio
 
 ### Docs (docfx) ###
-docs/_site/
-docs/build/
+site/_site/
+site/build/
 
 ### Coverage ###
 coveragereport/

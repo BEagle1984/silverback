@@ -17,7 +17,7 @@ dotnet test --solution Silverback.slnx
   Hand-written code is excluded from the coverage only with `[ExcludeFromCodeCoverage(Justification = "...")]`, which the proxy
   generators also emit on the generated members. Paths are excluded only for the scripts (`**/*.ps1`), the generator tools (`tools/**`) and
   the generated `LoggerMessage.g.cs` files (under `obj`, which Sonar skips).
-- `docs/build.ps1`, run from `docs/`, builds and serves the DocFX site. It first runs the generators that produce the header and log-event
+- `site/build.ps1`, run from `site/`, builds and serves the DocFX site. It first runs the generators that produce the header and log-event
   reference tables.
 - Local .NET tools (`dotnet tool restore`) are `jb` (ReSharper CLI for inspections and cleanup), `docfx` and `reportgenerator`.
 
@@ -62,7 +62,7 @@ dotnet test --solution Silverback.slnx
   prerelease), or earlier when a change touches code being refactored on the next major. The forward-port PR lists the skipped commits
   with the reason. Renovate commits are never forward-ported, since Renovate opens its own PRs on each line. A Confluent or MQTTnet
   upgrade gets its skill run on each line, with each line's own changelog entry.
-- The next major's release notes (e.g. `docs/changelog/600.md`) live only on its line, with one section per prerelease (e.g.
+- The next major's release notes (e.g. `site/changelog/600.md`) live only on its line, with one section per prerelease (e.g.
   `## [6.0.0-alpha.2]`, what changed since the previous one), consolidated into a single section with the breaking changes and the
   migration notes at GA.
 - Each `.cs` file starts with the two-line copyright header from `stylecop.json`, which StyleCop enforces. Public and protected members in
@@ -78,7 +78,8 @@ dotnet test --solution Silverback.slnx
   `Diagnostics/*LoggerExtensions.cs` or `*TraceExtensions.cs`. The in-repo Roslyn generator
   `tools/Silverback.Tools.Generators.LogEvents` then generates the public `*LogEvents` properties and their docs from these declarations.
   Each package has its own event ID range: Core below 100, Integration 1000s, Kafka 2000s, MQTT 4000s, storage 6000s.
-- User documentation lives in `docs/guides` and the release notes in `docs/changelog/<major>00.md`, for example `500.md` for 5.x.
+- The user documentation is the DocFX site in `site/`: the guides in `site/guides` and the release notes in
+  `site/changelog/<major>00.md`, for example `500.md` for 5.x. `docs/` holds the maintainer documentation (see `docs/README.md`).
 
 ## Code conventions
 
@@ -166,7 +167,7 @@ dotnet test --solution Silverback.slnx
 
 ## Release notes
 
-- Write each entry in `docs/changelog/*.md` for the users, who don't know the internals. State what was added, changed or fixed as they
+- Write each entry in `site/changelog/*.md` for the users, who don't know the internals. State what was added, changed or fixed as they
   would notice it (the behavior or symptom, the feature, the public types and settings, linked with `<xref:...>`), not how it was
   implemented. Leave out the internal names and mechanisms (e.g. sequences, rollbacks, pushes, internal overloads or helper classes), even
   when the fix was about them.
@@ -185,7 +186,9 @@ dotnet test --solution Silverback.slnx
 ## Design decisions
 
 - Record design decisions and their rationale in the GitHub issue that tracks the work, and summarize the ones that matter to readers of
-  the code in the PR description. Do not create ADRs unless explicitly asked.
+  the code in the PR description.
+- ADRs (`docs/adr/`) are reserved for foundational decisions that span features and are hard to reverse, surprising without context and
+  the result of a real trade-off. Always ask the user before writing one.
 
 ## Git
 
@@ -224,6 +227,11 @@ subscriber returns. Core also contains distributed locks, distributed background
 pluggable serializers, storage and similar components.
 
 ### Silverback.Integration: broker-agnostic bridge
+
+`Silverback.Integration` stays broker-agnostic so that more brokers can be added, but never at the cost of a broker's native strengths
+(for Kafka: throughput, partitioning, buffering). The abstractions define the contract and each broker meets it in its own way, not
+through a lowest common denominator. Kafka and MQTT, which differ a lot, are the check that the abstractions are general
+([ADR 0001](docs/adr/0001-broker-agnostic-integration.md)).
 
 - **Producing.** `OutboundRouterBehavior` is a bus behavior with sort index -100. It wraps each published message that matches a producer
   endpoint in an `IOutboundEnvelope` and hands it to the `IProducer`. `Producer` then runs the `IProducerBehavior` pipeline (activity,
