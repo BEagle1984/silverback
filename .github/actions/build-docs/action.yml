@@ -14,7 +14,7 @@ runs:
   steps:
     - name: Build the documentation
       shell: pwsh
-      working-directory: docs
+      working-directory: site
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: ./build.ps1 -NoServe
@@ -22,4 +22,4 @@ runs:
       shell: pwsh
       env:
         OUTPUT_PATH: ${{ inputs.output-path }}
-      run: ./docs/prepare-site.ps1 -OutputPath $env:OUTPUT_PATH
+      run: ./site/prepare-site.ps1 -OutputPath $env:OUTPUT_PATH
