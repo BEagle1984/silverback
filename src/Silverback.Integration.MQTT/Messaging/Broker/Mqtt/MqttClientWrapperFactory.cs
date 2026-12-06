@@ -1,6 +1,8 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System.Diagnostics.CodeAnalysis;
+using MQTTnet;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Configuration.Mqtt;
@@ -26,11 +28,22 @@ internal class MqttClientWrapperFactory : IMqttClientWrapperFactory
         _silverbackLoggerFactory = Check.NotNull(silverbackLoggerFactory);
     }
 
-    public IMqttClientWrapper Create(string name, MqttClientConfiguration configuration) =>
-        new MqttClientWrapper(
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "The client can't receive any packet before the wrapper connects it")]
+    public IMqttClientWrapper Create(string name, MqttClientConfiguration configuration)
+    {
+        MqttClientWrapper? clientWrapper = null;
+
+        IMqttClient mqttClient = _clientFactory is IDisconnectPacketReportingMqttNetClientFactory disconnectPacketReportingFactory
+            ? disconnectPacketReportingFactory.CreateClient(disconnectPacket => clientWrapper!.OnDisconnectPacketReceived(disconnectPacket))
+            : _clientFactory.CreateClient();
+
+        clientWrapper = new MqttClientWrapper(
             name,
-            _clientFactory.CreateClient(),
+            mqttClient,
             configuration,
             _brokerClientCallbacksInvoker,
             _silverbackLoggerFactory.CreateLogger<MqttClientWrapper>());
+
+        return clientWrapper;
+    }
 }
