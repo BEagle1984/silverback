@@ -54,7 +54,7 @@
     <PackageVersion Include="System.Threading.Channels" Version="10.0.15"/>
     <PackageVersion Include="Testcontainers" Version="4.17.0"/>
     <PackageVersion Include="Testcontainers.PostgreSql" Version="4.17.0"/>
-    <PackageVersion Include="xunit.v3" Version="4.0.3"/>
+    <PackageVersion Include="xunit.v3" Version="4.0.4"/>
     <!-- Silverback packages, needed when packing nuget packages -->
     <PackageVersion Include="Silverback.Core" Version="$(BaseVersion)"/>
     <PackageVersion Include="Silverback.Core.Model" Version="$(BaseVersion)"/>
