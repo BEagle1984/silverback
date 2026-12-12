@@ -9,7 +9,7 @@ namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Kafka
 
 /// <summary>
 ///     Measures the cost of publishing a ~200 B JSON message to the in-memory outbox and producing it to Kafka via the
-///     outbox worker: the benchmark stores a chunk of messages, runs the worker until the outbox is empty, and repeats.
+///     outbox worker: the benchmark stores a chunk of messages, runs the worker to produce them, and repeats.
 /// </summary>
 /// <remarks>
 ///     The scheduled processing of the worker is paused, so that only the benchmark runs it, and the chunks match the batch size of the
@@ -34,7 +34,7 @@ public class KafkaOutboxBenchmark : HostBenchmark
                 await Api.PublishAsync(Message);
             }
 
-            await Api.ProcessOutboxAsync(ChunkSize);
+            await Api.ProcessOutboxAsync();
         }
     }
 
@@ -50,6 +50,6 @@ public class KafkaOutboxBenchmark : HostBenchmark
         Api.PauseOutboxWorkerAsync().GetAwaiter().GetResult();
 
         WarmUpProducer(Message);
-        Api.ProcessOutboxAsync(1).GetAwaiter().GetResult();
+        Api.ProcessOutboxAsync().GetAwaiter().GetResult();
     }
 }

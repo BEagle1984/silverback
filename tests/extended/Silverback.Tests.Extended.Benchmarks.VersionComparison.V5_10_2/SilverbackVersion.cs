@@ -114,7 +114,10 @@ public sealed class SilverbackVersion : ISilverbackVersion
                 {
                     options
                         .AddInMemoryOutbox()
-                        .AddOutboxWorker(worker => worker.ProcessOutbox(outbox => outbox.UseMemory()));
+                        .AddOutboxWorker(
+                            worker => worker
+                                .ProcessOutbox(outbox => outbox.UseMemory())
+                                .WithBatchSize(ScenarioSettings.OutboxBatchSize));
                 }
             })
         .AddKafkaClients(
@@ -250,6 +253,8 @@ public sealed class SilverbackVersion : ISilverbackVersion
         public Task PublishAsync(IServiceProvider serviceProvider, object message) =>
             serviceProvider.GetRequiredService<IPublisher>().PublishAsync(message);
 
+        public Task PublishHandledAsync(object message) => _publisher.PublishAsync(message, throwIfUnhandled: true);
+
         public Task PublishBatchAsync(IEnumerable<SampleMessage> messages) => _publisher.WrapAndPublishBatchAsync(messages);
 
         public Task PublishBatchAsync(IAsyncEnumerable<SampleMessage> messages) => _publisher.WrapAndPublishBatchAsync(messages);
@@ -302,18 +307,14 @@ public sealed class SilverbackVersion : ISilverbackVersion
 
         public Task PauseOutboxWorkerAsync() => OutboxWorkerService.StopAsync(CancellationToken.None);
 
-        public async Task ProcessOutboxAsync(int messagesCount)
+        public async Task ProcessOutboxAsync()
         {
-            int maxPassesCount = (messagesCount + ScenarioSettings.OutboxBatchSize - 1) / ScenarioSettings.OutboxBatchSize;
-            int passesCount = 0;
+            if (!await OutboxWorkerService.OutboxWorker.ProcessOutboxAsync(CancellationToken.None))
+                throw new InvalidOperationException("The outbox worker found no messages in the outbox.");
 
-            // Each pass produces a batch of messages, until the outbox is empty. A pass doesn't report the failed deliveries, whose
-            // messages stay in the outbox and would be produced again by the next pass.
-            while (await OutboxWorkerService.OutboxWorker.ProcessOutboxAsync(CancellationToken.None))
-            {
-                if (++passesCount > maxPassesCount)
-                    throw new InvalidOperationException("The outbox worker failed to produce some messages.");
-            }
+            // The first pass doesn't report the failed deliveries, whose messages stay in the outbox
+            if (await OutboxWorkerService.OutboxWorker.ProcessOutboxAsync(CancellationToken.None))
+                throw new InvalidOperationException("The outbox worker left some messages in the outbox.");
         }
 
         private static async Task WaitUntilAsync(Func<bool> condition, string timeoutMessage, Stopwatch stopwatch)

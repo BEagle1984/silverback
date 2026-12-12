@@ -17,13 +17,27 @@ public sealed class MessageCounter
 
     private TaskCompletionSource _completionSource = new();
 
-    private int _remaining;
+    private int _expectedCount;
+
+    private int _receivedCount;
+
+    public int ReceivedCount
+    {
+        get
+        {
+            lock (_syncLock)
+            {
+                return _receivedCount;
+            }
+        }
+    }
 
     public void Reset(int expectedCount)
     {
         lock (_syncLock)
         {
-            _remaining = expectedCount;
+            _expectedCount = expectedCount;
+            _receivedCount = 0;
             _completionSource = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
@@ -32,7 +46,7 @@ public sealed class MessageCounter
     {
         lock (_syncLock)
         {
-            if (--_remaining == 0)
+            if (++_receivedCount == _expectedCount)
                 _completionSource.TrySetResult();
         }
     }

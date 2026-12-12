@@ -11,8 +11,8 @@ namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios;
 ///     The Silverback operations of a scenario on a started host (see <see cref="ISilverbackVersion" />).
 /// </summary>
 /// <remarks>
-///     The publishing methods are part of the measurement: the implementations forward them to Silverback, without allocating or
-///     awaiting anything else.
+///     The publishing methods are part of the measurement, except <see cref="PublishHandledAsync" />: the implementations forward them to
+///     Silverback, without allocating or awaiting anything else.
 /// </remarks>
 public interface ISilverbackApi
 {
@@ -48,6 +48,18 @@ public interface ISilverbackApi
     ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
     Task PublishAsync(IServiceProvider serviceProvider, object message);
+
+    /// <summary>
+    ///     Publishes the message and throws if no subscriber or producer endpoint handles it. It's called before the measurement, since
+    ///     the scenario would otherwise measure publishing to nobody if the <see cref="ISilverbackVersion" /> leaves something out.
+    /// </summary>
+    /// <param name="message">
+    ///     The message.
+    /// </param>
+    /// <returns>
+    ///     A <see cref="Task" /> representing the asynchronous operation.
+    /// </returns>
+    Task PublishHandledAsync(object message);
 
     /// <summary>
     ///     Produces the messages as a batch, awaiting all of them at the end rather than each one in turn.
@@ -106,17 +118,14 @@ public interface ISilverbackApi
     Task PauseOutboxWorkerAsync();
 
     /// <summary>
-    ///     Runs the outbox worker right away, until the outbox is empty.
-    /// </summary>
-    /// <param name="messagesCount">
-    ///     The number of messages stored since the previous call, which the worker reads in batches of
+    ///     Runs the outbox worker right away, to produce the messages stored since the previous call. They must fit in a single batch of
     ///     <see cref="ScenarioSettings.OutboxBatchSize" /> messages.
-    /// </param>
+    /// </summary>
     /// <returns>
     ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
     /// <exception cref="InvalidOperationException">
-    ///     The worker needed more batches than the stored messages fill, since some messages failed to be produced and were retried.
+    ///     The worker found no messages in the outbox, or left some of them in it (e.g. because they failed to be produced).
     /// </exception>
-    Task ProcessOutboxAsync(int messagesCount);
+    Task ProcessOutboxAsync();
 }

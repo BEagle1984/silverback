@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
@@ -28,9 +29,11 @@ public class MediatorBehaviorsBenchmark : BusBenchmark
 
     protected override ScenarioSettings CreateSettings() => new()
     {
-        SingletonSubscribers = [typeof(LoggingSyncSubscriber<BehaviorsEvent>)],
+        SingletonSubscribers = [typeof(LoggingSyncSubscriber<BehaviorsEvent, MediatorBehaviorsBenchmark>)],
         PassThroughBehaviorsCount = 5
     };
+
+    protected override IReadOnlyCollection<object> CreateMessages() => [new BehaviorsEvent("Test")];
 
     private record BehaviorsEvent(string Text);
 }

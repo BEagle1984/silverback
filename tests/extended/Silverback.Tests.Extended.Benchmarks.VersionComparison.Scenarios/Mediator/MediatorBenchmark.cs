@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading.Tasks;
 using BenchmarkDotNet.Attributes;
@@ -9,15 +10,8 @@ using Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Common;
 namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.Mediator;
 
 /// <summary>
-///     Measures the cost of publishing a message to sync and async subscribers through the message bus, with the scenarios of the
-///     v5.0.0 vs. v4.6.2 comparison. The calls go through <see cref="ISilverbackApi" />, so the times aren't comparable with the
-///     published v5.0.0 vs. v4.6.2 numbers.
+///     Measures the cost of publishing a message to one or several sync and async subscribers through the message bus.
 /// </summary>
-/// <remarks>
-///     Silverback subscribes each subscriber type only once, so the "multiple sync subscribers" and "multiple async subscribers"
-///     scenarios, which register the same type three times, invoke a single subscriber. The registrations match the ones of the 4.6.2
-///     scenarios, for the continuity of the comparison.
-/// </remarks>
 [SuppressMessage("ReSharper", "NotAccessedPositionalProperty.Local", Justification = "Test code")]
 public class MediatorBenchmark : BusBenchmark
 {
@@ -55,18 +49,27 @@ public class MediatorBenchmark : BusBenchmark
     {
         SingletonSubscribers =
         [
-            typeof(LoggingSyncSubscriber<SingleSyncSubscriberEvent>),
-            typeof(LoggingAsyncSubscriber<SingleAsyncSubscriberEvent>),
-            typeof(LoggingSyncSubscriber<MultipleSyncSubscribersEvent>),
-            typeof(LoggingSyncSubscriber<MultipleSyncSubscribersEvent>),
-            typeof(LoggingSyncSubscriber<MultipleSyncSubscribersEvent>),
-            typeof(LoggingAsyncSubscriber<MultipleAsyncSubscribersEvent>),
-            typeof(LoggingAsyncSubscriber<MultipleAsyncSubscribersEvent>),
-            typeof(LoggingAsyncSubscriber<MultipleAsyncSubscribersEvent>),
-            typeof(LoggingSyncSubscriber<MultipleSyncAndAsyncSubscribersEvent>),
-            typeof(LoggingAsyncSubscriber<MultipleSyncAndAsyncSubscribersEvent>)
+            typeof(LoggingSyncSubscriber<SingleSyncSubscriberEvent, First>),
+            typeof(LoggingAsyncSubscriber<SingleAsyncSubscriberEvent, First>),
+            typeof(LoggingSyncSubscriber<MultipleSyncSubscribersEvent, First>),
+            typeof(LoggingSyncSubscriber<MultipleSyncSubscribersEvent, Second>),
+            typeof(LoggingSyncSubscriber<MultipleSyncSubscribersEvent, Third>),
+            typeof(LoggingAsyncSubscriber<MultipleAsyncSubscribersEvent, First>),
+            typeof(LoggingAsyncSubscriber<MultipleAsyncSubscribersEvent, Second>),
+            typeof(LoggingAsyncSubscriber<MultipleAsyncSubscribersEvent, Third>),
+            typeof(LoggingSyncSubscriber<MultipleSyncAndAsyncSubscribersEvent, First>),
+            typeof(LoggingAsyncSubscriber<MultipleSyncAndAsyncSubscribersEvent, First>)
         ]
     };
+
+    protected override IReadOnlyCollection<object> CreateMessages() =>
+    [
+        new SingleSyncSubscriberEvent("Test"),
+        new SingleAsyncSubscriberEvent("Test"),
+        new MultipleSyncSubscribersEvent("Test"),
+        new MultipleAsyncSubscribersEvent("Test"),
+        new MultipleSyncAndAsyncSubscribersEvent("Test")
+    ];
 
     private record SingleSyncSubscriberEvent(string Text);
 
@@ -77,4 +80,10 @@ public class MediatorBenchmark : BusBenchmark
     private record MultipleAsyncSubscribersEvent(string Text);
 
     private record MultipleSyncAndAsyncSubscribersEvent(string Text);
+
+    private sealed class First;
+
+    private sealed class Second;
+
+    private sealed class Third;
 }

@@ -32,7 +32,7 @@ public interface ISilverbackVersion
     ///     Gets the Silverback operations of the scenario, once the host is started.
     /// </summary>
     /// <param name="serviceProvider">
-    ///     The service provider to resolve the publisher, the broker clients and the testing helpers from.
+    ///     The service provider of the host, to resolve the Silverback services from.
     /// </param>
     /// <param name="settings">
     ///     The settings of the scenario, as passed to <see cref="AddSilverback" />.

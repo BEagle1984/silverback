@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using BenchmarkDotNet.Attributes;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -39,6 +40,11 @@ public abstract class BusBenchmark
         _host.Start();
 
         Api = VersionComparisonRunner.Version.GetApi(_host.Services, settings);
+
+        foreach (object message in CreateMessages())
+        {
+            Api.PublishHandledAsync(message).GetAwaiter().GetResult();
+        }
     }
 
     [GlobalCleanup]
@@ -59,4 +65,13 @@ public abstract class BusBenchmark
     }
 
     protected abstract ScenarioSettings CreateSettings();
+
+    /// <summary>
+    ///     Creates a message of each type published by the benchmarks. They are published once before the measurement, which fails if no
+    ///     subscriber handles one of them.
+    /// </summary>
+    /// <returns>
+    ///     The messages.
+    /// </returns>
+    protected abstract IReadOnlyCollection<object> CreateMessages();
 }
