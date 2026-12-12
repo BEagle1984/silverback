@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Silverback.Tests.Extended.Benchmarks.VersionComparison.V5_10_2</RootNamespace>
+    <LangVersion>$(LangVersion)</LangVersion>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(CurrentLatestFramework)</TargetFramework>
+    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
+    <!-- Preserve the historical dependency graph instead of centrally pinning it to current source versions -->
+    <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BenchmarkDotNet" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="Microsoft.Extensions.Logging" />
+    <PackageReference Include="Silverback.Core" VersionOverride="5.10.2" />
+    <PackageReference Include="Silverback.Integration.Kafka" VersionOverride="5.10.2" />
+    <PackageReference Include="Silverback.Integration.Kafka.Testing" VersionOverride="5.10.2" />
+    <PackageReference Include="Silverback.Integration.MQTT" VersionOverride="5.10.2" />
+    <PackageReference Include="Silverback.Integration.MQTT.Testing" VersionOverride="5.10.2" />
+    <PackageReference Include="Silverback.Storage.Memory" VersionOverride="5.10.2" />
+    <ProjectReference Include="../Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios/Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios.csproj" />
+  </ItemGroup>
+</Project>

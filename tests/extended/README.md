@@ -13,11 +13,12 @@ Open **Silverback.Tests.Extended.slnx** on Windows to build the interactive test
 | Silverback.Tests.Extended.Integration.Worker | Containerized application managed by the integration tests |
 | Silverback.Tests.Extended.Shared | Messages and subscriber workloads shared by the testbench and integration worker |
 | Silverback.Tests.Extended.Benchmarks | General implementation and pipeline benchmarks |
-| Silverback.Tests.Extended.Benchmarks.VersionComparison.Current | Benchmarks against the current repository sources |
-| Silverback.Tests.Extended.Benchmarks.VersionComparison.V4_6_2 | Benchmarks against Silverback 4.6.2 |
-| Silverback.Tests.Extended.Benchmarks.VersionComparison.V5_9_0 | Benchmarks against Silverback 5.9.0 |
+| Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios | Version comparison scenarios, shared by the version projects |
+| Silverback.Tests.Extended.Benchmarks.VersionComparison.Current | Version comparison against the current repository sources |
+| Silverback.Tests.Extended.Benchmarks.VersionComparison.V5_10_2 | Version comparison against Silverback 5.10.2 |
+| Silverback.Tests.Extended.Benchmarks.VersionComparison.V4_6_2 | Standalone benchmarks against Silverback 4.6.2, predating the shared scenarios |
 
-Current-version projects reference the repository sources; no C# sources are linked. The historical version comparison intentionally uses pinned NuGet packages. The general benchmark project is a friend assembly of `Silverback.Core`, `Silverback.Integration` and `Silverback.Integration.Kafka`. Run it with `dotnet run -c Release --project tests/extended/Silverback.Tests.Extended.Benchmarks -- --filter "*PublisherBenchmark*"`; the additional `--smoke` argument runs each selected benchmark once, just to prove that it runs.
+Current-version projects reference the repository sources; no C# sources are linked. The historical version comparison projects intentionally use pinned NuGet packages. The general benchmark project is a friend assembly of `Silverback.Core`, `Silverback.Integration` and `Silverback.Integration.Kafka`. Run it with `dotnet run -c Release --project tests/extended/Silverback.Tests.Extended.Benchmarks -- --filter "*PublisherBenchmark*"`; the additional `--smoke` argument runs each selected benchmark once, just to prove that it runs.
 
 ## Build and CI
 
@@ -117,12 +118,73 @@ Ad hoc investigation summaries are kept in the repository's ignored `temp/` dire
 
 ## Benchmarks
 
-Run the selected benchmark project in Release configuration, for example:
+The version comparison benchmarks run the same scenarios against different Silverback versions, so that `site/performance.md` can compare each release with the previous one using the same benchmark code every time.
+
+- **Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios** holds all the scenarios and the runner. It doesn't reference Silverback: the scenarios describe the setup they need with a `ScenarioSettings` and call Silverback only through `ISilverbackVersion` and `ISilverbackApi`.
+- Each version project (`Current`, against the repository sources, and `V<major>_<minor>_<patch>`, against the NuGet packages of that version) contains only its `Program.cs` and its `SilverbackVersion.cs`, which implements these interfaces against the public API of its version. That file is the only code that differs between the versions.
+- The 4.6.2 project predates the shared scenarios. It holds the `MediatorBenchmark` and `KafkaProducerBenchmark` behind the published v5.0.0 vs. v4.6.2 numbers, and its `Program.cs` runs only the producer one, which needs the root Kafka services.
+
+### Scenarios
+
+All the scenarios run in process. By default, the broker scenarios run against the mocked brokers and need no Docker. With `--real-brokers`, they run against a single-node Kafka broker (`apache/kafka-native`) and a single-node EMQX broker instead, in Docker (see [Real brokers](#real-brokers)).
+
+| Benchmark | Scenario |
+| --- | --- |
+| `MediatorBenchmark` | `Publish` and `PublishAsync` to one or several sync and async subscribers, with the scenarios of the v5.0.0 vs. v4.6.2 comparison (Silverback subscribes each type once, so the "multiple sync" and "multiple async" rows, which register the same subscriber type three times, invoke a single subscriber) |
+| `MediatorBehaviorsBenchmark` | `PublishAsync` through 5 behaviors that only call the next handler, with and without a new service scope per message (as the consumer does for every message) |
+| `KafkaProduceBenchmark` | Producing a ~200 B JSON message, awaiting each message in turn, with and without trace baggage (only without, and 1,000 messages per iteration, against the real broker) |
+| `KafkaProduceBatchBenchmark` | Producing a batch of 30,000 messages enumerated from an `IEnumerable` or an `IAsyncEnumerable` |
+| `KafkaProduceLargeMessageBenchmark` | Producing a ~64 KB message, awaiting each message in turn, which shows the copies of the message |
+| `KafkaConsumeBenchmark` | Consuming one message at a time, with and without trace baggage |
+| `KafkaConsumeBatchBenchmark` | Consuming batches of 100 messages |
+| `KafkaConsumeStreamBenchmark` | Consuming an unbounded stream (`IAsyncEnumerable`) |
+| `KafkaOutboxBenchmark` | Storing the messages in the in-memory outbox, then running the outbox worker until it has produced them all |
+| `MqttProduceBenchmark` | Producing a ~200 B JSON message with QoS 1, awaiting each message in turn |
+| `MqttConsumeBenchmark` | Consuming with QoS 1 |
+
+The message bus benchmarks use a single host. The broker benchmarks start a new host for each iteration (25 warmup and 15 measured iterations, or 5 warmup iterations against the real brokers), so that the mocked topics don't grow across iterations. Against the real brokers, each host uses its own topic (created on the Kafka broker before the host starts and deleted after it stops), Kafka consumer group and MQTT client IDs. Each iteration produces or consumes a fixed number of messages (`OperationsPerInvoke`), so the mean and the allocations are per message and the `Op/s` column shows the messages per second. The consume benchmarks produce the messages as a batch while the consumer is stopped (with Kafka, its partition is paused too, so that the client doesn't fetch them in the meantime), then measure starting it and consuming them all.
+
+### Running
+
+Run a version project in Release configuration from the repository root, selecting the scenarios with `--filter`:
 
 ```shell
-dotnet run --project tests/extended/Silverback.Tests.Extended.Benchmarks.VersionComparison.Current -c Release -- --filter "*MediatorBenchmark*" "*MockedKafka*"
+dotnet run -c Release --project tests/extended/Silverback.Tests.Extended.Benchmarks.VersionComparison.Current -- --filter "*"
+dotnet run -c Release --project tests/extended/Silverback.Tests.Extended.Benchmarks.VersionComparison.V5_10_2 -- --filter "*Kafka*"
 ```
 
-The benchmarks of the current and 5.9.0 version comparison projects are selected with `--filter` (the 4.6.2 project always runs its Kafka producer benchmark). The `MockedKafka*` ones run against the mocked Kafka broker, while the `KafkaProducerBenchmark` and `KafkaConsumerPipelineBenchmark` need the root Kafka services.
+When the scenarios are selected on the command line (with `--filter` or another BenchmarkDotNet filter, e.g. `--anyCategories`), each selected benchmark class runs in its own process, since the JIT, heap and thread pool state left by the previous scenarios would skew the times of the next ones (by up to about 30 % for the message bus). Without arguments, the switcher asks which scenarios to run, and runs them all in one process. `--list` (e.g. `--list flat`) and `--info` only print the selected scenarios or the environment, without running anything or starting the brokers. The arguments of the runner itself (`--smoke`, `--real-brokers` and `--artifacts`) are read only from the command line, not from a response file. The additional `--smoke` argument runs each selected scenario once, just to prove that it runs, and the process exits with a non-zero code if a scenario failed. The results are written to `BenchmarkDotNet.Artifacts/<version>/results` (e.g. `BenchmarkDotNet.Artifacts/V5_10_2/results`) under the working directory, since all the versions run the same benchmark types. Pass `--artifacts <path>` to keep the results of each pass apart: the version folder is created below it. A whole pass takes about 10 minutes.
 
-`UpdateOlderVersions.ps1` scaffolds an additional historical comparison from the current-version project. It accepts stable package versions and refuses to overwrite an existing comparison, preserving its API adaptations. Adapt the generated workloads to that version and add the project to the extended solution.
+### Real brokers
+
+The additional `--real-brokers` argument runs the broker scenarios against real brokers, so that the results include the client libraries (Confluent.Kafka with librdkafka, and MQTTnet) and the round trip to the broker:
+
+```shell
+dotnet run -c Release --project tests/extended/Silverback.Tests.Extended.Benchmarks.VersionComparison.Current -- --real-brokers --filter "*"
+```
+
+- It needs a running Docker and the scenarios selected on the command line (e.g. with `--filter`), without response files. The process starts the brokers on a Docker network of their own, then runs itself again in a container on that network (from the `mcr.microsoft.com/dotnet/sdk:10.0` image, with the build output mounted), which runs the scenarios and forwards its output. Testcontainers removes the containers and the network at the end. The benchmark process doesn't connect from the host, since the port forwarding of Docker Desktop adds about 40 ms to every round trip.
+- The scenarios therefore run on Linux, in the Docker virtual machine on Windows and macOS: compare the results only with other real-broker results.
+- The message bus scenarios, which connect to no broker, are left out.
+- The results are written to `BenchmarkDotNet.Artifacts/RealBrokers/<version>/results`, apart from the mocked ones. A whole pass takes about 16 minutes. The container runs as root, so on a Linux Docker engine (unlike Docker Desktop) the results are owned by root.
+- The clients run with their default settings, as an application would. Awaiting each produced Kafka message takes about 5 ms, mostly the time the producer lingers before sending (`linger.ms`), so that scenario produces only 1,000 messages per iteration, without trace baggage.
+
+### Methodology
+
+- Run the previous release and the current version in the same session on the same machine, alternating the passes in a balanced order (A/B/B/A), with nothing else running, and average the two passes of each version. The order matters: in back-to-back passes of the outbox scenario on identical code, the second pass of each pair was up to about 10 % slower, whichever version ran second. Never reuse published numbers, which were measured in another session.
+- The scenarios call Silverback through `ISilverbackApi`, which adds a few nanoseconds per call compared with calling `IPublisher` directly. Every version pays the same cost, so the comparison holds, but the message bus times are not comparable with numbers measured by other benchmark code.
+- The allocations repeat to within a few bytes. The message bus times vary by up to about 9 % between the passes, while the mocked broker scenario times vary much more, even within a pass (the standard deviation of the consume batch and stream scenarios reaches about 35 %). The real broker scenario times are steadier: their medians vary by up to about 3 % between the passes of the same version, with a standard deviation of up to about 7 % within a pass. Lead with the allocations per message for the broker scenarios, and show the times only where the difference is clearly above the noise. Some broker scenario iterations take about twice as long as the others (e.g. because of a garbage collection), which inflates the mean: compare the medians of the broker scenarios.
+- The mocked brokers stand in for the Confluent and MQTTnet clients, but their own cost is included in the broker scenarios and can change between the versions (e.g. the 5.10.0 mocked Kafka delayed each delivery report by 10 ms, which 5.10.1 removed). Before comparing, check what changed between the two versions in the testing packages and in the way the broker packages call the client, which decides the path through the mock. Keep a caveat in the docs when the mocks changed, or measure the mock on its own.
+- The real brokers measure what the applications pay, including the client libraries, whose versions come from the dependencies of each Silverback version: a Confluent.Kafka or MQTTnet upgrade shows in these results, and only here. The brokers run on the same machine and compete for its CPU, and the allocations count only the managed memory of the benchmark process (not the native memory of librdkafka). The Kafka produce scenarios that await each message measure mostly the linger of the producer, which hides the overhead of Silverback: compare that overhead in the mocked mode.
+- The outbox scenario pauses the scheduled processing of the outbox worker, so that storing and producing don't overlap and the interval of the worker isn't measured. It stores the messages in chunks of 1,000 and runs the worker after each chunk, until the outbox is empty. The worker reads and produces the messages in batches of the default size (1,000), and awaits the delivery reports of each batch before removing its messages from the outbox. The in-memory outbox keeps the messages in a list and removes each one with a linear search and a shift of the following ones: with all the messages stored at once, the cost per message would grow with their number. This cost is part of the measurement, so a change to the in-memory outbox shows in the results.
+
+### Adding a version
+
+The comparison of a release uses the previous release as its baseline (e.g. 6.0.0 against 5.10.2):
+
+1. Scaffold the project of the new baseline with `./tests/extended/UpdateOlderVersions.ps1 -Versions <version>`, preferably right after its release, while the `Current` project still matches its API. The script accepts stable package versions and refuses to overwrite an existing project. It copies the `Current` project, replacing the references to the repository sources with the packages of that version.
+2. Port the generated `SilverbackVersion.cs` to the API of that version, if it changed since: the scenarios stay untouched.
+3. Add the project to `Silverback.Tests.Extended.slnx`, build the solution with `-c Release -warnaserror` and run `--smoke --filter "*"`, then `--real-brokers --smoke --filter "*"`, to check that every scenario completes in both modes.
+4. Remove the version projects that are no longer compared. The code behind a published comparison stays available at the release tag of its newer version (e.g. `v5.10.0` for the v5.10.0 vs. v5.9.0 numbers): when publishing new numbers, point the source code link of `site/performance.md` to the release tag of the newer version.
+
+When the Silverback API changes, only `Current/SilverbackVersion.cs` is updated. A scenario changed or added in the shared project applies to all the versions, so rerun both sides of the comparison. A scenario needing a new Silverback call extends `ScenarioSettings`, `ISilverbackVersion` or `ISilverbackApi`, and every version project implements it.
