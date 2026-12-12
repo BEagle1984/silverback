@@ -82,12 +82,12 @@ public abstract class HostBenchmark
 
     /// <summary>
     ///     Publishes the message once before the measurement, so that the first measured message doesn't include the initialization of
-    ///     the producer (e.g. the lookup of the topic metadata by the Kafka client).
+    ///     the producer (e.g. the lookup of the topic metadata by the Kafka client). It fails if no producer endpoint handles the message.
     /// </summary>
     /// <param name="message">
     ///     The message to publish.
     /// </param>
-    protected void WarmUpProducer(SampleMessage message) => Api.PublishAsync(message).GetAwaiter().GetResult();
+    protected void WarmUpProducer(SampleMessage message) => Api.PublishHandledAsync(message).GetAwaiter().GetResult();
 
     private void StartHostCore()
     {

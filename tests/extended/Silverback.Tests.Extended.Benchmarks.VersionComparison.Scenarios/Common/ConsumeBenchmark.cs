@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -60,5 +61,9 @@ public abstract class ConsumeBenchmark : HostBenchmark
         // Produced as a batch, since awaiting each message in turn would take minutes with a real broker (e.g. the Kafka producer
         // lingers before sending)
         await Api.PublishBatchAsync(Enumerable.Repeat(SampleMessage.Create(), OperationsCount));
+
+        // The messages consumed before the measurement would make the consumer look faster than it is
+        if (Counter.ReceivedCount > 0)
+            throw new InvalidOperationException("The consumer received some messages while it was supposed to be stopped.");
     }
 }

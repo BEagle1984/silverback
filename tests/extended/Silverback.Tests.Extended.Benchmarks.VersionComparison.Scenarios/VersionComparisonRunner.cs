@@ -67,21 +67,20 @@ public static class VersionComparisonRunner
         Assembly.GetEntryAssembly()?.Location ?? throw new InvalidOperationException("The entry assembly is unknown.");
 
     /// <summary>
-    ///     Runs the scenarios selected by the command line, e.g. <c>--filter "*MediatorBenchmark*"</c> (without arguments, the switcher
-    ///     asks which ones to run). The additional <c>--smoke</c> argument runs each selected scenario once, just to prove that it runs.
-    ///     The <c>--real-brokers</c> argument runs the broker scenarios against real brokers in Docker containers instead of the mocks.
+    ///     Runs the scenarios selected by the command line, e.g. <c>--filter "*MediatorBenchmark*"</c>. The additional <c>--smoke</c>
+    ///     argument runs each selected scenario once, just to prove that it runs. The <c>--real-brokers</c> argument runs the broker
+    ///     scenarios against real brokers in Docker containers instead of the mocks.
     /// </summary>
     /// <remarks>
-    ///     When the scenarios are selected on the command line (with <c>--filter</c> or another filter, e.g. <c>--anyCategories</c>), each
-    ///     benchmark class runs in its own process: the scenarios run in process, and the JIT, heap and thread pool state left by the
-    ///     previous scenarios would otherwise skew the times of the next ones. The results are written to a folder per version (e.g.
+    ///     The scenarios must be selected with <c>--filter</c> or another filter (e.g. <c>--anyCategories</c>). Each benchmark class runs
+    ///     in its own process: the scenarios run in process, and the JIT, heap and thread pool state left by the previous scenarios would
+    ///     otherwise skew the times of the next ones. The results are written to a folder per version (e.g.
     ///     <c>BenchmarkDotNet.Artifacts/V5_10_2</c>), also below the path passed with <c>--artifacts</c>, since all versions run the same
     ///     benchmark types. With <c>--real-brokers</c>, they are written below a <c>RealBrokers</c> folder (e.g.
     ///     <c>BenchmarkDotNet.Artifacts/RealBrokers/V5_10_2</c>), and the message bus scenarios, which connect to no broker, are left out.
-    ///     The real brokers need the scenarios to be selected on the command line, without response files, since the benchmark process then
-    ///     runs in a container on the network of the brokers (see <see cref="RealBrokersEnvironment" />), where the switcher can't ask
-    ///     which scenarios to run. The informational commands (<c>--list</c> and <c>--info</c>) run in this process, without starting the
-    ///     brokers.
+    ///     The benchmark process then runs in a container on the network of the brokers (see <see cref="RealBrokersEnvironment" />), which
+    ///     can't read response files. The informational commands (<c>--list</c>, <c>--info</c>, <c>--help</c> and <c>--version</c>) run in
+    ///     this process, without starting the brokers.
     /// </remarks>
     /// <param name="version">
     ///     The <see cref="ISilverbackVersion" /> of the calling project.
@@ -102,9 +101,14 @@ public static class VersionComparisonRunner
 
         // Parsed as the switcher parses them, so that the selection of the classes (e.g. with --anyCategories), the informational commands
         // and the artifacts option are recognized in every form the switcher accepts
-        (bool isValid, IConfig? parsedConfig, CommandLineOptions? options) = ConfigParser.Parse([.. switcherArgs], NullLogger.Instance);
-        bool isInformational = options != null &&
-                               (options.PrintInformation || options.ListBenchmarkCaseMode != ListBenchmarkCaseMode.Disabled);
+        AccumulationLogger parserLogger = new();
+        (bool isValid, IConfig? parsedConfig, CommandLineOptions? options) = ConfigParser.Parse([.. switcherArgs], parserLogger);
+
+        // The parser returns no options for --help and --version (recognized only on the command line, not in a response file), as for the
+        // invalid arguments, which can include them too. Only its output tells them apart.
+        bool isInformational = options == null
+            ? switcherArgs.Exists(IsHelpOrVersion) && !parserLogger.GetLog().Contains("ERROR(S):", StringComparison.Ordinal)
+            : options.PrintInformation || options.ListBenchmarkCaseMode != ListBenchmarkCaseMode.Disabled;
 
         // Invalid arguments are left to the switcher, which prints the help, while the informational commands run nothing, so they need
         // neither the brokers nor a process per class
@@ -124,6 +128,14 @@ public static class VersionComparisonRunner
 
         IFilter[] filters = [.. parsedConfig.GetFilters()];
 
+        // The switcher would otherwise ask which scenarios to run, and run them all in this process
+        if (filters.Length == 0)
+        {
+            Console.Error.WriteLine($"Select the scenarios to run, e.g. with {FilterArgument} \"*\" to run them all.");
+            Environment.ExitCode = 1;
+            return;
+        }
+
         if (UseRealBrokers && !inBrokersNetwork)
         {
             RunInBrokersNetwork(args, filters, artifactsPath);
@@ -133,13 +145,9 @@ public static class VersionComparisonRunner
             Type benchmarkType = typeof(VersionComparisonRunner).Assembly.GetType(benchmarkTypeName, throwOnError: true)!;
             RunInProcess(BenchmarkSwitcher.FromTypes([benchmarkType]), switcherArgs, smoke, artifactsPath, isInformational: false);
         }
-        else if (filters.Length > 0)
-        {
-            RunIsolated(args, filters);
-        }
         else
         {
-            RunInProcess(BenchmarkSwitcher.FromTypes([.. GetBenchmarkTypes()]), switcherArgs, smoke, artifactsPath, isInformational: false);
+            RunIsolated(args, filters);
         }
     }
 
@@ -185,14 +193,6 @@ public static class VersionComparisonRunner
 
     private static void RunInBrokersNetwork(string[] args, IFilter[] filters, string artifactsPath)
     {
-        if (filters.Length == 0)
-        {
-            Console.Error.WriteLine(
-                $"The real brokers need {FilterArgument} (or another filter), since the scenarios can't be selected interactively.");
-            Environment.ExitCode = 1;
-            return;
-        }
-
         if (args.Any(arg => arg.StartsWith('@')))
         {
             Console.Error.WriteLine("The real brokers don't support response files, which the container can't read.");
@@ -316,6 +316,9 @@ public static class VersionComparisonRunner
 
         return normalizedArgs;
     }
+
+    private static bool IsHelpOrVersion(string arg) =>
+        arg.Equals("--help", StringComparison.OrdinalIgnoreCase) || arg.Equals("--version", StringComparison.OrdinalIgnoreCase);
 
     private static bool RemoveFlag(List<string> args, string flag) =>
         args.RemoveAll(arg => arg.Equals(flag, StringComparison.OrdinalIgnoreCase)) > 0;

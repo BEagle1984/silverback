@@ -19,14 +19,14 @@ namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios;
 public sealed class ScenarioSettings
 {
     /// <summary>
-    ///     The batch size of the outbox worker with its default settings, in all the compared versions. The outbox scenario stores its
-    ///     messages in chunks of this size.
+    ///     The batch size of the outbox worker, set explicitly so that it's the same in all the compared versions, whatever their default.
+    ///     The outbox scenario stores its messages in chunks of this size.
     /// </summary>
     public const int OutboxBatchSize = 1000;
 
     /// <summary>
-    ///     Gets the types of the subscribers to be registered as singletons, in order. Silverback subscribes each type only once, ignoring
-    ///     the duplicates.
+    ///     Gets the types of the subscribers to be registered as singletons, in order. The types must be distinct, since Silverback invokes
+    ///     a type only once, even if it's registered more than once.
     /// </summary>
     public IReadOnlyList<Type> SingletonSubscribers { get; init; } = [];
 
@@ -67,8 +67,8 @@ public sealed class ScenarioSettings
     public bool Produce { get; init; }
 
     /// <summary>
-    ///     Gets a value indicating whether the producer endpoint stores the messages in the in-memory outbox, which an outbox worker with
-    ///     the default settings produces.
+    ///     Gets a value indicating whether the producer endpoint stores the messages in the in-memory outbox, which an outbox worker
+    ///     produces in batches of <see cref="OutboxBatchSize" /> messages.
     /// </summary>
     public bool StoreToOutbox { get; init; }
 

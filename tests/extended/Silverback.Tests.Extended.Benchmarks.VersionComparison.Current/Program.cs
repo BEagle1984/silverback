@@ -7,7 +7,6 @@ namespace Silverback.Tests.Extended.Benchmarks.VersionComparison.Current;
 
 internal static class Program
 {
-    // The scenarios are selected by the command line, e.g. --filter "*MediatorBenchmark*" (without arguments, the switcher asks which
-    // ones to run)
+    // The scenarios are selected by the command line, e.g. --filter "*MediatorBenchmark*"
     private static void Main(string[] args) => VersionComparisonRunner.Run(new SilverbackVersion(), args);
 }
