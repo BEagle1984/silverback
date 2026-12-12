@@ -1,2 +1,5 @@
 # Shell scripts must keep LF line endings to run in bash, regardless of core.autocrlf
 *.sh text eol=lf
+
+# Keep the website out of the GitHub language statistics, which skip docs/ by default but not site/
+site/** linguist-documentation
