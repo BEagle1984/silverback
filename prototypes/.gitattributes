@@ -1,0 +1,2 @@
+# git apply needs the patch exactly as committed
+*.patch -text

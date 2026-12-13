@@ -1,0 +1,1399 @@
+diff --git a/src/Silverback.Integration.Kafka/Messaging/Broker/Kafka/ConsumerChannelsManager.cs b/src/Silverback.Integration.Kafka/Messaging/Broker/Kafka/ConsumerChannelsManager.cs
+index 6d1279406..ef8ac3837 100644
+--- a/src/Silverback.Integration.Kafka/Messaging/Broker/Kafka/ConsumerChannelsManager.cs
++++ b/src/Silverback.Integration.Kafka/Messaging/Broker/Kafka/ConsumerChannelsManager.cs
+@@ -112,7 +112,11 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
+ 
+     protected override IEnumerable<PartitionChannel> GetChannels() => _channels.Values;
+ 
+-    protected override Task StopReadingAsync(PartitionChannel channel) => StopChannelAsync(channel);
++    protected override Task StopReadingAsync(PartitionChannel channel)
++    {
++        Silverback.Messaging.Sequences.LegacyIncarnation.Of(channel.SequenceStore)?.CancelDelays();
++        return StopChannelAsync(channel);
++    }
+ 
+     protected override void Dispose(bool disposing)
+     {
+@@ -199,6 +203,9 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
+             // A pending stop completes and unregisters its channel, so it must not be restarted
+             PartitionChannel replacement = new(_consumer.Configuration.BackpressureLimit, channel.TopicPartition, _logger);
+ 
++            if (Silverback.Messaging.Sequences.LegacyIncarnation.IsDraining)
++                replacement.Predecessor = channel.ReadTask;
++
+             if (_channels.TryUpdate(channel.TopicPartition, replacement, channel))
+                 return replacement;
+ 
+diff --git a/src/Silverback.Integration.Kafka/Messaging/Broker/KafkaConsumer.cs b/src/Silverback.Integration.Kafka/Messaging/Broker/KafkaConsumer.cs
+index a8ff355cb..683714599 100644
+--- a/src/Silverback.Integration.Kafka/Messaging/Broker/KafkaConsumer.cs
++++ b/src/Silverback.Integration.Kafka/Messaging/Broker/KafkaConsumer.cs
+@@ -338,7 +338,15 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
+ 
+         // Callbacks execute inside Consume, so polling cannot enqueue records until this callback returns.
+         // Never hold the assignment lock while draining a handler or aborting a sequence.
++        foreach (PartitionChannel channel in channels)
++        {
++            if (retained.Count == 0 || Environment.GetEnvironmentVariable("SILVERBACK_DRAIN_BUG") != "partial-delay")
++                LegacyIncarnation.Of(channel.SequenceStore)?.CancelDelays();
++        }
++
++        long revocationStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+         Task.WhenAll(channels.Select(_channelsManager.StopChannelAsync)).SafeWait();
++        LegacyIncarnation.Log($"REVOKE channels={channels.Length} ms={System.Diagnostics.Stopwatch.GetElapsedTime(revocationStarted).TotalMilliseconds:0.0}");
+ 
+         lock (_assignmentLock)
+         {
+diff --git a/src/Silverback.Integration.MQTT/Messaging/Broker/Mqtt/ConsumerChannel.cs b/src/Silverback.Integration.MQTT/Messaging/Broker/Mqtt/ConsumerChannel.cs
+index edb034bb9..d3a670562 100644
+--- a/src/Silverback.Integration.MQTT/Messaging/Broker/Mqtt/ConsumerChannel.cs
++++ b/src/Silverback.Integration.MQTT/Messaging/Broker/Mqtt/ConsumerChannel.cs
+@@ -321,7 +321,7 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
+                 node.Value.TaskCompletionSource.TrySetResult(false);
+             }
+ 
+-            if (isObservedByReader || IsReadCanceled)
++            if (isObservedByReader && !Silverback.Messaging.Sequences.LegacyIncarnation.IsDraining || IsReadCanceled)
+                 return false;
+ 
+             // Requested under the lock, so that the reader can't take the messages to be replayed before stopping
+diff --git a/src/Silverback.Integration.MQTT/Messaging/Broker/Mqtt/ConsumerChannelsManager.cs b/src/Silverback.Integration.MQTT/Messaging/Broker/Mqtt/ConsumerChannelsManager.cs
+index 8133fd4e4..48a66427b 100644
+--- a/src/Silverback.Integration.MQTT/Messaging/Broker/Mqtt/ConsumerChannelsManager.cs
++++ b/src/Silverback.Integration.MQTT/Messaging/Broker/Mqtt/ConsumerChannelsManager.cs
+@@ -98,6 +98,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
+         {
+             // Incremented before the reading is canceled, to skip the restarts that would otherwise resume the stopped reader
+             _stopGeneration++;
++            LegacyIncarnation.Of(channel.SequenceStore)?.CancelDelays();
+ 
+             // Cancels the reading synchronously, before awaiting the reader
+             stopReadingTask = base.StopReadingAsync(channel);
+@@ -173,7 +174,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
+                     // The sequence started by the message is rolled back through its identifier (when the sequence is aborted, it's no
+                     // longer pending and its context identifier is used): acknowledge it only after the sequence is processed, unless
+                     // it's rolled back and replayed in the meantime
+-                    Task.Run(() => AcknowledgeAfterSequenceAsync(consumedMessage, replayCount, startedSequence)).FireAndForget();
++                    LegacyIncarnation.Run(channel.SequenceStore, "mqtt-ack-after-sequence", () => AcknowledgeAfterSequenceAsync(consumedMessage, replayCount, startedSequence));
+                     return;
+                 }
+ 
+diff --git a/src/Silverback.Integration/Messaging/Broker/ConsumerChannel`1.cs b/src/Silverback.Integration/Messaging/Broker/ConsumerChannel`1.cs
+index 1188c5786..d029d0346 100644
+--- a/src/Silverback.Integration/Messaging/Broker/ConsumerChannel`1.cs
++++ b/src/Silverback.Integration/Messaging/Broker/ConsumerChannel`1.cs
+@@ -59,6 +59,9 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
+ 
+     public ISequenceStore SequenceStore { get; private set; }
+ 
++    // Dead of the incarnation that this one replaces: the reader starts only afterwards
++    public Task Predecessor { get; set; } = Task.CompletedTask;
++
+     // A reader restarted after a stop gets a new sequence store when the channel is reused (as MQTT does): the work still pending on the
+     // sequences of the stopped reader (e.g., a late abort) must not affect the new sequences with the same id (e.g., the chunk sequence of
+     // a replayed message). Kafka creates a new channel instead.
+@@ -191,9 +194,17 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
+ 
+     public async Task StopReadingAsync()
+     {
++        if (LegacyIncarnation.Of(SequenceStore) is { } incarnation)
++            incarnation.IsEnding = true;
++
+         if (!_readCancellationTokenSource.IsCancellationRequested)
+             await _readCancellationTokenSource.CancelAsync().ConfigureAwait(false);
+ 
++        // PROTOTYPE: the parents being completed wait for their subscribers, which may wait for the next message of a pending child, while
++        // the reader waits for the parent: abort those children, repeatedly since a parent can start completing at any time
++        if (Environment.GetEnvironmentVariable("SILVERBACK_DRAIN_SWEEP") == "1")
++            _ = SweepAsync(SequenceStore, _readTaskCompletionSource.Task);
++
+         // The reader might never stop otherwise, being blocked pushing a message to a child sequence that nothing reads anymore
+         await SequenceStore.AbortParentsOfPendingSequencesAsync(SequenceAbortReason.ConsumerAborted).ConfigureAwait(false);
+         await SequenceStore.AwaitAllProcessingAsync().ConfigureAwait(false);
+@@ -205,6 +216,24 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
+         await _readTaskCompletionSource.Task.ConfigureAwait(false);
+     }
+ 
++    private static async Task SweepAsync(ISequenceStore store, Task readTask)
++    {
++        while (!readTask.IsCompleted)
++        {
++            foreach (ISequence child in store)
++            {
++                if (child is { IsPending: true, IsCompleting: false, ParentSequence: { } parent } && (parent.IsCompleting || parent.IsComplete && Environment.GetEnvironmentVariable("SILVERBACK_DRAIN_BUG") != "completing-only"))
++                {
++                    LegacyIncarnation.Log("SWEPT");
++                    LegacyIncarnation.Of(store)?.MarkCut(child.ParentSequence);
++                    await child.AbortAsync(SequenceAbortReason.ConsumerAborted).ConfigureAwait(false);
++                }
++            }
++
++            await Task.WhenAny(readTask, Task.Delay(50)).ConfigureAwait(false);
++        }
++    }
++
+     public async Task NotifyReadingStoppedAsync(bool hasThrown)
+     {
+         if (_isReading == 0)
+@@ -215,7 +244,18 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
+         // then, so that it can't be restarted while its sequences are being aborted.
+         try
+         {
++            if (LegacyIncarnation.IsSweeping && Environment.GetEnvironmentVariable("SILVERBACK_DRAIN_BUG") != "cut-sweep-only")
++            {
++                foreach (ISequence child in SequenceStore)
++                {
++                    if (child is { IsPending: true, ParentSequence: { } parent })
++                        LegacyIncarnation.Of(SequenceStore)?.MarkCut(parent);
++                }
++            }
++
+             await SequenceStore.AbortAllAsync(SequenceAbortReason.ConsumerAborted).ConfigureAwait(false);
++
++            await LegacyIncarnation.Of(SequenceStore)!.ReaderExitedAsync(Id).ConfigureAwait(false);
+         }
+         finally
+         {
+diff --git a/src/Silverback.Integration/Messaging/Broker/ConsumerChannelsManager`1.cs b/src/Silverback.Integration/Messaging/Broker/ConsumerChannelsManager`1.cs
+index 501eb066c..603519934 100644
+--- a/src/Silverback.Integration/Messaging/Broker/ConsumerChannelsManager`1.cs
++++ b/src/Silverback.Integration/Messaging/Broker/ConsumerChannelsManager`1.cs
+@@ -117,6 +117,9 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
+ 
+         try
+         {
++            await channel.Predecessor.ConfigureAwait(false);
++            Silverback.Messaging.Sequences.LegacyIncarnation.Of(channel.SequenceStore)?.ReaderStarting(_consumer, channel.Id);
++
+             _logger.LogChannelProcessingLoopStarting(_consumer, channel);
+ 
+             while (!channel.ReadCancellationToken.IsCancellationRequested)
+@@ -148,6 +151,14 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
+ 
+         // Notify exactly once, since the channel can be restarted as soon as it's notified and the new loop must not be notified by this
+         // one. Notify before disconnecting, since the disconnection stops the channel and awaits its read task.
++        if (hasThrown && Silverback.Messaging.Sequences.LegacyIncarnation.IsDraining)
++        {
++            // Step 1 of the migration: requested before waiting for Dead, so that the client is visibly disconnecting meanwhile
++            _ = Task.Run(() => _consumer.Client.DisconnectAsync().AsTask());
++            await channel.NotifyReadingStoppedAsync(hasThrown).ConfigureAwait(false);
++            return;
++        }
++
+         await channel.NotifyReadingStoppedAsync(hasThrown).ConfigureAwait(false);
+ 
+         if (hasThrown)
+diff --git a/src/Silverback.Integration/Messaging/Broker/IConsumerChannel.cs b/src/Silverback.Integration/Messaging/Broker/IConsumerChannel.cs
+index ee5701fb6..c67260a76 100644
+--- a/src/Silverback.Integration/Messaging/Broker/IConsumerChannel.cs
++++ b/src/Silverback.Integration/Messaging/Broker/IConsumerChannel.cs
+@@ -65,4 +65,8 @@ internal interface IConsumerChannel
+     ///     A <see cref="Task" /> representing the asynchronous operation.
+     /// </returns>
+     Task NotifyReadingStoppedAsync(bool hasThrown);
++
++    Task Predecessor { get; }
++
++    Silverback.Messaging.Sequences.ISequenceStore SequenceStore { get; }
+ }
+diff --git a/src/Silverback.Integration/Messaging/Consuming/ErrorHandling/RetryErrorPolicy.cs b/src/Silverback.Integration/Messaging/Consuming/ErrorHandling/RetryErrorPolicy.cs
+index 5e5cf360d..95e0ad169 100644
+--- a/src/Silverback.Integration/Messaging/Consuming/ErrorHandling/RetryErrorPolicy.cs
++++ b/src/Silverback.Integration/Messaging/Consuming/ErrorHandling/RetryErrorPolicy.cs
+@@ -151,7 +151,9 @@ public record RetryErrorPolicy : ErrorPolicyBase
+ 
+             _logger.LogRetryDelayWaiting(context.Envelope, delay);
+ 
+-            return Task.Delay(delay);
++            return Silverback.Messaging.Sequences.LegacyIncarnation.IsDraining
++                ? Task.Delay(delay, Silverback.Messaging.Sequences.LegacyIncarnation.Of(context.SequenceStore)?.DelaysToken ?? default).ContinueWith(_ => { }, TaskScheduler.Default)
++                : Task.Delay(delay);
+         }
+     }
+ }
+diff --git a/src/Silverback.Integration/Messaging/Consuming/PublisherConsumerBehavior.cs b/src/Silverback.Integration/Messaging/Consuming/PublisherConsumerBehavior.cs
+index bb4bad661..dd4655459 100644
+--- a/src/Silverback.Integration/Messaging/Consuming/PublisherConsumerBehavior.cs
++++ b/src/Silverback.Integration/Messaging/Consuming/PublisherConsumerBehavior.cs
+@@ -213,14 +213,14 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
+         {
+             // The subscribers couldn't be invoked (e.g., because they can't be resolved): abort the sequence and let the pipeline of this
+             // message handle the exception
+-            await sequence.AbortAsync(StopCancellationHelper.GetSequenceAbortReason(exception, cancellationToken), exception)
++            await sequence.AbortAsync(LegacyIncarnation.GetAbortReason(exception, cancellationToken, sequence), exception)
+                 .ConfigureAwait(false);
+             sequence.EndAdd();
+             throw;
+         }
+         finally
+         {
+-            AbortAndDisposeWhenProcessedAsync(sequence, processingTask).FireAndForget();
++            LegacyIncarnation.Track(context.SequenceStore, "closer", () => AbortAndDisposeWhenProcessedAsync(sequence, processingTask));
+         }
+ 
+         return sequence;
+@@ -304,7 +304,11 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
+ 
+         try
+         {
+-            await context.Consumer.Client.DisconnectAsync().ConfigureAwait(false);
++            // Step 1 of the migration: requested, not awaited, since the disconnection waits for this very task
++            if (LegacyIncarnation.IsDraining && LegacyIncarnation.Bug != "closer-disconnect")
++                _ = Task.Run(() => context.Consumer.Client.DisconnectAsync().AsTask());
++            else
++                await context.Consumer.Client.DisconnectAsync().ConfigureAwait(false);
+         }
+         catch (Exception)
+         {
+@@ -330,7 +334,9 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
+             return Task.CompletedTask;
+         }
+ 
+-        return Task.Run(
++        return LegacyIncarnation.Start(
++            context.SequenceStore,
++            "processing",
+             async () =>
+             {
+                 try
+@@ -383,7 +389,7 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
+                 }
+                 catch (Exception exception)
+                 {
+-                    await sequence.AbortAsync(StopCancellationHelper.GetSequenceAbortReason(exception, cancellationToken), exception)
++                    await sequence.AbortAsync(LegacyIncarnation.GetAbortReason(exception, cancellationToken, sequence), exception)
+                         .ConfigureAwait(false);
+                     throw;
+                 }
+@@ -391,7 +397,6 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
+                 {
+                     _logger.LogSequenceProcessingCompleted(context.Envelope, sequence);
+                 }
+-            },
+-            CancellationToken.None); // Let this task run until completion
++            }); // Let this task run until completion
+     }
+ }
+diff --git a/src/Silverback.Integration/Messaging/Consuming/Transaction/TransactionHandlerConsumerBehavior.cs b/src/Silverback.Integration/Messaging/Consuming/Transaction/TransactionHandlerConsumerBehavior.cs
+index acba7cad2..85a25a2a8 100644
+--- a/src/Silverback.Integration/Messaging/Consuming/Transaction/TransactionHandlerConsumerBehavior.cs
++++ b/src/Silverback.Integration/Messaging/Consuming/Transaction/TransactionHandlerConsumerBehavior.cs
+@@ -326,7 +326,7 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
+     {
+         Task? processingTask = context.ProcessingTask;
+         ISequence sequence = context.GetRequiredSequence();
+-        Task.Run(() => AwaitSequenceProcessingAsync(sequence, processingTask, cancellationToken), CancellationToken.None).FireAndForget();
++        LegacyIncarnation.Run(context.SequenceStore, "awaiter", () => AwaitSequenceProcessingAsync(sequence, processingTask, cancellationToken));
+     }
+ 
+     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception passed to AbortAsync")]
+@@ -357,7 +357,11 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
+             // middle of the outer sequence (batch).
+             if (context.IsSequenceStart)
+             {
+-                if (processedSequence.ParentSequence == null && !IsCompletingOrComplete(processedSequence))
++                if (LegacyIncarnation.IsCut(processedSequence))
++                {
++                    await processedSequence.AbortAsync(SequenceAbortReason.ConsumerAborted).ConfigureAwait(false);
++                }
++                else if (processedSequence.ParentSequence == null && !IsCompletingOrComplete(processedSequence))
+                 {
+                     // The subscriber stopped enumerating before the end of the sequence (or the sequence is being aborted): abort it as
+                     // the SequencerConsumerBehaviorBase does, or await the abort already in progress, instead of committing directly.
+@@ -383,7 +387,7 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
+         }
+         catch (Exception exception)
+         {
+-            SequenceAbortReason abortReason = StopCancellationHelper.GetSequenceAbortReason(exception, cancellationToken);
++            SequenceAbortReason abortReason = LegacyIncarnation.GetAbortReason(exception, cancellationToken, sequence);
+ 
+             if (IsOuterSequenceFailure(context, sequence, exception, out ISequence outerSequence))
+             {
+@@ -484,7 +488,7 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
+         bool isSequenceProcessingAwaiterStarted,
+         CancellationToken cancellationToken)
+     {
+-        await sequence.AbortAsync(StopCancellationHelper.GetSequenceAbortReason(exception, cancellationToken), exception)
++        await sequence.AbortAsync(LegacyIncarnation.GetAbortReason(exception, cancellationToken, sequence), exception)
+             .ConfigureAwait(false);
+ 
+         if (sequence.Length > 0)
+diff --git a/src/Silverback.Integration/Messaging/Sequences/LegacyIncarnation.cs b/src/Silverback.Integration/Messaging/Sequences/LegacyIncarnation.cs
+new file mode 100644
+index 000000000..6b54b5d67
+--- /dev/null
++++ b/src/Silverback.Integration/Messaging/Sequences/LegacyIncarnation.cs
+@@ -0,0 +1,203 @@
++// Copyright (c) 2026 Sergio Aquilini
++// This code is licensed under MIT license (see LICENSE file for details)
++
++#pragma warning disable
++// PROTOTYPE, THROWAWAY (wayfinder ticket 350): the incarnation around today's sequences. One per SequenceStore, i.e. one per reader.
++// Dead = the reader exited and every tracked task finished.
++// SILVERBACK_DRAIN=off only measures; SILVERBACK_DRAIN_CHAOS=<ms> delays the tracked tasks randomly; SILVERBACK_DRAIN_LOG=<file>;
++// SILVERBACK_DRAIN_BUG=<name> reintroduces a known wait cycle, to check that the watchdog sees it.
++
++using System;
++using System.Collections.Generic;
++using System.Diagnostics;
++using System.Linq;
++using System.Threading;
++using System.Threading.Tasks;
++
++namespace Silverback.Messaging.Sequences;
++
++internal sealed class LegacyIncarnation
++{
++    public static readonly bool IsDraining = Environment.GetEnvironmentVariable("SILVERBACK_DRAIN") != "off";
++
++    public static readonly string? Bug = Environment.GetEnvironmentVariable("SILVERBACK_DRAIN_BUG");
++
++    private static readonly int ChaosMilliseconds = int.Parse(Environment.GetEnvironmentVariable("SILVERBACK_DRAIN_CHAOS") ?? "0");
++
++    private static readonly string? LogFile = Environment.GetEnvironmentVariable("SILVERBACK_DRAIN_LOG");
++
++    private static readonly object LogLock = new();
++
++    private static int _lastId;
++
++    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(object, string), LegacyIncarnation> Readers = new();
++
++    private readonly object _lock = new();
++
++    private readonly Dictionary<int, (string Name, long Started)> _tasks = [];
++
++    private readonly TaskCompletionSource _dead = new(TaskCreationOptions.RunContinuationsAsynchronously);
++
++    private readonly CancellationTokenSource _delays = new();
++
++    private int _lastTaskId;
++
++    private long _readerExited;
++
++    private string _outstandingAtExit = "";
++
++    public int Id { get; } = Interlocked.Increment(ref _lastId);
++
++    public CancellationToken DelaysToken => _delays.Token;
++
++    public Task Dead => _dead.Task;
++
++    public static readonly bool IsSweeping = Environment.GetEnvironmentVariable("SILVERBACK_DRAIN_SWEEP") == "1";
++
++    // The parents whose pending child was aborted by the ending: a message of theirs was not received completely, so they must not be
++    // committed even if their subscriber swallows the aborted read and returns normally
++    private readonly System.Collections.Concurrent.ConcurrentDictionary<ISequence, bool> _cut = new();
++
++    public void MarkCut(ISequence parent) => _cut[parent] = true;
++
++    public static bool IsCut(ISequence sequence) =>
++        Environment.GetEnvironmentVariable("SILVERBACK_DRAIN_BUG") != "swallow" && Of(sequence.Context.SequenceStore) is { } incarnation && incarnation._cut.ContainsKey(sequence);
++
++    // Set when the channel is asked to stop (stop, revocation, disconnect or rollback), before anything is aborted
++    public bool IsEnding { get; set; }
++
++    // The consumer's token isn't canceled by a revocation, and it's canceled only after the channels are asked to stop: what tells the
++    // cancellation apart from a failure is the ending of the incarnation
++    public static SequenceAbortReason GetAbortReason(Exception exception, CancellationToken cancellationToken, ISequence sequence) =>
++        IsSweeping && Environment.GetEnvironmentVariable("SILVERBACK_DRAIN_BUG") != "cause" && exception is OperationCanceledException && Of(sequence.Context.SequenceStore) is { IsEnding: true }
++            ? SequenceAbortReason.ConsumerAborted
++            : Silverback.Messaging.Consuming.StopCancellationHelper.GetSequenceAbortReason(exception, cancellationToken);
++
++    public static LegacyIncarnation? Of(ISequenceStore store) => (store as SequenceStore)?.Incarnation;
++
++    public static void Run(ISequenceStore store, string name, Func<Task> action) => _ = Start(store, name, action);
++
++    public static Task Start(ISequenceStore store, string name, Func<Task> action)
++    {
++        LegacyIncarnation? incarnation = Of(store);
++        int id = incarnation?.Enter(name) ?? 0;
++
++        return Task.Run(async () =>
++        {
++            try
++            {
++                await ChaosAsync();
++                await action();
++            }
++            finally
++            {
++                await ChaosAsync();
++                incarnation?.Exit(id);
++            }
++        });
++    }
++
++    // For the task started inline by the caller
++    public static void Track(ISequenceStore store, string name, Func<Task> action)
++    {
++        LegacyIncarnation? incarnation = Of(store);
++        int id = incarnation?.Enter(name) ?? 0;
++        _ = RunAsync();
++
++        async Task RunAsync()
++        {
++            try
++            {
++                await action().ConfigureAwait(false);
++            }
++            finally
++            {
++                incarnation?.Exit(id);
++            }
++        }
++    }
++
++    public static void Log(string line)
++    {
++        if (LogFile == null)
++            return;
++
++        lock (LogLock)
++        {
++            System.IO.File.AppendAllText(LogFile, line + "\n");
++        }
++    }
++
++    // Stop, revocation and disconnect (not the rollback): the pending Retry delay isn't waited for
++    public void CancelDelays() => _delays.Cancel();
++
++    public async Task ReaderExitedAsync(string channelId)
++    {
++        lock (_lock)
++        {
++            _readerExited = Stopwatch.GetTimestamp();
++            _outstandingAtExit = string.Join(",", _tasks.Values.Select(task => task.Name).Order());
++
++            if (_tasks.Count == 0)
++                _dead.TrySetResult();
++        }
++
++        if (!IsDraining)
++            return;
++
++        while (await Task.WhenAny(_dead.Task, Task.Delay(8000)).ConfigureAwait(false) != _dead.Task)
++        {
++            lock (_lock)
++            {
++                Log($"STUCK #{Id} {channelId} waited={Stopwatch.GetElapsedTime(_readerExited).TotalMilliseconds:0} outstanding={string.Join(",", _tasks.Values.Select(task => task.Name).Order())}");
++            }
++        }
++    }
++
++    // Called by the reader before its first read: the previous incarnation of the same channel must be Dead
++    public void ReaderStarting(object consumer, string channelId)
++    {
++        LegacyIncarnation? previous = null;
++        Readers.AddOrUpdate((consumer, channelId), this, (_, current) =>
++        {
++            previous = current;
++            return this;
++        });
++
++        if (previous != null && previous != this && !previous._dead.Task.IsCompleted)
++        {
++            lock (previous._lock)
++            {
++                Log($"OVERLAP #{Id} after #{previous.Id} {channelId} readerExited={previous._readerExited != 0} running={string.Join(",", previous._tasks.Values.Select(task => task.Name).Order())}");
++            }
++        }
++    }
++
++    private static Task ChaosAsync() =>
++        ChaosMilliseconds > 0 && Random.Shared.Next(3) == 0 ? Task.Delay(Random.Shared.Next(ChaosMilliseconds)) : Task.CompletedTask;
++
++    private int Enter(string name)
++    {
++        lock (_lock)
++        {
++            if (_dead.Task.IsCompleted)
++                Log($"LATE #{Id} {name}");
++
++            _tasks[++_lastTaskId] = (name, Stopwatch.GetTimestamp());
++            return _lastTaskId;
++        }
++    }
++
++    private void Exit(int id)
++    {
++        lock (_lock)
++        {
++            _tasks.Remove(id, out (string Name, long Started) task);
++
++            if (_readerExited == 0 || _tasks.Count > 0 || !_dead.TrySetResult())
++                return;
++
++            Log($"DEAD #{Id} after={Stopwatch.GetElapsedTime(_readerExited).TotalMilliseconds:0.0} last={task.Name} outstandingAtExit={_outstandingAtExit}");
++        }
++    }
++}
+diff --git a/src/Silverback.Integration/Messaging/Sequences/RawSequencerConsumerBehavior.cs b/src/Silverback.Integration/Messaging/Sequences/RawSequencerConsumerBehavior.cs
+index 40ccb1cb7..4852dbf47 100644
+--- a/src/Silverback.Integration/Messaging/Sequences/RawSequencerConsumerBehavior.cs
++++ b/src/Silverback.Integration/Messaging/Sequences/RawSequencerConsumerBehavior.cs
+@@ -40,7 +40,7 @@ public class RawSequencerConsumerBehavior : SequencerConsumerBehaviorBase
+         Check.NotNull(context);
+         Check.NotNull(next);
+ 
+-        Task processingTask = Task.Run(async () => await next(context, cancellationToken).ConfigureAwait(false), CancellationToken.None);
++        Task processingTask = LegacyIncarnation.Start(context.SequenceStore, "raw-fork", async () => await next(context, cancellationToken).ConfigureAwait(false));
+ 
+         context.ProcessingTask ??= processingTask;
+ 
+diff --git a/src/Silverback.Integration/Messaging/Sequences/SequenceBase`1.cs b/src/Silverback.Integration/Messaging/Sequences/SequenceBase`1.cs
+index 514d45d66..87f61cd3b 100644
+--- a/src/Silverback.Integration/Messaging/Sequences/SequenceBase`1.cs
++++ b/src/Silverback.Integration/Messaging/Sequences/SequenceBase`1.cs
+@@ -77,6 +77,8 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
+ 
+     private bool _isTimeoutTimerInitialized;
+ 
++    private readonly CancellationTokenSource _timeoutLoop = new();
++
+     // Set by AddCoreAsync when it refuses the message because the timeout elapsed, the sequence was aborted after being found pending or
+     // completed while pushing, or no subscriber pulled the message (see IsMessageRefusedByAbortAddedToNextSequence): accessed only holding
+     // the add semaphore
+@@ -714,6 +716,9 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
+ 
+         _isDisposed = true;
+ 
++        if (LegacyIncarnation.IsDraining)
++            _timeoutLoop.Cancel();
++
+         _logger.LogSequenceDisposing(this);
+ 
+         _abortingTaskCompletionSource?.Task.SafeWait();
+@@ -885,6 +890,9 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
+             await _streamProvider.CompleteAsync(cancellationToken).ConfigureAwait(false);
+             await _addCancellationTokenSource.CancelAsync().ConfigureAwait(false);
+             _completeState = CompleteState.Complete;
++
++            if (LegacyIncarnation.IsDraining)
++                _timeoutLoop.Cancel();
+         }
+         finally
+         {
+@@ -916,7 +924,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
+ 
+         _isTimeoutTimerInitialized = true;
+ 
+-        Task.Run(async () =>
++        LegacyIncarnation.Run(Context.SequenceStore, "timeout-loop", async () =>
+             {
+                 // The interval at which the timeout is enforced again, if the sequence is still pending once it elapsed (e.g. completing,
+                 // or waiting for its other subscribers after a failure)
+@@ -930,17 +938,16 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
+                         if (!IsCompleting)
+                             await EnforceTimeoutIfStillElapsedAsync().ConfigureAwait(false);
+ 
+-                        await Task.Delay(retryInterval).ConfigureAwait(false);
++                        await Task.Delay(retryInterval, _timeoutLoop.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                         continue;
+                     }
+ 
+                     // Wake up when the timeout elapses, re-reading the expiration that each message may have moved forward, but at least
+                     // every second, to stop soon after the sequence ended
+                     double remaining = Math.Ceiling((_timeoutExpiration - DateTime.UtcNow).TotalMilliseconds);
+-                    await Task.Delay((int)Math.Clamp(remaining, 1, MaxTimeoutCheckIntervalMilliseconds)).ConfigureAwait(false);
++                    await Task.Delay((int)Math.Clamp(remaining, 1, MaxTimeoutCheckIntervalMilliseconds), _timeoutLoop.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                 }
+-            })
+-            .FireAndForget();
++            });
+     }
+ 
+     private async Task AbortAsync(SequenceAbortReason reason, Exception? exception, bool isAbortedWithParent)
+@@ -991,6 +998,9 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
+         AbortException = exception;
+         _completeState = CompleteState.Aborted;
+ 
++        if (LegacyIncarnation.IsDraining)
++            _timeoutLoop.Cancel();
++
+         _logger.LogSequenceAborting(this, AbortReason, AbortException);
+ 
+         // Abort pending processing (if still pending), to let AddAsync gracefully complete
+diff --git a/src/Silverback.Integration/Messaging/Sequences/SequenceStore.cs b/src/Silverback.Integration/Messaging/Sequences/SequenceStore.cs
+index 00875c2f1..6b0727965 100644
+--- a/src/Silverback.Integration/Messaging/Sequences/SequenceStore.cs
++++ b/src/Silverback.Integration/Messaging/Sequences/SequenceStore.cs
+@@ -49,6 +49,8 @@ internal sealed class SequenceStore : ISequenceStore
+ 
+     public bool IsDisposed { get; private set; }
+ 
++    public LegacyIncarnation Incarnation { get; } = new();
++
+     public ValueTask<TSequence?> GetAsync<TSequence>(string sequenceId, bool matchPrefix = false)
+         where TSequence : class, ISequence
+     {
+diff --git a/src/Silverback.Integration/Messaging/Sequences/SequencerConsumerBehaviorBase.cs b/src/Silverback.Integration/Messaging/Sequences/SequencerConsumerBehaviorBase.cs
+index 75f5694ff..0a5450f9f 100644
+--- a/src/Silverback.Integration/Messaging/Sequences/SequencerConsumerBehaviorBase.cs
++++ b/src/Silverback.Integration/Messaging/Sequences/SequencerConsumerBehaviorBase.cs
+@@ -126,7 +126,7 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
+             return;
+ 
+         // The token is only used to recognize the cancellation requested by the consumer stop, the monitor must run until completion
+-        Task.Run(() => MonitorProcessingTaskAsync(processingTask, sequence, cancellationToken), CancellationToken.None).FireAndForget();
++        LegacyIncarnation.Run(sequence.Context.SequenceStore, "monitor", () => MonitorProcessingTaskAsync(processingTask, sequence, cancellationToken));
+     }
+ 
+     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception passed to AbortAsync to be logged and forwarded.")]
+@@ -164,7 +164,7 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
+             if (!sequence.IsPending || sequence.ParentSequence != null)
+                 return;
+ 
+-            await sequence.AbortAsync(StopCancellationHelper.GetSequenceAbortReason(exception, cancellationToken), exception)
++            await sequence.AbortAsync(LegacyIncarnation.GetAbortReason(exception, cancellationToken, sequence), exception)
+                 .ConfigureAwait(false);
+         }
+     }
+diff --git a/tests/Silverback.Integration.Tests.E2E/DrainStressTests.cs b/tests/Silverback.Integration.Tests.E2E/DrainStressTests.cs
+new file mode 100644
+index 000000000..0c02165a9
+--- /dev/null
++++ b/tests/Silverback.Integration.Tests.E2E/DrainStressTests.cs
+@@ -0,0 +1,405 @@
++// Copyright (c) 2026 Sergio Aquilini
++// This code is licensed under MIT license (see LICENSE file for details)
++
++#pragma warning disable
++// PROTOTYPE, THROWAWAY (wayfinder ticket 350): seeded random stops, rebalances, rollbacks and reconnections around today's sequences
++
++using System;
++using System.Collections.Concurrent;
++using System.Collections.Generic;
++using System.Globalization;
++using System.Linq;
++using System.Text;
++using System.Threading;
++using System.Threading.Tasks;
++using Microsoft.Extensions.DependencyInjection;
++using Silverback.Configuration;
++using Silverback.Messaging.Broker;
++using Silverback.Messaging.Configuration;
++using Silverback.Messaging.Configuration.Kafka;
++using Silverback.Messaging.Configuration.Mqtt;
++using Silverback.Messaging.Messages;
++using Silverback.Messaging.Sequences;
++using Silverback.Tests.Integration.E2E.TestHost;
++using Silverback.Tests.Integration.E2E.TestTypes;
++using Silverback.Tests.Integration.E2E.TestTypes.Messages;
++using Silverback.Util;
++using Xunit;
++
++namespace Silverback.Tests.Integration.E2E;
++
++public enum StressKind { JsonChunksInBatch, BinaryChunksInBatch, JsonChunks, BinaryChunks, Batch, Streaming }
++
++internal sealed class StressSubscriber
++{
++    private readonly Random _random;
++    private readonly bool _canFail;
++    public readonly ConcurrentDictionary<string, int> Delivered = new();
++
++    public StressSubscriber(int seed, bool canFail) { _random = new Random(seed); _canFail = canFail; }
++
++    public volatile bool IsCalm;
++
++    private int Next(int max) { lock (_random) return _random.Next(max); }
++
++    private Task PauseAsync() => Next(3) == 0 ? Task.Delay(Next(12)) : Task.CompletedTask;
++
++    private void MaybeFail() { if (_canFail && !IsCalm && Next(12) == 0) throw new InvalidOperationException("stress"); }
++
++    public async Task Handle(TestEventOne message) { await PauseAsync(); Delivered.AddOrUpdate(message.ContentEventOne!, 1, (_, n) => n + 1); MaybeFail(); }
++
++    public async Task HandleStream(IAsyncEnumerable<TestEventOne> stream)
++    {
++        await foreach (TestEventOne message in stream)
++        {
++            await Handle(message);
++            if (!IsCalm && Next(25) == 0) return;
++        }
++        await PauseAsync();
++        MaybeFail();
++    }
++
++    public async Task HandleBinary(BinaryMessage message)
++    {
++        int mode = Next(6);
++        if (mode == 0) return; // not read at all
++        byte[] buffer = new byte[4];
++        if (mode == 1) { await message.Content!.ReadAsync(buffer); return; } // read partially
++        while (await message.Content!.ReadAsync(buffer) > 0) { await PauseAsync(); MaybeFail(); }
++    }
++
++    public async Task HandleBinaryStream(IAsyncEnumerable<BinaryMessage> stream)
++    {
++        await foreach (BinaryMessage message in stream)
++        {
++            await HandleBinary(message);
++            if (!IsCalm && Next(25) == 0) return;
++        }
++        await PauseAsync();
++        MaybeFail();
++    }
++}
++
++public static class StressData
++{
++    public static IEnumerable<TheoryDataRow<int>> Seeds()
++    {
++        int first = int.Parse(Environment.GetEnvironmentVariable("STRESS_FIRST") ?? "1");
++        int count = int.Parse(Environment.GetEnvironmentVariable("STRESS_COUNT") ?? "1");
++        return Enumerable.Range(first, count).Select(seed => new TheoryDataRow<int>(seed));
++    }
++
++    private static readonly object LogLock = new();
++
++    public static void Log(string line)
++    {
++        string? file = Environment.GetEnvironmentVariable("SILVERBACK_DRAIN_LOG");
++        if (file != null) lock (LogLock) System.IO.File.AppendAllText(file + ".test", line + "\n");
++    }
++
++    public static async Task Op(string what, Func<Task> op)
++    {
++        try { await op().WaitAsync(TimeSpan.FromSeconds(20)); }
++        catch (TimeoutException) { StressData.Log($"OPSTUCK {what}"); throw new TimeoutException("OPSTUCK " + what); }
++        catch (InvalidOperationException) { }
++    }
++}
++
++public abstract class KafkaDrainStress : KafkaTests
++{
++    private readonly StressKind _kind;
++    protected KafkaDrainStress(ITestOutputHelper output, StressKind kind) : base(output) => _kind = kind;
++
++    [Theory]
++    [MemberData(nameof(StressData.Seeds), MemberType = typeof(StressData))]
++    public async Task Stress(int seed)
++    {
++        Random random = new(seed * 7919 + (int)_kind);
++        StressSubscriber subscriber = new(seed, true);
++        bool binary = _kind is StressKind.BinaryChunksInBatch or StressKind.BinaryChunks;
++        bool batch = _kind is StressKind.JsonChunksInBatch or StressKind.BinaryChunksInBatch or StressKind.Batch;
++        bool chunks = _kind is not (StressKind.Batch or StressKind.Streaming);
++        bool shared = random.Next(2) == 0, cooperative = random.Next(2) == 0;
++        int parallelism = random.Next(1, 4), backpressure = random.Next(1, 5), batchSize = random.Next(2, 6), maxWait = random.Next(20, 80), retryDelay = 1 + random.Next(3) * 25;
++        string label = $"kafka {_kind} seed={seed} shared={shared} coop={cooperative} par={parallelism} bp={backpressure}";
++
++        void Configure(KafkaConsumerConfigurationBuilder consumer)
++        {
++            consumer.WithGroupId(DefaultGroupId).CommitOffsetEach(1).LimitBackpressure(backpressure);
++            if (shared) consumer.ProcessAllPartitionsTogether(); else consumer.ProcessPartitionsIndependently().LimitParallelism(parallelism);
++            if (cooperative) consumer.WithCooperativeStickyPartitionAssignmentStrategy();
++            if (binary) consumer.Consume<BinaryMessage>(Endpoint); else consumer.Consume<TestEventOne>(Endpoint);
++        }
++
++        void Endpoint<T>(KafkaConsumerEndpointConfigurationBuilder<T> endpoint)
++            where T : class
++        {
++            endpoint.ConsumeFrom(DefaultTopicName);
++            if (batch) endpoint.EnableBatchProcessing(batchSize, TimeSpan.FromMilliseconds(maxWait));
++            if (_kind == StressKind.Streaming) endpoint.AllowStreaming();
++            else endpoint.OnError(policy => policy.Retry(2, retry => retry.WithInterval(TimeSpan.FromMilliseconds(retryDelay))).ThenSkip());
++        }
++
++        await Host.ConfigureServicesAndRunAsync(services =>
++        {
++            SilverbackBuilder builder = services.AddLogging().AddSilverback()
++                .WithConnectionToMessageBroker(options => options.AddMockedKafka(mock => mock.WithDefaultPartitionsCount(shared && chunks && seed % 4 != 0 ? 1 : 3)).ManuallyConnect())
++                .AddKafkaClients(clients => clients.WithBootstrapServers("PLAINTEXT://e2e").AddConsumer(Configure).AddConsumer(Configure));
++            if (binary && batch) builder.AddDelegateSubscriber<IAsyncEnumerable<BinaryMessage>>(subscriber.HandleBinaryStream);
++            else if (binary) builder.AddDelegateSubscriber<BinaryMessage>(subscriber.HandleBinary);
++            else if (batch || _kind == StressKind.Streaming) builder.AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(subscriber.HandleStream);
++            else builder.AddDelegateSubscriber<TestEventOne>(subscriber.Handle);
++        });
++
++        KafkaConsumer[] consumers = [.. Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>()];
++        await StressData.Op("connect", () => consumers[0].Client.ConnectAsync().AsTask());
++
++        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
++        int produced = 0;
++        List<string> keys = [];
++
++        async Task ProduceAsync(int count)
++        {
++            for (int i = 0; i < count; i++)
++            {
++                string key = $"m{keys.Count}";
++                keys.Add(key);
++                MessageHeader partition = new(KafkaMessageHeaders.DestinationPartition, (shared && chunks && seed % 4 != 0 ? 0 : keys.Count % 3).ToString(CultureInfo.InvariantCulture));
++                byte[] content = binary ? Encoding.UTF8.GetBytes("0123456789ABCDEF") : Encoding.UTF8.GetBytes($"{{\"ContentEventOne\":\"{key}\"}}");
++                if (!chunks)
++                {
++                    await producer.RawProduceAsync(content, [partition]);
++                    produced++;
++                    continue;
++                }
++
++                int size = (content.Length + 2) / 3;
++                for (int chunk = 0; chunk < 3; chunk++)
++                {
++                    await producer.RawProduceAsync(
++                        content.Skip(chunk * size).Take(size).ToArray(),
++                        [.. HeadersHelper.GetChunkHeaders(key, chunk, 3), partition]);
++                    produced++;
++                    if (random.Next(4) == 0) await Task.Delay(random.Next(6));
++                }
++            }
++        }
++
++        Task producing = Task.CompletedTask;
++        Random actions = new(seed);
++
++        for (int i = 0; i < 8; i++)
++        {
++            await producing;
++            producing = ProduceAsync(random.Next(2, 8));
++            await Task.Delay(actions.Next(40));
++            KafkaConsumer consumer = consumers[actions.Next(2)];
++
++            switch (actions.Next(6))
++            {
++                case 0:
++                    await StressData.Op(label + " connect", () => consumer.Client.ConnectAsync().AsTask());
++                    break;
++                case 1:
++                    await StressData.Op(label + " disconnect", () => consumer.Client.DisconnectAsync().AsTask());
++                    break;
++                case 2:
++                    await StressData.Op(label + " stop", () => consumer.StopAsync().AsTask());
++                    await StressData.Op(label + " start", () => consumer.StartAsync().AsTask());
++                    break;
++                case 3:
++                    await StressData.Op(label + " stop-nowait", () => consumer.StopAsync(false).AsTask());
++                    await StressData.Op(label + " start", () => consumer.StartAsync().AsTask());
++                    break;
++                case 4:
++                    await StressData.Op(label + " reconnect", () => consumer.TriggerReconnectAsync().AsTask());
++                    break;
++                case 5:
++                    await StressData.Op(label + " connect both", () => Task.WhenAll(consumers.Select(c => c.Client.ConnectAsync().AsTask())));
++                    break;
++            }
++        }
++
++        await producing;
++        subscriber.IsCalm = true;
++        DateTime deadline = DateTime.UtcNow.AddSeconds(25);
++        int rounds = 0;
++
++        while (DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) < produced)
++        {
++            foreach (KafkaConsumer consumer in consumers)
++            {
++                if (consumer.Client.Status == ClientStatus.Disconnected)
++                    await StressData.Op(label + " final connect", () => consumer.Client.ConnectAsync().AsTask());
++                else if (consumer.Client.Status == ClientStatus.Initialized)
++                    await StressData.Op(label + " final start", () => consumer.StartAsync().AsTask());
++            }
++
++            if (DateTime.UtcNow > deadline)
++            {
++                StressData.Log($"STALLED {label} committed={DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName)}/{produced}");
++                throw new TimeoutException("STALLED " + label);
++            }
++
++            // A skipped incomplete message is committed only by the next commit
++            if (++rounds % 50 == 0)
++            {
++                for (int partition = 0; partition < 3; partition++)
++                {
++                    byte[] content = binary ? [1, 2, 3] : Encoding.UTF8.GetBytes("{\"ContentEventOne\":\"filler\"}");
++                    await producer.RawProduceAsync(content, [new MessageHeader(KafkaMessageHeaders.DestinationPartition, partition.ToString(CultureInfo.InvariantCulture))]);
++                    produced++;
++                }
++            }
++
++            await Task.Delay(10);
++        }
++
++        string[] lost = binary || shared && chunks && seed % 4 == 0 ? [] : [.. keys.Where(key => !subscriber.Delivered.ContainsKey(key))];
++        if (lost.Length > 0) { StressData.Log($"LOST {label} {string.Join(",", lost)}"); throw new InvalidOperationException("LOST " + label); }
++        StressData.Log($"OK {label}");
++    }
++}
++
++public class KafkaDrainStress1(ITestOutputHelper output) : KafkaDrainStress(output, StressKind.JsonChunksInBatch);
++public class KafkaDrainStress2(ITestOutputHelper output) : KafkaDrainStress(output, StressKind.BinaryChunksInBatch);
++public class KafkaDrainStress3(ITestOutputHelper output) : KafkaDrainStress(output, StressKind.JsonChunks);
++public class KafkaDrainStress4(ITestOutputHelper output) : KafkaDrainStress(output, StressKind.BinaryChunks);
++public class KafkaDrainStress5(ITestOutputHelper output) : KafkaDrainStress(output, StressKind.Batch);
++public class KafkaDrainStress6(ITestOutputHelper output) : KafkaDrainStress(output, StressKind.Streaming);
++
++public abstract class MqttDrainStress : MqttTests
++{
++    private readonly StressKind _kind;
++    protected MqttDrainStress(ITestOutputHelper output, StressKind kind) : base(output) => _kind = kind;
++
++    [Theory]
++    [MemberData(nameof(StressData.Seeds), MemberType = typeof(StressData))]
++    public async Task Stress(int seed)
++    {
++        Random random = new(seed * 7919 + (int)_kind);
++        StressSubscriber subscriber = new(seed, true);
++        bool binary = _kind is StressKind.BinaryChunks or StressKind.BinaryChunksInBatch, batch = _kind is StressKind.Batch or StressKind.JsonChunksInBatch or StressKind.BinaryChunksInBatch, chunks = _kind is not (StressKind.Batch or StressKind.Streaming);
++        int parallelism = random.Next(1, 4), backpressure = random.Next(1, 5), batchSize = random.Next(2, 6), maxWait = random.Next(20, 80), retryDelay = 1 + random.Next(3) * 25;
++        string label = $"mqtt {_kind} seed={seed} par={parallelism} bp={backpressure}";
++
++        void Endpoint<T>(MqttConsumerEndpointConfigurationBuilder<T> endpoint)
++            where T : class
++        {
++            endpoint.ConsumeFrom(DefaultTopicName).WithAtLeastOnceQoS();
++            if (batch) endpoint.EnableBatchProcessing(batchSize, TimeSpan.FromMilliseconds(maxWait));
++            if (_kind == StressKind.Streaming) endpoint.AllowStreaming();
++            else endpoint.OnError(policy => policy.Retry(2, retry => retry.WithInterval(TimeSpan.FromMilliseconds(retryDelay))).ThenSkip());
++        }
++
++        await Host.ConfigureServicesAndRunAsync(services =>
++        {
++            SilverbackBuilder builder = services.AddLogging().AddSilverback()
++                .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
++                .AddMqttClients(clients => clients.ConnectViaTcp("e2e-mqtt-broker").AddClient(client =>
++                {
++                    client.WithClientId(DefaultClientId).RequestPersistentSession().LimitBackpressure(backpressure).EnableParallelProcessing(parallelism);
++                    if (binary) client.Consume<BinaryMessage>(Endpoint); else client.Consume<TestEventOne>(Endpoint);
++                }));
++            if (binary && batch) builder.AddDelegateSubscriber<IAsyncEnumerable<BinaryMessage>>(subscriber.HandleBinaryStream);
++            else if (binary) builder.AddDelegateSubscriber<BinaryMessage>(subscriber.HandleBinary);
++            else if (batch || _kind == StressKind.Streaming) builder.AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(subscriber.HandleStream);
++            else builder.AddDelegateSubscriber<TestEventOne>(subscriber.Handle);
++        });
++
++        MqttConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<MqttConsumer>().Single();
++        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
++        List<string> keys = [];
++
++        async Task ProduceAsync(int count)
++        {
++            for (int i = 0; i < count; i++)
++            {
++                string key = $"m{keys.Count}";
++                keys.Add(key);
++                byte[] content = binary ? Encoding.UTF8.GetBytes("0123456789ABCDEF") : Encoding.UTF8.GetBytes($"{{\"ContentEventOne\":\"{key}\"}}");
++                if (!chunks)
++                {
++                    await producer.RawProduceAsync(content);
++                    continue;
++                }
++
++                int size = (content.Length + 2) / 3;
++                for (int chunk = 0; chunk < 3; chunk++)
++                {
++                    await producer.RawProduceAsync(
++                        content.Skip(chunk * size).Take(size).ToArray(),
++                        [
++                            new MessageHeader(MqttMessageHeaders.ChunkMessageId, key),
++                            new MessageHeader(DefaultMessageHeaders.ChunkIndex, chunk.ToString(CultureInfo.InvariantCulture)),
++                            new MessageHeader(DefaultMessageHeaders.ChunksCount, "3")
++                        ]);
++                }
++            }
++        }
++
++        Task producing = Task.CompletedTask;
++        Random actions = new(seed);
++
++        for (int i = 0; i < 8; i++)
++        {
++            await producing;
++            producing = ProduceAsync(random.Next(2, 8));
++            await Task.Delay(actions.Next(40));
++
++            switch (actions.Next(5))
++            {
++                case 0:
++                    await StressData.Op(label + " connect", () => consumer.Client.ConnectAsync().AsTask());
++                    break;
++                case 1:
++                    await StressData.Op(label + " disconnect", () => consumer.Client.DisconnectAsync().AsTask());
++                    await StressData.Op(label + " connect", () => consumer.Client.ConnectAsync().AsTask());
++                    break;
++                case 2:
++                    await StressData.Op(label + " stop", () => consumer.StopAsync().AsTask());
++                    await StressData.Op(label + " start", () => consumer.StartAsync().AsTask());
++                    break;
++                case 3:
++                    await StressData.Op(label + " stop-nowait", () => consumer.StopAsync(false).AsTask());
++                    await StressData.Op(label + " start", () => consumer.StartAsync().AsTask());
++                    break;
++                case 4:
++                    await StressData.Op(label + " reconnect", () => consumer.TriggerReconnectAsync().AsTask());
++                    break;
++            }
++        }
++
++        await producing;
++        subscriber.IsCalm = true;
++        DateTime deadline = DateTime.UtcNow.AddSeconds(25);
++        int quiet = 0;
++
++        while (quiet < 5)
++        {
++            if (consumer.Client.Status == ClientStatus.Disconnected)
++                await StressData.Op(label + " final connect", () => consumer.Client.ConnectAsync().AsTask());
++            else if (consumer.Client.Status == ClientStatus.Initialized)
++                await StressData.Op(label + " final start", () => consumer.StartAsync().AsTask());
++
++            quiet = DefaultClientSession.GetPendingMessagesCount() == 0 ? quiet + 1 : 0;
++
++            if (DateTime.UtcNow > deadline)
++            {
++                StressData.Log($"STALLED {label} pending={DefaultClientSession.GetPendingMessagesCount()}");
++                throw new TimeoutException("STALLED " + label);
++            }
++
++            await Task.Delay(10);
++        }
++
++        string[] lost = binary ? [] : [.. keys.Where(key => !subscriber.Delivered.ContainsKey(key))];
++        if (lost.Length > 0) { StressData.Log($"LOST {label} {string.Join(",", lost)}"); throw new InvalidOperationException("LOST " + label); }
++        StressData.Log($"OK {label}");
++    }
++}
++
++public class MqttDrainStress1(ITestOutputHelper output) : MqttDrainStress(output, StressKind.JsonChunks);
++public class MqttDrainStress2(ITestOutputHelper output) : MqttDrainStress(output, StressKind.BinaryChunks);
++public class MqttDrainStress3(ITestOutputHelper output) : MqttDrainStress(output, StressKind.Batch);
++public class MqttDrainStress4(ITestOutputHelper output) : MqttDrainStress(output, StressKind.Streaming);
+diff --git a/tests/Silverback.Integration.Tests.E2E/Kafka/StreamingTests.ProcessingFail.cs b/tests/Silverback.Integration.Tests.E2E/Kafka/StreamingTests.ProcessingFail.cs
+index 9ae4b8eb6..5803c2e4a 100644
+--- a/tests/Silverback.Integration.Tests.E2E/Kafka/StreamingTests.ProcessingFail.cs
++++ b/tests/Silverback.Integration.Tests.E2E/Kafka/StreamingTests.ProcessingFail.cs
+@@ -532,7 +532,7 @@ public partial class StreamingTests
+ 
+         // Keep handling the error until the next message disconnects the consumer
+         StopCallback callback = new(() => AsyncTestingUtil.WaitAsync(() =>
+-            Helper.GetConsumerForEndpoint(DefaultTopicName).Client.Status == ClientStatus.Disconnected));
++            Helper.GetConsumerForEndpoint(DefaultTopicName).Client.Status != ClientStatus.Initialized));
+ 
+         await Host.ConfigureServicesAndRunAsync(services => services
+             .AddLogging()
+diff --git a/tests/Silverback.Integration.Tests.E2E/Mqtt/StreamingTests.ProcessingFail.cs b/tests/Silverback.Integration.Tests.E2E/Mqtt/StreamingTests.ProcessingFail.cs
+index 33b5384fc..aa20dd705 100644
+--- a/tests/Silverback.Integration.Tests.E2E/Mqtt/StreamingTests.ProcessingFail.cs
++++ b/tests/Silverback.Integration.Tests.E2E/Mqtt/StreamingTests.ProcessingFail.cs
+@@ -369,7 +369,7 @@ public partial class StreamingTests
+ 
+         // Keep handling the error until the next message disconnects the consumer
+         StopCallback callback = new(() => AsyncTestingUtil.WaitAsync(() =>
+-            Helper.GetConsumerForEndpoint(DefaultTopicName).Client.Status == ClientStatus.Disconnected));
++            Helper.GetConsumerForEndpoint(DefaultTopicName).Client.Status != ClientStatus.Initialized));
+ 
+         await Host.ConfigureServicesAndRunAsync(services => services
+             .AddLogging()
+diff --git a/tests/Silverback.Integration.Tests.E2E/NestedStopMqttTests.cs b/tests/Silverback.Integration.Tests.E2E/NestedStopMqttTests.cs
+new file mode 100644
+index 000000000..0af5760d3
+--- /dev/null
++++ b/tests/Silverback.Integration.Tests.E2E/NestedStopMqttTests.cs
+@@ -0,0 +1,92 @@
++// Copyright (c) 2026 Sergio Aquilini
++// This code is licensed under MIT license (see LICENSE file for details)
++
++#pragma warning disable
++using System;
++using System.Collections.Generic;
++using System.Globalization;
++using System.Linq;
++using System.Threading.Tasks;
++using Microsoft.Extensions.DependencyInjection;
++using Shouldly;
++using Silverback.Configuration;
++using Silverback.Messaging.Broker;
++using Silverback.Messaging.Broker.Behaviors;
++using Silverback.Messaging.Configuration;
++using Silverback.Messaging.Messages;
++using Silverback.Messaging.Sequences;
++using Silverback.Tests.Integration.E2E.TestHost;
++using Silverback.Util;
++using Xunit;
++
++namespace Silverback.Tests.Integration.E2E;
++
++public class PairSequence : Sequence
++{
++    public PairSequence(string id, ConsumerPipelineContext context) : base(id, context) => TotalLength = 2;
++}
++
++public class PairReader : SequenceReaderBase
++{
++    public override ValueTask<bool> CanHandleAsync(ConsumerPipelineContext context) => ValueTask.FromResult(true);
++
++    protected override ValueTask<string> GetSequenceIdAsync(ConsumerPipelineContext context) =>
++        ValueTask.FromResult("pair" + context.Envelope.Headers.GetValue("pair"));
++
++    protected override ValueTask<bool> IsNewSequenceAsync(string sequenceId, ConsumerPipelineContext context) =>
++        ValueTask.FromResult(context.Envelope.Headers.GetValue("new") == "1");
++
++    protected override ISequence CreateNewSequenceCore(string sequenceId, ConsumerPipelineContext context) => new PairSequence(sequenceId, context);
++}
++
++public class NestedStopMqttTests(ITestOutputHelper output) : MqttTests(output)
++{
++    [Theory]
++    [InlineData("custom")]
++    [InlineData("batch1")]
++    public async Task StopMqtt(string how)
++    {
++        TaskCompletionSource reading = new();
++
++        await Host.ConfigureServicesAndRunAsync(services =>
++        {
++            var builder = services.AddLogging().AddSilverback()
++                .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
++                .AddMqttClients(clients => clients.ConnectViaTcp("e2e-mqtt-broker")
++                    .AddClient(client => client.WithClientId(DefaultClientId)
++                        .Consume<BinaryMessage>(endpoint =>
++                        {
++                            endpoint.ConsumeFrom(DefaultTopicName).WithAtLeastOnceQoS().WithSequenceTimeout(TimeSpan.FromSeconds(40));
++                            if (how == "batch1") endpoint.EnableBatchProcessing(1);
++                        })))
++                .AddDelegateSubscriber<IAsyncEnumerable<BinaryMessage>>(Handle);
++            if (how == "custom") builder.AddSingletonSequenceReader<PairReader>();
++        });
++
++        async Task Handle(IAsyncEnumerable<BinaryMessage> batch)
++        {
++            List<BinaryMessage> all = [];
++            await foreach (BinaryMessage message in batch) all.Add(message);
++            Console.WriteLine($"{how} collected {all.Count}");
++            reading.TrySetResult();
++            foreach (BinaryMessage message in all) await message.Content.ReadAllAsync();
++        }
++
++        MessageHeader[] H(string pair, bool isNew) => [new("pair", pair), new("new", isNew ? "1" : "0")];
++        IProducer producer = Helper.GetProducer(p => p.ConnectViaTcp("e2e-mqtt-broker").WithClientId("raw")
++            .Produce<BinaryMessage>(endpoint => endpoint.ProduceTo(DefaultTopicName).WithAtLeastOnceQoS()));
++
++        if (how == "custom")
++            await producer.RawProduceAsync(new byte[] { 7 }, H("a", true));
++
++        await producer.RawProduceAsync(
++            new byte[] { 1, 2, 3 },
++            [.. H("a", false), new(MqttMessageHeaders.ChunkMessageId, "c"), new(DefaultMessageHeaders.ChunkIndex, "0"), new(DefaultMessageHeaders.ChunksCount, "3")]);
++        await reading.Task.WaitAsync(TimeSpan.FromSeconds(5));
++        await producer.RawProduceAsync(new byte[] { 9 }, H("b", true));
++        await Task.Delay(500);
++
++        IConsumer consumer = Helper.GetConsumerForEndpoint(DefaultTopicName);
++        await Should.NotThrowAsync(() => consumer.StopAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10)));
++    }
++}
+diff --git a/tests/Silverback.Integration.Tests.E2E/NestedStopTests.cs b/tests/Silverback.Integration.Tests.E2E/NestedStopTests.cs
+new file mode 100644
+index 000000000..9733a72b5
+--- /dev/null
++++ b/tests/Silverback.Integration.Tests.E2E/NestedStopTests.cs
+@@ -0,0 +1,207 @@
++// Copyright (c) 2026 Sergio Aquilini
++// This code is licensed under MIT license (see LICENSE file for details)
++
++#pragma warning disable
++// PROTOTYPE, THROWAWAY (wayfinder ticket 350): the stop of a batch completed by its max wait time while its subscriber reads a chunked
++// binary message whose next chunk never comes
++
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using System.Threading;
++using System.Threading.Tasks;
++using Microsoft.Extensions.DependencyInjection;
++using Shouldly;
++using Silverback.Configuration;
++using Silverback.Messaging.Broker;
++using Silverback.Messaging.Configuration;
++using Silverback.Messaging.Messages;
++using Silverback.Tests.Integration.E2E.TestHost;
++using Silverback.Tests.Integration.E2E.TestTypes;
++using Silverback.Util;
++using Xunit;
++
++namespace Silverback.Tests.Integration.E2E;
++
++public class NestedStopTests(ITestOutputHelper output) : KafkaTests(output)
++{
++    // The shared channel keeps one partition: the revoked callback must not wait for the Retry delay
++    [Fact]
++    public async Task StopPartialRevocationDuringRetryDelay()
++    {
++        TaskCompletionSource failed = new();
++        await Host.ConfigureServicesAndRunAsync(services => services
++            .AddLogging()
++            .AddSilverback()
++            .WithConnectionToMessageBroker(options => options.AddMockedKafka(mock => mock.WithDefaultPartitionsCount(2)).ManuallyConnect())
++            .AddKafkaClients(clients => clients
++                .WithBootstrapServers("PLAINTEXT://e2e")
++                .AddConsumer(consumer => consumer
++                    .WithGroupId(DefaultGroupId).WithClientId("a").ProcessAllPartitionsTogether()
++                    .WithCooperativeStickyPartitionAssignmentStrategy()
++                    .Consume<BinaryMessage>(endpoint => endpoint.ConsumeFrom(DefaultTopicName).OnError(policy => policy.Retry(100, retry => retry.WithInterval(TimeSpan.FromSeconds(15))))))
++                .AddConsumer(consumer => consumer
++                    .WithGroupId(DefaultGroupId).WithClientId("b").ProcessAllPartitionsTogether()
++                    .WithCooperativeStickyPartitionAssignmentStrategy()
++                    .Consume<BinaryMessage>(endpoint => endpoint.ConsumeFrom(DefaultTopicName).OnError(policy => policy.Retry(100, retry => retry.WithInterval(TimeSpan.FromSeconds(15)))))))
++            .AddDelegateSubscriber<BinaryMessage>(Handle));
++
++        void Handle(BinaryMessage message)
++        {
++            failed.TrySetResult();
++            throw new InvalidOperationException("retry");
++        }
++
++        KafkaConsumer[] consumers = [.. Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().OrderBy(consumer => consumer.Configuration.ClientId)];
++        await consumers[0].Client.ConnectAsync();
++        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
++        for (byte i = 0; i < 4; i++)
++            await producer.RawProduceAsync(new byte[] { i }, HeadersHelper.GetHeaders(i.ToString()));
++        await failed.Task.WaitAsync(TimeSpan.FromSeconds(5));
++        await Task.Delay(200);
++
++        System.Diagnostics.Stopwatch stopwatch = System.Diagnostics.Stopwatch.StartNew();
++        await consumers[1].Client.ConnectAsync();
++        while (consumers[1].Client.Assignment.Count == 0 && stopwatch.Elapsed < TimeSpan.FromSeconds(8))
++            await Task.Delay(20);
++
++        Console.WriteLine($"partial revocation took {stopwatch.ElapsedMilliseconds} ms");
++        consumers[0].Client.Assignment.Count.ShouldBe(1);
++        consumers[1].Client.Assignment.Count.ShouldBe(1);
++    }
++
++    [Theory]
++    [InlineData("stop", true)]
++    [InlineData("stop", false)]
++    [InlineData("rebalance", true)]
++    [InlineData("rebalance", false)]
++    [InlineData("restart", true)]
++    [InlineData("swallow-stop", true)]
++    [InlineData("swallow-rebalance", true)]
++    [InlineData("swallow-stop", false)]
++    [InlineData("swallow-rebalance", false)]
++    [InlineData("collect-stop", true)]
++    [InlineData("collect-stop", false)]
++    [InlineData("collect-rebalance", true)]
++    [InlineData("collect-rebalance", false)]
++    [InlineData("collect-swallow-stop", true)]
++    [InlineData("collect-swallow-stop", false)]
++    [InlineData("collect-swallow-rebalance", true)]
++    public async Task Stop(string how, bool followedByPlainMessage)
++    {
++        TaskCompletionSource reading = new();
++        TaskCompletionSource ended = new();
++        System.Collections.Generic.List<byte> delivered = [];
++        bool swallowed = false;
++
++        await Host.ConfigureServicesAndRunAsync(services => services
++            .AddLogging()
++            .AddSilverback()
++            .WithConnectionToMessageBroker(options => options.AddMockedKafka(mock => mock.WithDefaultPartitionsCount(1)).ManuallyConnect())
++            .AddKafkaClients(clients => clients
++                .WithBootstrapServers("PLAINTEXT://e2e")
++                .AddConsumer(consumer => consumer
++                    .WithGroupId(DefaultGroupId).WithClientId("a")
++                    .Consume<BinaryMessage>(endpoint => endpoint
++                        .ConsumeFrom(DefaultTopicName)
++                        .EnableBatchProcessing(10, TimeSpan.FromMilliseconds(200))
++                        .WithSequenceTimeout(TimeSpan.FromSeconds(how == "restart" ? 6 : 40)).OnError(policy => { if (how == "restart") policy.Skip(); else policy.Stop(); })))
++                .AddConsumer(consumer => consumer
++                    .WithGroupId(DefaultGroupId).WithClientId("b")
++                    .Consume<BinaryMessage>(endpoint => endpoint.ConsumeFrom(DefaultTopicName).EnableBatchProcessing(10))))
++            .AddDelegateSubscriber<IAsyncEnumerable<BinaryMessage>>(HandleBatch));
++
++        async Task HandleBatch(IAsyncEnumerable<BinaryMessage> batch)
++        {
++            try
++            {
++                if (how.StartsWith("collect"))
++                {
++                    List<BinaryMessage> all = [];
++                    await foreach (BinaryMessage message in batch) { all.Add(message); reading.TrySetResult(); }
++                    foreach (BinaryMessage message in all)
++                    {
++                        try { await message.Content.ReadAllAsync(); }
++                        catch (Exception) when (how.Contains("swallow")) { swallowed = true; return; }
++                    }
++                    return;
++                }
++
++                await foreach (BinaryMessage message in batch)
++                {
++                    reading.TrySetResult();
++                    byte[]? content;
++                    try { content = await message.Content.ReadAllAsync(); }
++                    catch (Exception) when (how.StartsWith("swallow")) { swallowed = true; return; }
++                    lock (delivered) delivered.Add(content![0]);
++                }
++            }
++            finally
++            {
++                ended.TrySetResult();
++            }
++        }
++
++        KafkaConsumer[] consumers = [.. Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().OrderBy(consumer => consumer.Configuration.ClientId)];
++        await consumers[0].Client.ConnectAsync();
++        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
++
++        // The dead chunked message isn't the first one of the batch, which therefore has its own consumer transaction
++        if (how.Contains("swallow"))
++            await producer.RawProduceAsync(new byte[] { 7 }, HeadersHelper.GetHeaders("0"));
++
++        // The producer died after the first chunk
++        await producer.RawProduceAsync(new byte[] { 1, 2, 3 }, HeadersHelper.GetChunkHeaders("1", 0, 3));
++        await reading.Task.WaitAsync(TimeSpan.FromSeconds(5));
++        await Task.Delay(50);
++
++        if (followedByPlainMessage)
++            await producer.RawProduceAsync(new byte[] { 9 }, HeadersHelper.GetHeaders("2"));
++
++        await Task.Delay(1000); // the batch's max wait time elapses
++
++        Task action = how.EndsWith("stop") || how == "restart"
++            ? consumers[0].StopAsync().AsTask()
++            : Task.Run(async () =>
++            {
++                await consumers[1].Client.ConnectAsync();
++                await ended.Task;
++            });
++
++        await Should.NotThrowAsync(() => action.WaitAsync(TimeSpan.FromSeconds(10)));
++
++        if (how.Contains("swallow"))
++        {
++            await Task.Delay(500);
++            swallowed.ShouldBeTrue();
++
++            // The chunk must not be committed: the subscriber never got the message
++            DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBeLessThanOrEqualTo(1);
++        }
++
++        if (how == "restart")
++        {
++            // Nothing was committed by the stopped batch, and the plain message is delivered after the restart
++            consumers[0].Client.Status.ShouldBe(ClientStatus.Initialized);
++            DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(0);
++            delivered.ShouldBeEmpty();
++            Console.WriteLine($"RESTART status={consumers[0].Client.Status}");
++            if (consumers[0].Client.Status != ClientStatus.Initialized) { await Task.Delay(500); await consumers[0].Client.ConnectAsync(); }
++            await consumers[0].StartAsync();
++            DateTime deadline = DateTime.UtcNow.AddSeconds(20);
++            while (DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) < 2 && DateTime.UtcNow < deadline) await Task.Delay(50);
++            DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(2);
++            delivered.ShouldBe(new byte[] { 9 });
++        }
++
++        // The stop isn't an error: no error policy is applied, hence the client stays connected
++        if (!how.Contains("swallow") && how != "restart")
++        {
++            await Task.Delay(300);
++            consumers[0].Client.Status.ShouldBe(ClientStatus.Initialized);
++        }
++
++        if (Environment.GetEnvironmentVariable("SHOW_LOGS") != null)
++            throw new InvalidOperationException("PASSED");
++    }
++}

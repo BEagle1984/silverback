@@ -1,0 +1,7 @@
+<Project>
+    <!-- PROTOTYPE: cuts the inheritance from the repository's props, so that the analyzers and the central packages don't apply -->
+    <PropertyGroup>
+        <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+        <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    </PropertyGroup>
+</Project>
