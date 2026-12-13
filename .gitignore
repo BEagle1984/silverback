@@ -376,3 +376,4 @@ samples/temp/
 
 # Temporary investigation notes, reports and scratch files
 /temp/
+/.scratch/
