@@ -17,12 +17,21 @@ internal class CooperativeStickyRebalanceStrategy : IRebalanceStrategy
         Dictionary<IMockedConfluentConsumer, List<TopicPartition>> assignedPartitions = [];
         Dictionary<IMockedConfluentConsumer, List<TopicPartition>> revokedPartitions = [];
 
+        foreach (SubscriptionPartitionAssignment assignment in partitionAssignments)
+        {
+            RevokeUnsubscribedPartitions(assignment, revokedPartitions);
+        }
+
         IEnumerable<IGrouping<string, TopicPartition>> partitionsByTopic =
             partitionsToAssign.GroupBy(topicPartition => topicPartition.Topic);
 
         foreach (IGrouping<string, TopicPartition> topicPartitions in partitionsByTopic)
         {
             List<SubscriptionPartitionAssignment> partitionAssignmentsForTopic = [.. partitionAssignments.Where(assignment => assignment.IsSubscribedTo(topicPartitions.Key))];
+
+            // The consumers might be changing their subscription, which triggers another rebalance
+            if (partitionAssignmentsForTopic.Count == 0)
+                continue;
 
             AssignTopicPartitions(
                 [.. topicPartitions],
@@ -34,6 +43,20 @@ internal class CooperativeStickyRebalanceStrategy : IRebalanceStrategy
         return new RebalanceResult(
             assignedPartitions.ToDictionary(pair => pair.Key, pair => pair.Value.AsReadOnlyCollection()),
             revokedPartitions.ToDictionary(pair => pair.Key, pair => pair.Value.AsReadOnlyCollection()));
+    }
+
+    private static void RevokeUnsubscribedPartitions(
+        SubscriptionPartitionAssignment assignment,
+        Dictionary<IMockedConfluentConsumer, List<TopicPartition>> revokedPartitions)
+    {
+        List<TopicPartition> unsubscribedPartitions =
+            [.. assignment.Partitions.Where(topicPartition => !assignment.IsSubscribedTo(topicPartition.Topic))];
+
+        if (unsubscribedPartitions.Count == 0)
+            return;
+
+        revokedPartitions.GetOrAddDefault(assignment.Consumer).AddRange(unsubscribedPartitions);
+        unsubscribedPartitions.ForEach(topicPartition => assignment.Partitions.Remove(topicPartition));
     }
 
     private static void AssignTopicPartitions(
