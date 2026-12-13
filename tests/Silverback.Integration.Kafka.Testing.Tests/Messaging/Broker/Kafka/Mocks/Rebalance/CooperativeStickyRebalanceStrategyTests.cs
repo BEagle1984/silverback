@@ -124,6 +124,43 @@ public class CooperativeStickyRebalanceStrategyTests
     }
 
     [Fact]
+    public void Rebalance_ShouldRevokePartitionsOfUnsubscribedTopic()
+    {
+        IMockedConfluentConsumer consumer1 = GetMockedConsumer("topic2");
+        IMockedConfluentConsumer consumer2 = GetMockedConsumer("topic1", "topic2");
+
+        List<SubscriptionPartitionAssignment> partitionAssignments =
+        [
+            new(consumer1) { Partitions = { new TopicPartition("topic1", 0), new TopicPartition("topic2", 0) } },
+            new(consumer2) { Partitions = { new TopicPartition("topic1", 1), new TopicPartition("topic2", 1) } }
+        ];
+
+        List<TopicPartition> partitionsToAssign =
+        [
+            new("topic1", 0),
+            new("topic1", 1),
+            new("topic2", 0),
+            new("topic2", 1)
+        ];
+
+        RebalanceResult result = new CooperativeStickyRebalanceStrategy().Rebalance(partitionsToAssign, partitionAssignments);
+
+        result.RevokedPartitions.ShouldHaveSingleItem();
+        result.RevokedPartitions[consumer1].ShouldBe([new TopicPartition("topic1", 0)]);
+
+        result.AssignedPartitions.ShouldHaveSingleItem();
+        result.AssignedPartitions[consumer2].ShouldBe([new TopicPartition("topic1", 0)]);
+
+        partitionAssignments[0].Partitions.ShouldBe([new TopicPartition("topic2", 0)]);
+        partitionAssignments[1].Partitions.ShouldBe(
+        [
+            new TopicPartition("topic1", 1),
+            new TopicPartition("topic2", 1),
+            new TopicPartition("topic1", 0)
+        ]);
+    }
+
+    [Fact]
     public void Rebalance_ShouldBalancePartitionsAcrossEligibleConsumers_WhenSubscriptionsAreMixed()
     {
         List<TopicPartition> partitions =
@@ -446,6 +483,21 @@ public class CooperativeStickyRebalanceStrategyTests
                 new TopicPartition("other", 0)
             ],
             true);
+    }
+
+    [Fact]
+    public void Rebalance_ShouldRevokePartitions_WhenTopicHasNoSubscriber()
+    {
+        IMockedConfluentConsumer consumer = GetMockedConsumer("topic2");
+        SubscriptionPartitionAssignment partitionAssignment = new(consumer) { Partitions = { new TopicPartition("topic1", 0) } };
+        List<TopicPartition> partitionsToAssign = [new("topic1", 0)];
+
+        RebalanceResult result = new CooperativeStickyRebalanceStrategy().Rebalance(partitionsToAssign, [partitionAssignment]);
+
+        result.RevokedPartitions.ShouldHaveSingleItem();
+        result.RevokedPartitions[consumer].ShouldBe([new TopicPartition("topic1", 0)]);
+        result.AssignedPartitions.ShouldBeEmpty();
+        partitionAssignment.Partitions.ShouldBeEmpty();
     }
 
     private static IMockedConfluentConsumer GetMockedConsumer(params string[] topics)

@@ -600,32 +600,7 @@ public class MockedConfluentConsumerTests
     }
 
     [Fact]
-    public void EnsurePartitionsAssigned_ShouldInvokeAssignedHandlerAgain_WhenRebalancingAgainBeforeNextPass()
-    {
-        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
-        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
-        int assignedCallbacks = 0;
-
-        consumer.PartitionsAssignedHandler = (_, partitions) =>
-        {
-            if (++assignedCallbacks == 1)
-                consumer.OnRebalancing();
-
-            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
-        };
-
-        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
-        consumer.OnRebalancing();
-
-        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
-
-        assignedCallbacks.ShouldBe(2);
-        consumer.Assignment.ShouldBe([Partition0]);
-        consumerGroup.AssignmentCompleteCount.ShouldBe(1);
-    }
-
-    [Fact]
-    public void EnsurePartitionsAssigned_ShouldInvokeAssignedHandlerAgain_WhenGroupAssignmentChangesBeforeNextPass()
+    public void EnsurePartitionsAssigned_ShouldInvokeAssignedHandlerForAddedPartitionsOnly_WhenGroupAssignmentChangesBeforeNextPass()
     {
         FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
         MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
@@ -647,13 +622,13 @@ public class MockedConfluentConsumerTests
         consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
 
         assignedCallbacks.Count.ShouldBe(2);
-        assignedCallbacks[1].ShouldBe([Partition0, Partition1], true);
+        assignedCallbacks[1].ShouldBe([Partition1]);
         consumer.Assignment.ShouldBe([Partition0, Partition1], true);
         consumerGroup.AssignmentCompleteCount.ShouldBe(1);
     }
 
     [Fact]
-    public void EnsurePartitionsAssigned_ShouldRevalidateIncrementalCallbackResult_WhenReentrantRebalanceDoesNotRevokePartitions()
+    public void EnsurePartitionsAssigned_ShouldApplyIncrementalAssignmentRightAway_WhenReentrantRebalanceDoesNotRevokePartitions()
     {
         FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
         MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
@@ -665,17 +640,23 @@ public class MockedConfluentConsumerTests
         consumer.PartitionsAssignedHandler = (_, partitions) =>
         {
             assignedCallbacks.Add([.. partitions]);
-            consumer.OnRebalancing();
+
+            if (assignedCallbacks.Count == 1)
+                consumer.OnRebalancing();
+
             return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
         };
 
         consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
-        consumer.Assignment.ShouldBe([Partition0]);
+
+        consumer.PartitionsAssigned.ShouldBeFalse();
+        consumer.Assignment.ShouldBe([Partition0, Partition1], true);
 
         consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
 
-        assignedCallbacks.Count.ShouldBe(1);
+        assignedCallbacks.Count.ShouldBe(2);
         assignedCallbacks[0].ShouldBe([Partition1]);
+        assignedCallbacks[1].ShouldBeEmpty();
         consumer.Assignment.ShouldBe([Partition0, Partition1], true);
         consumerGroup.AssignmentCompleteCount.ShouldBe(2);
     }
@@ -844,39 +825,482 @@ public class MockedConfluentConsumerTests
         consumerGroup.AssignmentCompleteCount.ShouldBe(1);
     }
 
-    [Fact]
-    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Not an issue")]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Not an issue")]
-    public void EnsurePartitionsAssigned_ShouldRevalidateCallbackResult_WhenReentrantRebalanceDoesNotRevokePartitions()
+    // The KafkaConsumer relies on the partitions accepted by the handler being assigned as soon as the poll returns, since the handler
+    // isn't invoked for them again
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EnsurePartitionsAssigned_ShouldApplyAssignmentRightAway_WhenRebalanceDoesNotRevokePartitions(bool isRebalanceStarted)
     {
         FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
         MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
-        int assignedCallbacks = 0;
-        int connected = 0;
+        List<IReadOnlyCollection<TopicPartition>> assignedCallbacks = [];
 
         consumer.PartitionsAssignedHandler = (_, partitions) =>
         {
-            if (Interlocked.Increment(ref assignedCallbacks) == 1)
-                consumer.OnRebalancing();
+            assignedCallbacks.Add([.. partitions]);
 
-            connected = 1;
-            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+            if (assignedCallbacks.Count == 1)
+            {
+                if (isRebalanceStarted)
+                    consumer.OnRebalancing();
+                else
+                    consumerGroup.IsRebalanceScheduled = true;
+            }
+
+            return partitions.Select(partition => new TopicPartitionOffset(partition, 5));
         };
 
         consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
 
         consumer.PartitionsAssigned.ShouldBeFalse();
-        consumer.Assignment.ShouldBeEmpty();
-        connected.ShouldBe(1);
-        assignedCallbacks.ShouldBe(1);
+        consumer.Assignment.ShouldBe([Partition0]);
+        consumer.GetStoredOffset(Partition0).Offset.ShouldBe(new Offset(5));
         consumerGroup.AssignmentCompleteCount.ShouldBe(0);
+
+        consumer.Seek(new TopicPartitionOffset(Partition0, 3));
+        consumerGroup.IsRebalanceScheduled = false;
 
         consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
 
         consumer.PartitionsAssigned.ShouldBeTrue();
-        consumer.Assignment.ShouldBe(consumerGroup.Assignment);
-        connected.ShouldBe(1);
-        assignedCallbacks.ShouldBe(1);
+        consumer.Assignment.ShouldBe([Partition0]);
+        consumer.GetStoredOffset(Partition0).Offset.ShouldBe(new Offset(3));
+        assignedCallbacks.Count.ShouldBe(2);
+        assignedCallbacks[0].ShouldBe([Partition0]);
+        assignedCallbacks[1].ShouldBeEmpty();
+        consumerGroup.AssignmentCompleteCount.ShouldBe(1);
+    }
+
+    // The previous owner of the partitions might not have committed yet
+    [Fact]
+    public void EnsurePartitionsAssigned_ShouldNotInvokeAssignedHandler_WhenRebalanceStartsBeforeAssignmentIsRead()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        CallbacksRecorder callbacks = new(consumer);
+
+        consumerGroup.GetAssignmentCallback = () =>
+        {
+            consumerGroup.GetAssignmentCallback = null;
+            consumer.OnRebalancing();
+            consumerGroup.Assignment = [Partition1];
+        };
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+
+        callbacks.Log.ShouldBeEmpty();
+        consumer.Assignment.ShouldBeEmpty();
+
+        consumerGroup.StoredCommittedOffsets[Partition1] = new TopicPartitionOffset(Partition1, 7);
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        callbacks.Log.ShouldBe(["assigned 1"]);
+        consumer.Assignment.ShouldBe([Partition1]);
+        consumer.GetStoredOffset(Partition1).Offset.ShouldBe(new Offset(7));
+    }
+
+    [Fact]
+    public void EnsurePartitionsAssigned_ShouldNotInvokeRevokedHandler_WhenPartitionsAreRevokedBeforeInvokingAssignedHandler()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        CallbacksRecorder callbacks = new(consumer);
+
+        consumerGroup.GetAssignmentCallback = () =>
+        {
+            consumerGroup.GetAssignmentCallback = null;
+            consumer.OnRebalancing();
+            consumer.OnPartitionsRevoked([Partition0]);
+        };
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+        callbacks.Log.ShouldBeEmpty();
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        callbacks.Log.ShouldBe(["assigned 0"]);
+
+        consumer.OnRebalancing();
+        consumer.OnPartitionsRevoked([Partition0]);
+        callbacks.Log.ShouldBe(["assigned 0", "revoked 0"]);
+    }
+
+    [Fact]
+    public void EnsurePartitionsAssigned_ShouldKeepManualAssignment_WhenAssignedWhileHandlerIsRunning()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            consumer.Assign(new TopicPartitionOffset(Partition0, 7));
+
+            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        consumer.Assignment.ShouldBe([Partition0]);
+        consumer.GetStoredOffset(Partition0).Offset.ShouldBe(new Offset(7));
+    }
+
+    [Fact]
+    public void EnsurePartitionsAssigned_ShouldDiscardHandlerResult_WhenUnassignedWhileHandlerIsRunning()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            consumer.Unassign();
+
+            // Assigned again by a following rebalance
+            consumerGroup.Assignment = [Partition0];
+
+            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+
+        consumer.Assignment.ShouldBeEmpty();
+        consumer.PartitionsAssigned.ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void EnsurePartitionsAssigned_ShouldRevokeAndAssignAgain_WhenRejoiningGroupWhileHandlerIsRunning(bool close)
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        CallbacksRecorder callbacks = new(consumer)
+        {
+            OnFirstAssigned = () =>
+            {
+                if (close)
+                    consumer.Close();
+                else
+                    consumer.Unsubscribe();
+
+                consumer.Subscribe("topic");
+                consumer.OnRebalancing();
+            }
+        };
+
+        consumer.Subscribe("topic");
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+
+        callbacks.Log.ShouldBe(["assigned 0", "revoked 0"]);
+        consumer.Assignment.ShouldBeEmpty();
+
+        // Committed by the previous owner after the handler returned
+        consumerGroup.StoredCommittedOffsets[Partition0] = new TopicPartitionOffset(Partition0, 7);
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        callbacks.Log.ShouldBe(["assigned 0", "revoked 0", "assigned 0"]);
+        consumer.Assignment.ShouldBe([Partition0]);
+        consumer.GetStoredOffset(Partition0).Offset.ShouldBe(new Offset(7));
+    }
+
+    [Fact]
+    public void EnsurePartitionsAssigned_ShouldNotInvokeAssignedHandler_WhenLeavingGroupBeforeAssignmentIsRead()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        CallbacksRecorder callbacks = new(consumer);
+
+        consumerGroup.GetAssignmentCallback = () =>
+        {
+            consumerGroup.GetAssignmentCallback = null;
+            consumer.Unsubscribe();
+        };
+
+        consumer.Subscribe("topic");
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+
+        callbacks.Log.ShouldBeEmpty();
+        consumer.Assignment.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Unsubscribe_ShouldRevokeAcceptedPartitions_WhenNotAssignedBecauseOfOverlappingRebalance()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0, Partition1] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        CallbacksRecorder callbacks = new(consumer)
+        {
+            OnFirstAssigned = () =>
+            {
+                consumer.OnRebalancing();
+                consumerGroup.Assignment = [Partition0];
+                consumer.OnPartitionsRevoked([Partition1]);
+            }
+        };
+
+        consumer.Subscribe("topic");
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+        consumer.Unsubscribe();
+
+        callbacks.Log.ShouldBe(["assigned 0,1", "revoked 1", "revoked 0"]);
+    }
+
+    [Fact]
+    public void Dispose_ShouldNotPreventQueuedRevocation_WhenUnsubscribedWhileAssignedHandlerIsRunning()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup, true);
+
+        CallbacksRecorder callbacks = new(consumer)
+        {
+            OnFirstAssigned = () =>
+            {
+                consumer.Unsubscribe();
+                consumer.Dispose();
+            }
+        };
+
+        consumer.Subscribe("topic");
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+
+        callbacks.Log.ShouldBe(["assigned 0", "revoked 0"]);
+        consumer.Assignment.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Dispose_ShouldNotPreventQueuedRevocation_WhenClosedWhileRevokedHandlerIsRunning()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0, Partition1] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup, true);
+
+        CallbacksRecorder callbacks = new(consumer)
+        {
+            OnRevoked = () =>
+            {
+                if (consumer.IsDisposed)
+                    return;
+
+                consumer.Close();
+                consumer.Dispose();
+            }
+        };
+
+        consumer.Subscribe("topic");
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        consumer.OnPartitionsRevoked([Partition1]);
+
+        callbacks.Log.ShouldBe(["assigned 0,1", "revoked 1", "revoked 0"]);
+        consumer.Assignment.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Assign_ShouldKeepManualAssignment_WhenUnsubscribedWhileHandlerIsRunning(bool assignWhileRevoking)
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        CallbacksRecorder callbacks = new(consumer)
+        {
+            OnFirstAssigned = () =>
+            {
+                consumer.Unsubscribe();
+
+                if (!assignWhileRevoking)
+                    consumer.Assign(new TopicPartitionOffset(Partition0, 7));
+            },
+            OnRevoked = () =>
+            {
+                if (assignWhileRevoking)
+                    consumer.Assign(new TopicPartitionOffset(Partition0, 7));
+            }
+        };
+
+        consumer.Subscribe("topic");
+        consumer.EnsurePartitionsAssigned(CancellationToken.None);
+
+        callbacks.Log.ShouldBe(["assigned 0", "revoked 0"]);
+        consumer.PartitionsAssigned.ShouldBeTrue();
+        consumer.Assignment.ShouldBe([Partition0]);
+        consumer.GetStoredOffset(Partition0).Offset.ShouldBe(new Offset(7));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnPartitionsRevoked_ShouldDiscardOffsets_WhenPartitionIsNotAssignedAgainWhileRevoking(bool assignOtherPartition)
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0, Partition1] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+
+        _ = new CallbacksRecorder(consumer)
+        {
+            OnRevoked = () =>
+            {
+                consumer.Assign(Partition1);
+
+                if (assignOtherPartition)
+                    consumer.Assign(Partition0);
+                else
+                    consumer.Unassign();
+            }
+        };
+
+        consumer.Subscribe("topic");
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        consumer.StoreOffset(new TopicPartitionOffset(Partition1, 3));
+        consumer.OnPartitionsRevoked([Partition0, Partition1]);
+
+        consumer.Assignment.ShouldBe(assignOtherPartition ? [Partition0] : []);
+        consumer.GetStoredOffset(Partition1).Offset.ShouldBe(Offset.Unset);
+        consumer.Commit().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnPartitionsRevoked_ShouldDiscardPendingCommit_WhenPartitionIsAssignedAgainWhileRevoking(bool unassign)
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+
+        _ = new CallbacksRecorder(consumer)
+        {
+            OnRevoked = () =>
+            {
+                consumer.Assign(new TopicPartitionOffset(Partition0, 7));
+
+                if (unassign)
+                    consumer.Unassign();
+            }
+        };
+
+        consumer.Subscribe("topic");
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 3));
+        consumer.OnPartitionsRevoked([Partition0]);
+
+        consumer.Assignment.ShouldBe(unassign ? [] : [Partition0]);
+        consumer.GetStoredOffset(Partition0).Offset.ShouldBe(unassign ? Offset.Unset : new Offset(7));
+        consumer.Commit().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Unassign_ShouldNotPreventQueuedRevocation_WhenCalledWhileHandlerIsRunning()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+
+        CallbacksRecorder callbacks = new(consumer)
+        {
+            OnFirstAssigned = () =>
+            {
+                consumer.OnRebalancing();
+                consumer.OnPartitionsRevoked([Partition0]);
+                consumer.Unassign();
+            }
+        };
+
+        consumer.Subscribe("topic");
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+
+        callbacks.Log.ShouldBe(["assigned 0", "revoked 0"]);
+        consumer.Assignment.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true, 3)]
+    [InlineData(false, 7)]
+    public void EnsurePartitionsAssigned_ShouldStartFromLatestCommittedOffset_WhenCommittedDuringOverlappingRebalance(
+        bool seek,
+        int expectedOffset)
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        _ = new CallbacksRecorder(consumer) { OnFirstAssigned = consumer.OnRebalancing };
+
+        consumer.Subscribe("topic");
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+        consumer.Assignment.ShouldBe([Partition0]);
+
+        if (seek)
+            consumer.Seek(new TopicPartitionOffset(Partition0, 3));
+
+        consumerGroup.StoredCommittedOffsets[Partition0] = new TopicPartitionOffset(Partition0, 7);
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        consumer.GetStoredOffset(Partition0).Offset.ShouldBe(new Offset(expectedOffset));
+    }
+
+    [Theory]
+    [InlineData(-1000, 7)] // Offset.Stored
+    [InlineData(-1, 0)] // Offset.End, the topic is empty
+    [InlineData(3, 3)]
+    public void EnsurePartitionsAssigned_ShouldOnlyReadCommittedOffsetAgain_WhenHandlerReturnsStoredOffset(
+        int returnedOffset,
+        int expectedOffset)
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            consumer.OnRebalancing();
+
+            return partitions.Select(partition => new TopicPartitionOffset(partition, returnedOffset));
+        };
+
+        consumer.Subscribe("topic");
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+
+        consumer.PartitionsAssignedHandler = null;
+        consumerGroup.StoredCommittedOffsets[Partition0] = new TopicPartitionOffset(Partition0, 7);
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        consumer.GetStoredOffset(Partition0).Offset.ShouldBe(new Offset(expectedOffset));
+    }
+
+    [Fact]
+    public void Unsubscribe_ShouldRevokeManualAssignment_WhenSubscribed()
+    {
+        MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup());
+        CallbacksRecorder callbacks = new(consumer);
+
+        consumer.Subscribe("topic");
+        consumer.Assign(Partition0);
+        consumer.Unsubscribe();
+
+        callbacks.Log.ShouldBe(["revoked 0"]);
+        consumer.Assignment.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void EnsurePartitionsAssigned_ShouldInvokeAssignedHandlerAgain_WhenOverlappingRebalanceRevokesAndReassignsSamePartition()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        CallbacksRecorder callbacks = new(consumer)
+        {
+            OnFirstAssigned = () =>
+            {
+                consumer.OnRebalancing();
+                consumer.OnPartitionsRevoked([Partition0]);
+            }
+        };
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+
+        callbacks.Log.ShouldBe(["assigned 0", "revoked 0"]);
+        consumer.Assignment.ShouldBeEmpty();
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        callbacks.Log.ShouldBe(["assigned 0", "revoked 0", "assigned 0"]);
+        consumer.Assignment.ShouldBe([Partition0]);
         consumerGroup.AssignmentCompleteCount.ShouldBe(1);
     }
 
@@ -1379,6 +1803,36 @@ public class MockedConfluentConsumerTests
             options);
     }
 
+    private sealed class CallbacksRecorder
+    {
+        public CallbacksRecorder(MockedConfluentConsumer consumer)
+        {
+            consumer.PartitionsAssignedHandler = (_, partitions) =>
+            {
+                Log.Add($"assigned {string.Join(',', partitions.Select(partition => partition.Partition.Value))}");
+
+                if (Log.Count == 1)
+                    OnFirstAssigned?.Invoke();
+
+                return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+            };
+
+            consumer.PartitionsRevokedHandler = (_, partitions) =>
+            {
+                Log.Add($"revoked {string.Join(',', partitions.Select(partition => partition.Partition.Value))}");
+                OnRevoked?.Invoke();
+
+                return partitions;
+            };
+        }
+
+        public List<string> Log { get; } = [];
+
+        public Action? OnFirstAssigned { get; set; }
+
+        public Action? OnRevoked { get; set; }
+    }
+
     private sealed class FakeInternalMockedConsumerGroup : IInternalMockedConsumerGroup
     {
         private readonly System.Threading.Lock _rebalancingLock = new();
@@ -1402,6 +1856,8 @@ public class MockedConfluentConsumerTests
         public Action<IReadOnlyCollection<TopicPartitionOffset>>? CommitCallback { get; set; }
 
         public Action? AssignCallback { get; set; }
+
+        public Action? GetAssignmentCallback { get; set; }
 
         public TaskCompletionSource RebalancingChecked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1478,7 +1934,12 @@ public class MockedConfluentConsumerTests
             CommitCallback?.Invoke(offsetsList);
         }
 
-        public IReadOnlyCollection<TopicPartition> GetAssignment(IMockedConfluentConsumer consumer) => Assignment;
+        public IReadOnlyCollection<TopicPartition> GetAssignment(IMockedConfluentConsumer consumer)
+        {
+            GetAssignmentCallback?.Invoke();
+
+            return Assignment;
+        }
 
         public TopicPartitionOffset? GetCommittedOffset(TopicPartition topicPartition) =>
             StoredCommittedOffsets.GetValueOrDefault(topicPartition);

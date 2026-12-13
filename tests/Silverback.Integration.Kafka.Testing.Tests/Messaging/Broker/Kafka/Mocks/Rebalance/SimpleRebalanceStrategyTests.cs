@@ -352,6 +352,21 @@ public class SimpleRebalanceStrategyTests
             true);
     }
 
+    [Fact]
+    public void Rebalance_ShouldRevokePartitions_WhenTopicHasNoSubscriber()
+    {
+        IMockedConfluentConsumer consumer = GetMockedConsumer("topic2");
+        SubscriptionPartitionAssignment partitionAssignment = new(consumer) { Partitions = { new TopicPartition("topic1", 0) } };
+        List<TopicPartition> partitionsToAssign = [new("topic1", 0)];
+
+        RebalanceResult result = new SimpleRebalanceStrategy().Rebalance(partitionsToAssign, [partitionAssignment]);
+
+        result.RevokedPartitions.ShouldHaveSingleItem();
+        result.RevokedPartitions[consumer].ShouldBe([new TopicPartition("topic1", 0)]);
+        result.AssignedPartitions.ShouldBeEmpty();
+        partitionAssignment.Partitions.ShouldBeEmpty();
+    }
+
     private static IMockedConfluentConsumer GetMockedConsumer(params string[] topics)
     {
         IMockedConfluentConsumer? consumer = Substitute.For<IMockedConfluentConsumer>();

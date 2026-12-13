@@ -44,12 +44,20 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
     private readonly HashSet<TopicPartition> _pendingRevocations = [];
 
+    // The partitions passed to the assigned handler and neither revoked nor manually unassigned or replaced since, including the ones that
+    // couldn't be assigned afterward
+    private readonly HashSet<TopicPartition> _notifiedPartitions = [];
+
+    // The partitions manually assigned and neither revoked nor manually unassigned or replaced since, which have to be kept when a
+    // revocation that was queued before completes
+    private readonly HashSet<TopicPartition> _manuallyAssignedPartitions = [];
+
+    // The starting offsets that depend on the committed offsets, which have to be read again when the rebalance completes
+    private readonly List<TopicPartitionOffset> _provisionalOffsets = [];
+
     private readonly List<TopicPartition> _assignment = [];
 
     private IReadOnlyCollection<TopicPartition> _revokingPartitions = [];
-
-    // Cleared whenever the rebalance generation changes, so that it always belongs to the current generation
-    private IReadOnlyCollection<TopicPartitionOffset>? _pendingAssignment;
 
     private long _rebalanceGeneration;
 
@@ -57,9 +65,10 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
     private bool _assignmentInProgress;
 
-    private bool _revocationInProgress;
+    // Set when the consumer is unsubscribed, closed or manually assigned or unassigned, so that a running assignment pass is discarded
+    private bool _assignmentSuperseded;
 
-    private bool _revocationPending;
+    private bool _revocationInProgress;
 
     private IReadOnlyList<string> _subscription = [];
 
@@ -261,17 +270,16 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
         lock (_assignmentStateLock)
         {
-            _rebalanceGeneration++;
+            ResetAssignment();
             assignmentGeneration = _rebalanceGeneration;
-            _pendingAssignment = null;
-            _partitionsAssigned = false;
-            _assignment.Clear();
 
             foreach (TopicPartitionOffset topicPartitionOffset in partitionsList)
             {
                 _assignment.Add(topicPartitionOffset.TopicPartition);
                 Seek(GetStartingOffset(topicPartitionOffset));
             }
+
+            _manuallyAssignedPartitions.UnionWith(_assignment);
         }
 
         _consumerGroup.Assign(this, partitionsList.Select(partition => partition.TopicPartition));
@@ -302,10 +310,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
     {
         lock (_assignmentStateLock)
         {
-            _pendingAssignment = null;
-            _assignment.Clear();
-            _partitionsAssigned = false;
-            _rebalanceGeneration++;
+            ResetAssignment();
         }
 
         _consumerGroup.Unassign(this);
@@ -452,7 +457,6 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         lock (_assignmentStateLock)
         {
             _rebalanceGeneration++;
-            _pendingAssignment = null;
             _partitionsAssigned = false;
         }
     }
@@ -489,10 +493,8 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
                 return false;
             }
 
-            if (TryCommitPendingAssignment())
-                return true;
-
             _assignmentInProgress = true;
+            _assignmentSuperseded = false;
             assignmentGeneration = _rebalanceGeneration;
         }
 
@@ -511,15 +513,26 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
                     .Where(topicPartition => !currentAssignment.Contains(topicPartition))
             ];
 
+            lock (_assignmentStateLock)
+            {
+                // A rebalance changes the generation before changing the group assignment. If one started meanwhile, the partitions might
+                // still be processed by their previous owner, whose last commit determines the starting offset. A consumer leaving the
+                // group isn't included in the following rebalances, so its generation doesn't change.
+                if (assignmentGeneration != _rebalanceGeneration || _assignmentSuperseded)
+                    return false;
+
+                _notifiedPartitions.UnionWith(assignedPartitions);
+            }
+
             // Never hold the assignment-state lock across callbacks. A concurrent or reentrant revocation is queued
-            // until this handler returns, and the generation check below prevents this pass from publishing afterward.
+            // until this handler returns, and processed after the returned partitions are assigned or discarded.
             List<TopicPartitionOffset> partitionOffsets =
                 PartitionsAssignedHandler?.Invoke(this, assignedPartitions.AsList()).ToList() ??
                 [.. assignedPartitions.Select(topicPartition => new TopicPartitionOffset(topicPartition, Offset.Unset))];
 
-            bool assignmentCommitted = CompleteAssignment(assignmentGeneration, partitionOffsets);
+            bool assignmentCompleted = CompleteAssignment(assignmentGeneration, partitionOffsets);
             assignmentPassCompleted = true;
-            return assignmentCommitted;
+            return assignmentCompleted;
         }
         finally
         {
@@ -583,8 +596,9 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         {
             try
             {
-                // Like librdkafka, which commits the revoked partitions even if the handler fails
-                if (Config.EnableAutoCommit != false && !string.IsNullOrEmpty(Config.GroupId))
+                // Like librdkafka, which commits the revoked partitions even if the handler fails. The consumer might have been disposed
+                // while a handler was running.
+                if (!IsDisposed && Config.EnableAutoCommit != false && !string.IsNullOrEmpty(Config.GroupId))
                     Commit();
             }
             finally
@@ -594,16 +608,23 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
                 {
                     foreach (TopicPartition topicPartition in topicPartitions)
                     {
-                        _assignment.Remove(topicPartition);
-                        _currentOffsets.Remove(topicPartition);
+                        bool keepAssignment = _manuallyAssignedPartitions.Contains(topicPartition);
 
                         lock (_offsetsLock)
                         {
-                            _storedOffsets.Remove(topicPartition);
                             _pendingCommitOffsets.Remove(topicPartition);
+
+                            if (!keepAssignment)
+                                _storedOffsets.Remove(topicPartition);
                         }
 
                         _lastEofOffsets.Remove(topicPartition);
+
+                        if (keepAssignment)
+                            continue;
+
+                        _assignment.Remove(topicPartition);
+                        _currentOffsets.Remove(topicPartition);
                     }
                 }
             }
@@ -678,7 +699,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         long assignmentGeneration,
         IReadOnlyCollection<TopicPartitionOffset> partitionOffsets)
     {
-        bool assignmentCommitted;
+        bool assignmentCompleted;
         IReadOnlyCollection<TopicPartition>? partitionsToRevoke;
 
         lock (_assignmentStateLock)
@@ -690,25 +711,24 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
                 .. partitionOffsets.Select(partitionOffset => partitionOffset.TopicPartition)
             ];
 
-            bool assignmentMatches = resultingAssignment.SetEquals(groupAssignment);
+            bool assignmentMatches = !_assignmentSuperseded && resultingAssignment.SetEquals(groupAssignment);
 
-            assignmentCommitted =
+            // Like Confluent.Kafka, assign the partitions as soon as the handler returns, even if a new rebalance started meanwhile. If
+            // the new rebalance already changed the group assignment, the handler is invoked again by a subsequent pass instead.
+            if (assignmentMatches)
+                ApplyAssignment(partitionOffsets);
+
+            assignmentCompleted =
                 assignmentGeneration == _rebalanceGeneration &&
                 !_consumerGroup.IsRebalancing &&
                 !_consumerGroup.IsRebalanceScheduled &&
                 assignmentMatches;
 
-            if (assignmentCommitted)
+            if (assignmentCompleted)
             {
-                CommitAssignment(partitionOffsets);
-            }
-            else if (assignmentGeneration != _rebalanceGeneration &&
-                     !_revocationPending &&
-                     assignmentMatches)
-            {
-                // No partition was revoked and the assignment is unchanged. Preserve the already invoked callback
-                // result, but only publish it from a subsequent pass after revalidating it against the group assignment.
-                _pendingAssignment = [.. partitionOffsets];
+                RefreshProvisionalOffsets();
+                _partitionsAssigned = true;
+                _consumerGroup.NotifyAssignmentComplete(this);
             }
 
             _assignmentInProgress = false;
@@ -718,7 +738,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         if (partitionsToRevoke != null)
             ProcessRevocations(partitionsToRevoke);
 
-        return assignmentCommitted;
+        return assignmentCompleted;
     }
 
     private void AbortAssignment()
@@ -735,51 +755,68 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
             ProcessRevocations(partitionsToRevoke);
     }
 
-    private void QueueRevocation(IEnumerable<TopicPartition> topicPartitions)
+    // Must be called holding the assignment state lock
+    private void ResetAssignment()
     {
-        _pendingAssignment = null;
-        _revocationPending = true;
-        _pendingRevocations.UnionWith(topicPartitions);
+        _rebalanceGeneration++;
+        _partitionsAssigned = false;
+        _assignmentSuperseded = true;
+        _notifiedPartitions.Clear();
+        _manuallyAssignedPartitions.Clear();
+        _assignment.Clear();
     }
 
-    private bool TryCommitPendingAssignment()
+    // Like Confluent.Kafka, don't revoke the partitions that were neither passed to the assigned handler nor manually assigned, and don't
+    // revoke twice the ones that are already being revoked. Must be called holding the assignment state lock.
+    private void QueueRevocation(IReadOnlyCollection<TopicPartition> topicPartitions)
     {
-        if (_pendingAssignment == null)
-            return false;
+        _pendingRevocations.UnionWith(
+            topicPartitions.Where(partition =>
+                _notifiedPartitions.Contains(partition) ||
+                _assignment.Contains(partition) && !_revokingPartitions.Contains(partition)));
 
-        IReadOnlyCollection<TopicPartitionOffset> pendingAssignment = _pendingAssignment;
-        _pendingAssignment = null;
-
-        HashSet<TopicPartition> resultingAssignment =
-        [
-            .. _assignment,
-            .. pendingAssignment.Select(partitionOffset => partitionOffset.TopicPartition)
-        ];
-
-        if (!resultingAssignment.SetEquals(_consumerGroup.GetAssignment(this)))
-            return false;
-
-        CommitAssignment(pendingAssignment);
-        return true;
+        _notifiedPartitions.ExceptWith(topicPartitions);
+        _manuallyAssignedPartitions.ExceptWith(topicPartitions);
     }
 
-    private void CommitAssignment(IEnumerable<TopicPartitionOffset> partitionOffsets)
+    // Must be called holding the assignment state lock
+    private void ApplyAssignment(IEnumerable<TopicPartitionOffset> partitionOffsets)
     {
         foreach (TopicPartitionOffset partitionOffset in partitionOffsets)
         {
             if (!_assignment.Contains(partitionOffset.TopicPartition))
                 _assignment.Add(partitionOffset.TopicPartition);
 
-            Seek(GetStartingOffset(partitionOffset));
+            TopicPartitionOffset startingOffset = GetStartingOffset(partitionOffset);
+            Seek(startingOffset);
+
+            if (partitionOffset.Offset == Offset.Stored || partitionOffset.Offset == Offset.Unset)
+                _provisionalOffsets.Add(startingOffset);
+        }
+    }
+
+    // The previous owner might commit until the rebalance completes, after the partitions were assigned. The partitions aren't consumed
+    // before then, so the offset is the same instance unless it was changed by a seek or another assignment. Must be called holding the
+    // assignment state lock.
+    private void RefreshProvisionalOffsets()
+    {
+        foreach (TopicPartitionOffset provisionalOffset in _provisionalOffsets)
+        {
+            TopicPartitionOffset? committedOffset = _consumerGroup.GetCommittedOffset(provisionalOffset.TopicPartition);
+
+            if (committedOffset != null &&
+                ReferenceEquals(_currentOffsets.GetValueOrDefault(provisionalOffset.TopicPartition), provisionalOffset))
+            {
+                Seek(committedOffset);
+            }
         }
 
-        _partitionsAssigned = true;
-        _consumerGroup.NotifyAssignmentComplete(this);
+        _provisionalOffsets.Clear();
     }
 
     private bool TryStartRevocation([NotNullWhen(true)] out IReadOnlyCollection<TopicPartition>? topicPartitions)
     {
-        if (!_revocationPending || _assignmentInProgress || _revocationInProgress)
+        if (_pendingRevocations.Count == 0 || _assignmentInProgress || _revocationInProgress)
         {
             topicPartitions = null;
             return false;
@@ -787,7 +824,6 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
         topicPartitions = [.. _pendingRevocations];
         _pendingRevocations.Clear();
-        _revocationPending = false;
         _revocationInProgress = true;
         _revokingPartitions = topicPartitions;
 
@@ -954,22 +990,25 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
             throw new ArgumentException("'group.id' configuration parameter is required and was not specified.");
     }
 
-    // Like librdkafka, revoke the assignment of the consumer leaving the group, which the group's rebalance doesn't include. A manual
-    // assignment isn't revoked, nor are the partitions that a concurrent rebalance is already revoking.
+    // Like librdkafka, revoke the assignment of the consumer leaving the group, which the group's rebalance doesn't include. The manual
+    // assignment of a consumer that isn't subscribed isn't revoked.
     private void RevokeAssignmentOnLeave(bool subscribed)
     {
         if (!subscribed)
             return;
 
-        List<TopicPartition> assignment;
+        List<TopicPartition> partitionsToRevoke;
 
         lock (_assignmentStateLock)
         {
-            assignment = [.. _assignment.Where(partition => !_revokingPartitions.Contains(partition))];
+            _assignmentSuperseded = true;
+
+            // Including the partitions that couldn't be assigned after the assigned handler returned, and the ones of a running handler,
+            // which are revoked when it returns
+            partitionsToRevoke = [.. _assignment.Union(_notifiedPartitions)];
         }
 
-        if (assignment.Count > 0)
-            OnPartitionsRevoked(assignment);
+        OnPartitionsRevoked(partitionsToRevoke);
     }
 
     private void ClearClassicMemberId()
