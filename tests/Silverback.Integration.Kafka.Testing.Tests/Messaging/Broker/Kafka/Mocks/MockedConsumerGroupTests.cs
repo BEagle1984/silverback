@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -152,6 +153,68 @@ public partial class MockedConsumerGroupTests
             await consumerCancellationTokenSource.CancelAsync();
             await Task.WhenAll(consumerTasks);
         }
+    }
+
+    [Theory]
+    [InlineData(PartitionAssignmentStrategy.CooperativeSticky, true)]
+    [InlineData(PartitionAssignmentStrategy.CooperativeSticky, false)]
+    [InlineData(PartitionAssignmentStrategy.RoundRobin, true)]
+    [InlineData(PartitionAssignmentStrategy.RoundRobin, false)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by Consume, before the disposal")]
+    public async Task Subscribe_ShouldRevokePreviousPartitions_WhenSubscribingToOtherTopic(
+        PartitionAssignmentStrategy assignmentStrategy,
+        bool rebalanceWhileAssigning)
+    {
+        MockedKafkaOptions options = new()
+        {
+            DefaultPartitionsCount = 1,
+            PartitionsAssignmentDelay = TimeSpan.Zero
+        };
+        InMemoryTopicCollection topics = new(options);
+        using MockedConsumerGroup group = new("group", BootstrapServers, topics);
+        using MockedConfluentConsumer consumer = GetConsumer(group, topics, options, assignmentStrategy);
+        using CancellationTokenSource timeout = new(WaitTimeout);
+        List<string> callbacks = [];
+
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            callbacks.AddRange(partitions.Select(partition => $"assigned {partition.Topic}"));
+
+            if (callbacks.Count == 1 && rebalanceWhileAssigning)
+                group.Rebalance();
+
+            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+
+        consumer.PartitionsRevokedHandler = (_, partitions) =>
+        {
+            callbacks.AddRange(partitions.Select(partition => $"revoked {partition.Topic}"));
+
+            return partitions;
+        };
+
+        consumer.Subscribe("topic1");
+
+        while (callbacks.Count == 0)
+        {
+            consumer.Consume(TimeSpan.FromMilliseconds(10));
+            await Task.Delay(10, timeout.Token);
+        }
+
+        consumer.Subscribe("topic2");
+
+        while (!consumer.PartitionsAssigned || consumer.Assignment.Exists(partition => partition.Topic == "topic1"))
+        {
+            consumer.Consume(TimeSpan.FromMilliseconds(10));
+            await Task.Delay(10, timeout.Token);
+        }
+
+        // The overlapping rebalance might revoke and assign the first topic once more before the subscription changes
+        callbacks.Count(callback => callback == "revoked topic1")
+            .ShouldBe(callbacks.Count(callback => callback == "assigned topic1"));
+        callbacks.Count(callback => callback == "assigned topic2").ShouldBe(1);
+        callbacks[^1].ShouldBe("assigned topic2");
+        consumer.Assignment.ShouldBe([new TopicPartition("topic2", 0)]);
     }
 
     [Fact]
