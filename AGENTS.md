@@ -83,6 +83,8 @@ dotnet test --solution Silverback.slnx
 
 ## Code conventions
 
+- Name the domain concepts with the terms defined in `GLOSSARY.md`, in the code, docs and issues alike, instead of the synonyms it lists
+  under _Avoid_.
 - Follow the applicable `.editorconfig` and the surrounding code, including the existing main-solution style when adding extended tests.
   Formatting tools are a first pass; review logical grouping manually afterward.
 - Use blank lines to separate logical steps. Normally leave a blank line before an `if`, loop, `lock`, `try`, or final `return` when it
