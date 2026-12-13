@@ -28,6 +28,11 @@ public abstract class ConsumeBenchmark : HostBenchmark
     [Benchmark(Description = "Consume", OperationsPerInvoke = OperationsCount)]
     public async Task ConsumeAsync()
     {
+        // The messages are produced once per iteration: those consumed before this invocation, or by a previous one of the same iteration,
+        // would make the consumer look faster than it is
+        if (Counter.ReceivedCount > 0)
+            throw new InvalidOperationException("The consumer received some messages before the measurement.");
+
         await Api.StartConsumingAsync();
         await Counter.WaitAsync();
     }
@@ -61,9 +66,5 @@ public abstract class ConsumeBenchmark : HostBenchmark
         // Produced as a batch, since awaiting each message in turn would take minutes with a real broker (e.g. the Kafka producer
         // lingers before sending)
         await Api.PublishBatchAsync(Enumerable.Repeat(SampleMessage.Create(), OperationsCount));
-
-        // The messages consumed before the measurement would make the consumer look faster than it is
-        if (Counter.ReceivedCount > 0)
-            throw new InvalidOperationException("The consumer received some messages while it was supposed to be stopped.");
     }
 }
