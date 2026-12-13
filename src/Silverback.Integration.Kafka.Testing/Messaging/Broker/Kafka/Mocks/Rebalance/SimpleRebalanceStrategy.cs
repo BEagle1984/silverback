@@ -32,6 +32,10 @@ internal class SimpleRebalanceStrategy : IRebalanceStrategy
             List<SubscriptionPartitionAssignment> partitionAssignmentsForTopic =
                 [.. partitionAssignments.Where(assignment => assignment.IsSubscribedTo(topicPartitions.Key))];
 
+            // The consumers might be changing their subscription, which triggers another rebalance
+            if (partitionAssignmentsForTopic.Count == 0)
+                continue;
+
             AssignTopicPartitions(topicPartitions, partitionAssignmentsForTopic);
         }
 

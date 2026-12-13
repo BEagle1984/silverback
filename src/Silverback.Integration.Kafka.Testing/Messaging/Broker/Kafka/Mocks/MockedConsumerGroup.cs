@@ -69,14 +69,20 @@ internal sealed class MockedConsumerGroup : IInternalMockedConsumerGroup, IDispo
 
             lock (_stateLock)
             {
-                UnsubscribeCore(consumer);
+                // A consumer changing its subscription remains a member of the group and keeps its assignment, so that the partitions are
+                // revoked by the rebalance
+                if (_partitionAssignments.GetValueOrDefault(consumer) is not SubscriptionPartitionAssignment)
+                    UnsubscribeCore(consumer);
+
+                _subscriptions.RemoveAll(subscription => subscription.Consumer == consumer);
 
                 foreach (string topic in topics)
                 {
                     _subscriptions.Add(new ConsumerSubscription((MockedConfluentConsumer)consumer, topic));
                 }
 
-                _subscribedConsumers.Add(new SubscribedConsumer((MockedConfluentConsumer)consumer));
+                if (!_subscribedConsumers.Exists(subscribedConsumer => subscribedConsumer.Consumer == consumer))
+                    _subscribedConsumers.Add(new SubscribedConsumer((MockedConfluentConsumer)consumer));
 
                 _stateVersion++;
                 Rebalance();

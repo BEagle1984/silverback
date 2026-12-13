@@ -226,6 +226,115 @@ public class RebalanceTests : KafkaTests
     }
 
     [Fact]
+    public async Task Rebalance_ShouldConsumeAssignedPartition_WhenConsumerIsRestartedWhileRebalancing()
+    {
+        StopDuringRebalanceCallback stopDuringRebalanceCallback = new();
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1))
+                .ManuallyConnect())
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .WithCooperativeStickyPartitionAssignmentStrategy()
+                    .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName)))
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .WithCooperativeStickyPartitionAssignmentStrategy()
+                    .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
+            .AddSingletonBrokerClientCallback(stopDuringRebalanceCallback)
+            .AddIntegrationSpyAndSubscriber());
+
+        KafkaConsumer[] consumers = [.. Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>()];
+        stopDuringRebalanceCallback.JoiningConsumer = consumers[1];
+
+        await consumers[0].Client.ConnectAsync();
+
+        // Completes once the poll that invoked the callback returned
+        Task stopping = await stopDuringRebalanceCallback.Stopping.WaitAsync(TimeSpan.FromSeconds(10));
+        await stopping.WaitAsync(TimeSpan.FromSeconds(10));
+        await consumers[0].StartAsync();
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "1" });
+
+        await Helper.WaitUntilAllMessagesAreConsumedAsync();
+
+        Helper.Spy.InboundEnvelopes.Count.ShouldBe(1);
+        consumers[0].Client.Assignment.Count.ShouldBe(1);
+        consumers[1].Client.Assignment.Count.ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Rebalance_ShouldNotConsumeCommittedMessagesAgain_WhenPreviousOwnerIsStillProcessing()
+    {
+        ConcurrentQueue<string?> receivedMessages = new();
+        TaskCompletionSource processingCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(2))
+                .ManuallyConnect())
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .WithCooperativeStickyPartitionAssignmentStrategy()
+                    .DisableAutoCommit()
+                    .CommitOffsetEach(100)
+                    .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName)))
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .WithCooperativeStickyPartitionAssignmentStrategy()
+                    .DisableAutoCommit()
+                    .CommitOffsetEach(100)
+                    .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
+            .AddDelegateSubscriber<TestEventOne>(HandleMessage));
+
+        async Task HandleMessage(TestEventOne message)
+        {
+            receivedMessages.Enqueue(message.ContentEventOne);
+
+            if (message.ContentEventOne == "2")
+                await processingCompletionSource.Task;
+        }
+
+        KafkaConsumer[] consumers = [.. Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>()];
+        await consumers[0].Client.ConnectAsync();
+
+        // The last partition is the one moved to the consumer joining the group
+        IProducer producer = Helper.GetProducer(producer => producer
+            .WithBootstrapServers("PLAINTEXT://e2e")
+            .Produce<TestEventOne>(endpoint => endpoint.ProduceTo(DefaultTopicName, 1)));
+
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "1" });
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "2" });
+        await AsyncTestingUtil.WaitAsync(() => receivedMessages.Count == 2);
+
+        // The revocation waits for the second message, then commits the first one
+        await consumers[1].Client.ConnectAsync();
+        await AsyncTestingUtil.WaitAsync(() => consumers[0].StatusInfo.Status == ConsumerStatus.Started);
+
+        // Let the other consumer poll while the revocation is still pending
+        await Task.Delay(200);
+
+        processingCompletionSource.SetResult();
+
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "3" });
+        await Helper.WaitUntilAllMessagesAreConsumedAsync();
+
+        consumers[1].Client.Assignment.ShouldBe([new TopicPartition(DefaultTopicName, 1)]);
+        receivedMessages.Count(message => message == "1").ShouldBe(1);
+        receivedMessages.ShouldContain("3");
+    }
+
+    [Fact]
     public async Task Rebalance_ShouldRevokePartitionsAndCommit_WhenStaticMemberDisconnects()
     {
         PartitionCallbacksHandler partitionCallbacksHandler = new();
@@ -630,6 +739,39 @@ public class RebalanceTests : KafkaTests
         Helper.Spy.InboundEnvelopes.Count.ShouldBe(2);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
         aborted.ShouldBe(1);
+    }
+
+    // Stops the first consumer from its first assigned callback, which returns only after the rebalance triggered by the other consumer
+    // joining the group
+    private sealed class StopDuringRebalanceCallback : IKafkaPartitionsAssignedCallback
+    {
+        private readonly TaskCompletionSource<Task> _stoppingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private readonly TaskCompletionSource _joinedTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public KafkaConsumer? JoiningConsumer { get; set; }
+
+        public Task<Task> Stopping => _stoppingTaskCompletionSource.Task;
+
+        public IEnumerable<TopicPartitionOffset>? OnPartitionsAssigned(
+            IReadOnlyCollection<TopicPartition> topicPartitions,
+            IKafkaConsumer consumer)
+        {
+            if (consumer == JoiningConsumer)
+            {
+                // The consumer joining the group is notified once the new rebalance assigned the partitions
+                _joinedTaskCompletionSource.TrySetResult();
+            }
+            else if (!Stopping.IsCompleted)
+            {
+                _stoppingTaskCompletionSource.SetResult(consumer.StopAsync().AsTask());
+
+                JoiningConsumer!.Client.ConnectAsync().AsTask().Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+                _joinedTaskCompletionSource.Task.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+            }
+
+            return null;
+        }
     }
 
     private sealed class PartitionCallbacksHandler : IKafkaPartitionsAssignedCallback, IKafkaPartitionsRevokedCallback
