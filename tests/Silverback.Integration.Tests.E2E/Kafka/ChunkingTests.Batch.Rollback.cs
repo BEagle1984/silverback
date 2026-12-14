@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -49,8 +48,7 @@ public partial class ChunkingTests
                         .ConsumeFrom(DefaultTopicName)
                         .EnableBatchProcessing(2)
                         .OnError(policy => policy.Retry(1)))))
-            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync)
-            .AddIntegrationSpy());
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync));
 
         async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch)
         {
@@ -107,8 +105,9 @@ public partial class ChunkingTests
         await producer.RawProduceAsync(chunksB[1], HeadersHelper.GetChunkHeaders("B", 1, chunksB.Length, typeof(TestEventOne)));
 
         // Fail the batch while the next chunked message is pending
-        await AsyncTestingUtil.WaitAsync(() => Helper.Spy.RawInboundEnvelopes.Any(envelope => IsRawChunk(envelope, "B", 1)));
-        Helper.Spy.RawInboundEnvelopes.Count(envelope => IsRawChunk(envelope, "B", 1)).ShouldBe(1);
+        IConsumer consumer = Helper.GetConsumerForEndpoint(DefaultTopicName);
+        await AsyncTestingUtil.WaitAsync(() => consumer.StatusInfo.ConsumedMessagesCount >= 5);
+        consumer.StatusInfo.ConsumedMessagesCount.ShouldBe(5);
         failBatch.TrySetResult(true);
 
         // The failed batch is consumed again, followed by the incomplete chunked message
@@ -119,9 +118,9 @@ public partial class ChunkingTests
         receivedBatches.Count.ShouldBe(2);
         receivedBatches[0].ShouldBe(["Long message A"]);
         receivedBatches[1].ShouldBe(["Long message A", "Long message B"]);
-        Helper.Spy.RawInboundEnvelopes.Count(envelope => IsRawChunk(envelope, "A", 0)).ShouldBe(2);
-        Helper.Spy.RawInboundEnvelopes.Count(envelope => IsRawChunk(envelope, "B", 0)).ShouldBe(2);
-        Helper.Spy.RawInboundEnvelopes.Count(envelope => IsRawChunk(envelope, "B", 2)).ShouldBe(1);
+
+        // All the chunks are consumed twice, except the last one, which is produced after the rollback
+        consumer.StatusInfo.ConsumedMessagesCount.ShouldBe(11);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(6);
     }
 
@@ -231,8 +230,7 @@ public partial class ChunkingTests
                     .Consume<TestEventOne>(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
                         .EnableBatchProcessing(10, TimeSpan.FromSeconds(1)))))
-            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync)
-            .AddIntegrationSpy());
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync));
 
         async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch)
         {
@@ -269,7 +267,7 @@ public partial class ChunkingTests
         // The first batch is completed by its timeout, then the next chunked message starts the next batch, waiting for the first one
         await firstBatchCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         await producer.RawProduceAsync(chunksB[2], HeadersHelper.GetChunkHeaders("B", 2, chunksB.Length, typeof(TestEventOne)));
-        await AsyncTestingUtil.WaitAsync(() => Helper.Spy.RawInboundEnvelopes.Any(envelope => IsRawChunk(envelope, "B", 2)));
+        await AsyncTestingUtil.WaitAsync(() => consumer.StatusInfo.ConsumedMessagesCount >= 6);
 
         // Let the chunked message reach the batch sequencer. Nothing signals it, so the delay only makes this order likely, but the
         // outcome doesn't depend on it: the stop is checked after awaiting the first batch.
@@ -363,8 +361,4 @@ public partial class ChunkingTests
         receivedBatches.ShouldHaveSingleItem().ShouldBe(["1", "2"]);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(4);
     }
-
-    private static bool IsRawChunk(IRawInboundEnvelope envelope, string chunkMessageId, int chunkIndex) =>
-        envelope.Headers.GetValue(KafkaMessageHeaders.MessageKey) == chunkMessageId &&
-        envelope.Headers.GetValue(DefaultMessageHeaders.ChunkIndex) == chunkIndex.ToString(CultureInfo.InvariantCulture);
 }

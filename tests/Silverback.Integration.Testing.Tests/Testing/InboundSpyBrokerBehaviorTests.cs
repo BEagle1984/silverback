@@ -18,11 +18,11 @@ namespace Silverback.Tests.Integration.Testing.Testing;
 public class InboundSpyBrokerBehaviorTests
 {
     [Fact]
-    public void SortIndex_ShouldBeRightBeforePublisher()
+    public void SortIndex_ShouldBeRightBeforeSequencer()
     {
         InboundSpyBrokerBehavior behavior = new(new IntegrationSpy());
 
-        behavior.SortIndex.ShouldBe(BrokerBehaviorsSortIndexes.Consumer.Publisher - 1);
+        behavior.SortIndex.ShouldBe(BrokerBehaviorsSortIndexes.Consumer.Sequencer - 1);
     }
 
     [Fact]
@@ -103,7 +103,6 @@ public class InboundSpyBrokerBehaviorTests
             CancellationToken.None);
 
         spy.InboundEnvelopes.ShouldBeEmpty();
-        spy.RawInboundEnvelopes.ShouldBeEmpty();
         isNextCalled.ShouldBeTrue();
     }
 

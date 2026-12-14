@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System.Collections.Generic;
+using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Messages;
 
 namespace Silverback.Testing;
@@ -31,15 +32,18 @@ public interface IIntegrationSpy
     IReadOnlyList<IOutboundEnvelope> RawOutboundEnvelopes { get; }
 
     /// <summary>
-    ///     Gets the list of <see cref="IRawInboundEnvelope" /> corresponding to all the inbound messages, before
-    ///     they are even processed by the consumer pipeline.
-    /// </summary>
-    IReadOnlyList<IRawInboundEnvelope> RawInboundEnvelopes { get; }
-
-    /// <summary>
     ///     Gets the list of <see cref="IInboundEnvelope" /> corresponding to all the inbound messages that have been
-    ///     processed by the consumer pipeline (except the ones that couldn't be deserialized, e.g. the ones with an
-    ///     empty body, and the ones skipped by the endpoint filter).
+    ///     deserialized, including every message of a batch (except the ones skipped by the endpoint filter).
     /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///         The envelopes are recorded by the <see cref="InboundSpyBrokerBehavior" /> right before the messages are assigned to a
+    ///         sequence (e.g. a batch) and published. An envelope that a custom <see cref="IConsumerBehavior" /> replaces after that point
+    ///         is therefore recorded as it was before being replaced.
+    ///     </para>
+    ///     <para>
+    ///         When the <see cref="InboundSpySubscriber" /> is used instead, the messages of a batch are not recorded.
+    ///     </para>
+    /// </remarks>
     IReadOnlyList<IInboundEnvelope> InboundEnvelopes { get; }
 }

@@ -23,7 +23,6 @@ public class IntegrationSpyTests
 
         spy.OutboundEnvelopes.ShouldBeEmpty();
         spy.RawOutboundEnvelopes.ShouldBeEmpty();
-        spy.RawInboundEnvelopes.ShouldBeEmpty();
         spy.InboundEnvelopes.ShouldBeEmpty();
     }
 
@@ -39,7 +38,6 @@ public class IntegrationSpyTests
 
         spy.OutboundEnvelopes.ShouldBe([envelope1, envelope2]);
         spy.RawOutboundEnvelopes.ShouldBeEmpty();
-        spy.RawInboundEnvelopes.ShouldBeEmpty();
         spy.InboundEnvelopes.ShouldBeEmpty();
     }
 
@@ -55,23 +53,6 @@ public class IntegrationSpyTests
 
         spy.RawOutboundEnvelopes.ShouldBe([envelope1, envelope2]);
         spy.OutboundEnvelopes.ShouldBeEmpty();
-        spy.RawInboundEnvelopes.ShouldBeEmpty();
-        spy.InboundEnvelopes.ShouldBeEmpty();
-    }
-
-    [Fact]
-    public void AddRawInboundEnvelope_ShouldAddToRawInboundEnvelopesOnly()
-    {
-        IntegrationSpy spy = new();
-        IRawInboundEnvelope envelope1 = CreateRawInboundEnvelope();
-        IRawInboundEnvelope envelope2 = CreateRawInboundEnvelope();
-
-        spy.AddRawInboundEnvelope(envelope1);
-        spy.AddRawInboundEnvelope(envelope2);
-
-        spy.RawInboundEnvelopes.ShouldBe([envelope1, envelope2]);
-        spy.OutboundEnvelopes.ShouldBeEmpty();
-        spy.RawOutboundEnvelopes.ShouldBeEmpty();
         spy.InboundEnvelopes.ShouldBeEmpty();
     }
 
@@ -88,7 +69,6 @@ public class IntegrationSpyTests
         spy.InboundEnvelopes.ShouldBe([envelope1, envelope2]);
         spy.OutboundEnvelopes.ShouldBeEmpty();
         spy.RawOutboundEnvelopes.ShouldBeEmpty();
-        spy.RawInboundEnvelopes.ShouldBeEmpty();
     }
 
     [Fact]
@@ -96,30 +76,24 @@ public class IntegrationSpyTests
     {
         IntegrationSpy spy = new();
         IOutboundEnvelope outboundEnvelope = CreateOutboundEnvelope();
-        IRawInboundEnvelope rawInboundEnvelope = CreateRawInboundEnvelope();
-        IInboundEnvelope inboundEnvelope = new InboundEnvelope(rawInboundEnvelope);
+        IInboundEnvelope inboundEnvelope = new InboundEnvelope(CreateRawInboundEnvelope());
         spy.AddOutboundEnvelope(outboundEnvelope);
         spy.AddRawOutboundEnvelope(outboundEnvelope);
-        spy.AddRawInboundEnvelope(rawInboundEnvelope);
         spy.AddInboundEnvelope(inboundEnvelope);
 
         IReadOnlyList<IOutboundEnvelope> outboundEnvelopes = spy.OutboundEnvelopes;
         IReadOnlyList<IOutboundEnvelope> rawOutboundEnvelopes = spy.RawOutboundEnvelopes;
-        IReadOnlyList<IRawInboundEnvelope> rawInboundEnvelopes = spy.RawInboundEnvelopes;
         IReadOnlyList<IInboundEnvelope> inboundEnvelopes = spy.InboundEnvelopes;
 
         spy.AddOutboundEnvelope(CreateOutboundEnvelope());
         spy.AddRawOutboundEnvelope(CreateOutboundEnvelope());
-        spy.AddRawInboundEnvelope(CreateRawInboundEnvelope());
         spy.AddInboundEnvelope(new InboundEnvelope(CreateRawInboundEnvelope()));
 
         outboundEnvelopes.ShouldBe([outboundEnvelope]);
         rawOutboundEnvelopes.ShouldBe([outboundEnvelope]);
-        rawInboundEnvelopes.ShouldBe([rawInboundEnvelope]);
         inboundEnvelopes.ShouldBe([inboundEnvelope]);
         spy.OutboundEnvelopes.Count.ShouldBe(2);
         spy.RawOutboundEnvelopes.Count.ShouldBe(2);
-        spy.RawInboundEnvelopes.Count.ShouldBe(2);
         spy.InboundEnvelopes.Count.ShouldBe(2);
     }
 

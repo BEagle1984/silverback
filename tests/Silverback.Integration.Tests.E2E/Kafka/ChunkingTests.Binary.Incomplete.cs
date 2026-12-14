@@ -126,7 +126,7 @@ public partial class ChunkingTests
             [.. rawMessage.Take(10)],
             HeadersHelper.GetChunkHeaders("1", 0));
 
-        await AsyncTestingUtil.WaitAsync(() => Helper.Spy.RawInboundEnvelopes.Count >= 1);
+        await AsyncTestingUtil.WaitAsync(() => Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount >= 1);
 
         await Task.Delay(200);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(0);
@@ -228,8 +228,7 @@ public partial class ChunkingTests
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
                     .Consume<BinaryMessage>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddDelegateSubscriber<BinaryMessage>(HandleMessage)
-            .AddIntegrationSpy());
+            .AddDelegateSubscriber<BinaryMessage>(HandleMessage));
 
         async ValueTask HandleMessage(BinaryMessage binaryMessage)
         {
@@ -254,9 +253,9 @@ public partial class ChunkingTests
             [.. rawMessage.Skip(10).Take(10)],
             HeadersHelper.GetChunkHeaders("1", 1, 3));
 
-        await AsyncTestingUtil.WaitAsync(() => Helper.Spy.RawInboundEnvelopes.Count >= 2);
-
         IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        await AsyncTestingUtil.WaitAsync(() => consumer.StatusInfo.ConsumedMessagesCount >= 2);
+
         await consumer.Client.DisconnectAsync();
 
         await Helper.WaitUntilAllMessagesAreCommittedAsync();

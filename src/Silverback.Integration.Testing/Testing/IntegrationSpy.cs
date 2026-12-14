@@ -15,8 +15,6 @@ public class IntegrationSpy : IIntegrationSpy
 
     private readonly ConcurrentQueue<IOutboundEnvelope> _rawOutboundEnvelopes = new();
 
-    private readonly ConcurrentQueue<IRawInboundEnvelope> _rawInboundEnvelopes = new();
-
     private readonly ConcurrentQueue<IInboundEnvelope> _inboundEnvelopes = new();
 
     /// <inheritdoc cref="IIntegrationSpy.OutboundEnvelopes" />
@@ -26,10 +24,6 @@ public class IntegrationSpy : IIntegrationSpy
     /// <inheritdoc cref="IIntegrationSpy.RawOutboundEnvelopes" />
     [SuppressMessage("Critical Code Smell", "S2365:Properties should not make collection or array copies", Justification = "Returns a snapshot by design, since the envelopes are added concurrently")]
     public IReadOnlyList<IOutboundEnvelope> RawOutboundEnvelopes => [.. _rawOutboundEnvelopes];
-
-    /// <inheritdoc cref="IIntegrationSpy.RawInboundEnvelopes" />
-    [SuppressMessage("Critical Code Smell", "S2365:Properties should not make collection or array copies", Justification = "Returns a snapshot by design, since the envelopes are added concurrently")]
-    public IReadOnlyList<IRawInboundEnvelope> RawInboundEnvelopes => [.. _rawInboundEnvelopes];
 
     /// <inheritdoc cref="IIntegrationSpy.InboundEnvelopes" />
     [SuppressMessage("Critical Code Smell", "S2365:Properties should not make collection or array copies", Justification = "Returns a snapshot by design, since the envelopes are added concurrently")]
@@ -50,14 +44,6 @@ public class IntegrationSpy : IIntegrationSpy
     ///     The <see cref="IOutboundEnvelope" /> to add.
     /// </param>
     public void AddRawOutboundEnvelope(IOutboundEnvelope envelope) => _rawOutboundEnvelopes.Enqueue(envelope);
-
-    /// <summary>
-    ///     Adds an item to the <see cref="RawInboundEnvelope" />.
-    /// </summary>
-    /// <param name="envelope">
-    ///     The <see cref="IRawInboundEnvelope" /> to add.
-    /// </param>
-    public void AddRawInboundEnvelope(IRawInboundEnvelope envelope) => _rawInboundEnvelopes.Enqueue(envelope);
 
     /// <summary>
     ///     Adds an item to the <see cref="InboundEnvelopes" />.
