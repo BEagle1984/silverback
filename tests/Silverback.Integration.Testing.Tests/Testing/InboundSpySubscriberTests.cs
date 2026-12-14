@@ -41,6 +41,29 @@ public class InboundSpySubscriberTests
         spy.InboundEnvelopes.ShouldBe([envelope1, envelope2]);
     }
 
+    [Fact]
+    public async Task OnInbound_ShouldIgnoreEnvelope_WhenMessageIsNotDeserialized()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services =>
+            services
+                .AddFakeLogger()
+                .AddSingleton<IntegrationSpy>()
+                .AddSilverback()
+                .AddSingletonSubscriber<InboundSpySubscriber>());
+        IntegrationSpy spy = serviceProvider.GetRequiredService<IntegrationSpy>();
+        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
+
+        await publisher.PublishAsync(
+            new InboundEnvelope(
+                Stream.Null,
+                null,
+                TestConsumerEndpoint.GetDefault(),
+                Substitute.For<IConsumer>(),
+                new TestOffset()));
+
+        spy.InboundEnvelopes.ShouldBeEmpty();
+    }
+
     private static InboundEnvelope<TestEventOne> CreateEnvelope() =>
         new(
             new TestEventOne(),

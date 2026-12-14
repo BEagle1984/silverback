@@ -174,7 +174,7 @@ public class BatchSequenceReaderTests
                 }
                 : null
         };
-        RawInboundEnvelope envelope = new(
+        InboundEnvelope envelope = new(
             Stream.Null,
             [],
             new TestConsumerEndpoint("test", endpointConfiguration),

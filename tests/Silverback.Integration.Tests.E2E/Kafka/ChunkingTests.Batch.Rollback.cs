@@ -131,13 +131,13 @@ public partial class ChunkingTests
         int retriesCount = 0;
         int skipsCount = 0;
         IErrorPolicyCallback callback = Substitute.For<IRetryErrorPolicyCallback, ISkipMessageErrorPolicyCallback>();
-        ((IRetryErrorPolicyCallback)callback).OnRetryingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        ((IRetryErrorPolicyCallback)callback).OnRetryingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 Interlocked.Increment(ref retriesCount);
                 return Task.CompletedTask;
             });
-        ((ISkipMessageErrorPolicyCallback)callback).OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        ((ISkipMessageErrorPolicyCallback)callback).OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 Interlocked.Increment(ref skipsCount);
@@ -298,7 +298,7 @@ public partial class ChunkingTests
         TestingCollection<List<string?>> receivedBatches = [];
         TaskCompletionSource<bool> chunkedMessageSkipped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ISkipMessageErrorPolicyCallback callback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        callback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 chunkedMessageSkipped.TrySetResult(true);

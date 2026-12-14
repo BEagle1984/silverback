@@ -19,7 +19,7 @@ internal sealed class NullBrokerActivityEnricher : IBrokerActivityEnricher
         // Do nothing
     }
 
-    public void EnrichInboundActivity(Activity activity, IRawInboundEnvelope envelope)
+    public void EnrichInboundActivity(Activity activity, IInboundEnvelope envelope)
     {
         // Do nothing
     }

@@ -38,14 +38,14 @@ public partial class ChunkingTests
         int retryCalls = 0;
 
         IStopConsumerErrorPolicyCallback stopCallback = Substitute.For<IStopConsumerErrorPolicyCallback>();
-        stopCallback.OnStoppingConsumerAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        stopCallback.OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 Interlocked.Increment(ref stopCalls);
                 return Task.CompletedTask;
             });
         IRetryErrorPolicyCallback retryCallback = Substitute.For<IRetryErrorPolicyCallback>();
-        retryCallback.OnRetryingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        retryCallback.OnRetryingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 Interlocked.Increment(ref retryCalls);
@@ -126,7 +126,7 @@ public partial class ChunkingTests
         int stopCalls = 0;
 
         IStopConsumerErrorPolicyCallback stopCallback = Substitute.For<IStopConsumerErrorPolicyCallback>();
-        stopCallback.OnStoppingConsumerAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        stopCallback.OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 Interlocked.Increment(ref stopCalls);
@@ -202,14 +202,14 @@ public partial class ChunkingTests
         int retryCalls = 0;
 
         IStopConsumerErrorPolicyCallback stopCallback = Substitute.For<IStopConsumerErrorPolicyCallback>();
-        stopCallback.OnStoppingConsumerAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        stopCallback.OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 Interlocked.Increment(ref stopCalls);
                 return Task.CompletedTask;
             });
         IRetryErrorPolicyCallback retryCallback = Substitute.For<IRetryErrorPolicyCallback>();
-        retryCallback.OnRetryingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        retryCallback.OnRetryingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 Interlocked.Increment(ref retryCalls);

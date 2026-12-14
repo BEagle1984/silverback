@@ -23,7 +23,7 @@ namespace Silverback.Messaging.Sequences;
 
 /// <inheritdoc cref="ISequence" />
 public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
-    where TEnvelope : IRawInboundEnvelope
+    where TEnvelope : IInboundEnvelope
 {
     private const int MaxTimeoutCheckIntervalMilliseconds = 1000;
 
@@ -323,7 +323,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         StreamProvider.CreateStream<TMessage>(filters);
 
     /// <inheritdoc cref="ISequence.AddAsync" />
-    public async Task<AddToSequenceResult> AddAsync(IRawInboundEnvelope envelope, ISequence? sequence, bool throwIfUnhandled)
+    public async Task<AddToSequenceResult> AddAsync(IInboundEnvelope envelope, ISequence? sequence, bool throwIfUnhandled)
     {
         Check.NotNull(envelope);
 
@@ -445,7 +445,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     /// <returns>
     ///     <c>true</c> if the envelope was the last pulled one, otherwise <c>false</c>.
     /// </returns>
-    internal bool IsLastPulled(IRawInboundEnvelope envelope) => ReferenceEquals(_lastPulledEnvelope, envelope);
+    internal bool IsLastPulled(IInboundEnvelope envelope) => ReferenceEquals(_lastPulledEnvelope, envelope);
 
     /// <summary>
     ///     Adds the message to the sequence.

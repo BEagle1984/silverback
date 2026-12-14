@@ -72,7 +72,7 @@ public class SilverbackBuilderIntegrationTestingExtensionsTests
     {
         IServiceProvider serviceProvider = GetServiceProvider(builder => builder.AddIntegrationSpy());
         IntegrationSpy spy = serviceProvider.GetRequiredService<IntegrationSpy>();
-        InboundEnvelope envelope = new(CreateRawInboundEnvelope(), new TestEventOne());
+        InboundEnvelope envelope = new(CreateInboundEnvelope(), new TestEventOne());
 
         IConsumerBehavior behavior = serviceProvider
             .GetRequiredService<IBrokerBehaviorsProvider<IConsumerBehavior>>()
@@ -93,7 +93,7 @@ public class SilverbackBuilderIntegrationTestingExtensionsTests
         IServiceProvider serviceProvider = GetServiceProvider(builder => builder.AddIntegrationSpy());
         IntegrationSpy spy = serviceProvider.GetRequiredService<IntegrationSpy>();
 
-        await serviceProvider.GetRequiredService<IPublisher>().PublishAsync(new InboundEnvelope(CreateRawInboundEnvelope(), new TestEventOne()));
+        await serviceProvider.GetRequiredService<IPublisher>().PublishAsync(new InboundEnvelope(CreateInboundEnvelope(), new TestEventOne()));
 
         spy.InboundEnvelopes.ShouldBeEmpty();
     }
@@ -117,7 +117,7 @@ public class SilverbackBuilderIntegrationTestingExtensionsTests
     private static async Task AssertSubscriberInsteadOfInboundBehaviorAsync(IServiceProvider serviceProvider)
     {
         IntegrationSpy spy = serviceProvider.GetRequiredService<IntegrationSpy>();
-        InboundEnvelope envelope = new(CreateRawInboundEnvelope(), new TestEventOne());
+        InboundEnvelope envelope = new(CreateInboundEnvelope(), new TestEventOne());
 
         await serviceProvider.GetRequiredService<IPublisher>().PublishAsync(envelope);
 
@@ -143,7 +143,7 @@ public class SilverbackBuilderIntegrationTestingExtensionsTests
             configure(builder);
         });
 
-    private static RawInboundEnvelope CreateRawInboundEnvelope() =>
+    private static InboundEnvelope CreateInboundEnvelope() =>
         new(
             Stream.Null,
             null,

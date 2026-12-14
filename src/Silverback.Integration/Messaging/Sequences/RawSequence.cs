@@ -8,7 +8,7 @@ using Silverback.Messaging.Messages;
 namespace Silverback.Messaging.Sequences;
 
 /// <inheritdoc cref="SequenceBase{TEnvelope}" />
-public abstract class RawSequence : SequenceBase<IRawInboundEnvelope>
+public abstract class RawSequence : SequenceBase<IInboundEnvelope>
 {
     /// <summary>
     ///     Initializes a new instance of the <see cref="RawSequence" /> class.

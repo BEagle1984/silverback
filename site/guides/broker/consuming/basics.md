@@ -270,7 +270,7 @@ services.AddSilverback()
 
 ### Apply Rules
 
-Use `ApplyTo`, `Exclude`, and `ApplyWhen` to control which exceptions are handled and when. The `ApplyWhen` function receives the `IRawInboundEnvelope` (and optionally the exception), not the deserialized message.
+Use `ApplyTo`, `Exclude`, and `ApplyWhen` to control which exceptions are handled and when. The `ApplyWhen` function receives the `IInboundEnvelope` (and optionally the exception). Check its `IsDeserialized` property before using the `Message`, since the error could have occurred before or during the deserialization.
 
 The `MoveTo` policy accepts either the name of a topic or the friendly name of an endpoint already configured in a producer.
 
@@ -305,7 +305,7 @@ public class SkippedMessagesAlerter : ISkipMessageErrorPolicyCallback
         _alertService = alertService;
     }
 
-    public Task OnSkippingMessageAsync(IRawInboundEnvelope envelope, Exception exception) =>
+    public Task OnSkippingMessageAsync(IInboundEnvelope envelope, Exception exception) =>
         _alertService.NotifyAsync(exception);
 }
 ```

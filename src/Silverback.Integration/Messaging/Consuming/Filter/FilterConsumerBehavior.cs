@@ -64,7 +64,7 @@ public class FilterConsumerBehavior : IConsumerBehavior
 
         // The deserializer wraps each message in a new InboundEnvelope, which carries the outcome to the next behaviors (see
         // PublisherConsumerBehavior and SequenceBase)
-        if (context.Envelope is not InboundEnvelope envelope)
+        if (context.Envelope is not InboundEnvelope { IsDeserialized: true } envelope)
             throw new InvalidOperationException("The message must be deserialized before being filtered.");
 
         envelope.IsFiltered = !await filter.ShouldProcessAsync(envelope, cancellationToken).ConfigureAwait(false);

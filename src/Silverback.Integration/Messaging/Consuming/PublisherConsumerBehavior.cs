@@ -72,11 +72,11 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
         {
             bool throwIfUnhandled = context.Envelope.Endpoint.Configuration.ThrowIfUnhandled;
 
-            if (context.Envelope is IInboundEnvelope envelope &&
+            if (context.Envelope.IsDeserialized &&
                 context.Envelope.Endpoint.Configuration.AllowStreaming &&
                 HasMessageStreamSubscriber(context))
             {
-                AddToSequenceResult result = await AddToUnboundedSequenceAsync(context, envelope, cancellationToken).ConfigureAwait(false);
+                AddToSequenceResult result = await AddToUnboundedSequenceAsync(context, cancellationToken).ConfigureAwait(false);
 
                 throwIfUnhandled &= result.PushedStreamsCount == 0;
             }
@@ -122,10 +122,7 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
     // is being added, the abort handles the error itself (see AbortAndDisposeWhenProcessedAsync) and the messages added afterwards fail
     // with the same exception, without applying the error policies again. If the subscribers stopped enumerating instead, the message is
     // committed, rolled back if the consumer is stopping, or added to a new sequence if it wasn't received.
-    private async Task<AddToSequenceResult> AddToUnboundedSequenceAsync(
-        ConsumerPipelineContext context,
-        IInboundEnvelope envelope,
-        CancellationToken cancellationToken)
+    private async Task<AddToSequenceResult> AddToUnboundedSequenceAsync(ConsumerPipelineContext context, CancellationToken cancellationToken)
     {
         while (true)
         {
@@ -140,7 +137,7 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
 
             try
             {
-                result = await unboundedSequence.AddAsync(envelope, null, false).ConfigureAwait(false);
+                result = await unboundedSequence.AddAsync(context.Envelope, null, false).ConfigureAwait(false);
             }
             catch (InvalidOperationException) when (unboundedSequence.AbortReason == SequenceAbortReason.EnumerationAborted)
             {
@@ -167,7 +164,7 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
                 // while it was being added): push it to a new stream, invoking them again, instead of committing it. This doesn't apply to
                 // the message that started the stream, since the subscribers were invoked for it and returned without receiving it, and it
                 // bounds the retries.
-                if (!unboundedSequence.IsLastPulled(envelope) && unboundedSequence.Context != context)
+                if (!unboundedSequence.IsLastPulled(context.Envelope) && unboundedSequence.Context != context)
                     continue;
             }
 

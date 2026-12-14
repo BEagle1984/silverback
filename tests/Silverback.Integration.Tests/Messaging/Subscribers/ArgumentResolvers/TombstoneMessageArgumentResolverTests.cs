@@ -118,8 +118,8 @@ public class TombstoneMessageArgumentResolverTests
     {
         TombstoneMessageArgumentResolver resolver = new();
         IInboundEnvelope envelope = new InboundEnvelope<TestEventOne>(
-            new RawInboundEnvelope(
-                (byte[]?)null,
+            new InboundEnvelope(
+                null,
                 [new MessageHeader(DefaultMessageHeaders.MessageKey, "42")],
                 TestConsumerEndpoint.GetDefault(),
                 Substitute.For<IConsumer>(),
@@ -136,8 +136,8 @@ public class TombstoneMessageArgumentResolverTests
     {
         TombstoneMessageArgumentResolver resolver = new();
         IInboundEnvelope envelope = new InboundEnvelope<TestEventOne>(
-            new RawInboundEnvelope(
-                (byte[]?)null,
+            new InboundEnvelope(
+                null,
                 [new MessageHeader(DefaultMessageHeaders.MessageKey, "42")],
                 TestConsumerEndpoint.GetDefault(),
                 Substitute.For<IConsumer>(),
@@ -155,8 +155,8 @@ public class TombstoneMessageArgumentResolverTests
     {
         TombstoneMessageArgumentResolver resolver = new();
         IInboundEnvelope envelope = new InboundEnvelope<TestEventOne>(
-            new RawInboundEnvelope(
-                (byte[]?)null,
+            new InboundEnvelope(
+                null,
                 [new MessageHeader(DefaultMessageHeaders.MessageKey, "42")],
                 TestConsumerEndpoint.GetDefault(),
                 Substitute.For<IConsumer>(),
@@ -174,8 +174,8 @@ public class TombstoneMessageArgumentResolverTests
     {
         TombstoneMessageArgumentResolver resolver = new();
         IInboundEnvelope envelope = new InboundEnvelope<TestEventOne>(
-            new RawInboundEnvelope(
-                (byte[]?)null,
+            new InboundEnvelope(
+                null,
                 [new MessageHeader(DefaultMessageHeaders.MessageKey, "42")],
                 TestConsumerEndpoint.GetDefault(),
                 Substitute.For<IConsumer>(),
@@ -193,8 +193,8 @@ public class TombstoneMessageArgumentResolverTests
     {
         TombstoneMessageArgumentResolver resolver = new();
         IInboundEnvelope envelope = new InboundEnvelope<TestEventOne>(
-            new RawInboundEnvelope(
-                (byte[]?)null,
+            new InboundEnvelope(
+                null,
                 [new MessageHeader(DefaultMessageHeaders.MessageKey, "42")],
                 TestConsumerEndpoint.GetDefault(),
                 Substitute.For<IConsumer>(),

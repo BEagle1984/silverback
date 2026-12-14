@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.IO;
 using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Broker;
@@ -181,18 +182,19 @@ public class SerializationHelperTests
     public void CreateTypedInboundEnvelope_ShouldReturnEnvelope()
     {
         TestConsumerEndpoint endpoint = TestConsumerEndpoint.GetDefault();
-        RawInboundEnvelope rawEnvelope = new(
-            [],
+        InboundEnvelope notDeserializedEnvelope = new(
+            new MemoryStream(),
             [new MessageHeader("one", "1"), new MessageHeader("two", "2")],
             endpoint,
             Substitute.For<IConsumer>(),
             new TestOffset());
         TestEventOne message = new();
 
-        IRawInboundEnvelope envelope = SerializationHelper.CreateTypedInboundEnvelope(rawEnvelope, message, typeof(TestEventOne));
+        IInboundEnvelope envelope = SerializationHelper.CreateTypedInboundEnvelope(notDeserializedEnvelope, message, typeof(TestEventOne));
 
         InboundEnvelope<TestEventOne> eventOneEnvelope = envelope.ShouldBeOfType<InboundEnvelope<TestEventOne>>();
         eventOneEnvelope.Message.ShouldBe(message);
+        eventOneEnvelope.IsDeserialized.ShouldBeTrue();
         envelope.Headers.ShouldContain(header => header.Name == "one" && header.Value == "1");
         envelope.Headers.ShouldContain(header => header.Name == "two" && header.Value == "2");
         envelope.Endpoint.ShouldBe(endpoint);

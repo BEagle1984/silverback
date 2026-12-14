@@ -84,8 +84,8 @@ public record MoveMessageErrorPolicy : ErrorPolicyBase
             int? maxFailedAttempts,
             IReadOnlyCollection<Type> excludedExceptions,
             IReadOnlyCollection<Type> includedExceptions,
-            Func<IRawInboundEnvelope, Exception, bool>? applyRule,
-            Func<IRawInboundEnvelope, Exception, object?>? messageToPublishFactory,
+            Func<IInboundEnvelope, Exception, bool>? applyRule,
+            Func<IInboundEnvelope, Exception, object?>? messageToPublishFactory,
             IBrokerOutboundMessageEnrichersFactory enricherFactory,
             IServiceProvider serviceProvider,
             ISilverbackLogger<MoveMessageErrorPolicy> logger)
@@ -120,7 +120,7 @@ public record MoveMessageErrorPolicy : ErrorPolicyBase
 
         internal override ValueTask InvokePolicyCallbacksAsync(
             ErrorPolicyCallbacksInvoker callbacksInvoker,
-            IRawInboundEnvelope envelope,
+            IInboundEnvelope envelope,
             Exception exception) =>
             callbacksInvoker.InvokeAsync<IMoveMessageErrorPolicyCallback>(callback => callback.OnMovingMessageAsync(envelope, exception));
 
@@ -142,28 +142,22 @@ public record MoveMessageErrorPolicy : ErrorPolicyBase
                 stream.Position = 0;
         }
 
-        private async ValueTask PublishToNewEndpointAsync(IRawInboundEnvelope envelope, Exception exception)
+        private async ValueTask PublishToNewEndpointAsync(IInboundEnvelope envelope, Exception exception)
         {
             _producer ??= _producers.GetProducerForEndpoint(_endpointName);
 
             // Move the message as it was received, even if its stream was read by the deserializer or by the subscriber
             RewindIfSeekable(envelope.RawMessage);
 
-            if (envelope is IInboundEnvelope { Message: IBinaryMessage binaryMessage })
+            if (envelope.Message is IBinaryMessage binaryMessage)
                 RewindIfSeekable(binaryMessage.Content);
 
-            IOutboundEnvelope outboundEnvelope =
-                envelope is IInboundEnvelope deserializedEnvelope
-                    ? OutboundEnvelopeFactory.CreateEnvelope(
-                        deserializedEnvelope.Message,
-                        deserializedEnvelope.Headers,
-                        _producer.EndpointConfiguration,
-                        _producer)
-                    : OutboundEnvelopeFactory.CreateEnvelope(
-                        envelope.RawMessage,
-                        envelope.Headers,
-                        _producer.EndpointConfiguration,
-                        _producer);
+            // A message deserialized to null must be moved as null, even if its payload wasn't (e.g. it was empty)
+            IOutboundEnvelope outboundEnvelope = OutboundEnvelopeFactory.CreateEnvelope(
+                envelope.IsDeserialized ? envelope.Message : envelope.RawMessage,
+                envelope.Headers,
+                _producer.EndpointConfiguration,
+                _producer);
 
             IMovePolicyMessageEnricher enricher = _enricherFactory.GetMovePolicyEnricher(envelope.Endpoint);
             enricher.Enrich(envelope, outboundEnvelope, exception);

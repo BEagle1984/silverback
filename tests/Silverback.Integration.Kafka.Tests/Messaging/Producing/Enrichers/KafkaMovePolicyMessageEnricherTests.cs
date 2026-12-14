@@ -62,7 +62,7 @@ public sealed class KafkaMovePolicyMessageEnricherTests : IDisposable
     [Fact]
     public void Enrich_ShouldSetSourceHeaders()
     {
-        RawInboundEnvelope inboundEnvelope = new(
+        InboundEnvelope inboundEnvelope = new(
             Stream.Null,
             [new MessageHeader(KafkaMessageHeaders.Timestamp, "2026-11-23T10:00:00")],
             _consumerEndpoint,
@@ -88,7 +88,7 @@ public sealed class KafkaMovePolicyMessageEnricherTests : IDisposable
     [Fact]
     public void Enrich_ShouldNotSetSourceTimestamp_WhenInboundMessageHasNoTimestamp()
     {
-        RawInboundEnvelope inboundEnvelope = new(
+        InboundEnvelope inboundEnvelope = new(
             Stream.Null,
             null,
             _consumerEndpoint,
@@ -110,7 +110,7 @@ public sealed class KafkaMovePolicyMessageEnricherTests : IDisposable
     [Fact]
     public void Enrich_ShouldReplaceExistingHeaders()
     {
-        RawInboundEnvelope inboundEnvelope = new(
+        InboundEnvelope inboundEnvelope = new(
             Stream.Null,
             null,
             _consumerEndpoint,

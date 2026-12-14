@@ -40,5 +40,5 @@ public abstract class CumulativeCommitConsumer : IConsumer, ICumulativeCommitCon
 
     public abstract ValueTask RollbackAsync(IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers);
 
-    public abstract int IncrementFailedAttempts(IRawInboundEnvelope envelope);
+    public abstract int IncrementFailedAttempts(IInboundEnvelope envelope);
 }

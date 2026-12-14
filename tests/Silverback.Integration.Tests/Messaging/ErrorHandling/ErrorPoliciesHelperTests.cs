@@ -56,7 +56,7 @@ public class ErrorPoliciesHelperTests
     public async Task ApplyErrorPoliciesAsync_ShouldStopConsumerAndRethrow_WhenStopCallbackThrowsForUnhandledError()
     {
         IStopConsumerErrorPolicyCallback stopCallback = Substitute.For<IStopConsumerErrorPolicyCallback>();
-        stopCallback.OnStoppingConsumerAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        stopCallback.OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(Task.FromException(new InvalidOperationException("Stop callback failed.")));
         ServiceProvider serviceProvider = BuildServiceProvider(builder => builder.AddSingletonErrorPolicyCallback(stopCallback));
         ConsumerPipelineContext context = CreateContext(new StopConsumerErrorPolicy(), serviceProvider: serviceProvider);
@@ -138,7 +138,7 @@ public class ErrorPoliciesHelperTests
     public async Task ApplyErrorPoliciesAsync_ShouldInvokeStopCallbacksAndRethrow_WhenErrorHandlingThrows()
     {
         ISkipMessageErrorPolicyCallback skipCallback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        skipCallback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        skipCallback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(Task.FromException(new InvalidOperationException("Skip callback failed.")));
         ServiceProvider serviceProvider = BuildServiceProvider(builder => builder
             .AddSingletonErrorPolicyCallback(skipCallback)
@@ -159,10 +159,10 @@ public class ErrorPoliciesHelperTests
     public async Task ApplyErrorPoliciesAsync_ShouldRethrowErrorHandlingException_WhenStopCallbackThrows()
     {
         ISkipMessageErrorPolicyCallback skipCallback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        skipCallback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        skipCallback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(Task.FromException(new InvalidOperationException("Skip callback failed.")));
         IStopConsumerErrorPolicyCallback stopCallback = Substitute.For<IStopConsumerErrorPolicyCallback>();
-        stopCallback.OnStoppingConsumerAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        stopCallback.OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(Task.FromException(new InvalidOperationException("Stop callback failed.")));
         ServiceProvider serviceProvider = BuildServiceProvider(builder => builder
             .AddSingletonErrorPolicyCallback(skipCallback)
@@ -183,7 +183,7 @@ public class ErrorPoliciesHelperTests
     public async Task ApplyErrorPoliciesAsync_ShouldRollBackUnlessDisabledAndStopConsumer_WhenErrorHandlingThrows(bool isRollbackOnFailure)
     {
         ISkipMessageErrorPolicyCallback skipCallback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        skipCallback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        skipCallback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(Task.FromException(new InvalidOperationException("Skip callback failed.")));
         ServiceProvider serviceProvider = BuildServiceProvider(builder => builder.AddSingletonErrorPolicyCallback(skipCallback));
         ConsumerPipelineContext context = CreateContext(

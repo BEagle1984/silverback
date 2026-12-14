@@ -249,7 +249,7 @@ public partial class BatchProcessingTests
 
         // Delays the commit of the skipped batch, while the next message is consumed
         ISkipMessageErrorPolicyCallback callback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        callback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 skipping.TrySetResult(true);

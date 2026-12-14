@@ -70,9 +70,9 @@ public class SequencerConsumerBehaviorTests
         await Task.Run(() => behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None).AsTask()).WaitAsync(Timeout);
 
         // Removed only after refusing the message twice (a single failure is a legitimate retry case, e.g. completed by its timeout)
-        await refusingSequence.Received(2).AddAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
+        await refusingSequence.Received(2).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
         await sequenceStore.Received(1).RemoveAsync("refusing");
-        await newSequence.Received(1).AddAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
+        await newSequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
     }
 
     [Theory]
@@ -148,7 +148,7 @@ public class SequencerConsumerBehaviorTests
         await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, cancellationTokenSource.Token).AsTask().WaitAsync(Timeout);
 
         // When stopping, the message is left out (and consumed again after the restart), like when refused by an aborted sequence
-        await newSequence.Received(isStopping ? 0 : 1).AddAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
+        await newSequence.Received(isStopping ? 0 : 1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
         context.Sequence.ShouldBe(isStopping ? refusingSequence : newSequence);
     }
 
@@ -184,7 +184,7 @@ public class SequencerConsumerBehaviorTests
             .WaitAsync(Timeout));
 
         isPublished.ShouldBeFalse();
-        await newSequence.DidNotReceive().AddAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
+        await newSequence.DidNotReceive().AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
         await newSequence.Received(1).AbortAsync(SequenceAbortReason.ConsumerAborted, Arg.Any<OperationCanceledException>());
     }
 
@@ -218,7 +218,7 @@ public class SequencerConsumerBehaviorTests
             .WaitAsync(Timeout));
 
         isPublished.ShouldBeFalse();
-        await newSequence.DidNotReceive().AddAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
+        await newSequence.DidNotReceive().AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
         await newSequence.Received(1).AbortAsync(SequenceAbortReason.ConsumerAborted, Arg.Any<OperationCanceledException>());
     }
 
@@ -288,7 +288,7 @@ public class SequencerConsumerBehaviorTests
         // When stopping, the message is left out and its previous sequence must be aborted, otherwise it's added to the new sequence
         await previousSequence.Received(isStopping ? 1 : 0)
             .AbortAsync(SequenceAbortReason.ConsumerAborted, Arg.Any<OperationCanceledException>());
-        await newSequence.Received(isStopping ? 0 : 1).AddAsync(Arg.Any<IRawInboundEnvelope>(), previousSequence, Arg.Any<bool>());
+        await newSequence.Received(isStopping ? 0 : 1).AddAsync(Arg.Any<IInboundEnvelope>(), previousSequence, Arg.Any<bool>());
     }
 
     [Theory]
@@ -362,7 +362,7 @@ public class SequencerConsumerBehaviorTests
         await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None).AsTask().WaitAsync(Timeout);
 
         // The message isn't skipped (and committed without being processed) but added to the next batch
-        await newSequence.Received(1).AddAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
+        await newSequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
         context.Sequence.ShouldBe(newSequence);
     }
 
@@ -481,7 +481,7 @@ public class SequencerConsumerBehaviorTests
             CancellationToken.None).AsTask().WaitAsync(Timeout);
 
         isNextCalled.ShouldBeFalse();
-        await completeSequence.DidNotReceive().AddAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
+        await completeSequence.DidNotReceive().AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
         context.Sequence.ShouldBeNull();
         context.IsSequenceEnd.ShouldBeFalse();
     }
@@ -615,7 +615,7 @@ public class SequencerConsumerBehaviorTests
         await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, cancellationTokenSource.Token).AsTask().WaitAsync(Timeout);
 
         // The stop would otherwise not abort the batch, while the reader may be blocked pushing the next chunk that nothing reads
-        await sequence.Received(1).AddAsync(Arg.Any<IRawInboundEnvelope>(), previousSequence, Arg.Any<bool>());
+        await sequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), previousSequence, Arg.Any<bool>());
         await sequence.Received(expectedIsAborted ? 1 : 0).AbortAsync(SequenceAbortReason.ConsumerAborted, Arg.Any<Exception?>());
     }
 
@@ -638,7 +638,7 @@ public class SequencerConsumerBehaviorTests
 
         await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, cancellationTokenSource.Token).AsTask().WaitAsync(Timeout);
 
-        await sequence.Received(1).AddAsync(Arg.Any<IRawInboundEnvelope>(), sequence, Arg.Any<bool>());
+        await sequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), sequence, Arg.Any<bool>());
         await sequence.DidNotReceive().AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>());
     }
 
@@ -814,7 +814,7 @@ public class SequencerConsumerBehaviorTests
 
         await HandleNewSequenceAsync(context, sequence, Task.FromException(new InvalidOperationException("test")));
 
-        await sequence.Received(1).AddAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
+        await sequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
         await sequence.DidNotReceive().AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>());
     }
 
@@ -856,7 +856,7 @@ public class SequencerConsumerBehaviorTests
         sequence.IsNew.Returns(false);
         sequence.IsPending.Returns(true);
         sequence.ParentSequence.Returns((ISequence?)null);
-        sequence.AddAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>()).Returns(addToSequenceResult);
+        sequence.AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>()).Returns(addToSequenceResult);
     }
 
     private sealed class CompletableBatchSequence : BatchSequence

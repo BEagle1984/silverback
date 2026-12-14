@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -43,8 +44,8 @@ public class FatalExceptionLoggerConsumerBehaviorTests
     [Fact]
     public async Task HandleAsync_ShouldLogException()
     {
-        RawInboundEnvelope rawEnvelope = new(
-            new byte[5],
+        InboundEnvelope envelope = new(
+            new MemoryStream(new byte[5]),
             null,
             TestConsumerEndpoint.GetDefault(),
             Substitute.For<IConsumer>(),
@@ -54,7 +55,7 @@ public class FatalExceptionLoggerConsumerBehaviorTests
         {
             await new FatalExceptionLoggerConsumerBehavior(_logger).HandleAsync(
                 new ConsumerPipelineContext(
-                    rawEnvelope,
+                    envelope,
                     Substitute.For<IConsumer>(),
                     Substitute.For<ISequenceStore>(),
                     [],
@@ -73,8 +74,8 @@ public class FatalExceptionLoggerConsumerBehaviorTests
     [Fact]
     public async Task HandleAsync_ShouldRethrow()
     {
-        RawInboundEnvelope rawEnvelope = new(
-            new byte[5],
+        InboundEnvelope envelope = new(
+            new MemoryStream(new byte[5]),
             null,
             TestConsumerEndpoint.GetDefault(),
             Substitute.For<IConsumer>(),
@@ -82,7 +83,7 @@ public class FatalExceptionLoggerConsumerBehaviorTests
 
         Func<Task> act = () => new FatalExceptionLoggerConsumerBehavior(_logger).HandleAsync(
             new ConsumerPipelineContext(
-                rawEnvelope,
+                envelope,
                 Substitute.For<IConsumer>(),
                 Substitute.For<ISequenceStore>(),
                 [],

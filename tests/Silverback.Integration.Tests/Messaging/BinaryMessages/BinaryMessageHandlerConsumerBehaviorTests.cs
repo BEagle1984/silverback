@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using NSubstitute;
@@ -27,14 +28,14 @@ public class BinaryMessageHandlerConsumerBehaviorTests
         [
             new("x-message-type", typeof(BinaryMessage).AssemblyQualifiedName)
         ];
-        RawInboundEnvelope envelope = new(
-            rawContent,
+        InboundEnvelope envelope = new(
+            new MemoryStream(rawContent),
             headers,
             TestConsumerEndpoint.GetDefault(),
             Substitute.For<IConsumer>(),
             new TestOffset());
 
-        IRawInboundEnvelope? result = null;
+        IInboundEnvelope? result = null;
         await new BinaryMessageHandlerConsumerBehavior().HandleAsync(
             new ConsumerPipelineContext(
                 envelope,
@@ -59,14 +60,14 @@ public class BinaryMessageHandlerConsumerBehaviorTests
     public async Task HandleAsync_ShouldNotReplaceEnvelope_WhenNotBinaryMessage()
     {
         byte[] rawContent = BytesUtil.GetRandomBytes();
-        RawInboundEnvelope envelope = new(
-            rawContent,
+        InboundEnvelope envelope = new(
+            new MemoryStream(rawContent),
             null,
             TestConsumerEndpoint.GetDefault(),
             Substitute.For<IConsumer>(),
             new TestOffset());
 
-        IRawInboundEnvelope? result = null;
+        IInboundEnvelope? result = null;
         await new BinaryMessageHandlerConsumerBehavior().HandleAsync(
             new ConsumerPipelineContext(
                 envelope,
@@ -97,14 +98,14 @@ public class BinaryMessageHandlerConsumerBehaviorTests
             Deserializer = new BinaryMessageDeserializer<BinaryMessage>()
         };
 
-        RawInboundEnvelope envelope = new(
-            rawContent,
+        InboundEnvelope envelope = new(
+            new MemoryStream(rawContent),
             headers,
             endpointConfiguration.GetDefaultEndpoint(),
             Substitute.For<IConsumer>(),
             new TestOffset());
 
-        IRawInboundEnvelope? result = null;
+        IInboundEnvelope? result = null;
         await new BinaryMessageHandlerConsumerBehavior().HandleAsync(
             new ConsumerPipelineContext(
                 envelope,

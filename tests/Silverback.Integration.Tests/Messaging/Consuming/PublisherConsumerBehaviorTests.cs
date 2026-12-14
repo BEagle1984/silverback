@@ -287,22 +287,46 @@ public class PublisherConsumerBehaviorTests
     }
 
     [Fact]
-    public async Task HandleAsync_ShouldPublishRawEnvelope()
+    public async Task HandleAsync_ShouldPublishEnvelope_WhenMessageIsNotDeserialized()
     {
-        List<IRawInboundEnvelope> receivedEnvelopes = [];
+        List<IInboundEnvelope> receivedEnvelopes = [];
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
             .AddSingleton(Substitute.For<IHostApplicationLifetime>())
             .AddFakeLogger()
             .AddSilverback()
             .WithConnectionToMessageBroker()
-            .AddDelegateSubscriber<IRawInboundEnvelope>(receivedEnvelopes.Add));
+            .AddDelegateSubscriber<IInboundEnvelope>(receivedEnvelopes.Add));
         using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(serviceProvider: serviceProvider);
         PublisherConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<PublisherConsumerBehavior>>());
 
         await behavior.HandleAsync(context, (_, _) => default, CancellationToken.None);
 
         // The envelope that isn't deserialized (and therefore can't be filtered) is published as is
-        context.Envelope.ShouldBeOfType<RawInboundEnvelope>();
+        context.Envelope.IsDeserialized.ShouldBeFalse();
+        receivedEnvelopes.ShouldBe([context.Envelope]);
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldNotStreamMessage_WhenMessageIsNotDeserialized()
+    {
+        int streamsCount = 0;
+        List<IInboundEnvelope> receivedEnvelopes = [];
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton(Substitute.For<IHostApplicationLifetime>())
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker()
+            .AddDelegateSubscriber<IAsyncEnumerable<IInboundEnvelope>>(_ => Interlocked.Increment(ref streamsCount))
+            .AddDelegateSubscriber<IInboundEnvelope>(receivedEnvelopes.Add));
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            serviceProvider: serviceProvider,
+            endpoint: new TestConsumerEndpointConfiguration("topic1") { AllowStreaming = true }.GetDefaultEndpoint());
+        PublisherConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<PublisherConsumerBehavior>>());
+
+        await behavior.HandleAsync(context, (_, _) => default, CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        context.UnboundedSequence.ShouldBeNull();
+        streamsCount.ShouldBe(0);
         receivedEnvelopes.ShouldBe([context.Envelope]);
     }
 
@@ -409,7 +433,7 @@ public class PublisherConsumerBehaviorTests
         // The streamed message is handled, even if no other subscriber handles it and the unhandled messages aren't ignored
         await Should.NotThrowAsync(handling.WaitAsync(Timeout));
         context.Envelope.Endpoint.Configuration.ThrowIfUnhandled.ShouldBeTrue();
-        receivedMessages.ShouldBe([((IInboundEnvelope)context.Envelope).Message]);
+        receivedMessages.ShouldBe([context.Envelope.Message]);
         context.UnboundedSequence.ShouldNotBeNull().IsPending.ShouldBeTrue();
     }
 

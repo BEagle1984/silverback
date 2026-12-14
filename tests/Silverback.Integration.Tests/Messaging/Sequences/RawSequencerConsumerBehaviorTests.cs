@@ -85,7 +85,7 @@ public class RawSequencerConsumerBehaviorTests
         await nextCalledTaskCompletionSource.Task.WaitAsync(Timeout);
         Task processingTask = context.ProcessingTask.ShouldNotBeNull();
         processingTask.IsCompleted.ShouldBeFalse();
-        await sequence.Received(1).AddAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
+        await sequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
 
         releaseNextTaskCompletionSource.SetResult();
         await processingTask.WaitAsync(Timeout);
@@ -209,6 +209,6 @@ public class RawSequencerConsumerBehaviorTests
         sequence.IsNew.Returns(false);
         sequence.IsPending.Returns(true);
         sequence.ParentSequence.Returns((ISequence?)null);
-        sequence.AddAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>()).Returns(AddToSequenceResult.Success(1));
+        sequence.AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>()).Returns(AddToSequenceResult.Success(1));
     }
 }

@@ -9,7 +9,7 @@ using Silverback.Util;
 namespace Silverback.Testing;
 
 /// <summary>
-///     Subscribes to all the <see cref="IOutboundEnvelope" /> being published via the message bus and forwards
+///     Subscribes to all the <see cref="IInboundEnvelope" /> being published via the message bus and forwards
 ///     them to the <see cref="IIntegrationSpy" /> to be collected.
 /// </summary>
 /// <remarks>
@@ -33,5 +33,9 @@ public class InboundSpySubscriber
     [Subscribe]
     [SuppressMessage("ReSharper", "UnusedMember.Local", Justification = "Called by Silverback")]
     [SuppressMessage("CodeQuality", "IDE0051:Remove unused private members", Justification = "Called by Silverback")]
-    private void OnInbound(IInboundEnvelope envelope) => _integrationSpy.AddInboundEnvelope(envelope);
+    private void OnInbound(IInboundEnvelope envelope)
+    {
+        if (envelope.IsDeserialized)
+            _integrationSpy.AddInboundEnvelope(envelope);
+    }
 }

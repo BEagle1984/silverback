@@ -22,9 +22,9 @@ public class CustomHeadersMapperConsumerBehaviorTests
     {
         CustomHeadersMappings mappings = new();
         mappings.Add(DefaultMessageHeaders.MessageType, "custom-type");
-        RawInboundEnvelope envelope = CreateEnvelope(new MessageHeader("custom-type", "type1"));
+        InboundEnvelope envelope = CreateEnvelope(new MessageHeader("custom-type", "type1"));
 
-        IRawInboundEnvelope? result = await HandleAsync(new CustomHeadersMapperConsumerBehavior(mappings), envelope);
+        IInboundEnvelope? result = await HandleAsync(new CustomHeadersMapperConsumerBehavior(mappings), envelope);
 
         result.ShouldNotBeNull();
         result.Headers.ShouldBe([new MessageHeader(DefaultMessageHeaders.MessageType, "type1")]);
@@ -34,9 +34,9 @@ public class CustomHeadersMapperConsumerBehaviorTests
     public async Task HandleAsync_ShouldNotRevertMappings_WhenMappingsAreEmpty()
     {
         ICustomHeadersMappings mappings = Substitute.For<ICustomHeadersMappings>();
-        RawInboundEnvelope envelope = CreateEnvelope(new MessageHeader("custom-type", "type1"));
+        InboundEnvelope envelope = CreateEnvelope(new MessageHeader("custom-type", "type1"));
 
-        IRawInboundEnvelope? result = await HandleAsync(new CustomHeadersMapperConsumerBehavior(mappings), envelope);
+        IInboundEnvelope? result = await HandleAsync(new CustomHeadersMapperConsumerBehavior(mappings), envelope);
 
         result.ShouldNotBeNull();
         result.Headers.ShouldBe([new MessageHeader("custom-type", "type1")]);
@@ -46,15 +46,15 @@ public class CustomHeadersMapperConsumerBehaviorTests
     [Fact]
     public async Task HandleAsync_ShouldCallNext_WhenMappingsAreNull()
     {
-        RawInboundEnvelope envelope = CreateEnvelope(new MessageHeader("custom-type", "type1"));
+        InboundEnvelope envelope = CreateEnvelope(new MessageHeader("custom-type", "type1"));
 
-        IRawInboundEnvelope? result = await HandleAsync(new CustomHeadersMapperConsumerBehavior(null), envelope);
+        IInboundEnvelope? result = await HandleAsync(new CustomHeadersMapperConsumerBehavior(null), envelope);
 
         result.ShouldNotBeNull();
         result.Headers.ShouldBe([new MessageHeader("custom-type", "type1")]);
     }
 
-    private static RawInboundEnvelope CreateEnvelope(params MessageHeader[] headers) =>
+    private static InboundEnvelope CreateEnvelope(params MessageHeader[] headers) =>
         new(
             Stream.Null,
             headers,
@@ -62,9 +62,9 @@ public class CustomHeadersMapperConsumerBehaviorTests
             Substitute.For<IConsumer>(),
             new TestOffset());
 
-    private static async Task<IRawInboundEnvelope?> HandleAsync(CustomHeadersMapperConsumerBehavior behavior, IRawInboundEnvelope envelope)
+    private static async Task<IInboundEnvelope?> HandleAsync(CustomHeadersMapperConsumerBehavior behavior, IInboundEnvelope envelope)
     {
-        IRawInboundEnvelope? result = null;
+        IInboundEnvelope? result = null;
 
         await behavior.HandleAsync(
             ConsumerPipelineContextHelper.CreateSubstitute(envelope, Substitute.For<IServiceProvider>()),

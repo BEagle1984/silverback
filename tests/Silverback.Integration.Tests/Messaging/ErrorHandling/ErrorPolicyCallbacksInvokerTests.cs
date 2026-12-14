@@ -17,7 +17,7 @@ namespace Silverback.Tests.Integration.Messaging.ErrorHandling;
 
 public class ErrorPolicyCallbacksInvokerTests
 {
-    private readonly IRawInboundEnvelope _envelope = Substitute.For<IRawInboundEnvelope>();
+    private readonly IInboundEnvelope _envelope = Substitute.For<IInboundEnvelope>();
 
     private readonly InvalidOperationException _exception = new("test");
 
@@ -48,14 +48,14 @@ public class ErrorPolicyCallbacksInvokerTests
 
         await invoker.InvokeAsync<ISkipMessageErrorPolicyCallback>(skipCallback => skipCallback.OnSkippingMessageAsync(_envelope, _exception));
 
-        await callback.DidNotReceive().OnRetryingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>());
+        await callback.DidNotReceive().OnRetryingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>());
     }
 
     [Fact]
     public async Task InvokeAsync_ShouldWrapCallbackException()
     {
         ISkipMessageErrorPolicyCallback callback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        callback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(Task.FromException(new InvalidOperationException("Failed.")));
         ServiceProvider serviceProvider = BuildServiceProvider(builder => builder.AddSingletonErrorPolicyCallback(callback));
         ErrorPolicyCallbacksInvoker invoker = serviceProvider.GetRequiredService<ErrorPolicyCallbacksInvoker>();

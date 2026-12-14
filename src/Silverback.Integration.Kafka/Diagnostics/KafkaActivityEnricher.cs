@@ -29,7 +29,7 @@ public class KafkaActivityEnricher : IBrokerActivityEnricher<KafkaConsumerEndpoi
     }
 
     /// <inheritdoc cref="IBrokerActivityEnricher.EnrichInboundActivity" />
-    public void EnrichInboundActivity(Activity activity, IRawInboundEnvelope envelope)
+    public void EnrichInboundActivity(Activity activity, IInboundEnvelope envelope)
     {
         Check.NotNull(activity);
         Check.NotNull(envelope);

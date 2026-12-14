@@ -33,9 +33,9 @@ public class DecryptorConsumerBehaviorTests
     {
         IDecryptionSettings settings = Substitute.For<IDecryptionSettings>();
         MemoryStream rawMessage = new([0x1, 0x2, 0x3]);
-        RawInboundEnvelope envelope = CreateEnvelope(rawMessage, settings);
+        InboundEnvelope envelope = CreateEnvelope(rawMessage, settings);
 
-        IRawInboundEnvelope? result = await HandleAsync(envelope);
+        IInboundEnvelope? result = await HandleAsync(envelope);
 
         result.ShouldNotBeNull();
         result.RawMessage.ShouldBeSameAs(_decryptStream);
@@ -47,12 +47,12 @@ public class DecryptorConsumerBehaviorTests
     {
         SymmetricDecryptionSettings settings = new() { KeyProvider = _ => Key };
         MemoryStream rawMessage = new([0x1, 0x2, 0x3]);
-        RawInboundEnvelope envelope = CreateEnvelope(
+        InboundEnvelope envelope = CreateEnvelope(
             rawMessage,
             settings,
             new MessageHeader(DefaultMessageHeaders.EncryptionKeyId, "key-1"));
 
-        IRawInboundEnvelope? result = await HandleAsync(envelope);
+        IInboundEnvelope? result = await HandleAsync(envelope);
 
         result.ShouldNotBeNull();
         result.RawMessage.ShouldBeSameAs(_decryptStream);
@@ -64,12 +64,12 @@ public class DecryptorConsumerBehaviorTests
     {
         SymmetricDecryptionSettings settings = new() { Key = Key };
         MemoryStream rawMessage = new([0x1, 0x2, 0x3]);
-        RawInboundEnvelope envelope = CreateEnvelope(
+        InboundEnvelope envelope = CreateEnvelope(
             rawMessage,
             settings,
             new MessageHeader(DefaultMessageHeaders.EncryptionKeyId, "key-1"));
 
-        IRawInboundEnvelope? result = await HandleAsync(envelope);
+        IInboundEnvelope? result = await HandleAsync(envelope);
 
         result.ShouldNotBeNull();
         result.RawMessage.ShouldBeSameAs(_decryptStream);
@@ -80,9 +80,9 @@ public class DecryptorConsumerBehaviorTests
     public async Task HandleAsync_ShouldNotDecrypt_WhenEncryptionIsNotConfigured()
     {
         MemoryStream rawMessage = new([0x1, 0x2, 0x3]);
-        RawInboundEnvelope envelope = CreateEnvelope(rawMessage, null);
+        InboundEnvelope envelope = CreateEnvelope(rawMessage, null);
 
-        IRawInboundEnvelope? result = await HandleAsync(envelope);
+        IInboundEnvelope? result = await HandleAsync(envelope);
 
         result.ShouldNotBeNull();
         result.RawMessage.ShouldBeSameAs(rawMessage);
@@ -92,16 +92,16 @@ public class DecryptorConsumerBehaviorTests
     [Fact]
     public async Task HandleAsync_ShouldNotDecrypt_WhenRawMessageIsNull()
     {
-        RawInboundEnvelope envelope = CreateEnvelope(null, new SymmetricDecryptionSettings { Key = Key });
+        InboundEnvelope envelope = CreateEnvelope(null, new SymmetricDecryptionSettings { Key = Key });
 
-        IRawInboundEnvelope? result = await HandleAsync(envelope);
+        IInboundEnvelope? result = await HandleAsync(envelope);
 
         result.ShouldNotBeNull();
         result.RawMessage.ShouldBeNull();
         _streamFactory.ReceivedCalls().ShouldBeEmpty();
     }
 
-    private static RawInboundEnvelope CreateEnvelope(Stream? rawMessage, IDecryptionSettings? settings, params MessageHeader[] headers) =>
+    private static InboundEnvelope CreateEnvelope(Stream? rawMessage, IDecryptionSettings? settings, params MessageHeader[] headers) =>
         new(
             rawMessage,
             headers,
@@ -112,9 +112,9 @@ public class DecryptorConsumerBehaviorTests
             Substitute.For<IConsumer>(),
             new TestOffset());
 
-    private async Task<IRawInboundEnvelope?> HandleAsync(IRawInboundEnvelope envelope)
+    private async Task<IInboundEnvelope?> HandleAsync(IInboundEnvelope envelope)
     {
-        IRawInboundEnvelope? result = null;
+        IInboundEnvelope? result = null;
 
         await new DecryptorConsumerBehavior(_streamFactory).HandleAsync(
             ConsumerPipelineContextHelper.CreateSubstitute(envelope, Substitute.For<IServiceProvider>()),

@@ -120,14 +120,14 @@ internal static class ErrorPoliciesHelper
 
     private static ValueTask InvokeStopCallbacksAsync(
         ErrorPolicyCallbacksInvoker callbacksInvoker,
-        IRawInboundEnvelope envelope,
+        IInboundEnvelope envelope,
         Exception exception) =>
         callbacksInvoker.InvokeAsync<IStopConsumerErrorPolicyCallback>(callback => callback.OnStoppingConsumerAsync(envelope, exception));
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Logged by the invoker")]
     private static async Task TryInvokeStopCallbacksAsync(
         ErrorPolicyCallbacksInvoker callbacksInvoker,
-        IRawInboundEnvelope envelope,
+        IInboundEnvelope envelope,
         Exception exception)
     {
         try

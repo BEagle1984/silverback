@@ -1115,13 +1115,13 @@ public partial class ErrorPoliciesTests
             }
         }
 
-        public Task OnRetryingMessageAsync(IRawInboundEnvelope envelope, Exception exception)
+        public Task OnRetryingMessageAsync(IInboundEnvelope envelope, Exception exception)
         {
             Interlocked.Increment(ref _retryingCount);
             return Task.CompletedTask;
         }
 
-        public Task OnStoppingConsumerAsync(IRawInboundEnvelope envelope, Exception exception)
+        public Task OnStoppingConsumerAsync(IInboundEnvelope envelope, Exception exception)
         {
             lock (_stoppingExceptions)
             {

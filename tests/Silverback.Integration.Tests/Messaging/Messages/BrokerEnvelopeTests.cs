@@ -11,12 +11,12 @@ using Xunit;
 
 namespace Silverback.Tests.Integration.Messaging.Messages;
 
-public class RawBrokerEnvelopeTests
+public class BrokerEnvelopeTests
 {
     [Fact]
     public void GetHashCode_ShouldNotChange_WhenRawMessageIsReplaced()
     {
-        RawInboundEnvelope envelope = new(
+        InboundEnvelope envelope = new(
             new MemoryStream([0x1]),
             null,
             TestConsumerEndpoint.GetDefault(),
@@ -32,14 +32,14 @@ public class RawBrokerEnvelopeTests
     [Fact]
     public void Equals_ShouldReturnFalse_WhenCloneHasSameContent()
     {
-        RawInboundEnvelope envelope = new(
+        InboundEnvelope envelope = new(
             new MemoryStream([0x1]),
             null,
             TestConsumerEndpoint.GetDefault(),
             Substitute.For<IConsumer>(),
             new TestOffset());
 
-        RawInboundEnvelope clone = envelope with { };
+        InboundEnvelope clone = envelope with { };
 
         envelope.Equals(clone).ShouldBeFalse();
     }
@@ -47,7 +47,7 @@ public class RawBrokerEnvelopeTests
     [Fact]
     public void Equals_ShouldReturnTrue_WhenSameInstance()
     {
-        RawInboundEnvelope envelope = new(
+        InboundEnvelope envelope = new(
             new MemoryStream([0x1]),
             null,
             TestConsumerEndpoint.GetDefault(),

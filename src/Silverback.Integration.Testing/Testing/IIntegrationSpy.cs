@@ -32,7 +32,7 @@ public interface IIntegrationSpy
     IReadOnlyList<IOutboundEnvelope> RawOutboundEnvelopes { get; }
 
     /// <summary>
-    ///     Gets the list of <see cref="IInboundEnvelope" /> corresponding to all the inbound messages that have been
+    ///     Gets the list of <see cref="IInboundEnvelope" /> corresponding to all the consumed messages that have been
     ///     deserialized, including every message of a batch (except the ones skipped by the endpoint filter).
     /// </summary>
     /// <remarks>
