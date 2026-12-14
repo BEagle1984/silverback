@@ -23,14 +23,14 @@ internal static class SerializationHelper
     }
 
     public static IInboundEnvelope CreateTypedInboundEnvelope(
-        IRawInboundEnvelope rawInboundEnvelope,
+        IInboundEnvelope envelope,
         object? deserializedMessage,
         Type messageType)
     {
         ConstructorInfo constructor = Constructors.GetOrAdd(
             messageType,
-            type => typeof(InboundEnvelope<>).MakeGenericType(type).GetConstructor([typeof(IRawInboundEnvelope), type])!);
+            type => typeof(InboundEnvelope<>).MakeGenericType(type).GetConstructor([typeof(IInboundEnvelope), type])!);
 
-        return (IInboundEnvelope)constructor.Invoke([rawInboundEnvelope, deserializedMessage]);
+        return (IInboundEnvelope)constructor.Invoke([envelope, deserializedMessage]);
     }
 }

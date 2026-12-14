@@ -217,7 +217,7 @@ public partial class ChunkingTests
             transactionEvents.Count.ShouldBe(2);
 
         // Only the stop callbacks are invoked
-        await callback.Received(1).OnStoppingConsumerAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>());
+        await callback.Received(1).OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>());
         callback.ReceivedCalls().Count().ShouldBe(1);
 
         // The commit exception is logged once and rethrown to the last chunk of the chunked message, which logs it as fatal, instead of the

@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using BenchmarkDotNet.Attributes;
 using NSubstitute;
 using Silverback.Messaging;
@@ -25,14 +26,14 @@ namespace Silverback.Tests.Extended.Benchmarks;
 [MemoryDiagnoser]
 public class SerializationHelperBenchmark
 {
-    private readonly IRawInboundEnvelope _rawInboundEnvelope;
+    private readonly IInboundEnvelope _inboundEnvelope;
 
     private readonly TestEventOne _testEventOne = new();
 
     public SerializationHelperBenchmark()
     {
-        _rawInboundEnvelope = new RawInboundEnvelope(
-            new byte[42],
+        _inboundEnvelope = new InboundEnvelope(
+            new MemoryStream(new byte[42]),
             [],
             new KafkaConsumerEndpoint("topic", 0, new KafkaConsumerEndpointConfiguration()),
             Substitute.For<IConsumer>(),
@@ -41,23 +42,23 @@ public class SerializationHelperBenchmark
 
     [Benchmark(Baseline = true)]
     public void CreateTypedInboundEnvelopeViaActivator() => LegacyCreateTypedInboundEnvelope(
-        _rawInboundEnvelope,
+        _inboundEnvelope,
         _testEventOne,
         typeof(TestEventOne));
 
     [Benchmark]
     public void CreateTypedInboundEnvelope() => SerializationHelper.CreateTypedInboundEnvelope(
-        _rawInboundEnvelope,
+        _inboundEnvelope,
         _testEventOne,
         typeof(TestEventOne));
 
     [SuppressMessage("ReSharper", "UnusedMethodReturnValue.Local", Justification = "test code")]
     private static IInboundEnvelope LegacyCreateTypedInboundEnvelope(
-        IRawInboundEnvelope rawInboundEnvelope,
+        IInboundEnvelope envelope,
         object? deserializedMessage,
         Type messageType) =>
         (InboundEnvelope)Activator.CreateInstance(
             typeof(InboundEnvelope<>).MakeGenericType(messageType),
-            rawInboundEnvelope,
+            envelope,
             deserializedMessage)!;
 }

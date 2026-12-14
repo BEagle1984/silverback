@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using NSubstitute;
 using Shouldly;
@@ -25,8 +26,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
     [Fact]
     public async Task CanHandle_ShouldReturnTrue_WhenAllHeadersWithCountAreSet()
     {
-        RawInboundEnvelope envelope = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.ChunkIndex, "0" },
@@ -48,8 +49,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
     [Fact]
     public async Task CanHandle_ShouldReturnTrue_WhenAllHeadersWithIsLastChunkAreSet()
     {
-        RawInboundEnvelope envelope = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.ChunkIndex, "0" },
@@ -71,8 +72,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
     [Fact]
     public async Task CanHandle_ShouldReturnFalse_WhenChunkIndexMissing()
     {
-        RawInboundEnvelope envelope = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.ChunksCount, "4" }
@@ -93,8 +94,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
     [Fact]
     public async Task CanHandle_ShouldReturnFalse_WhenChunkCountIsOne()
     {
-        RawInboundEnvelope envelope = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.ChunkIndex, "0" },
@@ -137,8 +138,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
         if (isLastChunk != null)
             headers.Add(DefaultMessageHeaders.IsLastChunk, isLastChunk);
 
-        RawInboundEnvelope envelope = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             headers,
             new TestConsumerEndpointConfiguration("test").GetDefaultEndpoint(),
             Substitute.For<IConsumer>(),
@@ -156,8 +157,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
     [Fact]
     public async Task GetSequence_ShouldThrow_WhenChunkIndexMissing()
     {
-        RawInboundEnvelope envelope = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.MessageKey, "123" },
@@ -181,8 +182,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
     [Fact]
     public async Task GetSequence_ShouldReturnNewSequence_WhenFirstChunk()
     {
-        RawInboundEnvelope envelope = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.MessageKey, "123" },
@@ -208,8 +209,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
     [Fact]
     public async Task GetSequence_ShouldReturnNewSequenceWithDefaultKey_WhenFirstChunkWithoutKey()
     {
-        RawInboundEnvelope envelope = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.ChunkIndex, "0" },
@@ -234,8 +235,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
     [Fact]
     public async Task GetSequence_ShouldReturnExistingSequence_WhenKeyIsNotSet()
     {
-        RawInboundEnvelope envelope1 = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope1 = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.ChunkIndex, "0" },
@@ -244,8 +245,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
             new TestConsumerEndpointConfiguration("test").GetDefaultEndpoint(),
             Substitute.For<IConsumer>(),
             new TestOffset());
-        RawInboundEnvelope envelope2 = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope2 = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.ChunkIndex, "1" },
@@ -282,8 +283,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
     [Fact]
     public async Task GetSequence_ShouldReturnExistingSequence_WhenKeyIsSet()
     {
-        RawInboundEnvelope envelope1 = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope1 = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.MessageKey, "123" },
@@ -293,8 +294,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
             new TestConsumerEndpointConfiguration("test").GetDefaultEndpoint(),
             Substitute.For<IConsumer>(),
             new TestOffset());
-        RawInboundEnvelope envelope2 = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope2 = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.MessageKey, "123" },
@@ -332,8 +333,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
     [Fact]
     public async Task GetSequence_ShouldReturnIncompleteSequence_WhenFirstChunkMissing()
     {
-        RawInboundEnvelope envelope = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.ChunkIndex, "1" },
@@ -355,8 +356,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
     [Fact]
     public async Task GetSequence_ShouldReturnIncompleteSequence_WhenKeyMismatch()
     {
-        RawInboundEnvelope envelope1 = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope1 = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.MessageKey, "123" },
@@ -366,8 +367,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
             new TestConsumerEndpointConfiguration("test").GetDefaultEndpoint(),
             Substitute.For<IConsumer>(),
             new TestOffset());
-        RawInboundEnvelope envelope2 = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope2 = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.MessageKey, "456" },
@@ -404,8 +405,8 @@ public sealed class ChunkSequenceReaderTests : IDisposable
             ConsumerPipelineContextHelper.CreateSubstitute(sequenceStore: _sequenceStore));
         await _sequenceStore.AddAsync(unboundedSequence);
         await unboundedSequence.AbortAsync(SequenceAbortReason.Error, new InvalidOperationException("Test"));
-        RawInboundEnvelope envelope = new(
-            BytesUtil.GetRandomBytes(10),
+        InboundEnvelope envelope = new(
+            new MemoryStream(BytesUtil.GetRandomBytes(10)),
             new MessageHeaderCollection
             {
                 { DefaultMessageHeaders.MessageKey, "123" },

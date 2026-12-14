@@ -172,7 +172,7 @@ public class MoveMessageErrorPolicyTests
         IErrorPolicyImplementation policy = new MoveMessageErrorPolicy("topic2").Build(_serviceProvider);
 
         byte[] rawContent = BytesUtil.GetRandomBytes();
-        RawInboundEnvelope inboundEnvelope = new(
+        InboundEnvelope inboundEnvelope = new(
             new MemoryStream(rawContent),
             null,
             TestConsumerEndpoint.GetDefault(),
@@ -186,6 +186,54 @@ public class MoveMessageErrorPolicyTests
         await producer.Received(1).ProduceAsync(
             Arg.Is<IOutboundEnvelope>(outboundEnvelope =>
                 outboundEnvelope.RawMessage.ReReadAll()!.SequenceEqual(rawContent)));
+    }
+
+    [Fact]
+    public async Task HandleErrorAsync_ShouldProduceTombstone_WhenRawMessageIsNullAndMessageWasNotDeserialized()
+    {
+        IProducer producer = Substitute.For<IProducer>();
+        producer.EndpointConfiguration.Returns(new TestProducerEndpointConfiguration("topic2"));
+        ((ProducerCollection)_serviceProvider.GetRequiredService<IProducerCollection>()).Add(producer);
+
+        IErrorPolicyImplementation policy = new MoveMessageErrorPolicy("topic2").Build(_serviceProvider);
+        InboundEnvelope inboundEnvelope = new(
+            null,
+            null,
+            TestConsumerEndpoint.GetDefault(),
+            Substitute.For<IConsumer>(),
+            new TestOffset());
+
+        await policy.HandleErrorAsync(
+            ConsumerPipelineContextHelper.CreateSubstitute(inboundEnvelope, _serviceProvider),
+            new InvalidOperationException("test"));
+
+        await producer.Received(1).ProduceAsync(
+            Arg.Is<IOutboundEnvelope>(outboundEnvelope => outboundEnvelope.IsTombstone && outboundEnvelope.RawMessage == null));
+    }
+
+    [Fact]
+    public async Task HandleErrorAsync_ShouldProduceTombstone_WhenMessageWasDeserializedToNull()
+    {
+        IProducer producer = Substitute.For<IProducer>();
+        producer.EndpointConfiguration.Returns(new TestProducerEndpointConfiguration("topic2"));
+        ((ProducerCollection)_serviceProvider.GetRequiredService<IProducerCollection>()).Add(producer);
+
+        IErrorPolicyImplementation policy = new MoveMessageErrorPolicy("topic2").Build(_serviceProvider);
+        InboundEnvelope<TestEventOne> inboundEnvelope = new(
+            null,
+            new MemoryStream(),
+            null,
+            TestConsumerEndpoint.GetDefault(),
+            Substitute.For<IConsumer>(),
+            new TestOffset());
+
+        await policy.HandleErrorAsync(
+            ConsumerPipelineContextHelper.CreateSubstitute(inboundEnvelope, _serviceProvider),
+            new InvalidOperationException("test"));
+
+        // The message is moved as null, not as its empty payload
+        await producer.Received(1).ProduceAsync(
+            Arg.Is<IOutboundEnvelope>(outboundEnvelope => outboundEnvelope.IsTombstone && outboundEnvelope.RawMessage == null));
     }
 
     [Fact]

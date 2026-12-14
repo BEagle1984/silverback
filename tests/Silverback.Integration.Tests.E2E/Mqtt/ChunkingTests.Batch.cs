@@ -28,12 +28,12 @@ public partial class ChunkingTests
     public async Task Chunking_ShouldRejectChunksAndApplyErrorPolicy_WhenConsumedInBatch()
     {
         TestingCollection<List<string?>> receivedBatches = [];
-        TestingCollection<(IRawInboundEnvelope Envelope, Exception Exception)> skippedMessages = [];
+        TestingCollection<(IInboundEnvelope Envelope, Exception Exception)> skippedMessages = [];
         ISkipMessageErrorPolicyCallback callback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        callback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(callInfo =>
             {
-                skippedMessages.Add((callInfo.ArgAt<IRawInboundEnvelope>(0), callInfo.ArgAt<Exception>(1)));
+                skippedMessages.Add((callInfo.ArgAt<IInboundEnvelope>(0), callInfo.ArgAt<Exception>(1)));
                 return Task.CompletedTask;
             });
 

@@ -21,7 +21,7 @@ namespace Silverback.Diagnostics;
 // The IntegrationLogEvents properties are generated from the [LoggerMessage] methods, including their documentation
 internal static partial class IntegrationLoggerExtensions
 {
-    public static void LogProcessing(this ISilverbackLogger logger, IRawInboundEnvelope envelope)
+    public static void LogProcessing(this ISilverbackLogger logger, IInboundEnvelope envelope)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.ProcessingConsumedMessage))
             return;
@@ -32,7 +32,7 @@ internal static partial class IntegrationLoggerExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogProcessingError(this ISilverbackLogger logger, IRawInboundEnvelope envelope, Exception exception)
+    public static void LogProcessingError(this ISilverbackLogger logger, IInboundEnvelope envelope, Exception exception)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.ProcessingConsumedMessageError))
             return;
@@ -46,7 +46,7 @@ internal static partial class IntegrationLoggerExtensions
 
     public static void LogProcessingFatalError(
         this ISilverbackLogger logger,
-        IRawInboundEnvelope envelope,
+        IInboundEnvelope envelope,
         Exception exception)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.ProcessingConsumedMessageFatalError))
@@ -79,7 +79,7 @@ internal static partial class IntegrationLoggerExtensions
     public static void LogOutboundMessageFiltered(this ISilverbackLogger logger, IOutboundEnvelope envelope) =>
         OutboundMessageFiltered(logger.InnerLogger, envelope.EndpointConfiguration.DisplayName);
 
-    public static void LogInboundMessageFiltered(this ISilverbackLogger logger, IRawInboundEnvelope envelope)
+    public static void LogInboundMessageFiltered(this ISilverbackLogger logger, IInboundEnvelope envelope)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.InboundMessageFiltered))
             return;
@@ -92,7 +92,7 @@ internal static partial class IntegrationLoggerExtensions
 
     public static void LogMessageAddedToSequence(
         this ISilverbackLogger logger,
-        IRawInboundEnvelope envelope,
+        IInboundEnvelope envelope,
         ISequence sequence)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.MessageAddedToSequence))
@@ -275,7 +275,7 @@ internal static partial class IntegrationLoggerExtensions
     public static void LogProducerCreated(this ISilverbackLogger logger, IProducer producer) =>
         ProducerCreated(logger.InnerLogger, producer.GetType().Name, producer.DisplayName);
 
-    public static void LogRetryProcessing(this ISilverbackLogger logger, IRawInboundEnvelope envelope)
+    public static void LogRetryProcessing(this ISilverbackLogger logger, IInboundEnvelope envelope)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.RetryMessageProcessing))
             return;
@@ -288,7 +288,7 @@ internal static partial class IntegrationLoggerExtensions
 
     public static void LogMessageMoved(
         this ISilverbackLogger logger,
-        IRawInboundEnvelope envelope,
+        IInboundEnvelope envelope,
         EndpointConfiguration destinationEndpoint)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.MessageMoved))
@@ -301,7 +301,7 @@ internal static partial class IntegrationLoggerExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogMessageSkipped(this ISilverbackLogger logger, IRawInboundEnvelope envelope)
+    public static void LogMessageSkipped(this ISilverbackLogger logger, IInboundEnvelope envelope)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.MessageSkipped))
             return;
@@ -312,7 +312,7 @@ internal static partial class IntegrationLoggerExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogCannotMoveSequence(this ISilverbackLogger logger, IRawInboundEnvelope envelope, ISequence sequence)
+    public static void LogCannotMoveSequence(this ISilverbackLogger logger, IInboundEnvelope envelope, ISequence sequence)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.CannotMoveSequence))
             return;
@@ -324,7 +324,7 @@ internal static partial class IntegrationLoggerExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogRollbackToRetryFailed(this ISilverbackLogger logger, IRawInboundEnvelope envelope, Exception exception)
+    public static void LogRollbackToRetryFailed(this ISilverbackLogger logger, IInboundEnvelope envelope, Exception exception)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.RollbackToRetryFailed))
             return;
@@ -336,7 +336,7 @@ internal static partial class IntegrationLoggerExtensions
             exception);
     }
 
-    public static void LogRollbackToSkipFailed(this ISilverbackLogger logger, IRawInboundEnvelope envelope, Exception exception)
+    public static void LogRollbackToSkipFailed(this ISilverbackLogger logger, IInboundEnvelope envelope, Exception exception)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.RollbackToSkipFailed))
             return;
@@ -348,7 +348,7 @@ internal static partial class IntegrationLoggerExtensions
             exception);
     }
 
-    public static void LogRollbackAfterFailureFailed(this ISilverbackLogger logger, IRawInboundEnvelope envelope, Exception exception)
+    public static void LogRollbackAfterFailureFailed(this ISilverbackLogger logger, IInboundEnvelope envelope, Exception exception)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.RollbackAfterFailureFailed))
             return;
@@ -394,7 +394,7 @@ internal static partial class IntegrationLoggerExtensions
 
     public static void LogInvalidMessageConsumed(
         this ISilverbackLogger logger,
-        IRawInboundEnvelope envelope,
+        IInboundEnvelope envelope,
         string validationErrors)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.InvalidMessageConsumed))

@@ -37,7 +37,7 @@ public class ConsumerPipelineContextTests
     [Fact]
     public void Clone_ShouldReturnNewContextWithProvidedEnvelope()
     {
-        IRawInboundEnvelope? newEnvelope = Substitute.For<IRawInboundEnvelope>();
+        IInboundEnvelope? newEnvelope = Substitute.For<IInboundEnvelope>();
         ConsumerPipelineContext context = CreateContext();
 
         ConsumerPipelineContext clonedContext = context.Clone(newEnvelope);
@@ -220,7 +220,7 @@ public class ConsumerPipelineContextTests
         TestOffset sequenceIdentifier = new("topic", "2");
         TestOffset pendingSequenceIdentifier = new("topic", "5");
 
-        IRawInboundEnvelope envelope = Substitute.For<IRawInboundEnvelope>();
+        IInboundEnvelope envelope = Substitute.For<IInboundEnvelope>();
         envelope.BrokerMessageIdentifier.Returns(envelopeIdentifier);
 
         // The sequence doesn't track the failed message, which must be rolled back anyway
@@ -243,7 +243,7 @@ public class ConsumerPipelineContextTests
     }
 
     private static ConsumerPipelineContext CreateContext() => new(
-        Substitute.For<IRawInboundEnvelope>(),
+        Substitute.For<IInboundEnvelope>(),
         Substitute.For<IConsumer>(),
         Substitute.For<ISequenceStore>(),
         [],

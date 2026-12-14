@@ -139,7 +139,7 @@ public interface ISequence : IDisposable
     ///     A <see cref="Task{TResult}" /> representing the asynchronous operation. The task result contains a flag indicating whether
     ///     the operation was successful and the number of streams that have been actually pushed.
     /// </returns>
-    Task<AddToSequenceResult> AddAsync(IRawInboundEnvelope envelope, ISequence? sequence, bool throwIfUnhandled);
+    Task<AddToSequenceResult> AddAsync(IInboundEnvelope envelope, ISequence? sequence, bool throwIfUnhandled);
 
     /// <summary>
     ///     Aborts the sequence processing if it hasn't been completed (or aborted) yet.

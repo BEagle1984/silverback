@@ -795,7 +795,7 @@ public class ConsumerTransactionManagerTests
         }
     }
 
-    private sealed class TestSequence : SequenceBase<IRawInboundEnvelope>
+    private sealed class TestSequence : SequenceBase<IInboundEnvelope>
     {
         public TestSequence(ConsumerPipelineContext context)
             : base("test-sequence", context, enforceTimeout: false, trackIdentifiers: false)

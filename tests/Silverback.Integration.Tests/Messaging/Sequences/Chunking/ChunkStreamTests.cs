@@ -26,22 +26,22 @@ public class ChunkStreamTests
     [Fact]
     public async Task CopyToAsync_ShouldCopyMessageStream()
     {
-        MessageStreamProvider<IRawInboundEnvelope> streamProvider = new();
-        ChunkStream chunkStream = new(streamProvider.CreateStream<IRawInboundEnvelope>());
+        MessageStreamProvider<IInboundEnvelope> streamProvider = new();
+        ChunkStream chunkStream = new(streamProvider.CreateStream<IInboundEnvelope>());
         MemoryStream output = new(Encoding.UTF8.GetBytes("some junk-"));
 
         Task copyTask = chunkStream.CopyToAsync(output);
 
         await streamProvider.PushAsync(
-            new RawInboundEnvelope(
-                Encoding.UTF8.GetBytes("Silver"),
+            new InboundEnvelope(
+                new MemoryStream(Encoding.UTF8.GetBytes("Silver")),
                 null,
                 TestConsumerEndpoint.GetDefault(),
                 Substitute.For<IConsumer>(),
                 new TestOffset()));
         await streamProvider.PushAsync(
-            new RawInboundEnvelope(
-                Encoding.UTF8.GetBytes("back"),
+            new InboundEnvelope(
+                new MemoryStream(Encoding.UTF8.GetBytes("back")),
                 null,
                 TestConsumerEndpoint.GetDefault(),
                 Substitute.For<IConsumer>(),
@@ -57,22 +57,22 @@ public class ChunkStreamTests
     [Fact]
     public async Task CopyTo_ShouldCopyMessageStream()
     {
-        MessageStreamProvider<IRawInboundEnvelope> streamProvider = new();
-        ChunkStream chunkStream = new(streamProvider.CreateStream<IRawInboundEnvelope>());
+        MessageStreamProvider<IInboundEnvelope> streamProvider = new();
+        ChunkStream chunkStream = new(streamProvider.CreateStream<IInboundEnvelope>());
         MemoryStream output = new(Encoding.UTF8.GetBytes("some junk-"));
 
         Task copyTask = Task.Run(() => chunkStream.CopyTo(output));
 
         await streamProvider.PushAsync(
-            new RawInboundEnvelope(
-                Encoding.UTF8.GetBytes("Silver"),
+            new InboundEnvelope(
+                new MemoryStream(Encoding.UTF8.GetBytes("Silver")),
                 null,
                 TestConsumerEndpoint.GetDefault(),
                 Substitute.For<IConsumer>(),
                 new TestOffset()));
         await streamProvider.PushAsync(
-            new RawInboundEnvelope(
-                Encoding.UTF8.GetBytes("back"),
+            new InboundEnvelope(
+                new MemoryStream(Encoding.UTF8.GetBytes("back")),
                 null,
                 TestConsumerEndpoint.GetDefault(),
                 Substitute.For<IConsumer>(),
@@ -90,8 +90,8 @@ public class ChunkStreamTests
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited before the disposal")]
     public async Task ReadAsync_ShouldReadChunksInParts_WhenBufferIsSmallerThanChunk()
     {
-        MessageStreamProvider<IRawInboundEnvelope> streamProvider = new();
-        await using ChunkStream chunkStream = new(streamProvider.CreateStream<IRawInboundEnvelope>());
+        MessageStreamProvider<IInboundEnvelope> streamProvider = new();
+        await using ChunkStream chunkStream = new(streamProvider.CreateStream<IInboundEnvelope>());
 
         Task<List<string>> readTask = Task.Run(async () =>
         {
@@ -119,8 +119,8 @@ public class ChunkStreamTests
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited before the disposal")]
     public async Task Read_ShouldReadChunksInParts_WhenBufferIsSmallerThanChunk()
     {
-        MessageStreamProvider<IRawInboundEnvelope> streamProvider = new();
-        using ChunkStream chunkStream = new(streamProvider.CreateStream<IRawInboundEnvelope>());
+        MessageStreamProvider<IInboundEnvelope> streamProvider = new();
+        using ChunkStream chunkStream = new(streamProvider.CreateStream<IInboundEnvelope>());
 
         Task<List<string>> readTask = Task.Run(() =>
         {
@@ -147,8 +147,8 @@ public class ChunkStreamTests
     [Fact]
     public async Task CopyToAsync_ShouldSkipEnvelopesWithoutRawMessage()
     {
-        MessageStreamProvider<IRawInboundEnvelope> streamProvider = new();
-        await using ChunkStream chunkStream = new(streamProvider.CreateStream<IRawInboundEnvelope>());
+        MessageStreamProvider<IInboundEnvelope> streamProvider = new();
+        await using ChunkStream chunkStream = new(streamProvider.CreateStream<IInboundEnvelope>());
         MemoryStream output = new();
 
         Task copyTask = chunkStream.CopyToAsync(output);
@@ -166,8 +166,8 @@ public class ChunkStreamTests
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited before the disposal")]
     public async Task CopyTo_ShouldSkipEnvelopesWithoutRawMessage()
     {
-        MessageStreamProvider<IRawInboundEnvelope> streamProvider = new();
-        using ChunkStream chunkStream = new(streamProvider.CreateStream<IRawInboundEnvelope>());
+        MessageStreamProvider<IInboundEnvelope> streamProvider = new();
+        using ChunkStream chunkStream = new(streamProvider.CreateStream<IInboundEnvelope>());
         MemoryStream output = new();
 
         Task copyTask = Task.Run(() => chunkStream.CopyTo(output));
@@ -184,7 +184,7 @@ public class ChunkStreamTests
     [Fact]
     public void Capabilities_ShouldDescribeReadOnlyForwardOnlyStream()
     {
-        using ChunkStream chunkStream = new(Substitute.For<IMessageStreamEnumerable<IRawInboundEnvelope>>());
+        using ChunkStream chunkStream = new(Substitute.For<IMessageStreamEnumerable<IInboundEnvelope>>());
 
         chunkStream.CanRead.ShouldBeTrue();
         chunkStream.CanSeek.ShouldBeFalse();
@@ -195,7 +195,7 @@ public class ChunkStreamTests
     [Fact]
     public void UnsupportedMembers_ShouldThrowNotSupportedException()
     {
-        using ChunkStream chunkStream = new(Substitute.For<IMessageStreamEnumerable<IRawInboundEnvelope>>());
+        using ChunkStream chunkStream = new(Substitute.For<IMessageStreamEnumerable<IInboundEnvelope>>());
 
         Should.Throw<NotSupportedException>(() => chunkStream.Length);
         Should.Throw<NotSupportedException>(() => chunkStream.Position);
@@ -210,8 +210,8 @@ public class ChunkStreamTests
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     public async Task DisposeAsync_ShouldDisposeAsyncEnumerator()
     {
-        IMessageStreamEnumerable<IRawInboundEnvelope> source = Substitute.For<IMessageStreamEnumerable<IRawInboundEnvelope>>();
-        IAsyncEnumerator<IRawInboundEnvelope> enumerator = Substitute.For<IAsyncEnumerator<IRawInboundEnvelope>>();
+        IMessageStreamEnumerable<IInboundEnvelope> source = Substitute.For<IMessageStreamEnumerable<IInboundEnvelope>>();
+        IAsyncEnumerator<IInboundEnvelope> enumerator = Substitute.For<IAsyncEnumerator<IInboundEnvelope>>();
         source.GetAsyncEnumerator(Arg.Any<CancellationToken>()).Returns(enumerator);
         ChunkStream chunkStream = new(source);
 
@@ -227,8 +227,8 @@ public class ChunkStreamTests
     [SuppressMessage("ReSharper", "GenericEnumeratorNotDisposed", Justification = "NSubstitute setup")]
     public async Task DisposeAsync_ShouldDisposeSyncEnumerator()
     {
-        IMessageStreamEnumerable<IRawInboundEnvelope> source = Substitute.For<IMessageStreamEnumerable<IRawInboundEnvelope>>();
-        IEnumerator<IRawInboundEnvelope> enumerator = Substitute.For<IEnumerator<IRawInboundEnvelope>>();
+        IMessageStreamEnumerable<IInboundEnvelope> source = Substitute.For<IMessageStreamEnumerable<IInboundEnvelope>>();
+        IEnumerator<IInboundEnvelope> enumerator = Substitute.For<IEnumerator<IInboundEnvelope>>();
         source.GetEnumerator().Returns(enumerator);
         ChunkStream chunkStream = new(source);
 
@@ -243,8 +243,8 @@ public class ChunkStreamTests
     [SuppressMessage("ReSharper", "GenericEnumeratorNotDisposed", Justification = "NSubstitute setup")]
     public void Dispose_ShouldDisposeSyncEnumerator()
     {
-        IMessageStreamEnumerable<IRawInboundEnvelope> source = Substitute.For<IMessageStreamEnumerable<IRawInboundEnvelope>>();
-        IEnumerator<IRawInboundEnvelope> enumerator = Substitute.For<IEnumerator<IRawInboundEnvelope>>();
+        IMessageStreamEnumerable<IInboundEnvelope> source = Substitute.For<IMessageStreamEnumerable<IInboundEnvelope>>();
+        IEnumerator<IInboundEnvelope> enumerator = Substitute.For<IEnumerator<IInboundEnvelope>>();
         source.GetEnumerator().Returns(enumerator);
         ChunkStream chunkStream = new(source);
 
@@ -259,8 +259,8 @@ public class ChunkStreamTests
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     public async Task Dispose_ShouldDisposeAsyncEnumerator()
     {
-        IMessageStreamEnumerable<IRawInboundEnvelope> source = Substitute.For<IMessageStreamEnumerable<IRawInboundEnvelope>>();
-        IAsyncEnumerator<IRawInboundEnvelope> enumerator = Substitute.For<IAsyncEnumerator<IRawInboundEnvelope>>();
+        IMessageStreamEnumerable<IInboundEnvelope> source = Substitute.For<IMessageStreamEnumerable<IInboundEnvelope>>();
+        IAsyncEnumerator<IInboundEnvelope> enumerator = Substitute.For<IAsyncEnumerator<IInboundEnvelope>>();
         source.GetAsyncEnumerator(Arg.Any<CancellationToken>()).Returns(enumerator);
         ChunkStream chunkStream = new(source);
 
@@ -274,7 +274,7 @@ public class ChunkStreamTests
     [Fact]
     public void Dispose_ShouldNotEnumerateSource_WhenNotRead()
     {
-        IMessageStreamEnumerable<IRawInboundEnvelope> source = Substitute.For<IMessageStreamEnumerable<IRawInboundEnvelope>>();
+        IMessageStreamEnumerable<IInboundEnvelope> source = Substitute.For<IMessageStreamEnumerable<IInboundEnvelope>>();
         ChunkStream chunkStream = new(source);
 
         chunkStream.Dispose();
@@ -285,7 +285,7 @@ public class ChunkStreamTests
     [Fact]
     public async Task DisposeAsync_ShouldNotEnumerateSource_WhenNotRead()
     {
-        IMessageStreamEnumerable<IRawInboundEnvelope> source = Substitute.For<IMessageStreamEnumerable<IRawInboundEnvelope>>();
+        IMessageStreamEnumerable<IInboundEnvelope> source = Substitute.For<IMessageStreamEnumerable<IInboundEnvelope>>();
         ChunkStream chunkStream = new(source);
 
         await chunkStream.DisposeAsync();
@@ -293,9 +293,9 @@ public class ChunkStreamTests
         source.ReceivedCalls().ShouldBeEmpty();
     }
 
-    private static RawInboundEnvelope CreateEnvelope(string? content) =>
+    private static InboundEnvelope CreateEnvelope(string? content) =>
         new(
-            content == null ? null : Encoding.UTF8.GetBytes(content),
+            content == null ? null : new MemoryStream(Encoding.UTF8.GetBytes(content)),
             null,
             TestConsumerEndpoint.GetDefault(),
             Substitute.For<IConsumer>(),

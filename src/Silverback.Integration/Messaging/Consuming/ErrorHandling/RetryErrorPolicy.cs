@@ -81,8 +81,8 @@ public record RetryErrorPolicy : ErrorPolicyBase
             int? maxFailedAttempts,
             IReadOnlyCollection<Type> excludedExceptions,
             IReadOnlyCollection<Type> includedExceptions,
-            Func<IRawInboundEnvelope, Exception, bool>? applyRule,
-            Func<IRawInboundEnvelope, Exception, object?>? messageToPublishFactory,
+            Func<IInboundEnvelope, Exception, bool>? applyRule,
+            Func<IInboundEnvelope, Exception, object?>? messageToPublishFactory,
             IServiceProvider serviceProvider,
             TimeProvider timeProvider,
             ISilverbackLogger<RetryErrorPolicy> logger)
@@ -105,7 +105,7 @@ public record RetryErrorPolicy : ErrorPolicyBase
 
         internal override ValueTask InvokePolicyCallbacksAsync(
             ErrorPolicyCallbacksInvoker callbacksInvoker,
-            IRawInboundEnvelope envelope,
+            IInboundEnvelope envelope,
             Exception exception) =>
             callbacksInvoker.InvokeAsync<IRetryErrorPolicyCallback>(callback => callback.OnRetryingMessageAsync(envelope, exception));
 

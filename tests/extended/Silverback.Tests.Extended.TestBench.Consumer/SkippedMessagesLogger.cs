@@ -19,9 +19,9 @@ public class SkippedMessagesLogger : ISkipMessageErrorPolicyCallback
         _logger = logger;
     }
 
-    public Task OnSkippingMessageAsync(IRawInboundEnvelope envelope, Exception exception)
+    public Task OnSkippingMessageAsync(IInboundEnvelope envelope, Exception exception)
     {
-        if (envelope is IInboundEnvelope { Message: TestBenchMessage message })
+        if (envelope.Message is TestBenchMessage message)
         {
             _logger.LogInformation(
                 "Message {MessageId} from topic {TopicName} skipped via error policy",

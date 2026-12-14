@@ -31,7 +31,7 @@ public class NullBrokerActivityEnricherTests
     public void EnrichInboundActivity_ShouldNotChangeActivity()
     {
         Activity activity = new("test");
-        RawInboundEnvelope envelope = new(
+        InboundEnvelope envelope = new(
             Stream.Null,
             null,
             TestConsumerEndpoint.GetDefault(),

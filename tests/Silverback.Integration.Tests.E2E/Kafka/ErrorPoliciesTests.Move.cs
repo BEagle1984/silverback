@@ -3,6 +3,7 @@
 
 using System;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,6 +13,7 @@ using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Kafka.Mocks;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Messages;
+using Silverback.Tests.Integration.E2E.TestTypes;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
 using Silverback.Tests.Integration.E2E.Util;
 using Silverback.Util;
@@ -84,6 +86,73 @@ public partial class ErrorPoliciesTests
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
         Helper.GetTopic("other-topic").GetAllMessages().ShouldHaveSingleItem().Value.ShouldBe("not json"u8.ToArray());
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task MovePolicy_ShouldMoveSingleChunkAsReceived_WhenDeserializationFails()
+    {
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedKafka())
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddProducer(producer => producer
+                    .Produce(endpoint => endpoint.ProduceTo("other-topic")))
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .OnError(policy => policy.MoveTo("other-topic"))))));
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+
+        // A message made of a single chunk isn't handled as a sequence, hence it can be moved
+        await producer.RawProduceAsync(
+            "not json"u8.ToArray(),
+            HeadersHelper.GetChunkHeaders("1", 0, 1, typeof(TestEventOne)));
+        await Helper.WaitUntilAllMessagesAreCommittedAsync();
+
+        Helper.GetTopic("other-topic").GetAllMessages().ShouldHaveSingleItem().Value.ShouldBe("not json"u8.ToArray());
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task MovePolicy_ShouldMoveTombstone(string? payload)
+    {
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedKafka())
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddProducer(producer => producer
+                    .Produce(endpoint => endpoint.ProduceTo("other-topic")))
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .OnError(policy => policy.MoveTo("other-topic")))))
+            .AddDelegateSubscriber<Tombstone<TestEventOne>>(HandleMessage));
+
+        static void HandleMessage(Tombstone<TestEventOne> unused) => throw new InvalidOperationException("Move!");
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+
+        await producer.RawProduceAsync(
+            payload == null ? null : Encoding.UTF8.GetBytes(payload),
+            [
+                new MessageHeader(KafkaMessageHeaders.MessageKey, "42"),
+                new MessageHeader(DefaultMessageHeaders.MessageType, typeof(TestEventOne).AssemblyQualifiedName)
+            ]);
+        await Helper.WaitUntilAllMessagesAreCommittedAsync();
+
+        Message<byte[]?, byte[]?> movedMessage = Helper.GetTopic("other-topic").GetAllMessages().ShouldHaveSingleItem();
+        movedMessage.Value.ShouldBeNull();
+        movedMessage.Key.ShouldBe("42"u8.ToArray());
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(1);
     }
 

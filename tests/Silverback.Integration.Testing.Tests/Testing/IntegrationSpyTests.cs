@@ -60,8 +60,8 @@ public class IntegrationSpyTests
     public void AddInboundEnvelope_ShouldAddToInboundEnvelopesOnly()
     {
         IntegrationSpy spy = new();
-        IInboundEnvelope envelope1 = new InboundEnvelope(CreateRawInboundEnvelope());
-        IInboundEnvelope envelope2 = new InboundEnvelope(CreateRawInboundEnvelope());
+        IInboundEnvelope envelope1 = CreateInboundEnvelope();
+        IInboundEnvelope envelope2 = CreateInboundEnvelope();
 
         spy.AddInboundEnvelope(envelope1);
         spy.AddInboundEnvelope(envelope2);
@@ -76,7 +76,7 @@ public class IntegrationSpyTests
     {
         IntegrationSpy spy = new();
         IOutboundEnvelope outboundEnvelope = CreateOutboundEnvelope();
-        IInboundEnvelope inboundEnvelope = new InboundEnvelope(CreateRawInboundEnvelope());
+        IInboundEnvelope inboundEnvelope = CreateInboundEnvelope();
         spy.AddOutboundEnvelope(outboundEnvelope);
         spy.AddRawOutboundEnvelope(outboundEnvelope);
         spy.AddInboundEnvelope(inboundEnvelope);
@@ -87,7 +87,7 @@ public class IntegrationSpyTests
 
         spy.AddOutboundEnvelope(CreateOutboundEnvelope());
         spy.AddRawOutboundEnvelope(CreateOutboundEnvelope());
-        spy.AddInboundEnvelope(new InboundEnvelope(CreateRawInboundEnvelope()));
+        spy.AddInboundEnvelope(CreateInboundEnvelope());
 
         outboundEnvelopes.ShouldBe([outboundEnvelope]);
         rawOutboundEnvelopes.ShouldBe([outboundEnvelope]);
@@ -100,7 +100,7 @@ public class IntegrationSpyTests
     private static OutboundEnvelope CreateOutboundEnvelope() =>
         new(new TestEventOne(), null, TestProducerEndpointConfiguration.GetDefault(), Substitute.For<IProducer>());
 
-    private static RawInboundEnvelope CreateRawInboundEnvelope() =>
+    private static InboundEnvelope CreateInboundEnvelope() =>
         new(
             Stream.Null,
             null,

@@ -258,7 +258,7 @@ public partial class ErrorPoliciesTests
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
         SkippedMessagesStore store = Host.ServiceProvider.GetRequiredService<SkippedMessagesStore>();
-        store.Entries.Select(entry => ((TestEventOne)((IInboundEnvelope)entry.Envelope).Message!).ContentEventOne)
+        store.Entries.Select(entry => ((TestEventOne)entry.Envelope.Message!).ContentEventOne)
             .ShouldBe(["1", "2"], ignoreOrder: true);
         store.Entries.ShouldAllBe(entry => entry.Exception.Message == "Skip!");
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(2);
@@ -296,9 +296,9 @@ public partial class ErrorPoliciesTests
 
     private sealed class SkippedMessagesStore
     {
-        private readonly List<(IRawInboundEnvelope Envelope, Exception Exception)> _entries = [];
+        private readonly List<(IInboundEnvelope Envelope, Exception Exception)> _entries = [];
 
-        public IReadOnlyList<(IRawInboundEnvelope Envelope, Exception Exception)> Entries
+        public IReadOnlyList<(IInboundEnvelope Envelope, Exception Exception)> Entries
         {
             get
             {
@@ -309,7 +309,7 @@ public partial class ErrorPoliciesTests
             }
         }
 
-        public void Add(IRawInboundEnvelope envelope, Exception exception)
+        public void Add(IInboundEnvelope envelope, Exception exception)
         {
             lock (_entries)
             {
@@ -327,7 +327,7 @@ public partial class ErrorPoliciesTests
             _store = store;
         }
 
-        public Task OnSkippingMessageAsync(IRawInboundEnvelope envelope, Exception exception)
+        public Task OnSkippingMessageAsync(IInboundEnvelope envelope, Exception exception)
         {
             _store.Add(envelope, exception);
             return Task.CompletedTask;
@@ -336,7 +336,7 @@ public partial class ErrorPoliciesTests
 
     private sealed class FailingSkipCallback : ISkipMessageErrorPolicyCallback
     {
-        public Task OnSkippingMessageAsync(IRawInboundEnvelope envelope, Exception exception) =>
+        public Task OnSkippingMessageAsync(IInboundEnvelope envelope, Exception exception) =>
             throw new InvalidOperationException("Callback failed!");
     }
 }

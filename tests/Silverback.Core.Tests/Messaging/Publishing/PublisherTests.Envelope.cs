@@ -56,7 +56,7 @@ public partial class PublisherTests
         messages.ShouldAllBe(message => message is TestCommandOne);
     }
 
-    // This test simulates the case where the IRawInboundEnvelope isn't really an IEnvelope
+    // The subscribed interface is implemented by the envelope but isn't an IEnvelope itself
     [Fact]
     public async Task PublishAndPublishAsync_ShouldCastEnvelope()
     {

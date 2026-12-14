@@ -22,7 +22,7 @@ namespace Silverback.Tests.Integration.Diagnostics;
 
 public class IntegrationTraceExtensionsTests
 {
-    private static readonly Dictionary<string, Action<ISilverbackLogger, IRawInboundEnvelope, ISequence>> GuardedLogCalls = new()
+    private static readonly Dictionary<string, Action<ISilverbackLogger, IInboundEnvelope, ISequence>> GuardedLogCalls = new()
     {
         [nameof(IntegrationTraceExtensions.LogConsumerTransactionCommitting)] =
             (logger, envelope, _) => logger.LogConsumerTransactionCommitting(envelope),
@@ -384,7 +384,7 @@ public class IntegrationTraceExtensionsTests
     public void GuardedLogMethod_ShouldNotEvaluateArguments_WhenTracingIsDisabled(string methodName)
     {
         (_, ISilverbackLogger silverbackLogger) = CreateLogger(LogLevel.Debug);
-        IRawInboundEnvelope envelope = Substitute.For<IRawInboundEnvelope>();
+        IInboundEnvelope envelope = Substitute.For<IInboundEnvelope>();
         ISequence sequence = Substitute.For<ISequence>();
 
         GuardedLogCalls[methodName].Invoke(silverbackLogger, envelope, sequence);
@@ -397,7 +397,7 @@ public class IntegrationTraceExtensionsTests
     public void LogConsumerTransactionCommitting_ShouldNotEvaluateArguments_WhenTracingIsDisabled()
     {
         (_, ISilverbackLogger silverbackLogger) = CreateLogger(LogLevel.Debug);
-        IRawInboundEnvelope envelope = Substitute.For<IRawInboundEnvelope>();
+        IInboundEnvelope envelope = Substitute.For<IInboundEnvelope>();
 
         silverbackLogger.LogConsumerTransactionCommitting(envelope);
 
@@ -410,7 +410,7 @@ public class IntegrationTraceExtensionsTests
         (_, ISilverbackLogger silverbackLogger) = CreateLogger(
             LogLevel.Information,
             levels => levels.SetLogLevel(IntegrationLogEvents.Tracing.EventId, LogLevel.Debug));
-        IRawInboundEnvelope envelope = Substitute.For<IRawInboundEnvelope>();
+        IInboundEnvelope envelope = Substitute.For<IInboundEnvelope>();
 
         silverbackLogger.LogConsumerTransactionCommitting(envelope);
 
@@ -485,7 +485,7 @@ public class IntegrationTraceExtensionsTests
             serviceProvider.GetRequiredService<ISilverbackLogger<IntegrationTraceExtensionsTests>>());
     }
 
-    private static RawInboundEnvelope CreateEnvelope() =>
+    private static InboundEnvelope CreateEnvelope() =>
         new(
             Stream.Null,
             null,

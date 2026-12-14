@@ -538,7 +538,7 @@ public partial class StreamingTests
 
         public async ValueTask HandleAsync(ConsumerPipelineContext context, ConsumerBehaviorHandler next, CancellationToken cancellationToken)
         {
-            if (context.Envelope is IInboundEnvelope { Message: TestEventOne message } && message.ContentEventOne == _content)
+            if (context.Envelope.Message is TestEventOne message && message.ContentEventOne == _content)
             {
                 _reachedTaskCompletionSource.TrySetResult();
                 await _releaseTaskCompletionSource.Task;

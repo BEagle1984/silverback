@@ -20,24 +20,7 @@ namespace Silverback.Tests.Integration.Messaging.Serialization;
 public class DeserializerConsumerBehaviorTests
 {
     [Fact]
-    public async Task HandleAsync_ShouldDeserializeRawEnvelopeAndSetTypeHeader()
-    {
-        RawInboundEnvelope envelope = new(
-            new MemoryStream("{\"Content\":\"the message\"}"u8.ToArray()),
-            null,
-            CreateEndpoint(new JsonMessageDeserializer<TestEventOne>()),
-            Substitute.For<IConsumer>(),
-            new TestOffset());
-
-        IRawInboundEnvelope? result = await HandleAsync(envelope);
-
-        InboundEnvelope<TestEventOne> inboundEnvelope = result.ShouldBeOfType<InboundEnvelope<TestEventOne>>();
-        inboundEnvelope.Message.ShouldNotBeNull().Content.ShouldBe("the message");
-        inboundEnvelope.Headers.GetValue(DefaultMessageHeaders.MessageType).ShouldBe(typeof(TestEventOne).AssemblyQualifiedName);
-    }
-
-    [Fact]
-    public async Task HandleAsync_ShouldDeserialize_WhenInboundEnvelopeHasNoMessage()
+    public async Task HandleAsync_ShouldDeserializeMessageAndSetTypeHeader()
     {
         InboundEnvelope envelope = new(
             new MemoryStream("{\"Content\":\"the message\"}"u8.ToArray()),
@@ -46,14 +29,56 @@ public class DeserializerConsumerBehaviorTests
             Substitute.For<IConsumer>(),
             new TestOffset());
 
-        IRawInboundEnvelope? result = await HandleAsync(envelope);
+        IInboundEnvelope? result = await HandleAsync(envelope);
 
         InboundEnvelope<TestEventOne> inboundEnvelope = result.ShouldBeOfType<InboundEnvelope<TestEventOne>>();
+        inboundEnvelope.ShouldNotBeSameAs(envelope);
+        inboundEnvelope.IsDeserialized.ShouldBeTrue();
         inboundEnvelope.Message.ShouldNotBeNull().Content.ShouldBe("the message");
+        inboundEnvelope.Headers.GetValue(DefaultMessageHeaders.MessageType).ShouldBe(typeof(TestEventOne).AssemblyQualifiedName);
     }
 
     [Fact]
-    public async Task HandleAsync_ShouldNotDeserialize_WhenInboundEnvelopeAlreadyHasMessage()
+    public async Task HandleAsync_ShouldCreateTombstone_WhenRawMessageIsEmpty()
+    {
+        InboundEnvelope envelope = new(
+            new MemoryStream(),
+            null,
+            CreateEndpoint(new JsonMessageDeserializer<TestEventOne>()),
+            Substitute.For<IConsumer>(),
+            new TestOffset());
+
+        IInboundEnvelope? result = await HandleAsync(envelope);
+
+        InboundEnvelope<TestEventOne> inboundEnvelope = result.ShouldBeOfType<InboundEnvelope<TestEventOne>>();
+        inboundEnvelope.IsDeserialized.ShouldBeTrue();
+        inboundEnvelope.IsTombstone.ShouldBeTrue();
+        envelope.IsTombstone.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldNotDeserialize_WhenMessageIsAlreadyDeserializedToNull()
+    {
+        IMessageDeserializer deserializer = Substitute.For<IMessageDeserializer>();
+        InboundEnvelope envelope = new(
+            null,
+            new MemoryStream("{\"Content\":\"other\"}"u8.ToArray()),
+            null,
+            CreateEndpoint(deserializer),
+            Substitute.For<IConsumer>(),
+            new TestOffset());
+
+        IInboundEnvelope? result = await HandleAsync(envelope);
+
+        result.ShouldBeSameAs(envelope);
+        await deserializer.DidNotReceive().DeserializeAsync(
+            Arg.Any<Stream?>(),
+            Arg.Any<MessageHeaderCollection>(),
+            Arg.Any<ConsumerEndpoint>());
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldNotDeserialize_WhenMessageIsAlreadyDeserialized()
     {
         IMessageDeserializer deserializer = Substitute.For<IMessageDeserializer>();
         InboundEnvelope envelope = new(
@@ -64,7 +89,7 @@ public class DeserializerConsumerBehaviorTests
             Substitute.For<IConsumer>(),
             new TestOffset());
 
-        IRawInboundEnvelope? result = await HandleAsync(envelope);
+        IInboundEnvelope? result = await HandleAsync(envelope);
 
         result.ShouldBeSameAs(envelope);
         await deserializer.DidNotReceive().DeserializeAsync(
@@ -79,9 +104,9 @@ public class DeserializerConsumerBehaviorTests
             Deserializer = deserializer
         }.GetDefaultEndpoint();
 
-    private static async Task<IRawInboundEnvelope?> HandleAsync(IRawInboundEnvelope envelope)
+    private static async Task<IInboundEnvelope?> HandleAsync(IInboundEnvelope envelope)
     {
-        IRawInboundEnvelope? result = null;
+        IInboundEnvelope? result = null;
 
         await new DeserializerConsumerBehavior().HandleAsync(
             ConsumerPipelineContextHelper.CreateSubstitute(envelope, Substitute.For<IServiceProvider>()),

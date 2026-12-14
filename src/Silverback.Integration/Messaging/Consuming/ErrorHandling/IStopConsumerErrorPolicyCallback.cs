@@ -18,8 +18,8 @@ public interface IStopConsumerErrorPolicyCallback : IErrorPolicyCallback
     ///     the maximum number of retries has been reached).
     /// </summary>
     /// <param name="envelope">
-    ///     The envelope containing the message that couldn't be processed. It's an <see cref="IInboundEnvelope" /> only if the
-    ///     message was successfully deserialized, since the error could have occurred before or during the deserialization.
+    ///     The envelope containing the message that couldn't be processed. Check <see cref="IInboundEnvelope.IsDeserialized" />
+    ///     before using the <see cref="IEnvelope.Message" />, since the error could have occurred before or during the deserialization.
     /// </param>
     /// <param name="exception">
     ///     The exception that caused the consumer to be stopped.
@@ -27,5 +27,5 @@ public interface IStopConsumerErrorPolicyCallback : IErrorPolicyCallback
     /// <returns>
     ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
-    Task OnStoppingConsumerAsync(IRawInboundEnvelope envelope, Exception exception);
+    Task OnStoppingConsumerAsync(IInboundEnvelope envelope, Exception exception);
 }

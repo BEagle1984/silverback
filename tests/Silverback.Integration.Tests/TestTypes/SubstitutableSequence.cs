@@ -56,7 +56,7 @@ public abstract class SubstitutableSequence : ISequenceImplementation
 
     public abstract IMessageStreamEnumerable<TMessage> CreateStream<TMessage>(IReadOnlyCollection<IMessageFilter>? filters = null);
 
-    public abstract Task<AddToSequenceResult> AddAsync(IRawInboundEnvelope envelope, ISequence? sequence, bool throwIfUnhandled);
+    public abstract Task<AddToSequenceResult> AddAsync(IInboundEnvelope envelope, ISequence? sequence, bool throwIfUnhandled);
 
     public abstract Task AbortIfIncompleteAsync();
 

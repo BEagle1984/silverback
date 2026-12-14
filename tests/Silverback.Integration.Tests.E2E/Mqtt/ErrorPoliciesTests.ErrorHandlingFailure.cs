@@ -142,13 +142,13 @@ public partial class ErrorPoliciesTests
 
         if (scenario == "error policy callback failed")
         {
-            callback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+            callback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
                 .Returns(Task.FromException(new InvalidOperationException("Callback failed.")));
         }
 
         if (scenario == "stop callback failed")
         {
-            ((IStopConsumerErrorPolicyCallback)callback).OnStoppingConsumerAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+            ((IStopConsumerErrorPolicyCallback)callback).OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
                 .Returns(Task.FromException(new InvalidOperationException("Callback failed.")));
         }
 

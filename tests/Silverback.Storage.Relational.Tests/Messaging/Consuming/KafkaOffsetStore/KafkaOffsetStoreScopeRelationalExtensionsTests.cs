@@ -28,7 +28,7 @@ public class KafkaOffsetStoreScopeRelationalExtensionsTests
         serviceProvider.GetService(typeof(SilverbackContext)).Returns(_silverbackContext);
 
         ConsumerPipelineContext pipelineContext = new(
-            Substitute.For<IRawInboundEnvelope>(),
+            Substitute.For<IInboundEnvelope>(),
             Substitute.For<IConsumer>(),
             Substitute.For<ISequenceStore>(),
             [],

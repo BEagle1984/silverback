@@ -1,7 +1,6 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
-using System;
 using System.Collections.Generic;
 using System.IO;
 using Silverback.Messaging.Broker;
@@ -10,7 +9,7 @@ using Silverback.Util;
 
 namespace Silverback.Messaging.Messages;
 
-internal record OutboundEnvelope : RawBrokerEnvelope, IOutboundEnvelope
+internal record OutboundEnvelope : BrokerEnvelope, IOutboundEnvelope
 {
     private ProducerEndpoint? _endpoint;
 
@@ -21,13 +20,12 @@ internal record OutboundEnvelope : RawBrokerEnvelope, IOutboundEnvelope
         IProducer producer,
         ISilverbackContext? context = null,
         IBrokerMessageIdentifier? brokerMessageIdentifier = null)
-        : base(null, headers)
+        : base(message, null, headers)
     {
         EndpointConfiguration = Check.NotNull(endpointConfiguration);
         Producer = Check.NotNull(producer);
         Context = context;
         BrokerMessageIdentifier = brokerMessageIdentifier;
-        Message = message;
 
         if (message is byte[] rawMessage)
             RawMessage = new MemoryStream(rawMessage);
@@ -42,13 +40,7 @@ internal record OutboundEnvelope : RawBrokerEnvelope, IOutboundEnvelope
 
     public ISilverbackContext? Context { get; }
 
-    public virtual Type MessageType => Message?.GetType() ?? typeof(object);
-
-    public bool IsTombstone => Message is null or ITombstone;
-
     public IBrokerMessageIdentifier? BrokerMessageIdentifier { get; internal set; }
-
-    public object? Message { get; init; }
 
     public IOutboundEnvelope AddHeader(string name, object value)
     {

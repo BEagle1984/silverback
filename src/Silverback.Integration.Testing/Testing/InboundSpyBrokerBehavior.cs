@@ -39,9 +39,9 @@ public class InboundSpyBrokerBehavior : IConsumerBehavior
         Check.NotNull(next);
 
         // Skip the messages rejected by the endpoint filter, which aren't delivered to the subscribers, like the subscriber-based spy does
-        // (see InboundSpySubscriber). The outbound spy records the filtered messages instead.
-        if (context.Envelope is IInboundEnvelope inboundEnvelope and not InboundEnvelope { IsFiltered: true })
-            _integrationSpy.AddInboundEnvelope(inboundEnvelope);
+        // (see InboundSpySubscriber)
+        if (context.Envelope.IsDeserialized && context.Envelope is not InboundEnvelope { IsFiltered: true })
+            _integrationSpy.AddInboundEnvelope(context.Envelope);
 
         return next(context, cancellationToken);
     }

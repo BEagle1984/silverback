@@ -36,7 +36,7 @@ public class ChunkSequence : RawSequence
     }
 
     /// <inheritdoc cref="SequenceBase{TEnvelope}.AddCoreAsync" />
-    protected override Task<AddToSequenceResult> AddCoreAsync(IRawInboundEnvelope envelope, ISequence? sequence, bool throwIfUnhandled)
+    protected override Task<AddToSequenceResult> AddCoreAsync(IInboundEnvelope envelope, ISequence? sequence, bool throwIfUnhandled)
     {
         Check.NotNull(envelope);
 
@@ -50,7 +50,7 @@ public class ChunkSequence : RawSequence
     }
 
     /// <inheritdoc cref="SequenceBase{TEnvelope}.IsLastMessage" />
-    protected override bool IsLastMessage(IRawInboundEnvelope envelope)
+    protected override bool IsLastMessage(IInboundEnvelope envelope)
     {
         Check.NotNull(envelope);
 

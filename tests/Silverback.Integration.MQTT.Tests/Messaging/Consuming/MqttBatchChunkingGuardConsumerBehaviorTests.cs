@@ -113,7 +113,7 @@ public class MqttBatchChunkingGuardConsumerBehaviorTests
 
     private static ConsumerPipelineContext CreateContext(IConsumer consumer, MessageHeader[] headers) =>
         ConsumerPipelineContextHelper.CreateSubstitute(
-            new RawInboundEnvelope(
+            new InboundEnvelope(
                 Stream.Null,
                 headers,
                 TestConsumerEndpoint.GetDefault(),
