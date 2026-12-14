@@ -1368,8 +1368,10 @@ public class OffsetStoreInMemoryTests : KafkaTests
             releaseFirstBatch.TrySetResult();
         }
 
-        // The first batch fails, is rolled back and fails again, stopping the consumer
-        await AsyncTestingUtil.WaitAsync(() => consumer.StatusInfo.Status == ConsumerStatus.Stopped);
+        // The first batch fails, is rolled back and fails again, stopping the consumer. The client is disconnected only afterward: wait
+        // for it, since connecting a client that is still disconnecting has no effect.
+        await AsyncTestingUtil.WaitAsync(() => consumer.Client.Status == ClientStatus.Disconnected);
+        consumer.Client.Status.ShouldBe(ClientStatus.Disconnected);
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
 
         // Nothing is stored past the failed batch, like nothing is committed to Kafka
@@ -1378,7 +1380,6 @@ public class OffsetStoreInMemoryTests : KafkaTests
         GetCommittedOffset().ShouldBe(-1);
 
         isFailing = false;
-        await consumer.Client.DisconnectAsync();
         await consumer.Client.ConnectAsync();
         await Helper.WaitUntilConnectedAsync();
         await AsyncTestingUtil.WaitAsync(() => GetCommittedOffset() == 3 && GetStoredOffsets(consumer).SingleOrDefault()?.Offset.Value == 2);
