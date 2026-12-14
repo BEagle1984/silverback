@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,9 +13,9 @@ using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
-using Silverback.Messaging.Consuming;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
+using Silverback.Messaging.Sequences;
 using Silverback.Testing;
 using Silverback.Tests.Logging;
 using Silverback.Tests.Types;
@@ -62,9 +63,8 @@ public class SilverbackBuilderIntegrationTestingExtensionsTests
                 .GetBehaviorsList()
         ];
 
-        behaviors[0].ShouldBeOfType<RawInboundSpyBrokerBehavior>();
-        int publisherIndex = behaviors.FindIndex(behavior => behavior is PublisherConsumerBehavior);
-        behaviors[publisherIndex - 1].ShouldBeOfType<InboundSpyBrokerBehavior>();
+        int sequencerIndex = behaviors.FindIndex(behavior => behavior is SequencerConsumerBehavior);
+        behaviors[sequencerIndex - 1].ShouldBeOfType<InboundSpyBrokerBehavior>();
     }
 
     [Fact]
@@ -72,17 +72,19 @@ public class SilverbackBuilderIntegrationTestingExtensionsTests
     {
         IServiceProvider serviceProvider = GetServiceProvider(builder => builder.AddIntegrationSpy());
         IntegrationSpy spy = serviceProvider.GetRequiredService<IntegrationSpy>();
-        RawInboundEnvelope envelope = CreateRawInboundEnvelope();
+        InboundEnvelope envelope = new(CreateRawInboundEnvelope(), new TestEventOne());
 
         IConsumerBehavior behavior = serviceProvider
             .GetRequiredService<IBrokerBehaviorsProvider<IConsumerBehavior>>()
-            .GetBehaviorsList()[0];
+            .GetBehaviorsList()
+            .OfType<InboundSpyBrokerBehavior>()
+            .Single();
         await behavior.HandleAsync(
             ConsumerPipelineContextHelper.CreateSubstitute(envelope),
             (_, _) => ValueTask.CompletedTask,
             CancellationToken.None);
 
-        spy.RawInboundEnvelopes.ShouldBe([envelope]);
+        spy.InboundEnvelopes.ShouldBe([envelope]);
     }
 
     [Fact]
@@ -124,7 +126,6 @@ public class SilverbackBuilderIntegrationTestingExtensionsTests
             .GetRequiredService<IBrokerBehaviorsProvider<IConsumerBehavior>>()
             .GetBehaviorsList();
         consumerBehaviors.ShouldNotContain(behavior => behavior is InboundSpyBrokerBehavior);
-        consumerBehaviors.ShouldContain(behavior => behavior is RawInboundSpyBrokerBehavior);
         IReadOnlyList<IProducerBehavior> producerBehaviors = serviceProvider
             .GetRequiredService<IBrokerBehaviorsProvider<IProducerBehavior>>()
             .GetBehaviorsList();

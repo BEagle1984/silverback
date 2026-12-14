@@ -1164,8 +1164,7 @@ public partial class BatchProcessingTests
                         .ConsumeFrom(DefaultTopicName)
                         .EnableBatchProcessing(10, TimeSpan.FromMilliseconds(500))
                         .OnError(policy => policy.Retry(1)))))
-            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatch)
-            .AddIntegrationSpy());
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatch));
 
         // The first batch is completed by the timeout and fails once, while the next message waits for it
         async ValueTask HandleBatch(IAsyncEnumerable<TestEventOne> batch)
@@ -1196,7 +1195,7 @@ public partial class BatchProcessingTests
         await firstBatchCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         await producer.ProduceAsync(new TestEventOne { ContentEventOne = "2" });
-        await AsyncTestingUtil.WaitAsync(() => Helper.Spy.RawInboundEnvelopes.Count >= 2);
+        await AsyncTestingUtil.WaitAsync(() => Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount >= 2);
 
         // Let the next message wait for the first batch, to start the next one. Nothing signals the wait, so the delay only makes this
         // order likely, but the outcome doesn't depend on it: the reading cancellation is checked after awaiting the first batch.

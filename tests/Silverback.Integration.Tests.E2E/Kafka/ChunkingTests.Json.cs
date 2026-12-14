@@ -408,7 +408,7 @@ public partial class ChunkingTests
 
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(2);
+        Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount.ShouldBe(2);
         Helper.Spy.InboundEnvelopes.Count.ShouldBe(2);
         Helper.Spy.InboundEnvelopes[0].Message.ShouldBeOfType<TestEventOne>().ContentEventOne.ShouldBe("Message 1");
         Helper.Spy.InboundEnvelopes[1].Message.ShouldBeOfType<TestEventOne>().ContentEventOne.ShouldBe("Message 2");

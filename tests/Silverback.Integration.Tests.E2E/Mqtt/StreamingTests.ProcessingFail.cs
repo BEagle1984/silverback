@@ -385,8 +385,7 @@ public partial class StreamingTests
                         .WithAtLeastOnceQoS()
                         .AllowStreaming())))
             .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleUnboundedStream)
-            .AddSingletonErrorPolicyCallback(callback)
-            .AddIntegrationSpy());
+            .AddSingletonErrorPolicyCallback(callback));
 
         async Task HandleUnboundedStream(IAsyncEnumerable<TestEventOne> enumerable)
         {
@@ -425,8 +424,7 @@ public partial class StreamingTests
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
 
         // The third message was consumed (but not acknowledged), without starting a new stream
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(3);
-        consumer.StatusInfo.LatestConsumedMessageIdentifier.ShouldBe(Helper.Spy.RawInboundEnvelopes[2].BrokerMessageIdentifier);
+        consumer.StatusInfo.ConsumedMessagesCount.ShouldBe(3);
         subscriberCallsCount.ShouldBe(1);
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(1);
         callback.StoppingCalls.Count.ShouldBe(1);

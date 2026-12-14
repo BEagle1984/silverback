@@ -528,6 +528,46 @@ public partial class BatchProcessingTests : KafkaTests
     }
 
     [Fact]
+    public async Task Batch_ShouldAddAllMessagesToSpyInboundEnvelopes()
+    {
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .EnableBatchProcessing(3))))
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatch)
+            .AddIntegrationSpy());
+
+        static async Task HandleBatch(IAsyncEnumerable<TestEventOne> batch)
+        {
+            await foreach (TestEventOne dummy in batch)
+            {
+                // Pull all the messages
+            }
+        }
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+
+        for (int i = 1; i <= 6; i++)
+        {
+            await producer.ProduceAsync(new TestEventOne { ContentEventOne = $"{i}" });
+        }
+
+        await Helper.WaitUntilAllMessagesAreCommittedAsync();
+
+        Helper.Spy.InboundEnvelopes
+            .Select(envelope => envelope.Message.ShouldBeOfType<TestEventOne>().ContentEventOne)
+            .ShouldBe(["1", "2", "3", "4", "5", "6"]);
+    }
+
+    [Fact]
     public async Task Batch_ShouldNotOverlapNextSequence_WhenCompleted()
     {
         TestingCollection<List<TestEventOne>> receivedBatches = [];
