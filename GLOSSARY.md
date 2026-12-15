@@ -4,6 +4,17 @@ A .NET message bus that bridges an in-process publisher/subscriber with Kafka an
 
 ## Language
 
+### Messages
+
+**Message key**:
+The value that Kafka stores next to a message and uses to choose its partition and to compact a topic. MQTT messages have none.
+_Avoid_: Kafka key header, partition key, message id
+
+**Broker metadata**:
+The data of a message that only one broker defines and that is neither its payload nor one of its headers, such as the message key in
+Kafka or the response topic in MQTT.
+_Avoid_: Internal headers, extensions, broker properties
+
 ### Broker callbacks
 
 **Broker callback**:
