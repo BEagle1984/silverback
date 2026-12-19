@@ -1,6 +1,7 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using MQTTnet;
 using NSubstitute;
 using Shouldly;
@@ -22,7 +23,7 @@ public class MqttClientWrapperFactoryTests
         clientFactory.CreateClient().Returns(Substitute.For<IMqttClient>());
         IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
         ISilverbackLoggerFactory loggerFactory = new SilverbackLoggerFactorySubstitute();
-        MqttClientWrapperFactory factory = new(clientFactory, callbacksInvoker, loggerFactory);
+        MqttClientWrapperFactory factory = new(clientFactory, callbacksInvoker, TimeProvider.System, loggerFactory);
         MqttClientConfiguration clientConfiguration = new();
 
         IMqttClientWrapper wrapper = factory.Create("test", clientConfiguration);

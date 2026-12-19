@@ -230,7 +230,7 @@ public class ConsumeLoopHandlerTests
                 Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
                 callbacksInvoker,
                 Substitute.For<IKafkaOffsetStoreFactory>(),
-                Substitute.For<IServiceProvider>(),
+                ServiceProviderHelper.GetSubstitute(),
                 Logger);
 
             _channels = new ConsumerChannelsManager(Consumer, callbacksInvoker, Logger);

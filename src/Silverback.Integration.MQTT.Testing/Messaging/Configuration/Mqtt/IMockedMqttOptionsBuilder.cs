@@ -13,6 +13,9 @@ public interface IMockedMqttOptionsBuilder
     /// <summary>
     ///     Specifies the delay to be applied before establishing a connection.
     /// </summary>
+    /// <remarks>
+    ///     The delay always elapses in real time, also when a fake <see cref="TimeProvider" /> is registered.
+    /// </remarks>
     /// <param name="delay">
     ///     The delay to be applied before establishing a connection.
     /// </param>

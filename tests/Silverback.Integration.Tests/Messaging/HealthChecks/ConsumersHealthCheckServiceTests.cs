@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Broker;
@@ -17,6 +18,8 @@ namespace Silverback.Tests.Integration.Messaging.HealthChecks;
 
 public class ConsumersHealthCheckServiceTests
 {
+    private readonly FakeTimeProvider _timeProvider = new();
+
     private readonly IConsumer _stoppedConsumer;
 
     private readonly IConsumer _startedConsumer;
@@ -29,7 +32,7 @@ public class ConsumersHealthCheckServiceTests
     {
         IConsumerStatusInfo? stoppedStatusInfo = Substitute.For<IConsumerStatusInfo>();
         stoppedStatusInfo.Status.Returns(ConsumerStatus.Stopped);
-        stoppedStatusInfo.History.Returns([new ConsumerStatusChange(ConsumerStatus.Stopped, DateTime.UtcNow)]);
+        stoppedStatusInfo.History.Returns([new ConsumerStatusChange(ConsumerStatus.Stopped, _timeProvider.GetUtcNow().UtcDateTime)]);
         _stoppedConsumer = Substitute.For<IConsumer>();
         _stoppedConsumer.Name.Returns("stopped");
         _stoppedConsumer.StatusInfo.Returns(stoppedStatusInfo);
@@ -37,7 +40,7 @@ public class ConsumersHealthCheckServiceTests
 
         IConsumerStatusInfo? startedStatusInfo = Substitute.For<IConsumerStatusInfo>();
         startedStatusInfo.Status.Returns(ConsumerStatus.Started);
-        startedStatusInfo.History.Returns([new ConsumerStatusChange(ConsumerStatus.Started, DateTime.UtcNow)]);
+        startedStatusInfo.History.Returns([new ConsumerStatusChange(ConsumerStatus.Started, _timeProvider.GetUtcNow().UtcDateTime)]);
         _startedConsumer = Substitute.For<IConsumer>();
         _startedConsumer.Name.Returns("started");
         _startedConsumer.StatusInfo.Returns(startedStatusInfo);
@@ -45,7 +48,7 @@ public class ConsumersHealthCheckServiceTests
 
         IConsumerStatusInfo? connectedStatusInfo = Substitute.For<IConsumerStatusInfo>();
         connectedStatusInfo.Status.Returns(ConsumerStatus.Connected);
-        connectedStatusInfo.History.Returns([new ConsumerStatusChange(ConsumerStatus.Connected, DateTime.UtcNow)]);
+        connectedStatusInfo.History.Returns([new ConsumerStatusChange(ConsumerStatus.Connected, _timeProvider.GetUtcNow().UtcDateTime)]);
         _connectedConsumer = Substitute.For<IConsumer>();
         _connectedConsumer.Name.Returns("connected");
         _connectedConsumer.StatusInfo.Returns(connectedStatusInfo);
@@ -53,7 +56,7 @@ public class ConsumersHealthCheckServiceTests
 
         IConsumerStatusInfo? consumingStatusInfo = Substitute.For<IConsumerStatusInfo>();
         consumingStatusInfo.Status.Returns(ConsumerStatus.Consuming);
-        consumingStatusInfo.History.Returns([new ConsumerStatusChange(ConsumerStatus.Consuming, DateTime.UtcNow)]);
+        consumingStatusInfo.History.Returns([new ConsumerStatusChange(ConsumerStatus.Consuming, _timeProvider.GetUtcNow().UtcDateTime)]);
         _consumingConsumer = Substitute.For<IConsumer>();
         _consumingConsumer.Name.Returns("consuming");
         _consumingConsumer.StatusInfo.Returns(consumingStatusInfo);
@@ -65,7 +68,7 @@ public class ConsumersHealthCheckServiceTests
     {
         ConsumerCollection consumerCollection = [_connectedConsumer, _consumingConsumer];
         IHostApplicationLifetime? hostApplicationLifetime = Substitute.For<IHostApplicationLifetime>();
-        ConsumersHealthCheckService service = new(consumerCollection, hostApplicationLifetime);
+        ConsumersHealthCheckService service = new(consumerCollection, hostApplicationLifetime, _timeProvider);
 
         IReadOnlyCollection<IConsumer> result = await service.GetDisconnectedConsumersAsync(
             ConsumerStatus.Connected,
@@ -79,7 +82,7 @@ public class ConsumersHealthCheckServiceTests
     {
         ConsumerCollection consumerCollection = [_stoppedConsumer, _startedConsumer, _connectedConsumer, _consumingConsumer];
         IHostApplicationLifetime? hostApplicationLifetime = Substitute.For<IHostApplicationLifetime>();
-        ConsumersHealthCheckService service = new(consumerCollection, hostApplicationLifetime);
+        ConsumersHealthCheckService service = new(consumerCollection, hostApplicationLifetime, _timeProvider);
 
         IReadOnlyCollection<IConsumer> result = await service.GetDisconnectedConsumersAsync(
             ConsumerStatus.Connected,
@@ -96,7 +99,7 @@ public class ConsumersHealthCheckServiceTests
         IHostApplicationLifetime? hostApplicationLifetime = Substitute.For<IHostApplicationLifetime>();
         CancellationTokenSource applicationStoppingTokenSource = new();
         hostApplicationLifetime.ApplicationStopping.Returns(applicationStoppingTokenSource.Token);
-        ConsumersHealthCheckService service = new(consumerCollection, hostApplicationLifetime);
+        ConsumersHealthCheckService service = new(consumerCollection, hostApplicationLifetime, _timeProvider);
 
         applicationStoppingTokenSource.Cancel();
 
@@ -112,7 +115,7 @@ public class ConsumersHealthCheckServiceTests
     {
         ConsumerCollection consumerCollection = [_stoppedConsumer, _startedConsumer, _connectedConsumer, _consumingConsumer];
         IHostApplicationLifetime? hostApplicationLifetime = Substitute.For<IHostApplicationLifetime>();
-        ConsumersHealthCheckService service = new(consumerCollection, hostApplicationLifetime);
+        ConsumersHealthCheckService service = new(consumerCollection, hostApplicationLifetime, _timeProvider);
 
         IReadOnlyCollection<IConsumer> result = await service.GetDisconnectedConsumersAsync(
             ConsumerStatus.Connected,
@@ -125,9 +128,9 @@ public class ConsumersHealthCheckServiceTests
     public async Task GetDisconnectedConsumersAsync_ShouldNotReturnConsumer_WhenLastStatusChangeHasNoTimestamp()
     {
         IConsumer consumerWithoutTimestamp = CreateStoppedConsumer("no-timestamp", null);
-        IConsumer consumerStoppedLongAgo = CreateStoppedConsumer("stopped-long-ago", DateTime.UtcNow.AddHours(-1));
+        IConsumer consumerStoppedLongAgo = CreateStoppedConsumer("stopped-long-ago", _timeProvider.GetUtcNow().UtcDateTime.AddHours(-1));
         ConsumerCollection consumerCollection = [consumerWithoutTimestamp, consumerStoppedLongAgo];
-        ConsumersHealthCheckService service = new(consumerCollection, Substitute.For<IHostApplicationLifetime>());
+        ConsumersHealthCheckService service = new(consumerCollection, Substitute.For<IHostApplicationLifetime>(), _timeProvider);
 
         IReadOnlyCollection<IConsumer> result = await service.GetDisconnectedConsumersAsync(
             ConsumerStatus.Connected,
@@ -141,7 +144,7 @@ public class ConsumersHealthCheckServiceTests
     {
         ConsumerCollection consumerCollection = [_stoppedConsumer, _startedConsumer, _connectedConsumer, _consumingConsumer];
         IHostApplicationLifetime? hostApplicationLifetime = Substitute.For<IHostApplicationLifetime>();
-        ConsumersHealthCheckService service = new(consumerCollection, hostApplicationLifetime);
+        ConsumersHealthCheckService service = new(consumerCollection, hostApplicationLifetime, _timeProvider);
 
         IReadOnlyCollection<IConsumer> result = await service.GetDisconnectedConsumersAsync(
             ConsumerStatus.Connected,
@@ -149,11 +152,11 @@ public class ConsumersHealthCheckServiceTests
 
         result.ShouldBeEmpty();
 
-        await Task.Delay(150);
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(1000));
 
         result = await service.GetDisconnectedConsumersAsync(
             ConsumerStatus.Connected,
-            TimeSpan.FromMilliseconds(100));
+            TimeSpan.FromMilliseconds(1000));
 
         result.Count.ShouldBe(2);
         result.ShouldBe([_stoppedConsumer, _startedConsumer], true);

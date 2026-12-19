@@ -15,6 +15,7 @@ using Silverback.Util;
 
 namespace Silverback.Messaging.Broker.Kafka.Mocks;
 
+// The simulated delays elapse in real time, like the ones of the MockedConfluentConsumer
 internal sealed class MockedConsumerGroup : IInternalMockedConsumerGroup, IDisposable
 {
     private static readonly SimpleRebalanceStrategy SimpleRebalanceStrategy = new();

@@ -43,7 +43,7 @@ public partial class KafkaConsumerTests
                 behaviors,
                 callbacksInvoker,
                 offsetStoreFactory,
-                Substitute.For<IServiceProvider>(),
+                ServiceProviderHelper.GetSubstitute(),
                 logger)
         {
         }
@@ -312,7 +312,7 @@ public partial class KafkaConsumerTests
         }
 
         public ValueTask RaiseClientInitializedAsync() =>
-            Client.Initialized.InvokeAsync(Substitute.For<BrokerClient>("client", Substitute.For<ISilverbackLogger>()));
+            Client.Initialized.InvokeAsync(Substitute.For<BrokerClient>("client", TimeProvider.System, Substitute.For<ISilverbackLogger>()));
 
         public async ValueTask HandleAsync(ConsumerPipelineContext context, ConsumerBehaviorHandler next, CancellationToken cancellationToken)
         {

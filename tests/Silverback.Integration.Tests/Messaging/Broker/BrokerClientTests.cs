@@ -7,6 +7,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
@@ -633,8 +634,9 @@ public class BrokerClientTests
     [Fact]
     public async Task ReconnectAsync_ShouldRetry_WhenConnectFails()
     {
+        FakeTimeProvider timeProvider = new();
         HookLogger logger = new();
-        await using TestBrokerClient client = new(logger);
+        await using TestBrokerClient client = new(logger, timeProvider);
         await client.ConnectAsync();
 
         bool isReconnectErrorLogged = false;
@@ -645,7 +647,12 @@ public class BrokerClientTests
             ? ValueTask.FromException(new InvalidOperationException("Test"))
             : ValueTask.CompletedTask;
 
-        await client.ReconnectAsync().AsTask().WaitAsync(BrokerConstants.ConsumerReconnectRetryDelay + Timeout);
+        Task reconnectTask = client.ReconnectAsync().AsTask();
+        timeProvider.Advance(BrokerConstants.ConsumerReconnectRetryDelay - TimeSpan.FromMilliseconds(1));
+        client.ConnectCount.ShouldBe(2);
+
+        timeProvider.Advance(TimeSpan.FromMilliseconds(1));
+        await reconnectTask.WaitAsync(Timeout);
 
         isReconnectErrorLogged.ShouldBeTrue();
         client.ConnectCount.ShouldBe(3);
@@ -742,8 +749,9 @@ public class BrokerClientTests
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The hook and the disconnect complete before the disposal")]
     public async Task ReconnectAsync_ShouldStopRetrying_WhenDisconnectedDuringRetryDelay()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         HookLogger logger = new();
-        await using TestBrokerClient client = new(logger);
+        await using TestBrokerClient client = new(logger, timeProvider);
         await client.ConnectAsync();
 
         bool isReconnectErrorLogged = false;
@@ -757,8 +765,8 @@ public class BrokerClientTests
 
         await client.DisconnectAsync();
 
-        // Clearly shorter than the retry delay, which elapses unless the disconnect stops it
-        await reconnectTask.WaitAsync(TimeSpan.FromSeconds(1));
+        // The clock is frozen, so the retry delay never elapses unless the disconnect stops it
+        await reconnectTask.WaitAsync(Timeout);
         client.ConnectCount.ShouldBe(2);
         client.DisconnectCount.ShouldBe(1);
         client.Status.ShouldBe(ClientStatus.Disconnected);
@@ -767,8 +775,9 @@ public class BrokerClientTests
     [Fact]
     public async Task ReconnectAsync_ShouldStopRetrying_WhenConnectedDuringRetryDelay()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         HookLogger logger = new();
-        await using TestBrokerClient client = new(logger);
+        await using TestBrokerClient client = new(logger, timeProvider);
         await client.ConnectAsync();
 
         bool isReconnectErrorLogged = false;
@@ -785,7 +794,8 @@ public class BrokerClientTests
         reconnectTask.IsCompleted.ShouldBeFalse();
 
         await client.ConnectAsync();
-        await reconnectTask.WaitAsync(BrokerConstants.ConsumerReconnectRetryDelay + Timeout);
+        timeProvider.Advance(BrokerConstants.ConsumerReconnectRetryDelay);
+        await reconnectTask.WaitAsync(Timeout);
 
         client.ConnectCount.ShouldBe(3);
         client.DisconnectCount.ShouldBe(1);
@@ -796,8 +806,9 @@ public class BrokerClientTests
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The hook completes before the disposal")]
     public async Task ReconnectAsync_ShouldStopRetrying_WhenConnectedRightAfterItsConnectFailed()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         HookLogger logger = new();
-        await using TestBrokerClient client = new(logger);
+        await using TestBrokerClient client = new(logger, timeProvider);
         await client.ConnectAsync();
 
         int connectAttempts = 0;
@@ -816,7 +827,8 @@ public class BrokerClientTests
         client.ConnectCount.ShouldBe(3);
         client.Status.ShouldBe(ClientStatus.Initialized);
 
-        await reconnectTask.WaitAsync(BrokerConstants.ConsumerReconnectRetryDelay + Timeout);
+        timeProvider.Advance(BrokerConstants.ConsumerReconnectRetryDelay);
+        await reconnectTask.WaitAsync(Timeout);
 
         client.ConnectCount.ShouldBe(3);
         client.DisconnectCount.ShouldBe(1);
@@ -826,7 +838,8 @@ public class BrokerClientTests
     [Fact]
     public async Task ReconnectAsync_ShouldRetry_WhenItsConnectFailsAndCleanupFails()
     {
-        await using TestBrokerClient client = new(new HookLogger());
+        ObservableFakeTimeProvider timeProvider = new();
+        await using TestBrokerClient client = new(new HookLogger(), timeProvider);
         await client.ConnectAsync();
         int initializedCount = 0;
         int disconnectingCount = 0;
@@ -840,7 +853,9 @@ public class BrokerClientTests
             ? throw new NotSupportedException("Disconnecting handler failed.")
             : ValueTask.CompletedTask);
 
-        await client.ReconnectAsync().AsTask().WaitAsync(BrokerConstants.ConsumerReconnectRetryDelay + Timeout);
+        Task reconnectTask = client.ReconnectAsync().AsTask();
+        timeProvider.Advance(BrokerConstants.ConsumerReconnectRetryDelay);
+        await reconnectTask.WaitAsync(Timeout);
 
         initializedCount.ShouldBe(2);
         client.ConnectCount.ShouldBe(3);
@@ -852,8 +867,9 @@ public class BrokerClientTests
     [Fact]
     public async Task ReconnectAsync_ShouldRetry_WhenConnectedDuringRetryDelayButConnectAndCleanupFail()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         HookLogger logger = new();
-        await using TestBrokerClient client = new(logger);
+        await using TestBrokerClient client = new(logger, timeProvider);
         await client.ConnectAsync();
 
         bool isReconnectErrorLogged = false;
@@ -882,7 +898,8 @@ public class BrokerClientTests
 
         await Should.ThrowAsync<InvalidOperationException>(() => client.ConnectAsync().AsTask());
         client.IsDisconnectPending.ShouldBeTrue();
-        await reconnectTask.WaitAsync(BrokerConstants.ConsumerReconnectRetryDelay + Timeout);
+        timeProvider.Advance(BrokerConstants.ConsumerReconnectRetryDelay);
+        await reconnectTask.WaitAsync(Timeout);
 
         initializedCount.ShouldBe(2);
         client.ConnectCount.ShouldBe(4);
@@ -1125,8 +1142,9 @@ public class BrokerClientTests
     [Fact]
     public async Task DisposeAsync_ShouldStopReconnectRetries_WhenDisposedDuringRetryDelay()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         HookLogger logger = new();
-        TestBrokerClient client = new(logger);
+        TestBrokerClient client = new(logger, timeProvider);
         await client.ConnectAsync();
 
         bool isReconnectErrorLogged = false;
@@ -1140,8 +1158,8 @@ public class BrokerClientTests
 
         await client.DisposeAsync().AsTask().WaitAsync(Timeout);
 
-        // Clearly shorter than the retry delay, which elapses unless the disposal stops it
-        await reconnectTask.WaitAsync(TimeSpan.FromSeconds(1));
+        // The clock is frozen, so the retry delay never elapses unless the disposal stops it
+        await reconnectTask.WaitAsync(Timeout);
         client.ConnectCount.ShouldBe(2);
         client.DisconnectCount.ShouldBe(1);
         client.Status.ShouldBe(ClientStatus.Disconnected);
@@ -1180,8 +1198,8 @@ public class BrokerClientTests
 
         private int _disconnectCount;
 
-        public TestBrokerClient(ISilverbackLogger logger)
-            : base("test-client", logger)
+        public TestBrokerClient(ISilverbackLogger logger, TimeProvider? timeProvider = null)
+            : base("test-client", timeProvider ?? TimeProvider.System, logger)
         {
         }
 

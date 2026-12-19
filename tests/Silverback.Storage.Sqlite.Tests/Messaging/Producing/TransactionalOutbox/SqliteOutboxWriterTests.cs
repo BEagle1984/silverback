@@ -9,6 +9,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Configuration;
@@ -34,7 +35,7 @@ public sealed class SqliteOutboxWriterTests : IDisposable
         _sqliteConnection = new SqliteConnection(_outboxSettings.ConnectionString);
         _sqliteConnection.Open();
 
-        _outboxReader = new SqliteOutboxReader(_outboxSettings);
+        _outboxReader = new SqliteOutboxReader(_outboxSettings, TimeProvider.System);
     }
 
     [Fact]
@@ -182,6 +183,33 @@ public sealed class SqliteOutboxWriterTests : IDisposable
         dbOutboxMessages.Single(dbOutboxMessage => dbOutboxMessage.EndpointName == "test1").Headers.ShouldBe([new MessageHeader("one", "1")]);
         dbOutboxMessages.Single(dbOutboxMessage => dbOutboxMessage.EndpointName == "test2").Headers.ShouldBe([new MessageHeader("two", "2")]);
         dbOutboxMessages.Single(dbOutboxMessage => dbOutboxMessage.EndpointName == "test3").Headers.ShouldBe([new MessageHeader("three", "3")]);
+    }
+
+    [Fact]
+    public async Task AddAsync_ShouldSetCreationTimestampAccordingToTimeProvider()
+    {
+        // In the future, for any message created according to the system clock to be the oldest one
+        FakeTimeProvider timeProvider = new(new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddSingleton<TimeProvider>(timeProvider)
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddSqliteOutbox()));
+
+        SilverbackStorageInitializer storageInitializer = serviceProvider.GetRequiredService<SilverbackStorageInitializer>();
+        await storageInitializer.CreateSqliteOutboxAsync(_outboxSettings);
+
+        IOutboxWriter outboxWriter = serviceProvider.GetRequiredService<IOutboxWriterFactory>().GetWriter(_outboxSettings, serviceProvider);
+        IOutboxReader outboxReader = serviceProvider.GetRequiredService<IOutboxReaderFactory>().GetReader(_outboxSettings, serviceProvider);
+
+        OutboxMessage[] outboxMessages = [new([0x01], null, "test"), new([0x02], null, "test")];
+        await outboxWriter.AddAsync(outboxMessages[0]);
+        await outboxWriter.AddAsync(outboxMessages);
+        await outboxWriter.AddAsync(outboxMessages.ToAsyncEnumerable());
+
+        timeProvider.Advance(TimeSpan.FromMinutes(10));
+
+        (await outboxReader.GetMaxAgeAsync()).ShouldBe(TimeSpan.FromMinutes(10));
     }
 
     [Fact]

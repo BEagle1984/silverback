@@ -16,7 +16,7 @@ public interface IConsumerStatusChange
     ConsumerStatus Status { get; }
 
     /// <summary>
-    ///     Gets the timestamp at which the consumer transitioned to this status.
+    ///     Gets the UTC timestamp at which the consumer transitioned to this status.
     /// </summary>
     DateTime? Timestamp { get; }
 }

@@ -37,14 +37,16 @@ public static partial class BrokerOptionsBuilderEntityFrameworkExtensions
         {
             readerFactory.AddFactory<EntityFrameworkOutboxSettings>((settings, serviceProvider) => new EntityFrameworkOutboxReader(
                 settings,
-                serviceProvider.GetRequiredService<IServiceScopeFactory>()));
+                serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+                serviceProvider.GetRequiredService<TimeProvider>()));
         }
 
         if (!writerFactory.HasFactory<EntityFrameworkOutboxSettings>())
         {
             writerFactory.AddFactory<EntityFrameworkOutboxSettings>((settings, serviceProvider) => new EntityFrameworkOutboxWriter(
                 settings,
-                serviceProvider.GetRequiredService<IServiceScopeFactory>()));
+                serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+                serviceProvider.GetRequiredService<TimeProvider>()));
         }
 
         builder.SilverbackBuilder.AddEntityFrameworkLock();

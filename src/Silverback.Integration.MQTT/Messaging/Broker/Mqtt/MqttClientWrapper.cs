@@ -21,14 +21,16 @@ namespace Silverback.Messaging.Broker.Mqtt;
 
 internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 {
-    private const int ConnectionMonitorMillisecondsInterval = 500;
-
     private const int ConnectionCheckDelayMilliseconds = 5000;
+
+    private static readonly TimeSpan ConnectionMonitorInterval = TimeSpan.FromMilliseconds(500);
 
     [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "Life cycle externally handled")]
     private readonly IMqttClient _mqttClient;
 
     private readonly IBrokerClientCallbacksInvoker _brokerClientCallbacksInvoker;
+
+    private readonly TimeProvider _timeProvider;
 
     private readonly ISilverbackLogger _logger;
 
@@ -60,12 +62,14 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
         IMqttClient mqttClient,
         MqttClientConfiguration configuration,
         IBrokerClientCallbacksInvoker brokerClientCallbacksInvoker,
+        TimeProvider timeProvider,
         ISilverbackLogger logger)
-        : base(name, logger)
+        : base(name, timeProvider, logger)
     {
         Configuration = Check.NotNull(configuration);
         _mqttClient = Check.NotNull(mqttClient);
         _brokerClientCallbacksInvoker = Check.NotNull(brokerClientCallbacksInvoker);
+        _timeProvider = Check.NotNull(timeProvider);
         _logger = Check.NotNull(logger);
 
         _subscribedTopicsFilters =
@@ -264,7 +268,7 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
             else if (setup.PendingStep != ConnectionSetup.Step.Completed && Status == ClientStatus.Initialized)
                 await TrySetUpConnectionAsync(setup, cancellationToken).ConfigureAwait(false);
 
-            await Task.Delay(ConnectionMonitorMillisecondsInterval, cancellationToken).ConfigureAwait(false);
+            await _timeProvider.DelayAsync(ConnectionMonitorInterval, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -521,6 +525,8 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
             if (_isHandlingConnectionLoss)
                 throw new ProduceException("Cannot publish while the lost MQTT connection is being cleaned up.");
 
+            // Polled in real time, for the disconnect awaiting this publish to complete also while the clock of an injected TimeProvider is
+            // frozen (the connection loop uses that clock to wait before connecting again)
             await Task.Delay(1, publishCancellationToken).ConfigureAwait(false);
         }
 

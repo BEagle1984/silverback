@@ -29,7 +29,7 @@ public class ConfluentProducerWrapperFactoryTests
     [Fact]
     public void Create_ShouldCreateProducerWrapper()
     {
-        ConfluentProducerWrapperFactory factory = new(_callbacksInvoker, _serviceProvider, _loggerFactory);
+        ConfluentProducerWrapperFactory factory = new(_callbacksInvoker, _serviceProvider, TimeProvider.System, _loggerFactory);
 
         IConfluentProducerWrapper producer = factory.Create("test", new KafkaProducerConfiguration());
 

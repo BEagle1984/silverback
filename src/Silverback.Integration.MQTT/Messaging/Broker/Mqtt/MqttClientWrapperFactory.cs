@@ -1,6 +1,7 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Configuration.Mqtt;
@@ -14,15 +15,19 @@ internal class MqttClientWrapperFactory : IMqttClientWrapperFactory
 
     private readonly IBrokerClientCallbacksInvoker _brokerClientCallbacksInvoker;
 
+    private readonly TimeProvider _timeProvider;
+
     private readonly ISilverbackLoggerFactory _silverbackLoggerFactory;
 
     public MqttClientWrapperFactory(
         IMqttNetClientFactory clientFactory,
         IBrokerClientCallbacksInvoker brokerClientCallbacksInvoker,
+        TimeProvider timeProvider,
         ISilverbackLoggerFactory silverbackLoggerFactory)
     {
         _clientFactory = Check.NotNull(clientFactory);
         _brokerClientCallbacksInvoker = Check.NotNull(brokerClientCallbacksInvoker);
+        _timeProvider = Check.NotNull(timeProvider);
         _silverbackLoggerFactory = Check.NotNull(silverbackLoggerFactory);
     }
 
@@ -32,5 +37,6 @@ internal class MqttClientWrapperFactory : IMqttClientWrapperFactory
             _clientFactory.CreateClient(),
             configuration,
             _brokerClientCallbacksInvoker,
+            _timeProvider,
             _silverbackLoggerFactory.CreateLogger<MqttClientWrapper>());
 }

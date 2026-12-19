@@ -55,7 +55,7 @@ internal sealed class AssignedKafkaConsumer : IAsyncDisposable
             Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
             Substitute.For<IBrokerClientCallbacksInvoker>(),
             offsetStoreFactory,
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<KafkaConsumer>>());
     }
 

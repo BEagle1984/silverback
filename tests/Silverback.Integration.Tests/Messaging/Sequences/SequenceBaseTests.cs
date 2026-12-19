@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
@@ -13,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
@@ -1347,108 +1347,192 @@ public class SequenceBaseTests
         result.IsAborted.ShouldBeTrue();
     }
 
-    [Fact]
-    public async Task AddAsync_ShouldElapseTimeoutWhenDue()
+    [Theory]
+    [InlineData(1000)]
+    [InlineData(2500)]
+    public async Task AddAsync_ShouldElapseTimeoutOnceDue(int timeoutMilliseconds)
     {
-        using TimeoutTrackingTestSequence sequence = new(CreateContext(new HookLogger()), TimeSpan.FromSeconds(1), true);
+        FakeTimeProvider timeProvider = new();
+        TimeSpan timeout = TimeSpan.FromMilliseconds(timeoutMilliseconds);
+        using TimeoutTrackingTestSequence sequence = new(CreateContext(new HookLogger(), timeProvider: timeProvider), timeout, true);
 
         await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
-        await Task.Delay(100);
-        Stopwatch stopwatch = Stopwatch.StartNew();
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        timeProvider.Advance(timeout - TimeSpan.FromMilliseconds(1));
+        await AssertTimeoutNotElapsedAsync(sequence);
+
+        timeProvider.Advance(TimeSpan.FromMilliseconds(1));
         await sequence.TimeoutElapsed.WaitAsync(Timeout);
-
-        // The timeout elapses 1 second after the last message, instead of at the next timer tick (every second since the first message,
-        // about 1.9 seconds after the last one)
-        stopwatch.Elapsed.ShouldBeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(990));
-        stopwatch.Elapsed.ShouldBeLessThan(TimeSpan.FromMilliseconds(1600));
+        sequence.TimeoutElapsedCount.ShouldBe(1);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AddAsync_ShouldMeasureTimeoutAccordingToTimeoutMode(bool isAbsolute)
+    [InlineData(900)]
+    [InlineData(1000)]
+    public async Task AddAsync_ShouldElapseTimeoutOnceDue_WhenClockAdvancesWhileStartingTimer(int advancedMilliseconds)
     {
-        SequenceTimeoutMode timeoutMode = isAbsolute ? SequenceTimeoutMode.Absolute : SequenceTimeoutMode.Sliding;
-        TimeSpan timeout = TimeSpan.FromSeconds(1);
-        using TimeoutTrackingTestSequence sequence = new(CreateContext(new HookLogger()), timeout, true, timeoutMode);
-        Stopwatch stopwatch = Stopwatch.StartNew();
-        TimeSpan lastAddTime = TimeSpan.Zero;
-        TimeSpan maxGapBetweenAdds = TimeSpan.Zero;
+        AdvancingOnceTimeProvider timeProvider = new(TimeSpan.FromMilliseconds(advancedMilliseconds));
+        using TimeoutTrackingTestSequence sequence = new(
+            CreateContext(new HookLogger(), timeProvider: timeProvider),
+            TimeSpan.FromSeconds(1),
+            true);
 
-        // The messages keep arriving more often than the timeout (1 second), for more than twice the timeout
-        while (stopwatch.Elapsed < TimeSpan.FromMilliseconds(2500) && !sequence.TimeoutElapsed.IsCompleted)
+        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+
+        // Advance to the expiration only once the sequence waits again, then leave the clock still
+        if (advancedMilliseconds < 1000)
         {
-            await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
-
-            TimeSpan addTime = stopwatch.Elapsed;
-            maxGapBetweenAdds = TimeSpan.FromTicks(Math.Max(maxGapBetweenAdds.Ticks, (addTime - lastAddTime).Ticks));
-            lastAddTime = addTime;
-
-            await Task.Delay(100);
+            await timeProvider.WaitForStartedTimersAsync(2);
+            timeProvider.Advance(TimeSpan.FromMilliseconds(1000 - advancedMilliseconds));
         }
 
-        bool isTimeoutElapsed = sequence.TimeoutElapsed.IsCompleted;
-        maxGapBetweenAdds = TimeSpan.FromTicks(Math.Max(maxGapBetweenAdds.Ticks, (stopwatch.Elapsed - lastAddTime).Ticks));
+        await sequence.TimeoutElapsed.WaitAsync(Timeout);
+        sequence.TimeoutElapsedCount.ShouldBe(1);
+    }
 
-        if (isAbsolute)
-        {
-            isTimeoutElapsed.ShouldBeTrue();
-            stopwatch.Elapsed.ShouldBeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(990));
-        }
-        else
-        {
-            // The sliding timeout may rightly elapse only if the test runner stalled for longer than the timeout between two messages
-            if (maxGapBetweenAdds < timeout * 0.9)
-                isTimeoutElapsed.ShouldBeFalse();
+    [Fact]
+    public async Task AddAsync_ShouldElapseTimeoutOnceDue_WhenClockAdvancesBeforeAndAfterStartingTimer()
+    {
+        AdvancingOnceTimeProvider timeProvider = new(TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500));
+        using TimeoutTrackingTestSequence sequence = new(
+            CreateContext(new HookLogger(), timeProvider: timeProvider),
+            TimeSpan.FromSeconds(1),
+            true);
 
-            await sequence.TimeoutElapsed.WaitAsync(Timeout);
-        }
+        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+
+        await sequence.TimeoutElapsed.WaitAsync(Timeout);
+        sequence.TimeoutElapsedCount.ShouldBe(1);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked before the sequence is disposed")]
+    public async Task AddAsync_ShouldElapseTimeoutOnceDue_WhenExtendedRightAfterElapsing()
+    {
+        TimeSpan timeout = TimeSpan.FromMilliseconds(500);
+        AdvancingOnceTimeProvider timeProvider = new(TimeSpan.Zero);
+        using TimeoutTrackingTestSequence sequence = new(CreateContext(new HookLogger(), timeProvider: timeProvider), timeout, false);
+        FieldInfo timeoutExpirationField = typeof(SequenceBase<IRawInboundEnvelope>)
+            .GetField("_timeoutExpiration", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await timeProvider.WaitForStartedTimersAsync(1);
+
+        // Simulate a message added concurrently, then advance to the new expiration before the sequence waits again
+        timeProvider.OnNextTimer(() =>
+        {
+            timeoutExpirationField.SetValue(sequence, timeProvider.GetUtcNow().UtcDateTime.Add(timeout));
+            timeProvider.Advance(timeout);
+        });
+        timeProvider.Advance(timeout);
+
+        await AsyncTestingUtil.WaitAsync(() => sequence.TimeoutElapsedCount == 2);
+        sequence.TimeoutElapsedCount.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task AddAsync_ShouldMeasureTimeoutFromLastMessage_WhenTimeoutIsSliding()
+    {
+        FakeTimeProvider timeProvider = new();
+        using TimeoutTrackingTestSequence sequence = new(
+            CreateContext(new HookLogger(), timeProvider: timeProvider),
+            TimeSpan.FromSeconds(1),
+            true);
+
+        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        timeProvider.Advance(TimeSpan.FromMilliseconds(100));
+        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+
+        timeProvider.Advance(TimeSpan.FromMilliseconds(999));
+        await AssertTimeoutNotElapsedAsync(sequence);
+
+        timeProvider.Advance(TimeSpan.FromMilliseconds(1));
+        await sequence.TimeoutElapsed.WaitAsync(Timeout);
+        sequence.TimeoutElapsedCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task AddAsync_ShouldMeasureTimeoutFromFirstMessage_WhenTimeoutIsAbsolute()
+    {
+        FakeTimeProvider timeProvider = new();
+        using TimeoutTrackingTestSequence sequence = new(
+            CreateContext(new HookLogger(), timeProvider: timeProvider),
+            TimeSpan.FromSeconds(1),
+            true,
+            SequenceTimeoutMode.Absolute);
+
+        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        timeProvider.Advance(TimeSpan.FromMilliseconds(900));
+        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await AssertTimeoutNotElapsedAsync(sequence);
+
+        timeProvider.Advance(TimeSpan.FromMilliseconds(100));
+        await sequence.TimeoutElapsed.WaitAsync(Timeout);
+        sequence.TimeoutElapsedCount.ShouldBe(1);
     }
 
     [Fact]
     public async Task AddAsync_ShouldEnforceTimeoutAgainAtTimeoutInterval_WhenSequenceIsStillPendingOnceTimeoutElapsed()
     {
-        using TimeoutTrackingTestSequence sequence = new(CreateContext(new HookLogger()), TimeSpan.FromMilliseconds(200), false);
+        ObservableFakeTimeProvider timeProvider = new();
+        using TimeoutTrackingTestSequence sequence = new(
+            CreateContext(new HookLogger(), timeProvider: timeProvider),
+            TimeSpan.FromMilliseconds(200),
+            false);
 
         await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
-        await sequence.TimeoutElapsed.WaitAsync(Timeout);
-        await Task.Delay(1000);
 
-        // About 5 times in a second, not in a tight loop
-        sequence.TimeoutElapsedCount.ShouldBeInRange(2, 10);
+        await timeProvider.WaitForStartedTimersAsync(1);
+        sequence.TimeoutElapsedCount.ShouldBe(0);
+
+        for (int i = 1; i <= 4; i++)
+        {
+            (await timeProvider.ElapseNextTimerAsync()).ShouldBe(TimeSpan.FromMilliseconds(200));
+
+            await AsyncTestingUtil.WaitAsync(() => sequence.TimeoutElapsedCount >= i);
+            sequence.TimeoutElapsedCount.ShouldBeGreaterThanOrEqualTo(i);
+        }
     }
 
     [Fact]
     public async Task AddAsync_ShouldNotEnforceTimeout_WhileSequenceIsCompleting()
     {
-        using TimeoutTrackingTestSequence sequence = new(CreateContext(new HookLogger()), TimeSpan.FromMilliseconds(200), false);
+        ObservableFakeTimeProvider timeProvider = new();
+        using TimeoutTrackingTestSequence sequence = new(
+            CreateContext(new HookLogger(), timeProvider: timeProvider),
+            TimeSpan.FromMilliseconds(200),
+            false);
         FieldInfo isCompletingField = typeof(SequenceBase<IRawInboundEnvelope>)
             .GetField("_isCompleting", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
         // Completing before the add starts the timer, which therefore never sees the sequence pending and not completing
         isCompletingField.SetValue(sequence, true);
         await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
-        await Task.Delay(600);
+        await timeProvider.ElapseNextTimerAsync();
+        await timeProvider.ElapseNextTimerAsync();
+        await timeProvider.WaitForStartedTimersAsync(3);
 
         sequence.TimeoutElapsedCount.ShouldBe(0);
 
         // The timer keeps checking and enforces the timeout once the sequence is no longer completing (e.g. the completion failed)
         isCompletingField.SetValue(sequence, false);
+        await timeProvider.ElapseNextTimerAsync();
         await sequence.TimeoutElapsed.WaitAsync(Timeout);
     }
 
     [Fact]
     public async Task AddAsync_ShouldLogErrorAndEnforceTimeoutAgain_WhenTimeoutHandlingFails()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         HookLogger logger = new();
         TaskCompletionSource errorLogged = new(TaskCreationOptions.RunContinuationsAsynchronously);
         logger.OnLog("Error occurred executing timeout for {SequenceType} {SequenceId}", errorLogged.SetResult);
-        using FailingTimeoutTestSequence sequence = new(CreateContext(logger));
+        using FailingTimeoutTestSequence sequence = new(CreateContext(logger, timeProvider: timeProvider));
 
         await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await timeProvider.ElapseNextTimerAsync();
         await errorLogged.Task.WaitAsync(Timeout);
-        await AsyncTestingUtil.WaitAsync(() => sequence.TimeoutElapsedCount >= 2, Timeout);
+        await timeProvider.ElapseNextTimerAsync();
+        await AsyncTestingUtil.WaitAsync(() => sequence.TimeoutElapsedCount >= 2);
 
         // The error is logged and the timer keeps enforcing the timeout, since the sequence is still pending
         sequence.TimeoutElapsedCount.ShouldBeGreaterThanOrEqualTo(2);
@@ -1754,11 +1838,20 @@ public class SequenceBaseTests
         await sequenceStore.Received(1).RemoveAsync(sequence.SequenceId);
     }
 
+    // Gives the timeout the real time to be enforced, if it wrongly were
+    private static async Task AssertTimeoutNotElapsedAsync(TimeoutTrackingTestSequence sequence)
+    {
+        await Task.Delay(50);
+
+        sequence.TimeoutElapsedCount.ShouldBe(0);
+    }
+
     private static async Task<AddToSequenceResult> AddRefusedByTimeoutAsync(string abort)
     {
+        ObservableFakeTimeProvider timeProvider = new();
         HookLogger logger = new();
         IErrorPolicy errorPolicy = abort == "retry" ? new RetryErrorPolicy { MaxFailedAttempts = 2 } : new SkipMessageErrorPolicy();
-        using TimeoutTestSequence sequence = CreateTimeoutSequence(logger, errorPolicy);
+        using TimeoutTestSequence sequence = CreateTimeoutSequence(logger, errorPolicy, timeProvider);
         IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
         _ = Task.Run(async () =>
         {
@@ -1779,6 +1872,7 @@ public class SequenceBaseTests
         firstResult.IsSuccess.ShouldBeTrue();
 
         // The timer is held while handling the timeout, so that the sequence is still pending when the next message is added
+        await timeProvider.ElapseNextTimerAsync();
         await sequence.TimeoutElapsed.WaitAsync(Timeout);
 
         TaskCompletionSource addRefused = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1935,17 +2029,19 @@ public class SequenceBaseTests
         }
     }
 
-    private static TimeoutTestSequence CreateTimeoutSequence(HookLogger logger, IErrorPolicy errorPolicy) =>
-        new(CreateErrorPolicyContext(logger, errorPolicy));
+    private static TimeoutTestSequence CreateTimeoutSequence(HookLogger logger, IErrorPolicy errorPolicy, TimeProvider timeProvider) =>
+        new(CreateErrorPolicyContext(logger, errorPolicy, timeProvider: timeProvider));
 
     private static ConsumerPipelineContext CreateErrorPolicyContext(
         HookLogger logger,
         IErrorPolicy errorPolicy,
-        IConsumerTransactionManager? transactionManager = null)
+        IConsumerTransactionManager? transactionManager = null,
+        TimeProvider? timeProvider = null)
     {
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services =>
         {
             services
+                .AddSingleton(timeProvider ?? TimeProvider.System)
                 .AddFakeLogger()
                 .AddSilverback()
                 .WithConnectionToMessageBroker();
@@ -1971,11 +2067,15 @@ public class SequenceBaseTests
     private static TestSequence CreateSequence(HookLogger logger, ISequenceStore? sequenceStore = null) =>
         new(CreateContext(logger, sequenceStore));
 
-    private static ConsumerPipelineContext CreateContext(HookLogger logger, ISequenceStore? sequenceStore = null)
+    private static ConsumerPipelineContext CreateContext(
+        HookLogger logger,
+        ISequenceStore? sequenceStore = null,
+        TimeProvider? timeProvider = null)
     {
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services =>
         {
             services
+                .AddSingleton(timeProvider ?? TimeProvider.System)
                 .AddFakeLogger()
                 .AddSilverback()
                 .WithConnectionToMessageBroker();
@@ -2076,6 +2176,58 @@ public class SequenceBaseTests
                 _onLinking();
 
             Parent = parentSequence;
+        }
+    }
+
+    // Advances the clock right before the first timer is started (0 to not advance it), and optionally again once the clock has been read afterward
+    private sealed class AdvancingOnceTimeProvider : ObservableFakeTimeProvider
+    {
+        private readonly TimeSpan _delta;
+
+        private TimeSpan _deltaAfterNextRead;
+
+        private bool _hasAdvanced;
+
+        private bool _isTimerStarted;
+
+        private Action? _onNextTimer;
+
+        public AdvancingOnceTimeProvider(TimeSpan delta, TimeSpan deltaAfterNextRead = default)
+        {
+            _delta = delta;
+            _deltaAfterNextRead = deltaAfterNextRead;
+        }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            DateTimeOffset now = base.GetUtcNow();
+
+            if (_isTimerStarted && _deltaAfterNextRead > TimeSpan.Zero)
+            {
+                TimeSpan delta = _deltaAfterNextRead;
+                _deltaAfterNextRead = TimeSpan.Zero;
+                Advance(delta);
+            }
+
+            return now;
+        }
+
+        public void OnNextTimer(Action action) => _onNextTimer = action;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Interlocked.Exchange(ref _onNextTimer, null)?.Invoke();
+
+            if (!_hasAdvanced)
+            {
+                _hasAdvanced = true;
+                Advance(_delta);
+            }
+
+            ITimer timer = base.CreateTimer(callback, state, dueTime, period);
+            _isTimerStarted = true;
+
+            return timer;
         }
     }
 

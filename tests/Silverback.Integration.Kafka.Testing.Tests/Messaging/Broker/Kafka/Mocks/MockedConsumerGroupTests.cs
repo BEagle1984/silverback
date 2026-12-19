@@ -34,7 +34,7 @@ public partial class MockedConsumerGroupTests
             DefaultPartitionsCount = 1,
             PartitionsAssignmentDelay = TimeSpan.Zero
         };
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
         using MockedConsumerGroup group = new("group", BootstrapServers, topics);
         using MockedConfluentConsumer consumer = GetConsumer(group, topics, options, PartitionAssignmentStrategy.RoundRobin);
         TopicPartition partition = new("topic", 0);
@@ -111,7 +111,7 @@ public partial class MockedConsumerGroupTests
 
         options.TopicPartitionsCount.Add("topic", 2);
 
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
         using MockedConsumerGroup consumerGroup = new("group", BootstrapServers, topics);
         MockedConfluentConsumer leavingConsumer = GetConsumer(consumerGroup, topics, options, PartitionAssignmentStrategy.RoundRobin);
         MockedConfluentConsumer remainingConsumer = GetConsumer(consumerGroup, topics, options, PartitionAssignmentStrategy.RoundRobin);
@@ -170,7 +170,7 @@ public partial class MockedConsumerGroupTests
             DefaultPartitionsCount = 1,
             PartitionsAssignmentDelay = TimeSpan.Zero
         };
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
         using MockedConsumerGroup group = new("group", BootstrapServers, topics);
         using MockedConfluentConsumer consumer = GetConsumer(group, topics, options, assignmentStrategy);
         using CancellationTokenSource timeout = new(WaitTimeout);
@@ -225,7 +225,7 @@ public partial class MockedConsumerGroupTests
             DefaultPartitionsCount = 2,
             PartitionsAssignmentDelay = TimeSpan.Zero
         };
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
         topics.Get("topic-a", BootstrapServers);
         topics.Get("topic-b", BootstrapServers);
         topics.Get("other", BootstrapServers);
@@ -267,7 +267,7 @@ public partial class MockedConsumerGroupTests
             DefaultPartitionsCount = 1,
             PartitionsAssignmentDelay = TimeSpan.Zero
         };
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
         topics.Get("topic", BootstrapServers);
         topics.Get("topic-a", BootstrapServers);
         using MockedConsumerGroup consumerGroup = new("group", BootstrapServers, topics);
@@ -314,7 +314,7 @@ public partial class MockedConsumerGroupTests
             DefaultPartitionsCount = 1,
             PartitionsAssignmentDelay = TimeSpan.Zero
         };
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
         topics.Get("topic-a", BootstrapServers);
         using MockedConsumerGroup consumerGroup = new("group", BootstrapServers, topics);
         MockedConfluentConsumer consumer = GetConsumer(consumerGroup, topics, options, PartitionAssignmentStrategy.RoundRobin);
@@ -361,7 +361,7 @@ public partial class MockedConsumerGroupTests
             DefaultPartitionsCount = 1,
             PartitionsAssignmentDelay = TimeSpan.Zero
         };
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
         using MockedConsumerGroup group = new("group", BootstrapServers, topics);
         using MockedConfluentConsumer consumer = GetConsumer(group, topics, options, PartitionAssignmentStrategy.RoundRobin);
         TopicPartition patternPartition = new("topic-a", 0);
@@ -393,7 +393,7 @@ public partial class MockedConsumerGroupTests
             DefaultPartitionsCount = 1,
             PartitionsAssignmentDelay = TimeSpan.Zero
         };
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
         using MockedConsumerGroup group = new("group", BootstrapServers, topics);
         MockedConfluentConsumer consumer = GetConsumer(group, topics, options, PartitionAssignmentStrategy.RoundRobin);
         TopicPartition partition = new("topic", 0);
@@ -428,7 +428,7 @@ public partial class MockedConsumerGroupTests
     [Fact]
     public void GetCommittedOffsetsCount_ShouldSumCommittedOffsetsOfTopic()
     {
-        using MockedConsumerGroup group = new("group", BootstrapServers, new InMemoryTopicCollection(new MockedKafkaOptions()));
+        using MockedConsumerGroup group = new("group", BootstrapServers, new InMemoryTopicCollection(new MockedKafkaOptions(), TimeProvider.System));
 
         group.Commit(
             [
@@ -455,7 +455,7 @@ public partial class MockedConsumerGroupTests
         options.TopicPartitionsCount.Add("topic3", 4);
         options.TopicPartitionsCount.Add("topic4", 4);
 
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
         using MockedConsumerGroup consumerGroup = new("group", BootstrapServers, topics);
         MockedConfluentConsumer consumer1 = GetConsumer(consumerGroup, topics, options, assignmentStrategy);
         MockedConfluentConsumer unaffectedConsumer = GetConsumer(consumerGroup, topics, options, assignmentStrategy);

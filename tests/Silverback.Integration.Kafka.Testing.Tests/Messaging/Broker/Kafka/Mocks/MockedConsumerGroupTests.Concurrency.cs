@@ -286,7 +286,7 @@ public partial class MockedConsumerGroupTests
         public GroupRaceFixture()
         {
             _options.TopicPartitionsCount.Add("topic", 4);
-            InMemoryTopicCollection topics = new(_options);
+            InMemoryTopicCollection topics = new(_options, TimeProvider.System);
             _topics.Get(Arg.Any<string>(), Arg.Any<string>()).Returns(call => topics.Get(call.ArgAt<string>(0), call.ArgAt<string>(1)));
 
             _topics.Get(Arg.Any<string>(), Arg.Any<ClientConfig>()).Returns(call =>

@@ -60,7 +60,7 @@ public class MockedConfluentConsumerTests
     public void Constructor_ShouldJoinConsumerGroup()
     {
         MockedKafkaOptions options = new();
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
         MockedConsumerGroupsCollection consumerGroups = new(topics);
         ConsumerConfig config = new()
         {
@@ -82,7 +82,7 @@ public class MockedConfluentConsumerTests
     public void Constructor_ShouldJoinNewConsumerGroup_WhenGroupIdIsNotSet(string? groupId)
     {
         MockedKafkaOptions options = new();
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
         MockedConsumerGroupsCollection consumerGroups = new(topics);
         ConsumerConfig config = new()
         {
@@ -140,7 +140,7 @@ public class MockedConfluentConsumerTests
     [InlineData(31, -1)]
     public void OffsetsForTimes_ShouldReturnOffsetOfFirstRecordAtOrAfterTimestamp(int minutes, long expectedOffset)
     {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         IInMemoryTopic topic = topics.Get(Partition0.Topic, MockBootstrapServers);
         DateTime start = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         topic.Push(0, new Message<byte[]?, byte[]?> { Timestamp = new Timestamp(start.AddMinutes(10)) }, Guid.Empty);
@@ -161,7 +161,7 @@ public class MockedConfluentConsumerTests
     [Fact]
     public void OffsetsForTimes_ShouldReturnEnd_WhenFirstRecordAfterTimestampIsNotCommitted()
     {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         IInMemoryTopic topic = topics.Get(Partition0.Topic, MockBootstrapServers);
         Timestamp timestamp = new(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         topic.Push(0, new Message<byte[]?, byte[]?> { Timestamp = timestamp }, Guid.NewGuid());
@@ -200,7 +200,7 @@ public class MockedConfluentConsumerTests
     [Fact]
     public void Consume_ShouldReturnNextRecord_WhenTimeoutIsSpecifiedInMilliseconds()
     {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         PushMessages(topics, Partition0, 1);
         using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
         consumer.Assign(new TopicPartitionOffset(Partition0, 0));
@@ -351,7 +351,7 @@ public class MockedConfluentConsumerTests
     [Fact]
     public void Consume_ShouldReturnEndOfPartitionOnce_WhenPartitionEofIsEnabled()
     {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         PushMessages(topics, Partition0, 1);
         using MockedConfluentConsumer consumer = GetConsumer(
             new FakeInternalMockedConsumerGroup(),
@@ -384,7 +384,7 @@ public class MockedConfluentConsumerTests
     [Fact]
     public void Consume_ShouldSkipPausedPartitions()
     {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         PushMessages(topics, Partition0, 1);
         PushMessages(topics, Partition1, 1);
         using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
@@ -412,7 +412,7 @@ public class MockedConfluentConsumerTests
         if (committedOffset != null)
             consumerGroup.StoredCommittedOffsets[Partition0] = new TopicPartitionOffset(Partition0, committedOffset.Value);
 
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         PushMessages(topics, Partition0, 3);
         using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, topics: topics);
 
@@ -426,7 +426,7 @@ public class MockedConfluentConsumerTests
     [Fact]
     public void Assign_ShouldStartFromFirstRecord_WhenOffsetIsEndAndPartitionIsEmpty()
     {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
 
         consumer.Assign(new TopicPartitionOffset(Partition0, Offset.End));
@@ -442,7 +442,7 @@ public class MockedConfluentConsumerTests
     [Fact]
     public void Assign_ShouldConsumeNewRecordsOnly_WhenOffsetIsEnd()
     {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         PushMessages(topics, Partition0, 3);
         using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
 
@@ -459,7 +459,7 @@ public class MockedConfluentConsumerTests
     [Fact]
     public void Assign_ShouldStartFromPendingTransaction_WhenOffsetIsEnd()
     {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         Guid transactionalUniqueId = PushPendingTransaction(topics, Partition0);
         using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
 
@@ -479,7 +479,7 @@ public class MockedConfluentConsumerTests
     [Fact]
     public void Seek_ShouldRestartFromFirstRecord_WhenOffsetIsBeginning()
     {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         PushMessages(topics, Partition0, 2);
         using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
         consumer.Assign(new TopicPartitionOffset(Partition0, 0));
@@ -496,7 +496,7 @@ public class MockedConfluentConsumerTests
     [Fact]
     public void Seek_ShouldConsumeNewRecordsOnly_WhenOffsetIsEnd()
     {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         PushMessages(topics, Partition0, 2);
         using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
         consumer.Assign(new TopicPartitionOffset(Partition0, 0));
@@ -515,7 +515,7 @@ public class MockedConfluentConsumerTests
     [Fact]
     public void Seek_ShouldMoveToPendingTransaction_WhenOffsetIsEnd()
     {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         Guid transactionalUniqueId = PushPendingTransaction(topics, Partition0);
         using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
         consumer.Assign(new TopicPartitionOffset(Partition0, 0));
@@ -537,7 +537,7 @@ public class MockedConfluentConsumerTests
     [Fact]
     public void StoreOffset_ShouldStoreNextOffset_WhenConsumeResultIsSpecified()
     {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         PushMessages(topics, Partition0, 1);
         using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
         consumer.Assign(new TopicPartitionOffset(Partition0, 0));
@@ -555,7 +555,7 @@ public class MockedConfluentConsumerTests
     {
         FakeInternalMockedConsumerGroup consumerGroup = new();
         consumerGroup.StoredCommittedOffsets[Partition0] = new TopicPartitionOffset(Partition0, 2);
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         PushMessages(topics, Partition0, 3);
         PushMessages(topics, Partition1, 3);
         using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, topics: topics);
@@ -577,7 +577,7 @@ public class MockedConfluentConsumerTests
     public void Unassign_ShouldClearAssignment()
     {
         FakeInternalMockedConsumerGroup consumerGroup = new();
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, topics: topics);
         consumer.Assign(new TopicPartitionOffset(Partition0, 0));
         consumer.PartitionsAssigned.ShouldBeTrue();
@@ -1798,7 +1798,7 @@ public class MockedConfluentConsumerTests
 
         return new MockedConfluentConsumer(
             config,
-            topics ?? new InMemoryTopicCollection(options),
+            topics ?? new InMemoryTopicCollection(options, TimeProvider.System),
             consumerGroup,
             options);
     }

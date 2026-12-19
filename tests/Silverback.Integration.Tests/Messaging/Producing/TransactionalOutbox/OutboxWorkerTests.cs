@@ -24,7 +24,7 @@ namespace Silverback.Tests.Integration.Messaging.Producing.TransactionalOutbox;
 
 public class OutboxWorkerTests
 {
-    private readonly InMemoryOutbox _inMemoryOutbox = new();
+    private readonly InMemoryOutbox _inMemoryOutbox = new(TimeProvider.System);
 
     private readonly IOutboxWriter _outboxWriter;
 

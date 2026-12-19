@@ -513,7 +513,7 @@ public class KafkaEventsBinderTests
             Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
             Substitute.For<IBrokerClientCallbacksInvoker>(),
             Substitute.For<IKafkaOffsetStoreFactory>(),
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<KafkaConsumer>>());
         consumerWrapper.Consumer.Returns(consumer);
 
@@ -540,7 +540,7 @@ public class KafkaEventsBinderTests
                 ])
             },
             Substitute.For<IBrokerBehaviorsProvider<IProducerBehavior>>(),
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<KafkaProducer>>());
         producerWrapper.Producer.Returns(producer);
 

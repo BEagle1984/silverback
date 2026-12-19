@@ -64,7 +64,7 @@ public class SilverbackContextKafkaTransactionExtensionsTests
             Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
             Substitute.For<IBrokerClientCallbacksInvoker>(),
             Substitute.For<IKafkaOffsetStoreFactory>(),
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<KafkaConsumer>>());
         context.SetConsumerPipelineContext(
             ConsumerPipelineContextHelper.CreateSubstitute(
@@ -96,7 +96,7 @@ public class SilverbackContextKafkaTransactionExtensionsTests
             Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
             Substitute.For<IBrokerClientCallbacksInvoker>(),
             Substitute.For<IKafkaOffsetStoreFactory>(),
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<KafkaConsumer>>());
         context.SetConsumerPipelineContext(
             ConsumerPipelineContextHelper.CreateSubstitute(
@@ -142,7 +142,7 @@ public class SilverbackContextKafkaTransactionExtensionsTests
             Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
             Substitute.For<IBrokerClientCallbacksInvoker>(),
             Substitute.For<IKafkaOffsetStoreFactory>(),
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<KafkaConsumer>>());
         context.SetConsumerPipelineContext(
             ConsumerPipelineContextHelper.CreateSubstitute(

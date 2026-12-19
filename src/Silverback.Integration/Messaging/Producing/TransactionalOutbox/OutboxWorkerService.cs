@@ -28,6 +28,8 @@ public class OutboxWorkerService : RecurringDistributedBackgroundService
     [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "No wait handle is used, and disposing it would race with the shutdown")]
     private readonly SemaphoreSlim _processingSemaphore = new(1, 1);
 
+    private readonly TimeProvider _timeProvider;
+
     private int _failedAttempts;
 
     private int _pendingManualPasses;
@@ -44,6 +46,9 @@ public class OutboxWorkerService : RecurringDistributedBackgroundService
     /// <param name="distributedLock">
     ///     The <see cref="IDistributedLock" />.
     /// </param>
+    /// <param name="timeProvider">
+    ///     The <see cref="TimeProvider" /> used to wait for the interval between the executions and for the retry delays.
+    /// </param>
     /// <param name="logger">
     ///     The <see cref="ISilverbackLogger" />.
     /// </param>
@@ -51,11 +56,13 @@ public class OutboxWorkerService : RecurringDistributedBackgroundService
         OutboxWorkerSettings settings,
         IOutboxWorker outboxWorker,
         IDistributedLock distributedLock,
+        TimeProvider timeProvider,
         ISilverbackLogger<OutboxWorkerService> logger)
-        : base(Check.NotNull(settings).Interval, distributedLock, logger)
+        : base(Check.NotNull(settings).Interval, distributedLock, timeProvider, logger)
     {
         Settings = Check.NotNull(settings);
         OutboxWorker = Check.NotNull(outboxWorker);
+        _timeProvider = Check.NotNull(timeProvider);
     }
 
     /// <summary>
@@ -180,7 +187,7 @@ public class OutboxWorkerService : RecurringDistributedBackgroundService
         delay -= Settings.Interval;
 
         if (delay > TimeSpan.Zero)
-            await Task.Delay(delay, stoppingToken).ConfigureAwait(false);
+            await _timeProvider.DelayAsync(delay, stoppingToken).ConfigureAwait(false);
     }
 
     // Must be called holding the semaphore, which is released at the end. Returns the delay before the next round.

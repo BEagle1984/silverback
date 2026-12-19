@@ -152,6 +152,12 @@ public sealed class ConsumerPipelineContext : IDisposable
     internal ISequence? UnboundedSequence { get; set; }
 
     /// <summary>
+    ///     Gets the <see cref="CancellationToken" /> that is canceled when the consumer is stopped. The one passed along the pipeline can be
+    ///     replaced by the behaviors (e.g. to apply a timeout).
+    /// </summary>
+    internal CancellationToken StoppingToken { get; init; }
+
+    /// <summary>
     ///     Gets the identifiers to be used to commit after successful processing.
     /// </summary>
     /// <returns>
@@ -233,7 +239,8 @@ public sealed class ConsumerPipelineContext : IDisposable
     public ConsumerPipelineContext Clone(IRawInboundEnvelope? newEnvelope = null) =>
         new(newEnvelope ?? Envelope, Consumer, SequenceStore, Pipeline, ServiceProvider)
         {
-            CurrentStepIndex = CurrentStepIndex
+            CurrentStepIndex = CurrentStepIndex,
+            StoppingToken = StoppingToken
         };
 
     /// <inheritdoc cref="IDisposable.Dispose" />

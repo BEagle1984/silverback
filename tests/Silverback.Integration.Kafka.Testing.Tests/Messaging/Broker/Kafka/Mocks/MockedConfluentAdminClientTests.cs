@@ -53,7 +53,7 @@ public sealed class MockedConfluentAdminClientTests : IDisposable
 
     public MockedConfluentAdminClientTests()
     {
-        _topics = new InMemoryTopicCollection(_options);
+        _topics = new InMemoryTopicCollection(_options, TimeProvider.System);
         _client = new MockedConfluentAdminClient(new ClientConfig { BootstrapServers = BootstrapServers }, _topics);
     }
 

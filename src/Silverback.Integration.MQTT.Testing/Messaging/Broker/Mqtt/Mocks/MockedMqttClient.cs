@@ -85,6 +85,7 @@ public sealed class MockedMqttClient : IMqttClient
         {
             Options = options;
 
+            // In real time, for the client to connect also in a test whose fake clock is frozen
             await Task.Delay(_mockOptions.ConnectionDelay, cancellationToken).ConfigureAwait(false);
 
             // The session is registered only once the connection succeeded, so that a canceled attempt leaves no trace. The broker

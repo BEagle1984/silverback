@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
@@ -191,26 +192,31 @@ public class BatchSequenceTests
     [Fact]
     public async Task AddAsync_ShouldNotExtendMaxWaitTime_WhenFurtherMessagesAreAdded()
     {
+        FakeTimeProvider timeProvider = new();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton<TimeProvider>(timeProvider)
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker());
         using ConsumerPipelineContext context = CreateContext(
             new BatchSettings
             {
                 Size = 10,
                 MaxWaitTime = TimeSpan.FromMinutes(1)
-            });
+            },
+            serviceProvider);
         using BatchSequence batch = new("batch-1", context);
         Task<List<IInboundEnvelope>> enumerationTask = EnumerateAsync(batch);
 
         (await batch.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout)).IsSuccess.ShouldBeTrue();
-        DateTime firstExpiration = GetTimeoutExpiration(batch);
+        DateTime expectedExpiration = timeProvider.GetUtcNow().UtcDateTime.AddMinutes(1);
+        GetTimeoutExpiration(batch).ShouldBe(expectedExpiration);
 
-        // Make sure that the clock moved on, since a sliding timeout would then expire later
-        DateTime firstMessageTime = DateTime.UtcNow;
-        await AsyncTestingUtil.WaitAsync(() => DateTime.UtcNow > firstMessageTime);
+        timeProvider.Advance(TimeSpan.FromMilliseconds(100));
         (await batch.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout)).IsSuccess.ShouldBeTrue();
 
         // The max wait time runs from the first message
-        GetTimeoutExpiration(batch).ShouldBe(firstExpiration);
-        firstExpiration.ShouldBeLessThanOrEqualTo(firstMessageTime.AddMinutes(1));
+        GetTimeoutExpiration(batch).ShouldBe(expectedExpiration);
 
         await batch.CompleteEarlyAsync().WaitAsync(Timeout);
         (await enumerationTask.WaitAsync(Timeout)).Count.ShouldBe(2);

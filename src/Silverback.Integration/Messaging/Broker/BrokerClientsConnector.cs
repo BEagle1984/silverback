@@ -24,6 +24,8 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
     [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "Life cycle externally handled")]
     private readonly ConsumerCollection _consumers;
 
+    private readonly TimeProvider _timeProvider;
+
     private readonly ISilverbackLogger<BrokerClientsConnectorService> _logger;
 
     private readonly SemaphoreSlim _connectSemaphore = new(1, 1);
@@ -37,12 +39,14 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
         BrokerClientsBootstrapper brokerClientsBootstrapper,
         BrokerClientConnectionOptions clientConnectionOptions,
         ConsumerCollection consumers,
+        TimeProvider timeProvider,
         ISilverbackLogger<BrokerClientsConnectorService> logger)
     {
         _brokerClients = Check.NotNull(brokerClients);
         _brokerClientsBootstrapper = Check.NotNull(brokerClientsBootstrapper);
         _clientConnectionOptions = Check.NotNull(clientConnectionOptions);
         _consumers = Check.NotNull(consumers);
+        _timeProvider = Check.NotNull(timeProvider);
         _logger = Check.NotNull(logger);
     }
 
@@ -147,7 +151,7 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
     {
         try
         {
-            await Task.Delay(_clientConnectionOptions.RetryInterval, cancellationToken).ConfigureAwait(false);
+            await _timeProvider.DelayAsync(_clientConnectionOptions.RetryInterval, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

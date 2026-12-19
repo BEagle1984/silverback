@@ -47,7 +47,7 @@ public sealed class KafkaMovePolicyMessageEnricherTests : IDisposable
             Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
             Substitute.For<IBrokerClientCallbacksInvoker>(),
             Substitute.For<IKafkaOffsetStoreFactory>(),
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<KafkaConsumer>>());
 
         // Subscribed like a topic (any partition), so the source partition can only come from the offset

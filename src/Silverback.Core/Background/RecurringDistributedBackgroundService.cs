@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Silverback.Diagnostics;
 using Silverback.Lock;
+using Silverback.Util;
 
 namespace Silverback.Background;
 
@@ -16,6 +17,8 @@ namespace Silverback.Background;
 public abstract class RecurringDistributedBackgroundService : DistributedBackgroundService
 {
     private readonly TimeSpan _interval;
+
+    private readonly TimeProvider _timeProvider;
 
     private readonly ISilverbackLogger<RecurringDistributedBackgroundService> _logger;
 
@@ -28,16 +31,21 @@ public abstract class RecurringDistributedBackgroundService : DistributedBackgro
     /// <param name="distributedLock">
     ///     The <see cref="IDistributedLock" />.
     /// </param>
+    /// <param name="timeProvider">
+    ///     The <see cref="TimeProvider" /> used to wait for the interval between the executions.
+    /// </param>
     /// <param name="logger">
     ///     The <see cref="ISilverbackLogger" />.
     /// </param>
     protected RecurringDistributedBackgroundService(
         TimeSpan interval,
         IDistributedLock distributedLock,
+        TimeProvider timeProvider,
         ISilverbackLogger<RecurringDistributedBackgroundService> logger)
         : base(distributedLock, logger)
     {
         _interval = interval;
+        _timeProvider = Check.NotNull(timeProvider);
         _logger = logger;
     }
 
@@ -92,16 +100,19 @@ public abstract class RecurringDistributedBackgroundService : DistributedBackgro
                 if (linkedCancellationTokenSource.IsCancellationRequested)
                     break;
 
-                await SleepAsync(_interval, linkedCancellationTokenSource.Token).ConfigureAwait(false);
+                await SleepAsync(_interval, _timeProvider, linkedCancellationTokenSource.Token).ConfigureAwait(false);
             }
             else
             {
-                await SleepAsync(TimeSpan.FromMilliseconds(100), linkedCancellationTokenSource.Token).ConfigureAwait(false);
+                // Waits for the service to be resumed rather than for a time to elapse: polled in real time, to resume also while the
+                // clock of an injected TimeProvider is frozen
+                await SleepAsync(TimeSpan.FromMilliseconds(100), TimeProvider.System, linkedCancellationTokenSource.Token)
+                    .ConfigureAwait(false);
             }
         }
     }
 
-    private async Task SleepAsync(TimeSpan delay, CancellationToken stoppingToken)
+    private async Task SleepAsync(TimeSpan delay, TimeProvider timeProvider, CancellationToken stoppingToken)
     {
         if (delay <= TimeSpan.Zero)
             return;
@@ -110,7 +121,7 @@ public abstract class RecurringDistributedBackgroundService : DistributedBackgro
 
         try
         {
-            await Task.Delay(delay, stoppingToken).ConfigureAwait(false);
+            await timeProvider.DelayAsync(delay, stoppingToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

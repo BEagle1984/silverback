@@ -33,8 +33,12 @@ public static partial class BrokerOptionsBuilderSqliteExtensions
 
         (OutboxReaderFactory readerFactory, OutboxWriterFactory writerFactory) = AddSqliteOutboxFactories(builder);
 
-        readerFactory.OverrideFactories((settings, _) => new SqliteOutboxReader(MapSqliteSettings(settings, connectionString)));
-        writerFactory.OverrideFactories((settings, _) => new SqliteOutboxWriter(MapSqliteSettings(settings, connectionString)));
+        readerFactory.OverrideFactories((settings, serviceProvider) => new SqliteOutboxReader(
+            MapSqliteSettings(settings, connectionString),
+            serviceProvider.GetRequiredService<TimeProvider>()));
+        writerFactory.OverrideFactories((settings, serviceProvider) => new SqliteOutboxWriter(
+            MapSqliteSettings(settings, connectionString),
+            serviceProvider.GetRequiredService<TimeProvider>()));
 
         return builder;
     }
@@ -66,10 +70,18 @@ public static partial class BrokerOptionsBuilderSqliteExtensions
             throw new InvalidOperationException("OutboxReaderFactory/OutboxWriterFactory not found, WithConnectionToMessageBroker has not been called.");
 
         if (!readerFactory.HasFactory<SqliteOutboxSettings>())
-            readerFactory.AddFactory<SqliteOutboxSettings>((settings, _) => new SqliteOutboxReader(settings));
+        {
+            readerFactory.AddFactory<SqliteOutboxSettings>((settings, serviceProvider) => new SqliteOutboxReader(
+                settings,
+                serviceProvider.GetRequiredService<TimeProvider>()));
+        }
 
         if (!writerFactory.HasFactory<SqliteOutboxSettings>())
-            writerFactory.AddFactory<SqliteOutboxSettings>((settings, _) => new SqliteOutboxWriter(settings));
+        {
+            writerFactory.AddFactory<SqliteOutboxSettings>((settings, serviceProvider) => new SqliteOutboxWriter(
+                settings,
+                serviceProvider.GetRequiredService<TimeProvider>()));
+        }
 
         builder.SilverbackBuilder.AddInMemoryLock();
 

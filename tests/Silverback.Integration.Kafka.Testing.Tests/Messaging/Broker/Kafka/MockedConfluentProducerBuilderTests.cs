@@ -16,7 +16,7 @@ public class MockedConfluentProducerBuilderTests
 {
     private const string BootstrapServers = "PLAINTEXT://mock";
 
-    private readonly InMemoryTopicCollection _topics = new(new MockedKafkaOptions { DefaultPartitionsCount = 1 });
+    private readonly InMemoryTopicCollection _topics = new(new MockedKafkaOptions { DefaultPartitionsCount = 1 }, TimeProvider.System);
 
     private readonly MockedConfluentProducerBuilder _builder;
 

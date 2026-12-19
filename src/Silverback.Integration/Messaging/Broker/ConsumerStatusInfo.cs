@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Silverback.Util;
 
 namespace Silverback.Messaging.Broker;
 
@@ -11,10 +12,17 @@ internal sealed class ConsumerStatusInfo : IConsumerStatusInfo
 {
     private const int MaxHistorySize = 10;
 
+    private readonly TimeProvider _timeProvider;
+
     private readonly System.Threading.Lock _syncLock = new();
 
     // Never modified in place: the getter hands out this instance
     private IReadOnlyCollection<IConsumerStatusChange> _history = [];
+
+    public ConsumerStatusInfo(TimeProvider timeProvider)
+    {
+        _timeProvider = Check.NotNull(timeProvider);
+    }
 
     // Locked, though only a reference is read: a caller that has seen the new Status must also see its change in the history
     public IReadOnlyCollection<IConsumerStatusChange> History
@@ -80,7 +88,7 @@ internal sealed class ConsumerStatusInfo : IConsumerStatusInfo
                 ChangeStatus(ConsumerStatus.Consuming);
 
             ConsumedMessagesCount++;
-            LatestConsumedMessageTimestamp = DateTime.Now;
+            LatestConsumedMessageTimestamp = _timeProvider.GetUtcNow().UtcDateTime;
             LatestConsumedMessageIdentifier = brokerMessageIdentifier;
         }
     }
@@ -89,6 +97,6 @@ internal sealed class ConsumerStatusInfo : IConsumerStatusInfo
     {
         Status = status;
 
-        _history = [.. _history.TakeLast(MaxHistorySize - 1), new ConsumerStatusChange(status)];
+        _history = [.. _history.TakeLast(MaxHistorySize - 1), new ConsumerStatusChange(status, _timeProvider.GetUtcNow().UtcDateTime)];
     }
 }

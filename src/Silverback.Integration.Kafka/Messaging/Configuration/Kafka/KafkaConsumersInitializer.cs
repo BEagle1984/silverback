@@ -64,6 +64,7 @@ internal class KafkaConsumersInitializer : BrokerClientsInitializer
                 _brokerClientCallbacksInvoker,
                 _offsetStoreFactory,
                 ServiceProvider,
+                ServiceProvider.GetRequiredService<TimeProvider>(),
                 _silverbackLoggerFactory.CreateLogger<ConfluentConsumerWrapper>());
 
             AddClient(confluentConsumerWrapper);

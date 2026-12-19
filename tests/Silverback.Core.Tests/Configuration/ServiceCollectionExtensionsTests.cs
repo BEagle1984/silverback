@@ -1,7 +1,9 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Lock;
@@ -48,6 +50,30 @@ public class ServiceCollectionExtensionsTests
         serviceCollection.AddSilverback();
 
         serviceCollection.GetAll<BusOptions>().Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public void AddSilverback_ShouldRegisterSystemTimeProvider()
+    {
+        ServiceCollection serviceCollection = [];
+
+        serviceCollection.AddSilverback();
+
+        ServiceProvider serviceProvider = serviceCollection.BuildServiceProvider();
+        serviceProvider.GetRequiredService<TimeProvider>().ShouldBeSameAs(TimeProvider.System);
+    }
+
+    [Fact]
+    public void AddSilverback_ShouldPreserveCustomTimeProvider()
+    {
+        FakeTimeProvider timeProvider = new();
+        ServiceCollection serviceCollection = [];
+        serviceCollection.AddSingleton<TimeProvider>(timeProvider);
+
+        serviceCollection.AddSilverback();
+
+        ServiceProvider serviceProvider = serviceCollection.BuildServiceProvider();
+        serviceProvider.GetRequiredService<TimeProvider>().ShouldBeSameAs(timeProvider);
     }
 
     [Fact]

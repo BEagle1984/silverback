@@ -24,7 +24,7 @@ public class MockedConfluentAdminClientFactoryTests
 
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(1);
 
-    private readonly InMemoryTopicCollection _topics = new(new MockedKafkaOptions());
+    private readonly InMemoryTopicCollection _topics = new(new MockedKafkaOptions(), TimeProvider.System);
 
     private readonly IProducerCollection _producers = Substitute.For<IProducerCollection>();
 

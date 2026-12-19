@@ -9,6 +9,7 @@ using System.Diagnostics.CodeAnalysis;
 using Confluent.Kafka;
 using JetBrains.Annotations;
 using Silverback.Messaging.Configuration.Kafka;
+using Silverback.Util;
 
 namespace Silverback.Messaging.Broker.Kafka.Mocks;
 
@@ -16,14 +17,17 @@ internal sealed class InMemoryTopicCollection : IInMemoryTopicCollection
 {
     private readonly IMockedKafkaOptions _options;
 
+    private readonly TimeProvider _timeProvider;
+
     private readonly ConcurrentDictionary<string, InMemoryTopic> _topics = new();
 
     // Serializes the creation of the topics and the notification of the consumer groups
     private readonly System.Threading.Lock _creationLock = new();
 
-    public InMemoryTopicCollection(IMockedKafkaOptions options)
+    public InMemoryTopicCollection(IMockedKafkaOptions options, TimeProvider timeProvider)
     {
         _options = options;
+        _timeProvider = Check.NotNull(timeProvider);
     }
 
     // Raised synchronously while holding the lock, so that Get returns the topic to the other threads only after the notification (the
@@ -45,7 +49,7 @@ internal sealed class InMemoryTopicCollection : IInMemoryTopicCollection
             if (_topics.TryGetValue(key, out InMemoryTopic? topic))
                 return topic;
 
-            topic = new InMemoryTopic(name, bootstrapServers, GetPartitionsCount(name, _options));
+            topic = new InMemoryTopic(name, bootstrapServers, GetPartitionsCount(name, _options), _timeProvider);
             _topics[key] = topic;
             TopicCreated?.Invoke(this, topic);
 
@@ -57,7 +61,7 @@ internal sealed class InMemoryTopicCollection : IInMemoryTopicCollection
     {
         lock (_creationLock)
         {
-            InMemoryTopic topic = new(name, bootstrapServers, partitions ?? GetPartitionsCount(name, _options));
+            InMemoryTopic topic = new(name, bootstrapServers, partitions ?? GetPartitionsCount(name, _options), _timeProvider);
 
             if (!_topics.TryAdd(GetKey(name, bootstrapServers), topic))
                 return false;

@@ -24,6 +24,8 @@ public class EntityFrameworkOutboxWriter : IOutboxWriter
 
     private readonly IServiceScopeFactory _serviceScopeFactory;
 
+    private readonly TimeProvider _timeProvider;
+
     /// <summary>
     ///     Initializes a new instance of the <see cref="EntityFrameworkOutboxWriter" /> class.
     /// </summary>
@@ -33,10 +35,17 @@ public class EntityFrameworkOutboxWriter : IOutboxWriter
     /// <param name="serviceScopeFactory">
     ///     The <see cref="IServiceScopeFactory" />.
     /// </param>
-    public EntityFrameworkOutboxWriter(EntityFrameworkOutboxSettings settings, IServiceScopeFactory serviceScopeFactory)
+    /// <param name="timeProvider">
+    ///     The <see cref="TimeProvider" /> used to set the creation timestamp of the messages.
+    /// </param>
+    public EntityFrameworkOutboxWriter(
+        EntityFrameworkOutboxSettings settings,
+        IServiceScopeFactory serviceScopeFactory,
+        TimeProvider timeProvider)
     {
         _settings = Check.NotNull(settings);
         _serviceScopeFactory = Check.NotNull(serviceScopeFactory);
+        _timeProvider = Check.NotNull(timeProvider);
     }
 
     /// <inheritdoc cref="AddAsync(OutboxMessage,ISilverbackContext?,CancellationToken)" />
@@ -94,12 +103,12 @@ public class EntityFrameworkOutboxWriter : IOutboxWriter
         await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static SilverbackOutboxMessage MapToEntity(OutboxMessage outboxMessage) =>
+    private SilverbackOutboxMessage MapToEntity(OutboxMessage outboxMessage) =>
         new()
         {
             Content = outboxMessage.Content,
             Headers = outboxMessage.Headers == null ? null : JsonSerializer.Serialize(outboxMessage.Headers),
             EndpointName = outboxMessage.EndpointName,
-            Created = DateTime.UtcNow
+            Created = _timeProvider.GetUtcNow().UtcDateTime
         };
 }

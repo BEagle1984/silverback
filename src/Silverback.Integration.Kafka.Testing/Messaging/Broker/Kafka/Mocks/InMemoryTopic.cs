@@ -13,10 +13,11 @@ internal sealed class InMemoryTopic : IInMemoryTopic
 {
     private readonly List<InMemoryPartition> _partitions;
 
-    public InMemoryTopic(string name, string bootstrapServers, int partitions)
+    public InMemoryTopic(string name, string bootstrapServers, int partitions, TimeProvider timeProvider)
     {
         Name = Check.NotNullOrEmpty(name);
         BootstrapServers = Check.NotNullOrEmpty(bootstrapServers);
+        TimeProvider = Check.NotNull(timeProvider);
 
         if (partitions < 1)
             throw new ArgumentOutOfRangeException(nameof(partitions), partitions, "The number of partitions must be greater than or equal to 1.");
@@ -27,6 +28,8 @@ internal sealed class InMemoryTopic : IInMemoryTopic
     public string Name { get; }
 
     public string BootstrapServers { get; }
+
+    public TimeProvider TimeProvider { get; }
 
     public IReadOnlyList<IInMemoryPartition> Partitions => _partitions;
 

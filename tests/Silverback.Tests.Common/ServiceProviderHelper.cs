@@ -28,4 +28,12 @@ public static class ServiceProviderHelper
         ServiceProviderOptions options = new() { ValidateScopes = validateScopes };
         return services.BuildServiceProvider(options);
     }
+
+    public static IServiceProvider GetSubstitute(TimeProvider? timeProvider = null)
+    {
+        IServiceProvider serviceProvider = Substitute.For<IServiceProvider>();
+        serviceProvider.GetService(typeof(TimeProvider)).Returns(timeProvider ?? TimeProvider.System);
+
+        return serviceProvider;
+    }
 }

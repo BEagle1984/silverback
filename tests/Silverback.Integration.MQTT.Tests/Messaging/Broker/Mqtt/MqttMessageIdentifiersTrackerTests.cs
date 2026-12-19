@@ -130,6 +130,7 @@ public class MqttMessageIdentifiersTrackerTests
             Substitute.For<IMqttClient>(),
             configuration,
             Substitute.For<IBrokerClientCallbacksInvoker>(),
+            TimeProvider.System,
             Substitute.For<ISilverbackLogger>());
     }
 
@@ -143,7 +144,7 @@ public class MqttMessageIdentifiersTrackerTests
             client,
             client.Configuration,
             behaviors,
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<MqttConsumer>>());
     }
 

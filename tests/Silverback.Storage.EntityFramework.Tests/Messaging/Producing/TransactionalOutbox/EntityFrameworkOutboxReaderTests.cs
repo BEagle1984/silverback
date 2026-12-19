@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
@@ -25,6 +26,8 @@ public sealed class EntityFrameworkOutboxReaderTests : IDisposable
 
     private readonly EntityFrameworkOutboxSettings _outboxSettings;
 
+    private readonly FakeTimeProvider _timeProvider = new();
+
     private readonly IServiceProvider _serviceProvider;
 
     private readonly IOutboxWriter _outboxWriter;
@@ -39,6 +42,7 @@ public sealed class EntityFrameworkOutboxReaderTests : IDisposable
             (serviceProvider, _) => serviceProvider.GetRequiredService<TestDbContext>());
 
         _serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddSingleton<TimeProvider>(_timeProvider)
             .AddFakeLogger()
             .AddDbContext<TestDbContext>(options => options.UseSqlite(_sqliteConnection))
             .AddSilverback()
@@ -179,7 +183,7 @@ public sealed class EntityFrameworkOutboxReaderTests : IDisposable
             typeof(TestDbContext),
             (_, _) => readerDbContext = new TestDbContext(
                 new DbContextOptionsBuilder<TestDbContext>().UseSqlite(_sqliteConnection).Options));
-        EntityFrameworkOutboxReader outboxReader = new(outboxSettings, serviceScopeFactory);
+        EntityFrameworkOutboxReader outboxReader = new(outboxSettings, serviceScopeFactory, TimeProvider.System);
 
         IDisposableAsyncEnumerable<OutboxMessage> messages = await outboxReader.GetAsync(3);
         (await messages.ToListAsync()).Count.ShouldBe(1);
@@ -205,7 +209,7 @@ public sealed class EntityFrameworkOutboxReaderTests : IDisposable
             typeof(NoOutboxDbContext),
             (_, _) => readerDbContext = new NoOutboxDbContext(
                 new DbContextOptionsBuilder<NoOutboxDbContext>().UseSqlite(_sqliteConnection).Options));
-        EntityFrameworkOutboxReader outboxReader = new(outboxSettings, serviceScopeFactory);
+        EntityFrameworkOutboxReader outboxReader = new(outboxSettings, serviceScopeFactory, TimeProvider.System);
 
         Func<Task> act = () => outboxReader.GetAsync(3);
 
@@ -258,15 +262,16 @@ public sealed class EntityFrameworkOutboxReaderTests : IDisposable
         await dbContext.Database.EnsureCreatedAsync();
 
         await _outboxWriter.AddAsync(new OutboxMessage([0x01], null, "test"));
-        await Task.Delay(100);
+        _timeProvider.Advance(TimeSpan.FromMinutes(2));
         await _outboxWriter.AddAsync(new OutboxMessage([0x02], null, "test"));
+        _timeProvider.Advance(TimeSpan.FromMinutes(1));
 
         IOutboxReaderFactory readerFactory = _serviceProvider.GetRequiredService<IOutboxReaderFactory>();
         IOutboxReader outboxReader = readerFactory.GetReader(_outboxSettings, _serviceProvider);
 
         TimeSpan maxAge = await outboxReader.GetMaxAgeAsync();
 
-        maxAge.ShouldBeGreaterThan(TimeSpan.FromMilliseconds(99)); // Exact value causes flaky tests on CI pipeline
+        maxAge.ShouldBe(TimeSpan.FromMinutes(3));
     }
 
     [Fact]

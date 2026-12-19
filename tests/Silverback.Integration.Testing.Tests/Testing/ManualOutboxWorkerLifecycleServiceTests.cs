@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -77,6 +78,7 @@ public class ManualOutboxWorkerLifecycleServiceTests
             new OutboxWorkerSettings(new TestOutboxSettings(), null),
             Substitute.For<IOutboxWorker>(),
             Substitute.For<IDistributedLock>(),
+            TimeProvider.System,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
 
     private sealed record TestOutboxSettings : OutboxSettings

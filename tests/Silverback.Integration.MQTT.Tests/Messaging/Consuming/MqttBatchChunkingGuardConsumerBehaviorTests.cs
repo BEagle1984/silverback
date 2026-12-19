@@ -131,6 +131,7 @@ public class MqttBatchChunkingGuardConsumerBehaviorTests
                 Channel = new MqttClientTcpConfiguration { RemoteEndpoint = new DnsEndPoint("test-broker", 1234) }
             },
             Substitute.For<IBrokerClientCallbacksInvoker>(),
+            TimeProvider.System,
             Substitute.For<ISilverbackLogger>());
 
     private static MqttConsumer CreateConsumer(MqttClientWrapper client, int? batchSize) =>
@@ -149,6 +150,6 @@ public class MqttBatchChunkingGuardConsumerBehaviorTests
                 ])
             },
             Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<MqttConsumer>>());
 }

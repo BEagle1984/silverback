@@ -51,8 +51,8 @@ internal sealed class InMemoryPartition : IInMemoryPartition
     {
         lock (_syncLock)
         {
-            Offset offset = _nextOffset++;
             SetTimestamp(message);
+            Offset offset = _nextOffset++;
 
             // Like librdkafka, store a copy of the value, since the producer may hand over a buffer that it still references
             message = new Message<byte[]?, byte[]?>
@@ -184,14 +184,14 @@ internal sealed class InMemoryPartition : IInMemoryPartition
         }
     }
 
-    private static void SetTimestamp(Message<byte[]?, byte[]?> message)
+    private void SetTimestamp(Message<byte[]?, byte[]?> message)
     {
         IHeader? timestampHeader = message.Headers?.FirstOrDefault(header => header.Key == KafkaMessageHeaders.Timestamp);
 
         if (timestampHeader != null)
             message.Timestamp = new Timestamp(DateTime.Parse(Encoding.UTF8.GetString(timestampHeader.GetValueBytes()), CultureInfo.InvariantCulture));
         else if (message.Timestamp == Timestamp.Default)
-            message.Timestamp = new Timestamp(DateTime.UtcNow);
+            message.Timestamp = new Timestamp(Topic.TimeProvider.GetUtcNow().UtcDateTime);
     }
 
     private sealed class StoredMessage

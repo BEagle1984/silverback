@@ -312,6 +312,7 @@ public partial class MqttConsumerTests
                 Channel = new MqttClientTcpConfiguration { RemoteEndpoint = new DnsEndPoint("test-broker", 1234) }
             },
             Substitute.For<IBrokerClientCallbacksInvoker>(),
+            TimeProvider.System,
             logger);
 
     private static MqttConsumer CreateBatchLoggingConsumer(
@@ -320,7 +321,7 @@ public partial class MqttConsumerTests
         MqttQualityOfServiceLevel qualityOfServiceLevel,
         BatchSettings? batch)
     {
-        IServiceProvider serviceProvider = Substitute.For<IServiceProvider>();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetSubstitute();
         serviceProvider.GetService(typeof(ISequenceStore)).Returns(Substitute.For<ISequenceStore>());
 
         return new MqttConsumer(
@@ -395,6 +396,7 @@ public partial class MqttConsumerTests
                 _nativeClient,
                 configuration,
                 Substitute.For<IBrokerClientCallbacksInvoker>(),
+                TimeProvider.System,
                 Substitute.For<ISilverbackLogger>());
 
             IBrokerBehaviorsProvider<IConsumerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>();
@@ -404,7 +406,7 @@ public partial class MqttConsumerTests
                 Client,
                 configuration,
                 behaviors,
-                Substitute.For<IServiceProvider>(),
+                ServiceProviderHelper.GetSubstitute(),
                 Substitute.For<ISilverbackLogger<MqttConsumer>>());
             Behavior.Consumers = new ConsumerCollection { Consumer };
 

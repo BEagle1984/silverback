@@ -22,6 +22,9 @@ public abstract partial class TestingHelper
     /// <summary>
     ///     The default timeout for testing helper waits.
     /// </summary>
+    /// <remarks>
+    ///     The timeouts elapse in real time, also when a fake <see cref="TimeProvider" /> is registered.
+    /// </remarks>
     protected static readonly TimeSpan DefaultWaitTimeout = TimeSpan.FromSeconds(30);
 
     /// <inheritdoc cref="ITestingHelper.WaitUntilConnectedAsync(TimeSpan?)" />

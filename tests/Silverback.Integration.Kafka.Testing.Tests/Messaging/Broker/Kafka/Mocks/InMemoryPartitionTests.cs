@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Silverback.Messaging.Broker.Kafka.Mocks;
 using Silverback.Messaging.Messages;
@@ -19,7 +20,7 @@ public class InMemoryPartitionTests
     [Fact]
     public void GetAllMessages_ShouldReturnCommittedMessagesOnly()
     {
-        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1, TimeProvider.System));
         Guid transactionalUniqueId = Guid.NewGuid();
         Guid abortedTransactionalUniqueId = Guid.NewGuid();
 
@@ -36,7 +37,7 @@ public class InMemoryPartitionTests
     [Fact]
     public void GetAllMessages_ShouldReturnSnapshot()
     {
-        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1, TimeProvider.System));
         partition.Add(CreateMessage(1), Guid.Empty);
 
         IReadOnlyCollection<Message<byte[]?, byte[]?>> messages = partition.GetAllMessages();
@@ -48,7 +49,7 @@ public class InMemoryPartitionTests
     [Fact]
     public async Task GetAllMessages_ShouldNotThrow_WhenMessagesAreAddedConcurrently()
     {
-        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1, TimeProvider.System));
         using CancellationTokenSource cancellationTokenSource = new(TimeSpan.FromSeconds(5));
         CancellationToken cancellationToken = cancellationTokenSource.Token;
 
@@ -73,7 +74,7 @@ public class InMemoryPartitionTests
     [Fact]
     public void Add_ShouldStoreCopyOfValue()
     {
-        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1, TimeProvider.System));
         byte[] value = [1, 2, 3];
 
         partition.Add(new Message<byte[]?, byte[]?> { Value = value }, Guid.Empty);
@@ -88,7 +89,7 @@ public class InMemoryPartitionTests
     [Fact]
     public void Add_ShouldSetTimestampOfProducedMessage()
     {
-        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1, TimeProvider.System));
         Message<byte[]?, byte[]?> message = CreateMessage(1);
 
         partition.Add(message, Guid.Empty);
@@ -100,7 +101,7 @@ public class InMemoryPartitionTests
     [Fact]
     public void Add_ShouldSetTimestampFromHeader()
     {
-        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1, TimeProvider.System));
         Message<byte[]?, byte[]?> message = new()
         {
             Value = [1],
@@ -121,23 +122,23 @@ public class InMemoryPartitionTests
     [Fact]
     public void Add_ShouldSetCurrentTimestamp_WhenHeadersDoNotContainTimestamp()
     {
-        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        FakeTimeProvider timeProvider = new();
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1, timeProvider));
         Message<byte[]?, byte[]?> message = new()
         {
             Value = [1],
             Headers = new Headers { { "other", "value"u8.ToArray() } }
         };
-        DateTime before = DateTime.UtcNow;
 
         partition.Add(message, Guid.Empty);
 
-        message.Timestamp.UtcDateTime.ShouldBeInRange(before.AddSeconds(-1), DateTime.UtcNow.AddSeconds(1));
+        message.Timestamp.UtcDateTime.ShouldBe(timeProvider.GetUtcNow().UtcDateTime);
     }
 
     [Fact]
     public void Add_ShouldKeepTimestamp_WhenAlreadySet()
     {
-        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1, TimeProvider.System));
         Timestamp timestamp = new(new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc));
         Message<byte[]?, byte[]?> message = new()
         {
@@ -154,7 +155,7 @@ public class InMemoryPartitionTests
     [Fact]
     public void Add_ShouldStoreTombstone()
     {
-        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1, TimeProvider.System));
 
         partition.Add(new Message<byte[]?, byte[]?> { Key = [1], Value = null }, Guid.Empty);
 
@@ -167,7 +168,7 @@ public class InMemoryPartitionTests
     [Fact]
     public void TryPull_ShouldReturnFalse_WhenMessageIsPartOfPendingTransaction()
     {
-        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1, TimeProvider.System));
         partition.Add(CreateMessage(1), Guid.NewGuid());
         partition.Add(CreateMessage(2), Guid.Empty);
 
@@ -179,7 +180,7 @@ public class InMemoryPartitionTests
     [Fact]
     public void TryPull_ShouldSkipAbortedMessages()
     {
-        InMemoryTopic topic = new("topic", "server", 1);
+        InMemoryTopic topic = new("topic", "server", 1, TimeProvider.System);
         InMemoryPartition partition = new(0, topic);
         Guid transactionalUniqueId = Guid.NewGuid();
         partition.Add(CreateMessage(1), transactionalUniqueId);
@@ -200,7 +201,7 @@ public class InMemoryPartitionTests
     [Fact]
     public void TryPull_ShouldReturnFalse_WhenOnlyAbortedMessagesFollow()
     {
-        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1, TimeProvider.System));
         Guid transactionalUniqueId = Guid.NewGuid();
         partition.Add(CreateMessage(1), Guid.Empty);
         partition.Add(CreateMessage(2), transactionalUniqueId);
@@ -213,7 +214,7 @@ public class InMemoryPartitionTests
     [Fact]
     public void CommitTransaction_ShouldUpdateCountAndLastOffset()
     {
-        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1, TimeProvider.System));
         Guid transactionalUniqueId = Guid.NewGuid();
         partition.Add(CreateMessage(1), transactionalUniqueId);
         partition.Add(CreateMessage(2), transactionalUniqueId);
@@ -233,7 +234,7 @@ public class InMemoryPartitionTests
     [Fact]
     public void CommitTransaction_ShouldNotChangeOtherTransactions_WhenTransactionIsUnknown()
     {
-        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1, TimeProvider.System));
         Guid transactionalUniqueId = Guid.NewGuid();
         partition.Add(CreateMessage(1), transactionalUniqueId);
 
@@ -250,7 +251,7 @@ public class InMemoryPartitionTests
     [Fact]
     public void AbortTransaction_ShouldNotChangeOtherTransactions_WhenTransactionIsUnknown()
     {
-        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1));
+        InMemoryPartition partition = new(0, new InMemoryTopic("topic", "server", 1, TimeProvider.System));
         Guid transactionalUniqueId = Guid.NewGuid();
         partition.Add(CreateMessage(1), transactionalUniqueId);
 

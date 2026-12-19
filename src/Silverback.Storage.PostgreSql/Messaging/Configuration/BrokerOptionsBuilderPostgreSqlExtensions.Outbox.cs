@@ -34,10 +34,18 @@ public static partial class BrokerOptionsBuilderPostgreSqlExtensions
             throw new InvalidOperationException("OutboxReaderFactory/OutboxWriterFactory not found, WithConnectionToMessageBroker has not been called.");
 
         if (!readerFactory.HasFactory<PostgreSqlOutboxSettings>())
-            readerFactory.AddFactory<PostgreSqlOutboxSettings>((settings, _) => new PostgreSqlOutboxReader(settings));
+        {
+            readerFactory.AddFactory<PostgreSqlOutboxSettings>((settings, serviceProvider) => new PostgreSqlOutboxReader(
+                settings,
+                serviceProvider.GetRequiredService<TimeProvider>()));
+        }
 
         if (!writerFactory.HasFactory<PostgreSqlOutboxSettings>())
-            writerFactory.AddFactory<PostgreSqlOutboxSettings>((settings, _) => new PostgreSqlOutboxWriter(settings));
+        {
+            writerFactory.AddFactory<PostgreSqlOutboxSettings>((settings, serviceProvider) => new PostgreSqlOutboxWriter(
+                settings,
+                serviceProvider.GetRequiredService<TimeProvider>()));
+        }
 
         builder.SilverbackBuilder
             .AddPostgreSqlAdvisoryLock()

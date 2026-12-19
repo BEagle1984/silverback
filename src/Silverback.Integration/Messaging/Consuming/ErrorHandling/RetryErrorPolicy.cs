@@ -56,6 +56,7 @@ public record RetryErrorPolicy : ErrorPolicyBase
             ApplyRule,
             MessageToPublishFactory,
             serviceProvider,
+            serviceProvider.GetRequiredService<TimeProvider>(),
             serviceProvider.GetRequiredService<ISilverbackLogger<RetryErrorPolicy>>());
 
     private sealed class RetryErrorPolicyImplementation : ErrorPolicyImplementation
@@ -67,6 +68,8 @@ public record RetryErrorPolicy : ErrorPolicyBase
         private readonly double _delayFactor;
 
         private readonly TimeSpan? _maxDelay;
+
+        private readonly TimeProvider _timeProvider;
 
         private readonly ISilverbackLogger<RetryErrorPolicy> _logger;
 
@@ -81,6 +84,7 @@ public record RetryErrorPolicy : ErrorPolicyBase
             Func<IRawInboundEnvelope, Exception, bool>? applyRule,
             Func<IRawInboundEnvelope, Exception, object?>? messageToPublishFactory,
             IServiceProvider serviceProvider,
+            TimeProvider timeProvider,
             ISilverbackLogger<RetryErrorPolicy> logger)
             : base(
                 maxFailedAttempts,
@@ -95,6 +99,7 @@ public record RetryErrorPolicy : ErrorPolicyBase
             _delayIncrement = delayIncrement;
             _delayFactor = delayFactor;
             _maxDelay = maxDelay;
+            _timeProvider = timeProvider;
             _logger = logger;
         }
 
@@ -117,7 +122,9 @@ public record RetryErrorPolicy : ErrorPolicyBase
                 return true;
             }
 
-            await ApplyDelayAsync(context).ConfigureAwait(false);
+            // The delay is canceled by the stop, which waits for this processing to complete. The message isn't retried until the consumer
+            // is started again.
+            await ApplyDelayAsync(context).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
             _logger.LogRetryProcessing(context.Envelope);
 
@@ -151,7 +158,7 @@ public record RetryErrorPolicy : ErrorPolicyBase
 
             _logger.LogRetryDelayWaiting(context.Envelope, delay);
 
-            return Task.Delay(delay);
+            return _timeProvider.DelayAsync(delay, context.StoppingToken);
         }
     }
 }

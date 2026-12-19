@@ -2,8 +2,10 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -12,9 +14,11 @@ using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
+using Silverback.Messaging.Sequences;
 using Silverback.Tests.Integration.TestTypes;
 using Silverback.Tests.Logging;
 using Silverback.Tests.Types;
@@ -166,7 +170,9 @@ public class RetryErrorPolicyTests
     [InlineData(3, 50)]
     public async Task HandleErrorAsync_ShouldApplyIncrementalDelay(int failedAttempts, int expectedDelay)
     {
+        ObservableFakeTimeProvider timeProvider = new();
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton<TimeProvider>(timeProvider)
             .AddSingleton(Substitute.For<IHostApplicationLifetime>())
             .AddLoggerSubstitute(LogLevel.Trace)
             .AddSilverback()
@@ -185,9 +191,15 @@ public class RetryErrorPolicyTests
             Substitute.For<IConsumer>(),
             new TestOffset("a", "42"));
 
-        await policy.HandleErrorAsync(
+        Task<bool> handleTask = policy.HandleErrorAsync(
             ConsumerPipelineContextHelper.CreateSubstitute(envelope, serviceProvider),
             new InvalidOperationException("test"));
+
+        await timeProvider.WaitForStartedTimersAsync(1);
+        handleTask.IsCompleted.ShouldBeFalse();
+
+        (await timeProvider.ElapseNextTimerAsync()).ShouldBe(TimeSpan.FromMilliseconds(expectedDelay));
+        (await handleTask.WaitAsync(TimeSpan.FromSeconds(10))).ShouldBeTrue();
 
         // The first retry is delayed by the initial delay and the increment is added at each subsequent retry
         logger.Received(
@@ -195,6 +207,117 @@ public class RetryErrorPolicyTests
             null,
             $"Waiting {expectedDelay} milliseconds before retrying to process the message(s). | EndpointName: test, BrokerMessageId: 42",
             1999);
+    }
+
+    [Fact]
+    public async Task HandleErrorAsync_ShouldInterruptDelay_WhenConsumerIsStopped()
+    {
+        ObservableFakeTimeProvider timeProvider = new();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton<TimeProvider>(timeProvider)
+            .AddSingleton(Substitute.For<IHostApplicationLifetime>())
+            .AddLoggerSubstitute(LogLevel.Trace)
+            .AddSilverback()
+            .WithConnectionToMessageBroker());
+        IErrorPolicyImplementation policy = new RetryErrorPolicy
+        {
+            InitialDelay = TimeSpan.FromHours(1)
+        }.Build(serviceProvider);
+        IConsumer consumer = Substitute.For<IConsumer>();
+        InboundEnvelope envelope = new(
+            "hey oh!",
+            new MemoryStream(),
+            [new MessageHeader(DefaultMessageHeaders.FailedAttempts, 1)],
+            TestConsumerEndpoint.GetDefault(),
+            consumer,
+            new TestOffset("a", "42"));
+        using CancellationTokenSource stoppingTokenSource = new();
+        ConsumerPipelineContext context = new(
+            envelope,
+            consumer,
+            Substitute.For<ISequenceStore>(),
+            [],
+            serviceProvider)
+        {
+            StoppingToken = stoppingTokenSource.Token,
+            TransactionManager = Substitute.For<IConsumerTransactionManager>()
+        };
+
+        Task<bool> handleTask = policy.HandleErrorAsync(context, new InvalidOperationException("test"));
+        await timeProvider.WaitForStartedTimersAsync(1);
+        handleTask.IsCompleted.ShouldBeFalse();
+
+        await stoppingTokenSource.CancelAsync();
+
+        (await handleTask.WaitAsync(TimeSpan.FromSeconds(10))).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task HandleErrorAsync_ShouldThrow_WhenDelayIsTooLong()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton(Substitute.For<IHostApplicationLifetime>())
+            .AddLoggerSubstitute(LogLevel.Trace)
+            .AddSilverback()
+            .WithConnectionToMessageBroker());
+        IErrorPolicyImplementation policy = new RetryErrorPolicy
+        {
+            InitialDelay = TimeSpan.FromDays(60)
+        }.Build(serviceProvider);
+        InboundEnvelope envelope = new(
+            "hey oh!",
+            new MemoryStream(),
+            [new MessageHeader(DefaultMessageHeaders.FailedAttempts, 1)],
+            TestConsumerEndpoint.GetDefault(),
+            Substitute.For<IConsumer>(),
+            new TestOffset("a", "42"));
+
+        Task<bool> handleTask = policy.HandleErrorAsync(
+            ConsumerPipelineContextHelper.CreateSubstitute(envelope, serviceProvider),
+            new InvalidOperationException("test"));
+
+        // The consumer is stopped, instead of retrying without any delay
+        await Should.ThrowAsync<ArgumentOutOfRangeException>(() => handleTask);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited")]
+    public async Task HandleErrorAsync_ShouldNotBlockAdvancingClock_WhenDelayElapses()
+    {
+        ObservableFakeTimeProvider timeProvider = new();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton<TimeProvider>(timeProvider)
+            .AddSingleton(Substitute.For<IHostApplicationLifetime>())
+            .AddLoggerSubstitute(LogLevel.Trace)
+            .AddSilverback()
+            .WithConnectionToMessageBroker());
+        using ManualResetEventSlim clockAdvanced = new();
+        bool? hasReturnedFromAdvance = null;
+        IErrorPolicyImplementation policy = new RetryErrorPolicy
+        {
+            InitialDelay = TimeSpan.FromHours(1),
+            MessageToPublishFactory = (_, _) =>
+            {
+                hasReturnedFromAdvance = clockAdvanced.Wait(TimeSpan.FromSeconds(5));
+                return null;
+            }
+        }.Build(serviceProvider);
+        InboundEnvelope envelope = new(
+            "hey oh!",
+            new MemoryStream(),
+            [new MessageHeader(DefaultMessageHeaders.FailedAttempts, 1)],
+            TestConsumerEndpoint.GetDefault(),
+            Substitute.For<IConsumer>(),
+            new TestOffset("a", "42"));
+
+        Task<bool> handleTask = policy.HandleErrorAsync(
+            ConsumerPipelineContextHelper.CreateSubstitute(envelope, serviceProvider),
+            new InvalidOperationException("test"));
+        await timeProvider.ElapseNextTimerAsync();
+        clockAdvanced.Set();
+
+        await handleTask.WaitAsync(TimeSpan.FromSeconds(10));
+        hasReturnedFromAdvance.ShouldBe(true);
     }
 
     [Fact]

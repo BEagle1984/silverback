@@ -8,6 +8,7 @@ using System.Data.Common;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using Shouldly;
 using Silverback.Configuration;
@@ -30,7 +31,7 @@ public sealed class PostgreSqlOutboxWriterFixture : PostgresTests
         : base(fixture)
     {
         _outboxSettings = new PostgreSqlOutboxSettings(ConnectionString);
-        _outboxReader = new PostgreSqlOutboxReader(_outboxSettings);
+        _outboxReader = new PostgreSqlOutboxReader(_outboxSettings, TimeProvider.System);
     }
 
     [Fact]
@@ -178,6 +179,33 @@ public sealed class PostgreSqlOutboxWriterFixture : PostgresTests
         dbOutboxMessage.Content.ShouldBe(content);
         dbOutboxMessage.Headers.ShouldBe(headers);
         dbOutboxMessage.EndpointName.ShouldBe("test");
+    }
+
+    [Fact]
+    public async Task AddAsync_ShouldSetCreationTimestampAccordingToTimeProvider()
+    {
+        // In the future, for any message created according to the system clock to be the oldest one
+        FakeTimeProvider timeProvider = new(new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddSingleton<TimeProvider>(timeProvider)
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddPostgreSqlOutbox()));
+
+        SilverbackStorageInitializer storageInitializer = serviceProvider.GetRequiredService<SilverbackStorageInitializer>();
+        await storageInitializer.CreatePostgreSqlOutboxAsync(_outboxSettings);
+
+        IOutboxWriter outboxWriter = serviceProvider.GetRequiredService<IOutboxWriterFactory>().GetWriter(_outboxSettings, serviceProvider);
+        IOutboxReader outboxReader = serviceProvider.GetRequiredService<IOutboxReaderFactory>().GetReader(_outboxSettings, serviceProvider);
+
+        OutboxMessage[] outboxMessages = [new([0x01], null, "test"), new([0x02], null, "test")];
+        await outboxWriter.AddAsync(outboxMessages[0]);
+        await outboxWriter.AddAsync(outboxMessages);
+        await outboxWriter.AddAsync(outboxMessages.ToAsyncEnumerable());
+
+        timeProvider.Advance(TimeSpan.FromMinutes(10));
+
+        (await outboxReader.GetMaxAgeAsync()).ShouldBe(TimeSpan.FromMinutes(10));
     }
 
     [Fact]

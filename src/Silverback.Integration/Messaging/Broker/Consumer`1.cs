@@ -8,6 +8,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Configuration;
@@ -28,7 +29,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
 
     private readonly ISilverbackLogger<IConsumer> _logger;
 
-    private readonly ConsumerStatusInfo _statusInfo = new();
+    private readonly ConsumerStatusInfo _statusInfo;
 
     private readonly ConcurrentDictionary<IBrokerMessageIdentifier, int> _failedAttemptsDictionary = new();
 
@@ -87,6 +88,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
         EndpointsConfiguration = Check.NotNull(endpointsConfiguration);
         _behaviors = Check.NotNull(behaviorsProvider).GetBehaviorsList();
         ServiceProvider = Check.NotNull(serviceProvider);
+        _statusInfo = new ConsumerStatusInfo(serviceProvider.GetRequiredService<TimeProvider>());
         _logger = Check.NotNull(logger);
 
         Client.Initialized.AddHandler(OnClientConnectedAsync);
@@ -479,11 +481,14 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
         ISequenceStore sequenceStore)
     {
         RawInboundEnvelope envelope = new(message, headers, endpoint, this, brokerMessageIdentifier);
-        ConsumerPipelineContext context = new(envelope, this, sequenceStore, _behaviors, ServiceProvider);
+        ConsumerPipelineContext context = new(envelope, this, sequenceStore, _behaviors, ServiceProvider)
+        {
+            StoppingToken = _processingCancellationTokenSource.Token
+        };
 
         _statusInfo.RecordConsumedMessage(brokerMessageIdentifier);
 
-        await ExecutePipelineAsync(context, _processingCancellationTokenSource.Token).ConfigureAwait(false);
+        await ExecutePipelineAsync(context, context.StoppingToken).ConfigureAwait(false);
 
         return context;
     }

@@ -5,7 +5,7 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
-using NSubstitute;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Configuration;
@@ -27,7 +27,7 @@ public class InMemoryOutboxReaderTests
             .WithConnectionToMessageBroker(options => options.AddInMemoryOutbox()));
         InMemoryOutboxSettings outboxSettings = new();
         InMemoryOutboxFactory outboxFactory = serviceProvider.GetRequiredService<InMemoryOutboxFactory>();
-        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings);
+        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings, serviceProvider.GetRequiredService<TimeProvider>());
 
         OutboxMessage outboxMessage1 = new([0x01], null, "test");
         OutboxMessage outboxMessage2 = new([0x02], null, "test");
@@ -59,7 +59,7 @@ public class InMemoryOutboxReaderTests
             .WithConnectionToMessageBroker(options => options.AddInMemoryOutbox()));
         InMemoryOutboxSettings outboxSettings = new();
         InMemoryOutboxFactory outboxFactory = serviceProvider.GetRequiredService<InMemoryOutboxFactory>();
-        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings);
+        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings, serviceProvider.GetRequiredService<TimeProvider>());
 
         outbox.Add(new OutboxMessage([0x01], null, "test"));
         outbox.Add(new OutboxMessage([0x02], null, "test"));
@@ -106,7 +106,7 @@ public class InMemoryOutboxReaderTests
             .WithConnectionToMessageBroker(options => options.AddInMemoryOutbox()));
         InMemoryOutboxSettings outboxSettings = new();
         InMemoryOutboxFactory outboxFactory = serviceProvider.GetRequiredService<InMemoryOutboxFactory>();
-        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings);
+        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings, serviceProvider.GetRequiredService<TimeProvider>());
 
         outbox.Add(new OutboxMessage([0x01], null, "test"));
         outbox.Add(new OutboxMessage([0x02], null, "test"));
@@ -115,7 +115,7 @@ public class InMemoryOutboxReaderTests
         outbox.Add(new OutboxMessage([0x05], null, "test"));
 
         IOutboxReaderFactory readerFactory = serviceProvider.GetRequiredService<IOutboxReaderFactory>();
-        IOutboxReader outboxReader = readerFactory.GetReader(outboxSettings, Substitute.For<IServiceProvider>());
+        IOutboxReader outboxReader = readerFactory.GetReader(outboxSettings, serviceProvider);
 
         IDisposableAsyncEnumerable<OutboxMessage> batch1 = await outboxReader.GetAsync(3);
         IDisposableAsyncEnumerable<OutboxMessage> batch2 = await outboxReader.GetAsync(3);
@@ -132,7 +132,7 @@ public class InMemoryOutboxReaderTests
             .WithConnectionToMessageBroker(options => options.AddInMemoryOutbox()));
         InMemoryOutboxSettings outboxSettings = new();
         InMemoryOutboxFactory outboxFactory = serviceProvider.GetRequiredService<InMemoryOutboxFactory>();
-        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings);
+        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings, serviceProvider.GetRequiredService<TimeProvider>());
 
         outbox.Add(new OutboxMessage([0x01], null, "test"));
         outbox.Add(new OutboxMessage([0x02], null, "test"));
@@ -160,7 +160,7 @@ public class InMemoryOutboxReaderTests
             .WithConnectionToMessageBroker(options => options.AddInMemoryOutbox()));
         InMemoryOutboxSettings outboxSettings = new();
         InMemoryOutboxFactory outboxFactory = serviceProvider.GetRequiredService<InMemoryOutboxFactory>();
-        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings);
+        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings, serviceProvider.GetRequiredService<TimeProvider>());
 
         outbox.Add(new OutboxMessage([0x01], null, "test"));
         outbox.Add(new OutboxMessage([0x02], null, "test"));
@@ -193,27 +193,27 @@ public class InMemoryOutboxReaderTests
     [Fact]
     public async Task GetMaxAgeAsync_ShouldReturnOldestItemAge()
     {
+        FakeTimeProvider timeProvider = new();
         IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddSingleton<TimeProvider>(timeProvider)
             .AddFakeLogger()
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options.AddInMemoryOutbox()));
         InMemoryOutboxSettings outboxSettings = new();
         InMemoryOutboxFactory outboxFactory = serviceProvider.GetRequiredService<InMemoryOutboxFactory>();
-        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings);
+        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings, serviceProvider.GetRequiredService<TimeProvider>());
 
         outbox.Add(new OutboxMessage([0x01], null, "test"));
-        DateTime firstAddedAt = DateTime.UtcNow;
-        await Task.Delay(100);
+        timeProvider.Advance(TimeSpan.FromMinutes(2));
         outbox.Add(new OutboxMessage([0x02], null, "test"));
+        timeProvider.Advance(TimeSpan.FromMinutes(1));
 
         IOutboxReaderFactory readerFactory = serviceProvider.GetRequiredService<IOutboxReaderFactory>();
         IOutboxReader outboxReader = readerFactory.GetReader(outboxSettings, serviceProvider);
 
-        // Measured with the clock used by the outbox: Task.Delay runs on a coarser clock and can end a few milliseconds early
-        TimeSpan minExpectedAge = DateTime.UtcNow - firstAddedAt;
         TimeSpan maxAge = await outboxReader.GetMaxAgeAsync();
 
-        maxAge.ShouldBeGreaterThanOrEqualTo(minExpectedAge);
+        maxAge.ShouldBe(TimeSpan.FromMinutes(3));
     }
 
     [Fact]

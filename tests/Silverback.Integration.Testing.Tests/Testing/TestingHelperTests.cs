@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using Shouldly;
 using Silverback.Lock;
@@ -130,6 +131,10 @@ public partial class TestingHelperTests
         ILogger<TestTestingHelper>? logger = null)
     {
         ServiceCollection services = [];
+
+        // The clock is frozen, while the waits and their timeouts elapse in real time
+        services.AddSingleton<TimeProvider>(new FakeTimeProvider());
+
         configureServices?.Invoke(services);
 
         return new TestTestingHelper(services.BuildServiceProvider(), logger ?? new LoggerSubstitute<TestTestingHelper>(LogLevel.Trace));
@@ -172,6 +177,7 @@ public partial class TestingHelperTests
             },
             outboxWorker,
             Substitute.For<IDistributedLock>(),
+            TimeProvider.System,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
 
     private sealed record TestOutboxSettings : OutboxSettings

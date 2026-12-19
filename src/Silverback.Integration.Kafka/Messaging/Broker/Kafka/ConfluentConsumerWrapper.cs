@@ -52,8 +52,9 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
         IBrokerClientCallbacksInvoker brokerClientCallbacksInvoker,
         IKafkaOffsetStoreFactory offsetStoreFactory,
         IServiceProvider serviceProvider,
+        TimeProvider timeProvider,
         ISilverbackLogger logger)
-        : base(name, logger)
+        : base(name, timeProvider, logger)
     {
         Configuration = Check.NotNull(configuration);
         _brokerClientCallbacksInvoker = Check.NotNull(brokerClientCallbacksInvoker);

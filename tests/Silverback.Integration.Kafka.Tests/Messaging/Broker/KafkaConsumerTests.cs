@@ -211,7 +211,7 @@ public partial class KafkaConsumerTests
             Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
             Substitute.For<IBrokerClientCallbacksInvoker>(),
             storeFactory,
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<KafkaConsumer>>());
 
         IReadOnlyCollection<TopicPartitionOffset> accepted = consumer.OnPartitionsAssigned([new TopicPartitionOffset("topic", 0, 3)]);
@@ -2163,7 +2163,7 @@ public partial class KafkaConsumerTests
                 behaviors,
                 Substitute.For<IBrokerClientCallbacksInvoker>(),
                 Substitute.For<IKafkaOffsetStoreFactory>(),
-                serviceProvider ?? Substitute.For<IServiceProvider>(),
+                serviceProvider ?? ServiceProviderHelper.GetSubstitute(),
                 logger)
         {
         }
@@ -2418,7 +2418,7 @@ public partial class KafkaConsumerTests
         }
 
         public ValueTask RaiseClientInitializedAsync() =>
-            Client.Initialized.InvokeAsync(Substitute.For<BrokerClient>("client", Substitute.For<ISilverbackLogger>()));
+            Client.Initialized.InvokeAsync(Substitute.For<BrokerClient>("client", TimeProvider.System, Substitute.For<ISilverbackLogger>()));
 
         public async Task StartAsync(params int[] partitions)
         {

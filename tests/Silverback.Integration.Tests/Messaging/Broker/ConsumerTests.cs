@@ -453,7 +453,7 @@ public class ConsumerTests
         consumer.StartGate = releaseStart.Task;
 
         Task starting = consumer.StartAsync().AsTask();
-        Task disconnecting = consumer.Client.Disconnecting.InvokeAsync(Substitute.For<BrokerClient>("client", Substitute.For<ISilverbackLogger>())).AsTask();
+        Task disconnecting = consumer.Client.Disconnecting.InvokeAsync(Substitute.For<BrokerClient>("client", TimeProvider.System, Substitute.For<ISilverbackLogger>())).AsTask();
 
         disconnecting.IsCompleted.ShouldBeFalse();
 
@@ -652,7 +652,7 @@ public class ConsumerTests
             IBrokerClient client,
             IBrokerBehaviorsProvider<IConsumerBehavior> behaviors,
             SilverbackLoggerSubstitute<IConsumer> logger)
-            : base("test", client, [], behaviors, Substitute.For<IServiceProvider>(), logger)
+            : base("test", client, [], behaviors, ServiceProviderHelper.GetSubstitute(), logger)
         {
             Logger = logger;
         }

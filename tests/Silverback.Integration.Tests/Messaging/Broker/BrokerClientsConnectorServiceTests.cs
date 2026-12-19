@@ -170,11 +170,13 @@ public class BrokerClientsConnectorServiceTests
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     public async Task StartAsync_ShouldRetry_WhenExceptionIsThrownAndRetryIsEnabled()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton<TimeProvider>(timeProvider)
             .AddTransient(_ => Substitute.For<IHostApplicationLifetime>())
             .AddFakeLogger()
             .AddSilverback()
-            .WithConnectionToMessageBroker(options => options.ConnectAtStartup().RetryOnConnectionFailure(TimeSpan.FromMilliseconds(100))));
+            .WithConnectionToMessageBroker(options => options.ConnectAtStartup().RetryOnConnectionFailure(TimeSpan.FromMinutes(1))));
 
         BrokerClientCollection clients = serviceProvider.GetRequiredService<BrokerClientCollection>();
 
@@ -195,7 +197,11 @@ public class BrokerClientsConnectorServiceTests
         clients.Add(client3);
 
         BrokerClientsConnectorService service = serviceProvider.GetServices<IHostedService>().OfType<BrokerClientsConnectorService>().Single();
-        await service.StartAsync(CancellationToken.None);
+        Task startTask = service.StartAsync(CancellationToken.None);
+
+        (await timeProvider.ElapseNextTimerAsync()).ShouldBe(TimeSpan.FromMinutes(1));
+        (await timeProvider.ElapseNextTimerAsync()).ShouldBe(TimeSpan.FromMinutes(1));
+        await startTask.WaitAsync(TimeSpan.FromSeconds(10));
 
         tries.ShouldBe(3);
 
