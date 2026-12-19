@@ -60,6 +60,7 @@ public class EntityFrameworkOutboxReader : IOutboxReader
             IAsyncEnumerable<DbOutboxMessage> asyncEnumerable = dbContext.Set<SilverbackOutboxMessage>()
                 .AsNoTracking()
                 .OrderBy(message => message.Created)
+                .ThenBy(message => message.Id)
                 .Take(count)
                 .AsAsyncEnumerable()
                 .Select(message => new DbOutboxMessage(
