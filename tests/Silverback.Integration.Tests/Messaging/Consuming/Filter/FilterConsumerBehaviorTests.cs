@@ -211,11 +211,12 @@ public class FilterConsumerBehaviorTests
             Filter = new TestFilter()
         }.GetDefaultEndpoint();
         using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
-            new RawInboundEnvelope(Stream.Null, [], endpoint, Substitute.For<IConsumer>(), new TestOffset()));
+            new InboundEnvelope(Stream.Null, [], endpoint, Substitute.For<IConsumer>(), new TestOffset()));
 
         Task handleTask = new FilterConsumerBehavior(_logger).HandleAsync(context, (_, _) => default, CancellationToken.None).AsTask();
 
-        await Should.ThrowAsync<InvalidOperationException>(handleTask);
+        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(handleTask);
+        exception.Message.ShouldBe("The message must be deserialized before being filtered.");
     }
 
     private static InboundEnvelope<TestEventOne> CreateEnvelope(

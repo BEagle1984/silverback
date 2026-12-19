@@ -82,7 +82,7 @@ internal static partial class IntegrationTraceExtensions
     public static void LogChannelProcessingLoopStartupSkipped(this ISilverbackLogger logger, IConsumer consumer, IConsumerChannel channel) =>
         ChannelProcessingLoopStartupSkipped(logger.InnerLogger, channel.Id, consumer.DisplayName);
 
-    public static void LogConsumerTransactionCommitting(this ISilverbackLogger logger, IRawInboundEnvelope envelope)
+    public static void LogConsumerTransactionCommitting(this ISilverbackLogger logger, IInboundEnvelope envelope)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -90,7 +90,7 @@ internal static partial class IntegrationTraceExtensions
         ConsumerTransactionCommitting(logger.InnerLogger, envelope.Endpoint.DisplayName, envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogConsumerTransactionCommitted(this ISilverbackLogger logger, IRawInboundEnvelope envelope)
+    public static void LogConsumerTransactionCommitted(this ISilverbackLogger logger, IInboundEnvelope envelope)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -98,7 +98,7 @@ internal static partial class IntegrationTraceExtensions
         ConsumerTransactionCommitted(logger.InnerLogger, envelope.Endpoint.DisplayName, envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogConsumerTransactionAlreadyCommitted(this ISilverbackLogger logger, IRawInboundEnvelope envelope)
+    public static void LogConsumerTransactionAlreadyCommitted(this ISilverbackLogger logger, IInboundEnvelope envelope)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -109,7 +109,7 @@ internal static partial class IntegrationTraceExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogConsumerTransactionAborting(this ISilverbackLogger logger, IRawInboundEnvelope envelope, Exception? exception)
+    public static void LogConsumerTransactionAborting(this ISilverbackLogger logger, IInboundEnvelope envelope, Exception? exception)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -121,7 +121,7 @@ internal static partial class IntegrationTraceExtensions
             exception);
     }
 
-    public static void LogConsumerTransactionAborted(this ISilverbackLogger logger, IRawInboundEnvelope envelope)
+    public static void LogConsumerTransactionAborted(this ISilverbackLogger logger, IInboundEnvelope envelope)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -129,7 +129,7 @@ internal static partial class IntegrationTraceExtensions
         ConsumerTransactionAborted(logger.InnerLogger, envelope.Endpoint.DisplayName, envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogConsumerTransactionAlreadyAborted(this ISilverbackLogger logger, IRawInboundEnvelope envelope)
+    public static void LogConsumerTransactionAlreadyAborted(this ISilverbackLogger logger, IInboundEnvelope envelope)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -140,7 +140,7 @@ internal static partial class IntegrationTraceExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogProcessingCanceledByConsumerStop(this ISilverbackLogger logger, IRawInboundEnvelope envelope, Exception exception)
+    public static void LogProcessingCanceledByConsumerStop(this ISilverbackLogger logger, IInboundEnvelope envelope, Exception exception)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -152,7 +152,7 @@ internal static partial class IntegrationTraceExtensions
             exception);
     }
 
-    public static void LogAllErrorPoliciesApplied(this ISilverbackLogger logger, IRawInboundEnvelope envelope)
+    public static void LogAllErrorPoliciesApplied(this ISilverbackLogger logger, IInboundEnvelope envelope)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -162,7 +162,7 @@ internal static partial class IntegrationTraceExtensions
 
     public static void LogErrorPolicySkippedMaxFailedAttempts(
         this ISilverbackLogger logger,
-        IRawInboundEnvelope envelope,
+        IInboundEnvelope envelope,
         string policyType,
         int failedAttempts,
         int? maxFailedAttempts)
@@ -181,7 +181,7 @@ internal static partial class IntegrationTraceExtensions
 
     public static void LogErrorPolicySkippedExceptionNotIncluded(
         this ISilverbackLogger logger,
-        IRawInboundEnvelope envelope,
+        IInboundEnvelope envelope,
         string policyType,
         string exceptionType)
     {
@@ -198,7 +198,7 @@ internal static partial class IntegrationTraceExtensions
 
     public static void LogErrorPolicySkippedExceptionExcluded(
         this ISilverbackLogger logger,
-        IRawInboundEnvelope envelope,
+        IInboundEnvelope envelope,
         string policyType,
         string exceptionType)
     {
@@ -213,7 +213,7 @@ internal static partial class IntegrationTraceExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogErrorPolicySkippedApplyRule(this ISilverbackLogger logger, IRawInboundEnvelope envelope, string policyType)
+    public static void LogErrorPolicySkippedApplyRule(this ISilverbackLogger logger, IInboundEnvelope envelope, string policyType)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -225,7 +225,7 @@ internal static partial class IntegrationTraceExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogRetryDelayWaiting(this ISilverbackLogger logger, IRawInboundEnvelope envelope, TimeSpan delay)
+    public static void LogRetryDelayWaiting(this ISilverbackLogger logger, IInboundEnvelope envelope, TimeSpan delay)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -237,7 +237,7 @@ internal static partial class IntegrationTraceExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogSequencePublishing(this ISilverbackLogger logger, IRawInboundEnvelope envelope, ISequence sequence)
+    public static void LogSequencePublishing(this ISilverbackLogger logger, IInboundEnvelope envelope, ISequence sequence)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -252,7 +252,7 @@ internal static partial class IntegrationTraceExtensions
 
     public static void LogSequencePublished(
         this ISilverbackLogger logger,
-        IRawInboundEnvelope envelope,
+        IInboundEnvelope envelope,
         ISequence sequence,
         int processingTaskId)
     {
@@ -268,7 +268,7 @@ internal static partial class IntegrationTraceExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogSequenceNoSubscribers(this ISilverbackLogger logger, IRawInboundEnvelope envelope, ISequence sequence)
+    public static void LogSequenceNoSubscribers(this ISilverbackLogger logger, IInboundEnvelope envelope, ISequence sequence)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -298,7 +298,7 @@ internal static partial class IntegrationTraceExtensions
             processingTasks.Count);
     }
 
-    public static void LogSequenceProcessingCompleted(this ISilverbackLogger logger, IRawInboundEnvelope envelope, ISequence sequence)
+    public static void LogSequenceProcessingCompleted(this ISilverbackLogger logger, IInboundEnvelope envelope, ISequence sequence)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -313,7 +313,7 @@ internal static partial class IntegrationTraceExtensions
 
     public static void LogSequenceProcessingCompletedNotOuterStart(
         this ISilverbackLogger logger,
-        IRawInboundEnvelope envelope,
+        IInboundEnvelope envelope,
         ISequence sequence)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
@@ -329,7 +329,7 @@ internal static partial class IntegrationTraceExtensions
 
     public static void LogSequenceStillPending(
         this ISilverbackLogger logger,
-        IRawInboundEnvelope envelope,
+        IInboundEnvelope envelope,
         ISequence sequence,
         Task? processingTask)
     {
@@ -346,7 +346,7 @@ internal static partial class IntegrationTraceExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogSequenceEndedAwaitingProcessingTask(this ISilverbackLogger logger, IRawInboundEnvelope envelope)
+    public static void LogSequenceEndedAwaitingProcessingTask(this ISilverbackLogger logger, IInboundEnvelope envelope)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -357,7 +357,7 @@ internal static partial class IntegrationTraceExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogSequenceEndedProcessingTaskCompleted(this ISilverbackLogger logger, IRawInboundEnvelope envelope)
+    public static void LogSequenceEndedProcessingTaskCompleted(this ISilverbackLogger logger, IInboundEnvelope envelope)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -368,7 +368,7 @@ internal static partial class IntegrationTraceExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogSequenceProcessingTaskAwaiting(this ISilverbackLogger logger, IRawInboundEnvelope envelope, ISequence sequence)
+    public static void LogSequenceProcessingTaskAwaiting(this ISilverbackLogger logger, IInboundEnvelope envelope, ISequence sequence)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -381,7 +381,7 @@ internal static partial class IntegrationTraceExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogSequenceProcessingTaskAwaited(this ISilverbackLogger logger, IRawInboundEnvelope envelope, ISequence sequence)
+    public static void LogSequenceProcessingTaskAwaited(this ISilverbackLogger logger, IInboundEnvelope envelope, ISequence sequence)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;
@@ -394,7 +394,7 @@ internal static partial class IntegrationTraceExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogSequenceProcessingAwaitingBeforeRethrow(this ISilverbackLogger logger, IRawInboundEnvelope envelope)
+    public static void LogSequenceProcessingAwaitingBeforeRethrow(this ISilverbackLogger logger, IInboundEnvelope envelope)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
             return;

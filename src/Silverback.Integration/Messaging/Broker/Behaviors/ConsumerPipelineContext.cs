@@ -24,7 +24,7 @@ public sealed class ConsumerPipelineContext : IDisposable
 
     private SharedServiceScope? _serviceScope;
 
-    private IRawInboundEnvelope _envelope;
+    private IInboundEnvelope _envelope;
 
     private bool _isDisposed;
 
@@ -50,7 +50,7 @@ public sealed class ConsumerPipelineContext : IDisposable
     ///     The <see cref="IServiceProvider" /> to be used to resolve the required services.
     /// </param>
     public ConsumerPipelineContext(
-        IRawInboundEnvelope envelope,
+        IInboundEnvelope envelope,
         IConsumer consumer,
         ISequenceStore sequenceStore,
         IReadOnlyList<IConsumerBehavior> pipeline,
@@ -128,7 +128,7 @@ public sealed class ConsumerPipelineContext : IDisposable
     /// <summary>
     ///     Gets or sets the envelopes containing the messages being processed.
     /// </summary>
-    public IRawInboundEnvelope Envelope
+    public IInboundEnvelope Envelope
     {
         get => _envelope;
         set => _envelope = Check.NotNull(value);
@@ -236,7 +236,7 @@ public sealed class ConsumerPipelineContext : IDisposable
     /// <returns>
     ///     The cloned context.
     /// </returns>
-    public ConsumerPipelineContext Clone(IRawInboundEnvelope? newEnvelope = null) =>
+    public ConsumerPipelineContext Clone(IInboundEnvelope? newEnvelope = null) =>
         new(newEnvelope ?? Envelope, Consumer, SequenceStore, Pipeline, ServiceProvider)
         {
             CurrentStepIndex = CurrentStepIndex,

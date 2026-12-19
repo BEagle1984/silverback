@@ -41,8 +41,8 @@ public record SkipMessageErrorPolicy : ErrorPolicyBase
             int? maxFailedAttempts,
             IReadOnlyCollection<Type> excludedExceptions,
             IReadOnlyCollection<Type> includedExceptions,
-            Func<IRawInboundEnvelope, Exception, bool>? applyRule,
-            Func<IRawInboundEnvelope, Exception, object?>? messageToPublishFactory,
+            Func<IInboundEnvelope, Exception, bool>? applyRule,
+            Func<IInboundEnvelope, Exception, object?>? messageToPublishFactory,
             IServiceProvider serviceProvider,
             ISilverbackLogger<SkipMessageErrorPolicy> logger)
             : base(
@@ -59,7 +59,7 @@ public record SkipMessageErrorPolicy : ErrorPolicyBase
 
         internal override ValueTask InvokePolicyCallbacksAsync(
             ErrorPolicyCallbacksInvoker callbacksInvoker,
-            IRawInboundEnvelope envelope,
+            IInboundEnvelope envelope,
             Exception exception) =>
             callbacksInvoker.InvokeAsync<ISkipMessageErrorPolicyCallback>(callback => callback.OnSkippingMessageAsync(envelope, exception));
 

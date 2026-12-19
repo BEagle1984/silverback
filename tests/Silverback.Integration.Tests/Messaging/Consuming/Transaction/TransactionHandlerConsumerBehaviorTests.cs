@@ -59,7 +59,7 @@ public class TransactionHandlerConsumerBehaviorTests
         TestOffset offset2 = new("test", "2");
         using ConsumerPipelineContext context = CreateContext(offset1);
         TestSequence sequence = new(context, 10);
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
 
         // Stop enumerating after pulling the second message: its push completes only when the next message is pulled, so it's
@@ -68,7 +68,7 @@ public class TransactionHandlerConsumerBehaviorTests
         {
             int count = 0;
 
-            await foreach (IRawInboundEnvelope dummy in stream)
+            await foreach (IInboundEnvelope dummy in stream)
             {
                 if (++count == 2)
                     break;
@@ -150,12 +150,12 @@ public class TransactionHandlerConsumerBehaviorTests
         TestOffset offset2 = new("test", "2");
         using ConsumerPipelineContext context = CreateContext(offset1);
         TestSequence sequence = new(context, 2);
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
 
         Task processingTask = Task.Run(async () =>
         {
-            await foreach (IRawInboundEnvelope dummy in stream)
+            await foreach (IInboundEnvelope dummy in stream)
             {
                 // Just consume the stream
             }
@@ -188,9 +188,9 @@ public class TransactionHandlerConsumerBehaviorTests
         TaskCompletionSource pulledTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource stopTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        async Task HandleBatchAsync(IAsyncEnumerable<IRawInboundEnvelope> batch)
+        async Task HandleBatchAsync(IAsyncEnumerable<IInboundEnvelope> batch)
         {
-            await foreach (IRawInboundEnvelope dummy in batch)
+            await foreach (IInboundEnvelope dummy in batch)
             {
                 pulledTaskCompletionSource.SetResult();
                 await stopTaskCompletionSource.Task;
@@ -246,11 +246,11 @@ public class TransactionHandlerConsumerBehaviorTests
         TaskCompletionSource pulledTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource stopTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        async Task HandleBatchAsync(IAsyncEnumerable<IRawInboundEnvelope> batch)
+        async Task HandleBatchAsync(IAsyncEnumerable<IInboundEnvelope> batch)
         {
             int count = 0;
 
-            await foreach (IRawInboundEnvelope dummy in batch)
+            await foreach (IInboundEnvelope dummy in batch)
             {
                 if (++count < 2)
                     continue;
@@ -317,7 +317,7 @@ public class TransactionHandlerConsumerBehaviorTests
             (_, cancellationToken) => throw new OperationCanceledException(cancellationToken),
             cancellationTokenSource.Token).AsTask().WaitAsync(Timeout);
 
-        context.Consumer.DidNotReceive().IncrementFailedAttempts(Arg.Any<IRawInboundEnvelope>());
+        context.Consumer.DidNotReceive().IncrementFailedAttempts(Arg.Any<IInboundEnvelope>());
         context.Envelope.Headers.Contains(DefaultMessageHeaders.FailedAttempts).ShouldBeFalse();
         await context.Consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
         await context.Consumer.DidNotReceive().StopAsync(Arg.Any<IBrokerMessageIdentifier>(), Arg.Any<bool>());
@@ -495,14 +495,14 @@ public class TransactionHandlerConsumerBehaviorTests
         using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "1"));
         using CancellationTokenSource cancellationTokenSource = new();
         TestSequence sequence = new(context, 10);
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
 
         // The subscriber honors the token, which the consumer stop cancels while it's waiting for the next message
         CancellationToken cancellationToken = cancellationTokenSource.Token;
         Task processingTask = Task.Run(async () =>
         {
-            await foreach (IRawInboundEnvelope dummy in stream.WithCancellation(cancellationToken))
+            await foreach (IInboundEnvelope dummy in stream.WithCancellation(cancellationToken))
             {
                 // Just consume the stream
             }
@@ -525,7 +525,7 @@ public class TransactionHandlerConsumerBehaviorTests
 
         sequence.IsAborted.ShouldBeTrue();
         sequence.AbortReason.ShouldBe(SequenceAbortReason.ConsumerAborted);
-        context.Consumer.DidNotReceive().IncrementFailedAttempts(Arg.Any<IRawInboundEnvelope>());
+        context.Consumer.DidNotReceive().IncrementFailedAttempts(Arg.Any<IInboundEnvelope>());
         await context.Consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
         await context.Consumer.DidNotReceive().StopAsync(Arg.Any<IBrokerMessageIdentifier>(), Arg.Any<bool>());
         await context.Consumer.Received(1).RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
@@ -556,7 +556,7 @@ public class TransactionHandlerConsumerBehaviorTests
         await sequence.DisposedTask.WaitAsync(Timeout);
 
         sequence.AbortReason.ShouldBe(SequenceAbortReason.ConsumerAborted);
-        context.Consumer.DidNotReceive().IncrementFailedAttempts(Arg.Any<IRawInboundEnvelope>());
+        context.Consumer.DidNotReceive().IncrementFailedAttempts(Arg.Any<IInboundEnvelope>());
         await context.Consumer.DidNotReceive().StopAsync(Arg.Any<IBrokerMessageIdentifier>(), Arg.Any<bool>());
     }
 
@@ -771,7 +771,7 @@ public class TransactionHandlerConsumerBehaviorTests
     {
         int stopCallbackCalls = 0;
         IStopConsumerErrorPolicyCallback stopCallback = Substitute.For<IStopConsumerErrorPolicyCallback>();
-        stopCallback.OnStoppingConsumerAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        stopCallback.OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 Interlocked.Increment(ref stopCallbackCalls);
@@ -1311,7 +1311,7 @@ public class TransactionHandlerConsumerBehaviorTests
             },
             cancellationTokenSource.Token).AsTask().WaitAsync(Timeout);
 
-        context.Consumer.DidNotReceive().IncrementFailedAttempts(Arg.Any<IRawInboundEnvelope>());
+        context.Consumer.DidNotReceive().IncrementFailedAttempts(Arg.Any<IInboundEnvelope>());
         context.Envelope.Headers.Contains(DefaultMessageHeaders.FailedAttempts).ShouldBeFalse();
         await context.Consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
         await context.Consumer.DidNotReceive().StopAsync(Arg.Any<IBrokerMessageIdentifier>(), Arg.Any<bool>());
@@ -1343,7 +1343,7 @@ public class TransactionHandlerConsumerBehaviorTests
             },
             cancellationTokenSource.Token).AsTask().WaitAsync(Timeout);
 
-        context.Consumer.DidNotReceive().IncrementFailedAttempts(Arg.Any<IRawInboundEnvelope>());
+        context.Consumer.DidNotReceive().IncrementFailedAttempts(Arg.Any<IInboundEnvelope>());
         context.Envelope.Headers.Contains(DefaultMessageHeaders.FailedAttempts).ShouldBeFalse();
         await context.Consumer.DidNotReceive().StopAsync(Arg.Any<IBrokerMessageIdentifier>(), Arg.Any<bool>());
         await context.Consumer.Received(1).RollbackAsync(
@@ -1497,12 +1497,12 @@ public class TransactionHandlerConsumerBehaviorTests
         using ConsumerPipelineContext context2 = CreateContext(offset2);
         using ConsumerPipelineContext context3 = CreateContext(offset3);
         TestSequence sequence = new(context1, 3);
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
 
         Task processingTask = Task.Run(async () =>
         {
-            await foreach (IRawInboundEnvelope dummy in stream)
+            await foreach (IInboundEnvelope dummy in stream)
             {
                 // Just consume the stream
             }
@@ -1710,13 +1710,13 @@ public class TransactionHandlerConsumerBehaviorTests
         using ConsumerPipelineContext context2 = CreateContext(new TestOffset("test", "2"));
         using CancellationTokenSource cancellationTokenSource = new();
         TestSequence sequence = new(context1, 10);
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         ScopedService? scopedService2 = null;
         TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
 
         Task processingTask = Task.Run(async () =>
         {
-            await foreach (IRawInboundEnvelope dummy in stream)
+            await foreach (IInboundEnvelope dummy in stream)
             {
                 // Just consume the stream
             }
@@ -1812,7 +1812,7 @@ public class TransactionHandlerConsumerBehaviorTests
     // Not using the ConsumerPipelineContextHelper, since the behavior initializes the transaction manager
     private static ConsumerPipelineContext CreateContext(
         IBrokerMessageIdentifier identifier,
-        Func<IAsyncEnumerable<IRawInboundEnvelope>, Task>? batchSubscriber = null,
+        Func<IAsyncEnumerable<IInboundEnvelope>, Task>? batchSubscriber = null,
         IErrorPolicy? errorPolicy = null,
         IErrorPolicyCallback? callback = null,
         bool useLoggerSubstitute = false,
@@ -1853,7 +1853,7 @@ public class TransactionHandlerConsumerBehaviorTests
     private static IStopConsumerErrorPolicyCallback CreateFailingStopCallback()
     {
         IStopConsumerErrorPolicyCallback callback = Substitute.For<IStopConsumerErrorPolicyCallback>();
-        callback.OnStoppingConsumerAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(Task.FromException(new InvalidOperationException("Callback failed.")));
         return callback;
     }
@@ -1862,7 +1862,7 @@ public class TransactionHandlerConsumerBehaviorTests
     private static ISkipMessageErrorPolicyCallback CreateFailingSkipCallback()
     {
         ISkipMessageErrorPolicyCallback callback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        callback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(Task.FromException(new InvalidOperationException("Callback failed.")));
         return callback;
     }
@@ -1894,13 +1894,13 @@ public class TransactionHandlerConsumerBehaviorTests
             return ValueTask.CompletedTask;
         });
 
-    private static RawInboundEnvelope CreateEnvelope(IBrokerMessageIdentifier identifier, IErrorPolicy? errorPolicy = null)
+    private static InboundEnvelope CreateEnvelope(IBrokerMessageIdentifier identifier, IErrorPolicy? errorPolicy = null)
     {
         TestConsumerEndpoint endpoint = errorPolicy == null
             ? TestConsumerEndpoint.GetDefault()
             : (TestConsumerEndpointConfiguration.GetDefault() with { ErrorPolicy = errorPolicy }).GetDefaultEndpoint();
 
-        return new RawInboundEnvelope(Stream.Null, [], endpoint, Substitute.For<IConsumer>(), identifier);
+        return new InboundEnvelope(Stream.Null, [], endpoint, Substitute.For<IConsumer>(), identifier);
     }
 
     // Publish the sequence as the PublisherConsumerBehavior does, to invoke the subscriber like in the actual pipeline
@@ -1939,7 +1939,7 @@ public class TransactionHandlerConsumerBehaviorTests
         public void Dispose() => IsDisposed = true;
     }
 
-    private sealed class TestSequence : SequenceBase<IRawInboundEnvelope>
+    private sealed class TestSequence : SequenceBase<IInboundEnvelope>
     {
         private readonly TaskCompletionSource _disposedTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

@@ -32,8 +32,7 @@ public static class SilverbackBuilderIntegrationTestingExtensions
 
         silverbackBuilder
             .AddSingletonBrokerBehavior<OutboundSpyBrokerBehavior>()
-            .AddSingletonBrokerBehavior<RawOutboundSpyBrokerBehavior>()
-            .AddSingletonBrokerBehavior<RawInboundSpyBrokerBehavior>();
+            .AddSingletonBrokerBehavior<RawOutboundSpyBrokerBehavior>();
 
         if (attachSubscriber)
             silverbackBuilder.AddSingletonSubscriber<InboundSpySubscriber>();

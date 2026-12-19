@@ -112,7 +112,7 @@ public class GenericInboundMessageFilterTests
             Deserializer = new JsonMessageDeserializer<TestEventOne>()
         }.GetDefaultEndpoint();
         using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
-            new RawInboundEnvelope(Stream.Null, [], endpoint, Substitute.For<IConsumer>(), new TestOffset()));
+            new InboundEnvelope(Stream.Null, [], endpoint, Substitute.For<IConsumer>(), new TestOffset()));
 
         await new DeserializerConsumerBehavior().HandleAsync(context, (_, _) => default, CancellationToken.None);
 

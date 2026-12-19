@@ -11,6 +11,7 @@ using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Messages;
 using Silverback.Testing;
 using Silverback.Tests.Types;
+using Silverback.Tests.Types.Domain;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Testing.Testing;
@@ -18,11 +19,11 @@ namespace Silverback.Tests.Integration.Testing.Testing;
 public class InboundSpyBrokerBehaviorTests
 {
     [Fact]
-    public void SortIndex_ShouldBeRightBeforePublisher()
+    public void SortIndex_ShouldBeRightBeforeSequencer()
     {
         InboundSpyBrokerBehavior behavior = new(new IntegrationSpy());
 
-        behavior.SortIndex.ShouldBe(BrokerBehaviorsSortIndexes.Consumer.Publisher - 1);
+        behavior.SortIndex.ShouldBe(BrokerBehaviorsSortIndexes.Consumer.Sequencer - 1);
     }
 
     [Fact]
@@ -30,7 +31,7 @@ public class InboundSpyBrokerBehaviorTests
     {
         IntegrationSpy spy = new();
         InboundSpyBrokerBehavior behavior = new(spy);
-        InboundEnvelope envelope = new(CreateRawInboundEnvelope());
+        InboundEnvelope envelope = new(CreateInboundEnvelope(), new TestEventOne());
         ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(envelope);
         ConsumerPipelineContext? nextContext = null;
 
@@ -48,11 +49,25 @@ public class InboundSpyBrokerBehaviorTests
     }
 
     [Fact]
+    public async Task HandleAsync_ShouldAddInboundEnvelope_WhenMessageIsDeserializedToNull()
+    {
+        IntegrationSpy spy = new();
+        InboundSpyBrokerBehavior behavior = new(spy);
+        InboundEnvelope envelope = new(CreateInboundEnvelope(), null);
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(envelope);
+
+        await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None);
+
+        spy.InboundEnvelopes.ShouldBe([envelope]);
+    }
+
+    [Fact]
     public async Task HandleAsync_ShouldAddCustomInboundEnvelope()
     {
         IntegrationSpy spy = new();
         InboundSpyBrokerBehavior behavior = new(spy);
         IInboundEnvelope envelope = Substitute.For<IInboundEnvelope>();
+        envelope.IsDeserialized.Returns(true);
         ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(envelope);
 
         await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None);
@@ -65,7 +80,7 @@ public class InboundSpyBrokerBehaviorTests
     {
         IntegrationSpy spy = new();
         InboundSpyBrokerBehavior behavior = new(spy);
-        InboundEnvelope envelope = new(CreateRawInboundEnvelope())
+        InboundEnvelope envelope = new(CreateInboundEnvelope(), new TestEventOne())
         {
             IsFiltered = true
         };
@@ -86,11 +101,11 @@ public class InboundSpyBrokerBehaviorTests
     }
 
     [Fact]
-    public async Task HandleAsync_ShouldSkipRawEnvelopeAndCallNext()
+    public async Task HandleAsync_ShouldSkipNotDeserializedEnvelopeAndCallNext()
     {
         IntegrationSpy spy = new();
         InboundSpyBrokerBehavior behavior = new(spy);
-        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(CreateRawInboundEnvelope());
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(CreateInboundEnvelope());
         bool isNextCalled = false;
 
         await behavior.HandleAsync(
@@ -103,11 +118,10 @@ public class InboundSpyBrokerBehaviorTests
             CancellationToken.None);
 
         spy.InboundEnvelopes.ShouldBeEmpty();
-        spy.RawInboundEnvelopes.ShouldBeEmpty();
         isNextCalled.ShouldBeTrue();
     }
 
-    private static RawInboundEnvelope CreateRawInboundEnvelope() =>
+    private static InboundEnvelope CreateInboundEnvelope() =>
         new(
             Stream.Null,
             null,

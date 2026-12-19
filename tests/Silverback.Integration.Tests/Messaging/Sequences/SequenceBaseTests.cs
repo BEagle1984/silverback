@@ -197,8 +197,8 @@ public class SequenceBaseTests
         AddToSequenceResult parentResult = await parentSequence.AddAsync(CreateEnvelope(), childSequence, false).WaitAsync(Timeout);
         parentResult.IsSuccess.ShouldBeTrue();
         await parentSequence.CompleteFromTestAsync().WaitAsync(Timeout);
-        await using IAsyncEnumerator<IRawInboundEnvelope> childEnumerator =
-            childSequence.CreateStream<IRawInboundEnvelope>().GetAsyncEnumerator();
+        await using IAsyncEnumerator<IInboundEnvelope> childEnumerator =
+            childSequence.CreateStream<IInboundEnvelope>().GetAsyncEnumerator();
         Task<AddToSequenceResult> childAddTask = childSequence.AddAsync(CreateEnvelope(), null, true);
         (await childEnumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
 
@@ -268,7 +268,7 @@ public class SequenceBaseTests
     {
         ISequenceStore childSequenceStore = Substitute.For<ISequenceStore>();
         using TestSequence childSequence = new(ConsumerPipelineContextHelper.CreateSubstitute(sequenceStore: childSequenceStore));
-        childSequence.CreateStream<IRawInboundEnvelope>();
+        childSequence.CreateStream<IInboundEnvelope>();
         await childSequence.CompleteFromTestAsync().WaitAsync(Timeout);
         childSequence.IsComplete.ShouldBeTrue();
 
@@ -325,7 +325,7 @@ public class SequenceBaseTests
     {
         HookLogger logger = new();
         TestSequence sequence = CreateSequence(logger);
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         using ManualResetEventSlim abortHoldsCompleteSemaphore = new();
         TaskCompletionSource addIsCompletingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -341,7 +341,7 @@ public class SequenceBaseTests
 
         _ = Task.Run(async () =>
         {
-            await foreach (IRawInboundEnvelope dummy in stream)
+            await foreach (IInboundEnvelope dummy in stream)
             {
                 // Just consume the stream
             }
@@ -488,8 +488,8 @@ public class SequenceBaseTests
     public async Task CompleteAsync_ShouldAbort_WhenProcessingAlreadyCompleted()
     {
         TestSequence sequence = CreateSequence(new HookLogger());
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
-        await using IAsyncEnumerator<IRawInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
+        await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
         sequence.Context.ProcessingTask = Task.CompletedTask;
 
         // Pull the message and stop enumerating: its push waits for the next pull, which never comes (and, being the first
@@ -526,8 +526,8 @@ public class SequenceBaseTests
     {
         HookLogger logger = new();
         TestSequence sequence = CreateSequence(logger);
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
-        await using IAsyncEnumerator<IRawInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
+        await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
         TaskCompletionSource processingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
         sequence.Context.ProcessingTask = processingTaskCompletionSource.Task;
         Task? earlyExitHandlingTask = null;
@@ -564,14 +564,14 @@ public class SequenceBaseTests
     {
         // E.g., a chunk sequence in a batch, whose processing task completes when the batch accepts the message
         TestSequence sequence = CreateSequence(new HookLogger());
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         sequence.Context.ProcessingTask = Task.CompletedTask;
 
         Task<int> enumerationTask = Task.Run(async () =>
         {
             int count = 0;
 
-            await foreach (IRawInboundEnvelope dummy in stream)
+            await foreach (IInboundEnvelope dummy in stream)
             {
                 count++;
             }
@@ -592,8 +592,8 @@ public class SequenceBaseTests
     public async Task IsLastPulled_ShouldReturnFalse_WhenAbortedBeforeMessageIsLastPulled()
     {
         TestSequence sequence = CreateSequence(new HookLogger());
-        sequence.CreateStream<IRawInboundEnvelope>();
-        RawInboundEnvelope envelope = CreateEnvelope();
+        sequence.CreateStream<IInboundEnvelope>();
+        InboundEnvelope envelope = CreateEnvelope();
 
         Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, null, true);
         await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).WaitAsync(Timeout);
@@ -608,9 +608,9 @@ public class SequenceBaseTests
     public async Task IsLastPulled_ShouldReturnTrue_WhenAbortedAfterMessageIsLastPulled()
     {
         TestSequence sequence = CreateSequence(new HookLogger());
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
-        await using IAsyncEnumerator<IRawInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
-        RawInboundEnvelope envelope = CreateEnvelope();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
+        await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
+        InboundEnvelope envelope = CreateEnvelope();
 
         Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, null, true);
         (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
@@ -627,9 +627,9 @@ public class SequenceBaseTests
     public async Task IsLastPulled_ShouldReturnFalse_WhenAddedToAbortedSequence()
     {
         TestSequence sequence = CreateSequence(new HookLogger());
-        sequence.CreateStream<IRawInboundEnvelope>();
+        sequence.CreateStream<IInboundEnvelope>();
         await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).WaitAsync(Timeout);
-        RawInboundEnvelope envelope = CreateEnvelope();
+        InboundEnvelope envelope = CreateEnvelope();
 
         AddToSequenceResult addResult = await sequence.AddAsync(envelope, null, true).WaitAsync(Timeout);
 
@@ -753,7 +753,7 @@ public class SequenceBaseTests
         sequence.AbortReason.ShouldBe(isConsumerStopping ? SequenceAbortReason.ConsumerAborted : SequenceAbortReason.Error);
         sequence.AbortException.ShouldBeOfType<OperationCanceledException>();
         isErrorLogged.ShouldBe(!isConsumerStopping);
-        sequence.Context.Consumer.Received(isConsumerStopping ? 0 : 1).IncrementFailedAttempts(Arg.Any<IRawInboundEnvelope>());
+        sequence.Context.Consumer.Received(isConsumerStopping ? 0 : 1).IncrementFailedAttempts(Arg.Any<IInboundEnvelope>());
         transactionEvents.ShouldBe(["Aborting", "Aborted"]);
         transactionManager.IsConsumerRolledBack.ShouldBeTrue();
         await transactionContext.Consumer.Received(1).RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
@@ -839,12 +839,12 @@ public class SequenceBaseTests
         // Found in the store by the reader, otherwise it's the new sequence started by the added message
         if (isFound)
             ((ISequenceImplementation)sequence).SetIsNew(false);
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         _ = Task.Run(async () =>
         {
             try
             {
-                await foreach (IRawInboundEnvelope dummy in stream)
+                await foreach (IInboundEnvelope dummy in stream)
                 {
                     // Just consume the stream
                 }
@@ -898,12 +898,12 @@ public class SequenceBaseTests
         if (isFound)
             ((ISequenceImplementation)sequence).SetIsNew(false);
 
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         _ = Task.Run(async () =>
         {
             try
             {
-                await foreach (IRawInboundEnvelope dummy in stream)
+                await foreach (IInboundEnvelope dummy in stream)
                 {
                     // Just consume the stream
                 }
@@ -923,7 +923,7 @@ public class SequenceBaseTests
             ConsumerPipelineContextHelper.CreateSubstitute(),
             () =>
             {
-                typeof(SequenceBase<IRawInboundEnvelope>)
+                typeof(SequenceBase<IInboundEnvelope>)
                     .GetField("_isCompleting", BindingFlags.Instance | BindingFlags.NonPublic)!
                     .SetValue(sequence, true);
                 _ = ((IMessageStreamEnumerable)stream).CompleteAsync();
@@ -947,12 +947,12 @@ public class SequenceBaseTests
     {
         using AbortTestSequence sequence = new(CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()));
         ((ISequenceImplementation)sequence).SetIsNew(false);
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         _ = Task.Run(async () =>
         {
             try
             {
-                await foreach (IRawInboundEnvelope dummy in stream)
+                await foreach (IInboundEnvelope dummy in stream)
                 {
                     // Just consume the stream
                 }
@@ -971,7 +971,7 @@ public class SequenceBaseTests
             ConsumerPipelineContextHelper.CreateSubstitute(),
             () =>
             {
-                typeof(SequenceBase<IRawInboundEnvelope>)
+                typeof(SequenceBase<IInboundEnvelope>)
                     .GetField("_isCompleting", BindingFlags.Instance | BindingFlags.NonPublic)!
                     .SetValue(sequence, true);
                 _ = ((IMessageStreamEnumerable)stream).CompleteAsync();
@@ -997,7 +997,7 @@ public class SequenceBaseTests
             CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()),
             trackIdentifiers: true);
         ((ISequenceImplementation)sequence).SetIsNew(false);
-        RawInboundEnvelope firstEnvelope = CreateEnvelope();
+        InboundEnvelope firstEnvelope = CreateEnvelope();
         using HookChildSequence childSequence = new(ConsumerPipelineContextHelper.CreateSubstitute(), () => { });
 
         AddToSequenceResult result = await AddUnpulledMessageToSequenceAbortedByEnumerationAsync(sequence, firstEnvelope, childSequence);
@@ -1020,7 +1020,7 @@ public class SequenceBaseTests
             CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()),
             trackIdentifiers: true);
         ((ISequenceImplementation)sequence).SetIsNew(false);
-        RawInboundEnvelope firstEnvelope = CreateEnvelope();
+        InboundEnvelope firstEnvelope = CreateEnvelope();
 
         // No child sequence, the sequence itself (which isn't linked) or a custom sequence (linked, but not tracking its parent)
         ISequence? childSequence = childSequenceKind switch
@@ -1068,9 +1068,9 @@ public class SequenceBaseTests
         IErrorPolicy errorPolicy = outcome == "retried" ? new RetryErrorPolicy { MaxFailedAttempts = 2 } : new SkipMessageErrorPolicy();
         using AbortTestSequence sequence = new(CreateErrorPolicyContext(new HookLogger(), errorPolicy), trackIdentifiers: true);
         ((ISequenceImplementation)sequence).SetIsNew(false);
-        RawInboundEnvelope secondEnvelope = CreateEnvelope();
+        InboundEnvelope secondEnvelope = CreateEnvelope();
         TaskCompletionSource secondMessagePushed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>(
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>(
         [
             new DelegateMessageFilter(message =>
             {
@@ -1088,7 +1088,7 @@ public class SequenceBaseTests
         {
             try
             {
-                await foreach (IRawInboundEnvelope dummy in stream.WithCancellation(subscriberCancellationTokenSource.Token))
+                await foreach (IInboundEnvelope dummy in stream.WithCancellation(subscriberCancellationTokenSource.Token))
                 {
                     firstMessagePulled.TrySetResult();
                 }
@@ -1099,7 +1099,7 @@ public class SequenceBaseTests
             }
         });
 
-        RawInboundEnvelope firstEnvelope = CreateEnvelope();
+        InboundEnvelope firstEnvelope = CreateEnvelope();
         AddToSequenceResult firstResult = await sequence.AddAsync(firstEnvelope, null, true).WaitAsync(Timeout);
         firstResult.IsSuccess.ShouldBeTrue();
         await firstMessagePulled.Task.WaitAsync(Timeout);
@@ -1112,7 +1112,7 @@ public class SequenceBaseTests
         using HookChildSequence childSequence = new(ConsumerPipelineContextHelper.CreateSubstitute(), () => { });
         Task<AddToSequenceResult> addTask = sequence.AddAsync(secondEnvelope, childSequence, true);
         await secondMessagePushed.Task.WaitAsync(Timeout);
-        ((MessageStreamEnumerable<IRawInboundEnvelope>)stream).Abandon();
+        ((MessageStreamEnumerable<IInboundEnvelope>)stream).Abandon();
         await sequence.CompleteFromTestAsync().WaitAsync(Timeout);
         sequence.IsComplete.ShouldBeTrue();
 
@@ -1139,7 +1139,7 @@ public class SequenceBaseTests
         HookLogger logger = new();
         using AbortTestSequence sequence = new(CreateErrorPolicyContext(logger, new SkipMessageErrorPolicy()));
         ((ISequenceImplementation)sequence).SetIsNew(false);
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         TaskCompletionSource secondMessagePulled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource releaseSubscriber = new(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = Task.Run(async () =>
@@ -1148,7 +1148,7 @@ public class SequenceBaseTests
 
             try
             {
-                await foreach (IRawInboundEnvelope dummy in stream)
+                await foreach (IInboundEnvelope dummy in stream)
                 {
                     // Hold the second message without pulling the next one, so that its push stays pending
                     if (++count == 2)
@@ -1200,12 +1200,12 @@ public class SequenceBaseTests
     {
         using AbortTestSequence sequence = new(CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()));
         ((ISequenceImplementation)sequence).SetIsNew(false);
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         _ = Task.Run(async () =>
         {
             try
             {
-                await foreach (IRawInboundEnvelope dummy in stream)
+                await foreach (IInboundEnvelope dummy in stream)
                 {
                     // Just consume the stream
                 }
@@ -1241,12 +1241,12 @@ public class SequenceBaseTests
     public async Task AddAsync_ShouldSkipFilteredMessage()
     {
         using TrackingTestSequence sequence = new(CreateContext(new HookLogger()), 2);
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
-        Task<List<IRawInboundEnvelope>> enumerationTask = Task.Run(async () =>
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
+        Task<List<IInboundEnvelope>> enumerationTask = Task.Run(async () =>
         {
-            List<IRawInboundEnvelope> envelopes = [];
+            List<IInboundEnvelope> envelopes = [];
 
-            await foreach (IRawInboundEnvelope envelope in stream)
+            await foreach (IInboundEnvelope envelope in stream)
             {
                 envelopes.Add(envelope);
             }
@@ -1267,7 +1267,7 @@ public class SequenceBaseTests
 
         await sequence.AddAsync(envelope1, null, true).WaitAsync(Timeout);
         await sequence.AddAsync(envelope2, null, true).WaitAsync(Timeout);
-        List<IRawInboundEnvelope> enumeratedEnvelopes = await enumerationTask.WaitAsync(Timeout);
+        List<IInboundEnvelope> enumeratedEnvelopes = await enumerationTask.WaitAsync(Timeout);
 
         sequence.IsComplete.ShouldBeTrue();
         sequence.Length.ShouldBe(2);
@@ -1321,7 +1321,7 @@ public class SequenceBaseTests
         // linked, after the checks at the beginning of the add: the completion may notify the processing completion without the link
         using HookChildSequence childSequence = new(
             ConsumerPipelineContextHelper.CreateSubstitute(),
-            () => typeof(SequenceBase<IRawInboundEnvelope>)
+            () => typeof(SequenceBase<IInboundEnvelope>)
                 .GetField("_isCompleting", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .SetValue(sequence, true));
 
@@ -1411,7 +1411,7 @@ public class SequenceBaseTests
         TimeSpan timeout = TimeSpan.FromMilliseconds(500);
         AdvancingOnceTimeProvider timeProvider = new(TimeSpan.Zero);
         using TimeoutTrackingTestSequence sequence = new(CreateContext(new HookLogger(), timeProvider: timeProvider), timeout, false);
-        FieldInfo timeoutExpirationField = typeof(SequenceBase<IRawInboundEnvelope>)
+        FieldInfo timeoutExpirationField = typeof(SequenceBase<IInboundEnvelope>)
             .GetField("_timeoutExpiration", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
         await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
@@ -1501,7 +1501,7 @@ public class SequenceBaseTests
             CreateContext(new HookLogger(), timeProvider: timeProvider),
             TimeSpan.FromMilliseconds(200),
             false);
-        FieldInfo isCompletingField = typeof(SequenceBase<IRawInboundEnvelope>)
+        FieldInfo isCompletingField = typeof(SequenceBase<IInboundEnvelope>)
             .GetField("_isCompleting", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
         // Completing before the add starts the timer, which therefore never sees the sequence pending and not completing
@@ -1545,7 +1545,7 @@ public class SequenceBaseTests
         using TestSequence sequence = CreateSequence(new HookLogger());
         bool isBeingConsumedBeforeCreatingStream = sequence.IsBeingConsumed;
 
-        sequence.CreateStream<IRawInboundEnvelope>();
+        sequence.CreateStream<IInboundEnvelope>();
 
         isBeingConsumedBeforeCreatingStream.ShouldBeFalse();
         sequence.IsBeingConsumed.ShouldBeTrue();
@@ -1577,12 +1577,13 @@ public class SequenceBaseTests
     [Fact]
     public async Task AddAsync_ShouldThrow_WhenEnvelopeTypeIsNotSupported()
     {
-        using FakeSequence sequence = new(); // Accepts the IInboundEnvelope only
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
+        using TypedTestSequence sequence = new(context);
 
         Exception exception = await Should.ThrowAsync<ArgumentException>(() => sequence.AddAsync(CreateEnvelope(), null, false));
 
-        exception.Message.ShouldBe("Expected an envelope of type IInboundEnvelope.");
-        sequence.Length.ShouldBe(3);
+        exception.Message.ShouldBe("Expected an envelope of type IInboundEnvelope`1.");
+        sequence.Length.ShouldBe(0);
     }
 
     [Fact]
@@ -1852,12 +1853,12 @@ public class SequenceBaseTests
         HookLogger logger = new();
         IErrorPolicy errorPolicy = abort == "retry" ? new RetryErrorPolicy { MaxFailedAttempts = 2 } : new SkipMessageErrorPolicy();
         using TimeoutTestSequence sequence = CreateTimeoutSequence(logger, errorPolicy, timeProvider);
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         _ = Task.Run(async () =>
         {
             try
             {
-                await foreach (IRawInboundEnvelope dummy in stream)
+                await foreach (IInboundEnvelope dummy in stream)
                 {
                     // Just consume the stream
                 }
@@ -1912,12 +1913,12 @@ public class SequenceBaseTests
 
         try
         {
-            IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+            IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    await foreach (IRawInboundEnvelope dummy in stream)
+                    await foreach (IInboundEnvelope dummy in stream)
                     {
                         // Just consume the stream
                     }
@@ -1958,10 +1959,10 @@ public class SequenceBaseTests
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The subscriber task is awaited before the disposal")]
     private static async Task<AddToSequenceResult> AddUnpulledMessageToSequenceAbortedByEnumerationAsync(
         AbortTestSequence sequence,
-        RawInboundEnvelope firstEnvelope,
+        InboundEnvelope firstEnvelope,
         ISequence? childSequence)
     {
-        IMessageStreamEnumerable<IRawInboundEnvelope> stream = sequence.CreateStream<IRawInboundEnvelope>();
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         TaskCompletionSource firstMessagePulled = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using CancellationTokenSource subscriberCancellationTokenSource = new();
 
@@ -1969,7 +1970,7 @@ public class SequenceBaseTests
         {
             try
             {
-                await foreach (IRawInboundEnvelope dummy in stream.WithCancellation(subscriberCancellationTokenSource.Token))
+                await foreach (IInboundEnvelope dummy in stream.WithCancellation(subscriberCancellationTokenSource.Token))
                 {
                     firstMessagePulled.TrySetResult();
                 }
@@ -1994,14 +1995,14 @@ public class SequenceBaseTests
     // The child sequence joins the parent while still pending (e.g. the chunk sequence of a binary message added to a batch with its first
     // chunk), then a message is being pushed to it: returns the pending add
     private static async Task<Task<AddToSequenceResult>> AddPendingChildSequenceAsync(
-        SequenceBase<IRawInboundEnvelope> parentSequence,
-        SequenceBase<IRawInboundEnvelope> childSequence)
+        SequenceBase<IInboundEnvelope> parentSequence,
+        SequenceBase<IInboundEnvelope> childSequence)
     {
         AddToSequenceResult parentResult = await parentSequence.AddAsync(CreateEnvelope(), childSequence, false).WaitAsync(Timeout);
         parentResult.IsSuccess.ShouldBeTrue();
 
         TaskCompletionSource childMessagePushed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        childSequence.CreateStream<IRawInboundEnvelope>(
+        childSequence.CreateStream<IInboundEnvelope>(
         [
             new DelegateMessageFilter(_ =>
             {
@@ -2046,10 +2047,10 @@ public class SequenceBaseTests
                 .AddSilverback()
                 .WithConnectionToMessageBroker();
 
-            services.AddSingleton<ISilverbackLogger<SequenceBase<IRawInboundEnvelope>>>(logger);
+            services.AddSingleton<ISilverbackLogger<SequenceBase<IInboundEnvelope>>>(logger);
         });
 
-        RawInboundEnvelope envelope = new(
+        InboundEnvelope envelope = new(
             Stream.Null,
             [],
             new TestConsumerEndpointConfiguration("test") { ErrorPolicy = errorPolicy }.GetDefaultEndpoint(),
@@ -2080,7 +2081,7 @@ public class SequenceBaseTests
                 .AddSilverback()
                 .WithConnectionToMessageBroker();
 
-            services.AddSingleton<ISilverbackLogger<SequenceBase<IRawInboundEnvelope>>>(logger);
+            services.AddSingleton<ISilverbackLogger<SequenceBase<IInboundEnvelope>>>(logger);
         });
 
         return ConsumerPipelineContextHelper.CreateSubstitute(
@@ -2088,7 +2089,7 @@ public class SequenceBaseTests
             sequenceStore: sequenceStore);
     }
 
-    private static RawInboundEnvelope CreateEnvelope() =>
+    private static InboundEnvelope CreateEnvelope() =>
         new(
             Stream.Null,
             [],
@@ -2108,7 +2109,7 @@ public class SequenceBaseTests
             IsFiltered = isFiltered
         };
 
-    private sealed class TestSequence : SequenceBase<IRawInboundEnvelope>
+    private sealed class TestSequence : SequenceBase<IInboundEnvelope>
     {
         public TestSequence(ConsumerPipelineContext context)
             : base("test-sequence", context, enforceTimeout: false, trackIdentifiers: false)
@@ -2122,7 +2123,7 @@ public class SequenceBaseTests
     }
 
     // Tracks the identifiers of the added messages and completes once the specified number of messages is added, like a batch
-    private sealed class TrackingTestSequence : SequenceBase<IRawInboundEnvelope>
+    private sealed class TrackingTestSequence : SequenceBase<IInboundEnvelope>
     {
         public TrackingTestSequence(ConsumerPipelineContext context, int totalLength)
             : base("tracking-test-sequence", context, enforceTimeout: false, trackIdentifiers: true)
@@ -2132,7 +2133,7 @@ public class SequenceBaseTests
     }
 
     // Adds the message refused because of the abort to the next sequence, like the batches
-    private sealed class AbortTestSequence : SequenceBase<IRawInboundEnvelope>
+    private sealed class AbortTestSequence : SequenceBase<IInboundEnvelope>
     {
         public AbortTestSequence(ConsumerPipelineContext context, bool trackIdentifiers = false)
             : base("abort-test-sequence", context, enforceTimeout: false, trackIdentifiers: trackIdentifiers)
@@ -2158,7 +2159,7 @@ public class SequenceBaseTests
 
     // Runs the action when it's linked to the parent sequence, right before the message is pushed, to deterministically reproduce the
     // parent being aborted in between, and records the parent (re-implementing the interface hides the base implementation)
-    private sealed class HookChildSequence : SequenceBase<IRawInboundEnvelope>, ISequenceImplementation
+    private sealed class HookChildSequence : SequenceBase<IInboundEnvelope>, ISequenceImplementation
     {
         private readonly Action _onLinking;
 
@@ -2232,7 +2233,7 @@ public class SequenceBaseTests
     }
 
     // Records the elapsed timeout, then aborts the sequence (as the base class does) or leaves it pending
-    private sealed class TimeoutTrackingTestSequence : SequenceBase<IRawInboundEnvelope>
+    private sealed class TimeoutTrackingTestSequence : SequenceBase<IInboundEnvelope>
     {
         private readonly TaskCompletionSource _timeoutElapsed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -2265,8 +2266,16 @@ public class SequenceBaseTests
         }
     }
 
+    private sealed class TypedTestSequence : SequenceBase<IInboundEnvelope<TestEventOne>>
+    {
+        public TypedTestSequence(ConsumerPipelineContext context)
+            : base("typed-test-sequence", context)
+        {
+        }
+    }
+
     // Fails handling the elapsed timeout, leaving the sequence pending
-    private sealed class FailingTimeoutTestSequence : SequenceBase<IRawInboundEnvelope>
+    private sealed class FailingTimeoutTestSequence : SequenceBase<IInboundEnvelope>
     {
         private int _timeoutElapsedCount;
 
@@ -2290,7 +2299,7 @@ public class SequenceBaseTests
     }
 
     // Holds the timer while handling the elapsed timeout, so that the sequence is still pending after its timeout elapsed
-    private sealed class TimeoutTestSequence : SequenceBase<IRawInboundEnvelope>
+    private sealed class TimeoutTestSequence : SequenceBase<IInboundEnvelope>
     {
         private readonly TaskCompletionSource _timeoutElapsed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -2314,7 +2323,7 @@ public class SequenceBaseTests
 
     // Runs the registered action (once) when the message with the specified template is logged, to deterministically reproduce
     // specific interleavings
-    private sealed class HookLogger : ISilverbackLogger<SequenceBase<IRawInboundEnvelope>>, ILogger
+    private sealed class HookLogger : ISilverbackLogger<SequenceBase<IInboundEnvelope>>, ILogger
     {
         private readonly ConcurrentDictionary<string, Action> _hooks = new();
 

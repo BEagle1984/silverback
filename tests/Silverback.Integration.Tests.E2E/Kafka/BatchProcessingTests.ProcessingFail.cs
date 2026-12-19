@@ -148,7 +148,7 @@ public partial class BatchProcessingTests
 
         // The error handling fails, since the callback invoked by the skip error policy throws
         ISkipMessageErrorPolicyCallback callback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        callback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(Task.FromException(new InvalidOperationException("Callback failed.")));
 
         await Host.ConfigureServicesAndRunAsync(services => services
@@ -195,7 +195,7 @@ public partial class BatchProcessingTests
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
         transactionEventsTracker.Events.ShouldBe(["Aborting", "Aborted"]);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(0);
-        await callback.Received(1).OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>());
+        await callback.Received(1).OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>());
     }
 
     [Theory]
@@ -417,7 +417,7 @@ public partial class BatchProcessingTests
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(isEnumerationAborted ? 1 : 3);
 
         // Only the stop callbacks are invoked
-        await callback.Received(1).OnStoppingConsumerAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>());
+        await callback.Received(1).OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>());
         callback.ReceivedCalls().Count().ShouldBe(1);
 
         // The commit exception is logged once and rethrown to the message completing the batch (none when the batch is completed by its max
@@ -495,7 +495,7 @@ public partial class BatchProcessingTests
         otherReceivedMessages.ShouldBe(["1"]);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(0);
         await callback.Received(1).OnStoppingConsumerAsync(
-            Arg.Any<IRawInboundEnvelope>(),
+            Arg.Any<IInboundEnvelope>(),
             Arg.Is<Exception>(exception => exception.GetType() == exceptionType && exception.Message == "Test"));
         callback.ReceivedCalls().Count().ShouldBe(1);
     }
@@ -579,7 +579,7 @@ public partial class BatchProcessingTests
 
         // When the error handling fails (the stop callback throws), the rollback doesn't stop the consumer
         IStopConsumerErrorPolicyCallback callback = Substitute.For<IStopConsumerErrorPolicyCallback>();
-        callback.OnStoppingConsumerAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 Interlocked.Increment(ref stopCalls);
@@ -834,7 +834,7 @@ public partial class BatchProcessingTests
 
         // Delays the rollback of the failed batch, while the next message is consumed
         IRetryErrorPolicyCallback callback = Substitute.For<IRetryErrorPolicyCallback>();
-        callback.OnRetryingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnRetryingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 retrying.TrySetResult(true);
@@ -913,7 +913,7 @@ public partial class BatchProcessingTests
 
         // Delays the error handling of the failed batch, while the next messages are consumed
         IStopConsumerErrorPolicyCallback callback = Substitute.For<IStopConsumerErrorPolicyCallback>();
-        callback.OnStoppingConsumerAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 stopping.TrySetResult(true);
@@ -992,7 +992,7 @@ public partial class BatchProcessingTests
         int completedBatches = 0;
 
         IRetryErrorPolicyCallback callback = Substitute.For<IRetryErrorPolicyCallback>();
-        callback.OnRetryingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnRetryingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(call =>
             {
                 if (call.ArgAt<Exception>(1) is JsonException)
@@ -1084,7 +1084,7 @@ public partial class BatchProcessingTests
         TaskCompletionSource<bool> nextMessageSkipped = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         ISkipMessageErrorPolicyCallback callback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        callback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 nextMessageSkipped.TrySetResult(true);
@@ -1164,8 +1164,7 @@ public partial class BatchProcessingTests
                         .ConsumeFrom(DefaultTopicName)
                         .EnableBatchProcessing(10, TimeSpan.FromMilliseconds(500))
                         .OnError(policy => policy.Retry(1)))))
-            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatch)
-            .AddIntegrationSpy());
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatch));
 
         // The first batch is completed by the timeout and fails once, while the next message waits for it
         async ValueTask HandleBatch(IAsyncEnumerable<TestEventOne> batch)
@@ -1196,7 +1195,7 @@ public partial class BatchProcessingTests
         await firstBatchCompleted.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         await producer.ProduceAsync(new TestEventOne { ContentEventOne = "2" });
-        await AsyncTestingUtil.WaitAsync(() => Helper.Spy.RawInboundEnvelopes.Count >= 2);
+        await AsyncTestingUtil.WaitAsync(() => Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount >= 2);
 
         // Let the next message wait for the first batch, to start the next one. Nothing signals the wait, so the delay only makes this
         // order likely, but the outcome doesn't depend on it: the reading cancellation is checked after awaiting the first batch.
@@ -1223,7 +1222,7 @@ public partial class BatchProcessingTests
         int skipsCount = 0;
 
         ISkipMessageErrorPolicyCallback callback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        callback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(async _ =>
             {
                 if (Interlocked.Increment(ref skipsCount) > 1)
@@ -1306,13 +1305,13 @@ public partial class BatchProcessingTests
         int retriesCount = 0;
         int skipsCount = 0;
         IErrorPolicyCallback callback = Substitute.For<IRetryErrorPolicyCallback, ISkipMessageErrorPolicyCallback>();
-        ((IRetryErrorPolicyCallback)callback).OnRetryingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        ((IRetryErrorPolicyCallback)callback).OnRetryingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 Interlocked.Increment(ref retriesCount);
                 return Task.CompletedTask;
             });
-        ((ISkipMessageErrorPolicyCallback)callback).OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        ((ISkipMessageErrorPolicyCallback)callback).OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(_ =>
             {
                 Interlocked.Increment(ref skipsCount);

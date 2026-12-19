@@ -137,7 +137,7 @@ public partial class ErrorPoliciesTests
         Helper.GetTopic(MoveTargetTopicName).MessagesCount.ShouldBe(0);
 
         // Only the stop callbacks are invoked
-        await callback.Received(1).OnStoppingConsumerAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>());
+        await callback.Received(1).OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>());
         callback.ReceivedCalls().Count().ShouldBe(1);
 
         // The commit exception is logged once and rethrown, which logs it as fatal, instead of the failure of the rollback

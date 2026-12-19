@@ -123,7 +123,7 @@ public class ChunkSequenceTests
 
     private static Task<byte[]> ReadAllAsync(ISequence sequence)
     {
-        ChunkStream chunkStream = new(sequence.CreateStream<IRawInboundEnvelope>());
+        ChunkStream chunkStream = new(sequence.CreateStream<IInboundEnvelope>());
 
         return Task.Run(async () =>
         {
@@ -136,7 +136,7 @@ public class ChunkSequenceTests
         });
     }
 
-    private static RawInboundEnvelope CreateEnvelope(int? chunkIndex, byte[] rawMessage, bool isLastChunk = false)
+    private static InboundEnvelope CreateEnvelope(int? chunkIndex, byte[] rawMessage, bool isLastChunk = false)
     {
         MessageHeaderCollection headers = [];
 
@@ -146,8 +146,8 @@ public class ChunkSequenceTests
         if (isLastChunk)
             headers.Add(DefaultMessageHeaders.IsLastChunk, true);
 
-        return new RawInboundEnvelope(
-            rawMessage,
+        return new InboundEnvelope(
+            new MemoryStream(rawMessage),
             headers,
             TestConsumerEndpoint.GetDefault(),
             Substitute.For<IConsumer>(),

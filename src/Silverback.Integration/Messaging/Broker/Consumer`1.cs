@@ -5,6 +5,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -359,7 +360,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
     }
 
     /// <inheritdoc cref="IConsumer.IncrementFailedAttempts" />
-    public int IncrementFailedAttempts(IRawInboundEnvelope envelope)
+    public int IncrementFailedAttempts(IInboundEnvelope envelope)
     {
         Check.NotNull(envelope);
 
@@ -480,7 +481,12 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
         IBrokerMessageIdentifier brokerMessageIdentifier,
         ISequenceStore sequenceStore)
     {
-        RawInboundEnvelope envelope = new(message, headers, endpoint, this, brokerMessageIdentifier);
+        InboundEnvelope envelope = new(
+            message != null ? new MemoryStream(message) : null,
+            headers,
+            endpoint,
+            this,
+            brokerMessageIdentifier);
         ConsumerPipelineContext context = new(envelope, this, sequenceStore, _behaviors, ServiceProvider)
         {
             StoppingToken = _processingCancellationTokenSource.Token

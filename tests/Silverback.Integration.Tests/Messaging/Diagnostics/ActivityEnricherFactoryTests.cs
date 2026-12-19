@@ -164,20 +164,20 @@ public class ActivityEnricherFactoryTests
     {
         public void EnrichOutboundActivity(Activity activity, IOutboundEnvelope envelope) => throw new NotSupportedException();
 
-        public void EnrichInboundActivity(Activity activity, IRawInboundEnvelope envelope) => throw new NotSupportedException();
+        public void EnrichInboundActivity(Activity activity, IInboundEnvelope envelope) => throw new NotSupportedException();
     }
 
     private class ActivityEnricher2 : IBrokerActivityEnricher
     {
         public void EnrichOutboundActivity(Activity activity, IOutboundEnvelope envelope) => throw new NotSupportedException();
 
-        public void EnrichInboundActivity(Activity activity, IRawInboundEnvelope envelope) => throw new NotSupportedException();
+        public void EnrichInboundActivity(Activity activity, IInboundEnvelope envelope) => throw new NotSupportedException();
     }
 
     private class OverrideActivityEnricher : IBrokerActivityEnricher
     {
         public void EnrichOutboundActivity(Activity activity, IOutboundEnvelope envelope) => throw new NotSupportedException();
 
-        public void EnrichInboundActivity(Activity activity, IRawInboundEnvelope envelope) => throw new NotSupportedException();
+        public void EnrichInboundActivity(Activity activity, IInboundEnvelope envelope) => throw new NotSupportedException();
     }
 }

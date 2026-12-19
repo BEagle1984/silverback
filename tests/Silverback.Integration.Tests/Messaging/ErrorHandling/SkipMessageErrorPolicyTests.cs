@@ -183,7 +183,7 @@ public class SkipMessageErrorPolicyTests
         IConsumerTransactionManager transactionManager = Substitute.For<IConsumerTransactionManager>();
         bool? rolledBackWhenInvoked = null;
         ISkipMessageErrorPolicyCallback callback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        callback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>()).Returns(_ =>
+        callback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>()).Returns(_ =>
         {
             rolledBackWhenInvoked = transactionManager.ReceivedCalls().Any();
             return Task.CompletedTask;
@@ -212,7 +212,7 @@ public class SkipMessageErrorPolicyTests
     {
         IConsumerTransactionManager transactionManager = Substitute.For<IConsumerTransactionManager>();
         ISkipMessageErrorPolicyCallback callback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        callback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(Task.FromException(new InvalidOperationException("Callback failed.")));
         ServiceProvider serviceProvider = BuildServiceProvider(callback);
 

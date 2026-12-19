@@ -649,8 +649,8 @@ public class RebalanceTests : KafkaTests
                 new MessageHeader(KafkaMessageHeaders.DestinationPartition, 1)
             ]);
 
-        await AsyncTestingUtil.WaitAsync(() => Helper.Spy.RawInboundEnvelopes.Count >= 3);
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(3);
+        await AsyncTestingUtil.WaitAsync(() => consumers.Sum(consumer => consumer.StatusInfo.ConsumedMessagesCount) >= 3);
+        consumers.Sum(consumer => consumer.StatusInfo.ConsumedMessagesCount).ShouldBe(3);
 
         await consumers[1].Client.ConnectAsync(); // This triggers a rebalance
         await AsyncTestingUtil.WaitAsync(() => consumers[1].StatusInfo.Status >= ConsumerStatus.Connected);
@@ -667,7 +667,7 @@ public class RebalanceTests : KafkaTests
 
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(7);
+        consumers.Sum(consumer => consumer.StatusInfo.ConsumedMessagesCount).ShouldBe(7);
         Helper.Spy.InboundEnvelopes.Count.ShouldBe(1);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(4);
     }
@@ -720,8 +720,8 @@ public class RebalanceTests : KafkaTests
             [.. rawMessage.Skip(5).Take(5)],
             HeadersHelper.GetChunkHeaders("1", 1, 3));
 
-        await AsyncTestingUtil.WaitAsync(() => Helper.Spy.RawInboundEnvelopes.Count >= 2);
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(2);
+        await AsyncTestingUtil.WaitAsync(() => consumers.Sum(consumer => consumer.StatusInfo.ConsumedMessagesCount) >= 2);
+        consumers.Sum(consumer => consumer.StatusInfo.ConsumedMessagesCount).ShouldBe(2);
 
         await consumers[1].Client.ConnectAsync(); // This triggers a rebalance
         await AsyncTestingUtil.WaitAsync(() => aborted == 1);
@@ -735,7 +735,7 @@ public class RebalanceTests : KafkaTests
 
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(5);
+        consumers.Sum(consumer => consumer.StatusInfo.ConsumedMessagesCount).ShouldBe(5);
         Helper.Spy.InboundEnvelopes.Count.ShouldBe(2);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
         aborted.ShouldBe(1);

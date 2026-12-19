@@ -1,27 +1,28 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
-using System;
 using System.Collections.Generic;
 using System.IO;
 using Silverback.Messaging.Broker;
+using Silverback.Util;
 
 namespace Silverback.Messaging.Messages;
 
-/// <inheritdoc cref="IRawInboundEnvelope" />
-internal record InboundEnvelope : RawInboundEnvelope, IInboundEnvelope
+/// <inheritdoc cref="IInboundEnvelope" />
+internal record InboundEnvelope : BrokerEnvelope, IInboundEnvelope
 {
-    public InboundEnvelope(IRawInboundEnvelope envelope)
-        : this(
-            envelope.RawMessage,
-            envelope.Headers,
-            envelope.Endpoint,
-            envelope.Consumer,
-            envelope.BrokerMessageIdentifier)
+    public InboundEnvelope(
+        Stream? rawMessage,
+        IReadOnlyCollection<MessageHeader>? headers,
+        ConsumerEndpoint endpoint,
+        IConsumer consumer,
+        IBrokerMessageIdentifier brokerMessageIdentifier)
+        : this(null, rawMessage, headers, endpoint, consumer, brokerMessageIdentifier)
     {
+        IsDeserialized = false;
     }
 
-    public InboundEnvelope(IRawInboundEnvelope envelope, object? message)
+    public InboundEnvelope(IInboundEnvelope envelope, object? message)
         : this(
             message,
             envelope.RawMessage,
@@ -33,34 +34,38 @@ internal record InboundEnvelope : RawInboundEnvelope, IInboundEnvelope
     }
 
     public InboundEnvelope(
-        Stream? rawMessage,
-        IReadOnlyCollection<MessageHeader>? headers,
-        ConsumerEndpoint endpoint,
-        IConsumer consumer,
-        IBrokerMessageIdentifier brokerMessageIdentifier)
-        : base(rawMessage, headers, endpoint, consumer, brokerMessageIdentifier)
-    {
-    }
-
-    public InboundEnvelope(
         object? message,
         Stream? rawMessage,
         IReadOnlyCollection<MessageHeader>? headers,
         ConsumerEndpoint endpoint,
         IConsumer consumer,
         IBrokerMessageIdentifier brokerMessageIdentifier)
-        : base(rawMessage, headers, endpoint, consumer, brokerMessageIdentifier)
+        : base(message, rawMessage, headers)
     {
-        Message = message;
+        Endpoint = Check.NotNull(endpoint);
+        Consumer = Check.NotNull(consumer);
+        BrokerMessageIdentifier = Check.NotNull(brokerMessageIdentifier);
+        IsDeserialized = true;
     }
 
-    public virtual Type MessageType => Message?.GetType() ?? typeof(object);
+    public ConsumerEndpoint Endpoint { get; }
 
-    public bool IsTombstone => Message is null or ITombstone;
+    public IConsumer Consumer { get; }
 
-    public object? Message { get; set; }
+    public IBrokerMessageIdentifier BrokerMessageIdentifier { get; }
+
+    // Core caches the subscribers by envelope type, so the deserialized message is wrapped in a new envelope instead of being set here
+    public bool IsDeserialized { get; }
+
+    public override bool IsTombstone => IsDeserialized ? base.IsTombstone : RawMessage is null;
 
     // Set by the FilterConsumerBehavior when the endpoint filter rejects the message, which is then skipped like a message that no
     // subscriber handles (see PublisherConsumerBehavior and SequenceBase)
     internal bool IsFiltered { get; set; }
+
+    public IInboundEnvelope CloneReplacingRawMessage(Stream? newRawMessage) => this with
+    {
+        RawMessage = newRawMessage,
+        Headers = [.. Headers]
+    };
 }

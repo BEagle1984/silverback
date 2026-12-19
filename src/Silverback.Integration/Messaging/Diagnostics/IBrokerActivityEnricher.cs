@@ -31,5 +31,5 @@ public interface IBrokerActivityEnricher
     /// <param name="envelope">
     ///     The envelope of the consumed message, which hasn't been deserialized yet.
     /// </param>
-    void EnrichInboundActivity(Activity activity, IRawInboundEnvelope envelope);
+    void EnrichInboundActivity(Activity activity, IInboundEnvelope envelope);
 }

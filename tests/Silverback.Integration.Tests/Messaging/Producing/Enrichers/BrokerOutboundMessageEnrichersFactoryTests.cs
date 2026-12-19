@@ -37,7 +37,7 @@ public class BrokerOutboundMessageEnrichersFactoryTests
         IMovePolicyMessageEnricher result = factory.GetMovePolicyEnricher(TestConsumerEndpoint.GetDefault());
 
         result.ShouldNotBeSameAs(enricher);
-        result.Enrich(Substitute.For<IRawInboundEnvelope>(), outboundEnvelope, new InvalidOperationException("test"));
+        result.Enrich(Substitute.For<IInboundEnvelope>(), outboundEnvelope, new InvalidOperationException("test"));
         outboundEnvelope.ReceivedCalls().ShouldBeEmpty();
     }
 }

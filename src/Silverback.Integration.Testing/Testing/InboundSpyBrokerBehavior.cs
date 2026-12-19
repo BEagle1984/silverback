@@ -5,12 +5,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Messages;
+using Silverback.Messaging.Sequences;
 using Silverback.Util;
 
 namespace Silverback.Testing;
 
 /// <summary>
-///     Added at the end of the consumer pipeline, forwards the processed
+///     Added to the consumer pipeline right before the <see cref="SequencerConsumerBehavior" />, forwards the deserialized
 ///     <see cref="IInboundEnvelope" /> to the <see cref="IIntegrationSpy" />.
 /// </summary>
 public class InboundSpyBrokerBehavior : IConsumerBehavior
@@ -29,7 +30,7 @@ public class InboundSpyBrokerBehavior : IConsumerBehavior
     }
 
     /// <inheritdoc cref="ISorted.SortIndex" />
-    public int SortIndex => BrokerBehaviorsSortIndexes.Consumer.Publisher - 1;
+    public int SortIndex => BrokerBehaviorsSortIndexes.Consumer.Sequencer - 1;
 
     /// <inheritdoc cref="IConsumerBehavior.HandleAsync" />
     public ValueTask HandleAsync(ConsumerPipelineContext context, ConsumerBehaviorHandler next, CancellationToken cancellationToken)
@@ -38,9 +39,9 @@ public class InboundSpyBrokerBehavior : IConsumerBehavior
         Check.NotNull(next);
 
         // Skip the messages rejected by the endpoint filter, which aren't delivered to the subscribers, like the subscriber-based spy does
-        // (see InboundSpySubscriber) and like the outbound spy, which doesn't get the filtered messages either
-        if (context.Envelope is IInboundEnvelope inboundEnvelope and not InboundEnvelope { IsFiltered: true })
-            _integrationSpy.AddInboundEnvelope(inboundEnvelope);
+        // (see InboundSpySubscriber)
+        if (context.Envelope.IsDeserialized && context.Envelope is not InboundEnvelope { IsFiltered: true })
+            _integrationSpy.AddInboundEnvelope(context.Envelope);
 
         return next(context, cancellationToken);
     }

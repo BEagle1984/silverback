@@ -659,7 +659,7 @@ public partial class ErrorPoliciesTests
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
         Helper.Spy.RawOutboundEnvelopes.Count.ShouldBe(2);
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(5);
+        Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount.ShouldBe(5);
 
         completedBatches.ShouldBe(1);
     }
@@ -707,7 +707,7 @@ public partial class ErrorPoliciesTests
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
         Helper.Spy.RawOutboundEnvelopes.Count.ShouldBe(2);
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(4);
+        Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount.ShouldBe(4);
 
         tryCount.ShouldBe(3);
         messageCount.ShouldBe(2);
@@ -756,7 +756,7 @@ public partial class ErrorPoliciesTests
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
         Helper.Spy.RawOutboundEnvelopes.Count.ShouldBe(2);
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(5);
+        Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount.ShouldBe(5);
 
         completedBatches.ShouldBe(1);
     }
@@ -808,7 +808,7 @@ public partial class ErrorPoliciesTests
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
         Helper.Spy.RawOutboundEnvelopes.Count.ShouldBe(2);
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(5);
+        Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single().StatusInfo.ConsumedMessagesCount.ShouldBe(5);
 
         completedBatches.ShouldBe(1);
     }
@@ -856,7 +856,7 @@ public partial class ErrorPoliciesTests
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
         Helper.Spy.RawOutboundEnvelopes.Count.ShouldBe(2);
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(6);
+        Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount.ShouldBe(6);
 
         completedBatches.ShouldBe(1);
     }
@@ -904,7 +904,7 @@ public partial class ErrorPoliciesTests
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
         Helper.Spy.RawOutboundEnvelopes.Count.ShouldBe(2);
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(6);
+        Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount.ShouldBe(6);
 
         completedBatches.ShouldBe(1);
     }
@@ -965,7 +965,7 @@ public partial class ErrorPoliciesTests
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
         Helper.Spy.RawOutboundEnvelopes.Count.ShouldBe(2);
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(6);
+        Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount.ShouldBe(6);
 
         completedBatches.ShouldBe(1);
     }
@@ -1115,13 +1115,13 @@ public partial class ErrorPoliciesTests
             }
         }
 
-        public Task OnRetryingMessageAsync(IRawInboundEnvelope envelope, Exception exception)
+        public Task OnRetryingMessageAsync(IInboundEnvelope envelope, Exception exception)
         {
             Interlocked.Increment(ref _retryingCount);
             return Task.CompletedTask;
         }
 
-        public Task OnStoppingConsumerAsync(IRawInboundEnvelope envelope, Exception exception)
+        public Task OnStoppingConsumerAsync(IInboundEnvelope envelope, Exception exception)
         {
             lock (_stoppingExceptions)
             {

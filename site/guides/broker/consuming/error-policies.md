@@ -258,7 +258,7 @@ By default, a policy is applied to any exception. Use the methods inherited from
 
 - `ApplyTo<TException>()` / `ApplyTo(Type exceptionType)`: applies the policy only to the specified exception types (and their subclasses). Can be called multiple times.
 - `Exclude<TException>()` / `Exclude(Type exceptionType)`: never applies the policy to the specified exception types (and their subclasses). Can be called multiple times.
-- `ApplyWhen(Func<IRawInboundEnvelope, bool>)` / `ApplyWhen(Func<IRawInboundEnvelope, Exception, bool>)`: applies the policy only when the custom function returns `true`.
+- `ApplyWhen(Func<IInboundEnvelope, bool>)` / `ApplyWhen(Func<IInboundEnvelope, Exception, bool>)`: applies the policy only when the custom function returns `true`.
 
 ```csharp
 .OnError(policy => policy
@@ -277,7 +277,7 @@ By default, a policy is applied to any exception. Use the methods inherited from
 In this example, only the transient errors are retried; all other errors (and the transient errors still failing after 5 retries) cause the message to be moved, unless it's a `MyFatalException` or the message carries the `x-do-not-move` header, in which case the consumer is stopped.
 
 > [!Note]
-> The `ApplyWhen` function and the [callbacks](#callbacks) receive the <xref:Silverback.Messaging.Messages.IRawInboundEnvelope>, not the deserialized message, since the error could have occurred before or during the deserialization. Cast it to <xref:Silverback.Messaging.Messages.IInboundEnvelope> to access the deserialized message, when available.
+> The `ApplyWhen` function and the [callbacks](#callbacks) receive the <xref:Silverback.Messaging.Messages.IInboundEnvelope>. Check its <xref:Silverback.Messaging.Messages.IInboundEnvelope.IsDeserialized> property before using the `Message`: if the error occurred before or during the deserialization, `IsDeserialized` is `false`, the `Message` is `null` and only the `RawMessage` is available.
 
 ## Callbacks
 
@@ -309,7 +309,7 @@ public class SkippedMessagesTracker : ISkipMessageErrorPolicyCallback
         _store = store;
     }
 
-    public Task OnSkippingMessageAsync(IRawInboundEnvelope envelope, Exception exception)
+    public Task OnSkippingMessageAsync(IInboundEnvelope envelope, Exception exception)
     {
         if (envelope.Endpoint.RawName != "orders")
             return Task.CompletedTask;
@@ -339,7 +339,7 @@ public class SkippedMessagesNotifier : ISkipMessageErrorPolicyCallback
         _publisher = publisher;
     }
 
-    public Task OnSkippingMessageAsync(IRawInboundEnvelope envelope, Exception exception) =>
+    public Task OnSkippingMessageAsync(IInboundEnvelope envelope, Exception exception) =>
         _publisher.PublishAsync(new ProcessingFailedEvent(envelope, exception));
 }
 ```

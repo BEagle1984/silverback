@@ -229,7 +229,7 @@ public partial class ChunkingTests
             [.. rawMessage.Take(10)],
             HeadersHelper.GetChunkHeaders("1", 0, 3, typeof(TestEventOne)));
 
-        await AsyncTestingUtil.WaitAsync(() => Helper.Spy.RawInboundEnvelopes.Count >= 1);
+        await AsyncTestingUtil.WaitAsync(() => Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount >= 1);
 
         await Task.Delay(200);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(0);
@@ -323,8 +323,7 @@ public partial class ChunkingTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
-                    .Consume(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddIntegrationSpyAndSubscriber());
+                    .Consume(endpoint => endpoint.ConsumeFrom(DefaultTopicName)))));
 
         IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
 
@@ -338,9 +337,9 @@ public partial class ChunkingTests
             [.. rawMessage.Skip(10).Take(5)],
             HeadersHelper.GetChunkHeaders("1", 2, typeof(TestEventOne)));
 
-        await AsyncTestingUtil.WaitAsync(() => Helper.Spy.RawInboundEnvelopes.Count >= 3);
-
         IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        await AsyncTestingUtil.WaitAsync(() => consumer.StatusInfo.ConsumedMessagesCount >= 3);
+
         await consumer.Client.DisconnectAsync();
 
         await Helper.WaitUntilAllMessagesAreCommittedAsync();

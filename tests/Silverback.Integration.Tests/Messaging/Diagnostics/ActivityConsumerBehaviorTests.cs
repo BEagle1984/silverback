@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using NSubstitute;
@@ -27,8 +28,8 @@ public class ActivityConsumerBehaviorTests
     [Fact]
     public async Task HandleAsync_ShouldStartNewActivityAndSetParentIdFromHeader()
     {
-        RawInboundEnvelope rawEnvelope = new(
-            new byte[5],
+        InboundEnvelope envelope = new(
+            new MemoryStream(new byte[5]),
             new MessageHeaderCollection
             {
                 {
@@ -44,7 +45,7 @@ public class ActivityConsumerBehaviorTests
         await new ActivityConsumerBehavior(Substitute.For<IActivityEnricherFactory>())
             .HandleAsync(
                 new ConsumerPipelineContext(
-                    rawEnvelope,
+                    envelope,
                     Substitute.For<IConsumer>(),
                     Substitute.For<ISequenceStore>(),
                     [],
@@ -67,8 +68,8 @@ public class ActivityConsumerBehaviorTests
     [Fact]
     public async Task HandleAsync_ShouldStartNewActivity_WhenNoHeaderIsSet()
     {
-        RawInboundEnvelope rawEnvelope = new(
-            new byte[5],
+        InboundEnvelope envelope = new(
+            new MemoryStream(new byte[5]),
             new MessageHeaderCollection
             {
                 {
@@ -84,7 +85,7 @@ public class ActivityConsumerBehaviorTests
         await new ActivityConsumerBehavior(Substitute.For<IActivityEnricherFactory>())
             .HandleAsync(
                 new ConsumerPipelineContext(
-                    rawEnvelope,
+                    envelope,
                     Substitute.For<IConsumer>(),
                     Substitute.For<ISequenceStore>(),
                     [],

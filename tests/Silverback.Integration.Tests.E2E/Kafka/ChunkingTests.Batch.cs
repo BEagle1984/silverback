@@ -95,7 +95,7 @@ public partial class ChunkingTests
         await Helper.WaitUntilAllMessagesAreConsumedAsync();
 
         Helper.Spy.RawOutboundEnvelopes.Count.ShouldBe(messagesCount * chunksPerMessage);
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(messagesCount * chunksPerMessage);
+        Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount.ShouldBe(messagesCount * chunksPerMessage);
 
         failedCommit.ShouldBeNull();
         enumerationAborted.ShouldBeNull();
@@ -285,7 +285,7 @@ public partial class ChunkingTests
         await Helper.WaitUntilAllMessagesAreConsumedAsync();
 
         Helper.Spy.RawOutboundEnvelopes.Count.ShouldBe(messagesCount * chunksPerMessage);
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(messagesCount * chunksPerMessage);
+        Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount.ShouldBe(messagesCount * chunksPerMessage);
 
         failedCommit.ShouldBeNull();
         enumerationAborted.ShouldBeNull();
@@ -428,8 +428,7 @@ public partial class ChunkingTests
                     .Consume<TestEventOne>(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
                         .EnableBatchProcessing(3))))
-            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync)
-            .AddIntegrationSpy());
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync));
 
         async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch)
         {
@@ -462,8 +461,8 @@ public partial class ChunkingTests
         await producer.RawProduceAsync(chunksB[1], HeadersHelper.GetChunkHeaders("B", 1, chunksB.Length, typeof(TestEventOne)));
 
         // Disconnect while the batch and the next chunked message are pending
-        await AsyncTestingUtil.WaitAsync(() => batches is [{ Count: 1 }] && Helper.Spy.RawInboundEnvelopes.Count == 5);
         IConsumer consumer = Helper.GetConsumerForEndpoint(DefaultTopicName);
+        await AsyncTestingUtil.WaitAsync(() => batches is [{ Count: 1 }] && consumer.StatusInfo.ConsumedMessagesCount == 5);
         await consumer.Client.DisconnectAsync();
         await AsyncTestingUtil.WaitAsync(() => abortedBatchesCount > 0);
 
@@ -503,8 +502,7 @@ public partial class ChunkingTests
                     .Consume<BinaryMessage>(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
                         .EnableBatchProcessing(3))))
-            .AddDelegateSubscriber<IAsyncEnumerable<BinaryMessage>>(HandleBatchAsync)
-            .AddIntegrationSpy());
+            .AddDelegateSubscriber<IAsyncEnumerable<BinaryMessage>>(HandleBatchAsync));
 
         async Task HandleBatchAsync(IAsyncEnumerable<BinaryMessage> batch)
         {
@@ -538,8 +536,8 @@ public partial class ChunkingTests
         await producer.RawProduceAsync(chunks2[1], HeadersHelper.GetChunkHeaders("2", 1, chunks2.Length));
 
         // Disconnect while the subscriber is reading the incomplete binary message added to the batch
-        await AsyncTestingUtil.WaitAsync(() => batches is [{ Count: 1 }] && Helper.Spy.RawInboundEnvelopes.Count == 5);
         IConsumer consumer = Helper.GetConsumerForEndpoint(DefaultTopicName);
+        await AsyncTestingUtil.WaitAsync(() => batches is [{ Count: 1 }] && consumer.StatusInfo.ConsumedMessagesCount == 5);
         await consumer.Client.DisconnectAsync();
         await AsyncTestingUtil.WaitAsync(() => abortedBatchesCount > 0);
 
@@ -1244,8 +1242,7 @@ public partial class ChunkingTests
                     .Consume<TestEventOne>(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
                         .EnableBatchProcessing(2))))
-            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync)
-            .AddIntegrationSpy());
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync));
 
         async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch)
         {
@@ -1275,8 +1272,8 @@ public partial class ChunkingTests
 
         // The disconnect awaits the processing of the consumed messages and aborts the pending batch (the discarded chunk isn't committed,
         // so the helper can't wait for it to be consumed)
-        await AsyncTestingUtil.WaitAsync(() => Helper.Spy.RawInboundEnvelopes.Count == 3);
         IConsumer consumer = Helper.GetConsumerForEndpoint(DefaultTopicName);
+        await AsyncTestingUtil.WaitAsync(() => consumer.StatusInfo.ConsumedMessagesCount == 3);
         await consumer.Client.DisconnectAsync();
 
         // The discarded chunk isn't committed, since it would implicitly commit the chunked message in the pending batch
@@ -1316,8 +1313,7 @@ public partial class ChunkingTests
                         .ConsumeFrom(DefaultTopicName)
                         .WithSequenceTimeout(TimeSpan.FromSeconds(1))
                         .EnableBatchProcessing(3))))
-            .AddDelegateSubscriber<IAsyncEnumerable<BinaryMessage>>(HandleBatchAsync)
-            .AddIntegrationSpy());
+            .AddDelegateSubscriber<IAsyncEnumerable<BinaryMessage>>(HandleBatchAsync));
 
         async Task HandleBatchAsync(IAsyncEnumerable<BinaryMessage> batch)
         {
@@ -1356,7 +1352,7 @@ public partial class ChunkingTests
         // The chunk sequence of the skipped binary message is aborted as incomplete, and its remaining chunk discarded, while the batch is
         // still pending: committing them would implicitly commit the batch before it's processed
         await AsyncTestingUtil.WaitAsync(() => logEventsCollector.Count(IntegrationLogEvents.IncompleteSequenceAborted.EventId) > 0);
-        await AsyncTestingUtil.WaitAsync(() => Helper.Spy.RawInboundEnvelopes.Count == 6);
+        await AsyncTestingUtil.WaitAsync(() => Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount == 6);
 
         batches.ShouldBe([["Long message 1", null]]);
         logEventsCollector.GetStoredKafkaOffsets().ShouldBeEmpty();
@@ -1494,8 +1490,7 @@ public partial class ChunkingTests
                     .Consume<BinaryMessage>(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
                         .EnableBatchProcessing(startsBatch ? 3 : 4))))
-            .AddDelegateSubscriber<IAsyncEnumerable<BinaryMessage>>(HandleBatchAsync)
-            .AddIntegrationSpy());
+            .AddDelegateSubscriber<IAsyncEnumerable<BinaryMessage>>(HandleBatchAsync));
 
         async Task HandleBatchAsync(IAsyncEnumerable<BinaryMessage> batch)
         {
@@ -1536,7 +1531,7 @@ public partial class ChunkingTests
 
         // The abort of the binary message being read doesn't commit the pending batch, which is committed once complete
         await AsyncTestingUtil.WaitAsync(() => logEventsCollector.Count(IntegrationLogEvents.IncompleteSequenceAborted.EventId) > 0);
-        await AsyncTestingUtil.WaitAsync(() => Helper.Spy.RawInboundEnvelopes.Count == (startsBatch ? 5 : 6));
+        await AsyncTestingUtil.WaitAsync(() => Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount == (startsBatch ? 5 : 6));
 
         logEventsCollector.GetStoredKafkaOffsets().ShouldBeEmpty();
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(0);

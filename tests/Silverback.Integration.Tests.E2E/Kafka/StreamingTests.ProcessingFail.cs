@@ -183,7 +183,7 @@ public partial class StreamingTests
         // The error handling fails, since the callback invoked when the consumer is stopped throws (the error policies can't be used
         // when streaming)
         IStopConsumerErrorPolicyCallback callback = Substitute.For<IStopConsumerErrorPolicyCallback>();
-        callback.OnStoppingConsumerAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>())
+        callback.OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
             .Returns(Task.FromException(new InvalidOperationException("Callback failed.")));
 
         await Host.ConfigureServicesAndRunAsync(services => services
@@ -668,11 +668,11 @@ public partial class StreamingTests
             }
         }
 
-        public Task OnStoppingConsumerAsync(IRawInboundEnvelope envelope, Exception exception)
+        public Task OnStoppingConsumerAsync(IInboundEnvelope envelope, Exception exception)
         {
             lock (_stoppingCalls)
             {
-                _stoppingCalls.Add((((envelope as IInboundEnvelope)?.Message as TestEventOne)?.ContentEventOne, exception));
+                _stoppingCalls.Add(((envelope.Message as TestEventOne)?.ContentEventOne, exception));
             }
 
             return _onStopping?.Invoke() ?? Task.CompletedTask;

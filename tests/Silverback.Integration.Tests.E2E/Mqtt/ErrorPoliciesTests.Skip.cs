@@ -138,7 +138,7 @@ public partial class ErrorPoliciesTests
     {
         TestingCollection<List<string?>> receivedBatches = [];
         ISkipMessageErrorPolicyCallback callback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        callback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>()).Returns(Task.CompletedTask);
+        callback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>()).Returns(Task.CompletedTask);
 
         // The endpoints of a client share the batch: only a message failing before being added to it (e.g. not deserializable) is
         // skipped while the batch is pending
@@ -183,7 +183,7 @@ public partial class ErrorPoliciesTests
 
         // The skipped message is acknowledged right away, while the batch is pending
         await AsyncTestingUtil.WaitAsync(() => callback.ReceivedCalls().Any() && DefaultClientSession.GetPendingMessagesCount("e2e/skip") == 0);
-        await callback.Received(1).OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>());
+        await callback.Received(1).OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>());
         DefaultClientSession.GetPendingMessagesCount("e2e/skip").ShouldBe(0);
         DefaultClientSession.GetPendingMessagesCount("e2e/batch").ShouldBe(1);
 
@@ -201,7 +201,7 @@ public partial class ErrorPoliciesTests
         TestingCollection<string?> receivedChunkedMessages = [];
         TestingCollection<string?> receivedMessages = [];
         ISkipMessageErrorPolicyCallback callback = Substitute.For<ISkipMessageErrorPolicyCallback>();
-        callback.OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>()).Returns(Task.CompletedTask);
+        callback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>()).Returns(Task.CompletedTask);
 
         await Host.ConfigureServicesAndRunAsync(services => services
             .AddLogging()
@@ -234,7 +234,7 @@ public partial class ErrorPoliciesTests
 
         // The skipped message is acknowledged right away, while the chunked message is incomplete
         await AsyncTestingUtil.WaitAsync(() => callback.ReceivedCalls().Any() && DefaultClientSession.GetPendingMessagesCount("e2e/skip") == 0);
-        await callback.Received(1).OnSkippingMessageAsync(Arg.Any<IRawInboundEnvelope>(), Arg.Any<Exception>());
+        await callback.Received(1).OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>());
         DefaultClientSession.GetPendingMessagesCount("e2e/skip").ShouldBe(0);
         DefaultClientSession.GetPendingMessagesCount("e2e/chunked").ShouldBe(1);
 

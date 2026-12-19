@@ -527,7 +527,7 @@ public partial class ChunkingTests
         await publisher.PublishAsync(message2);
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
-        Helper.Spy.RawInboundEnvelopes.Count.ShouldBe(2);
+        Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.ConsumedMessagesCount.ShouldBe(2);
         Helper.Spy.InboundEnvelopes.Count.ShouldBe(2);
 
         receivedFiles.Count.ShouldBe(2);
