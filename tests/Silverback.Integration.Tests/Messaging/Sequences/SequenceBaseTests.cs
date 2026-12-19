@@ -1494,6 +1494,26 @@ public class SequenceBaseTests
     }
 
     [Fact]
+    public async Task AddAsync_ShouldNotStartAnotherTimer_WhenTimeoutEndsSequence()
+    {
+        ObservableFakeTimeProvider timeProvider = new();
+        using TimeoutTrackingTestSequence sequence = new(
+            CreateContext(new HookLogger(), timeProvider: timeProvider),
+            TimeSpan.FromMilliseconds(200),
+            true);
+
+        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await timeProvider.ElapseNextTimerAsync();
+        await AsyncTestingUtil.WaitAsync(() => !sequence.IsPending);
+        sequence.IsPending.ShouldBeFalse();
+
+        // Leave the time to start another timer
+        await Task.Delay(50);
+
+        timeProvider.StartedTimers.Count.ShouldBe(1);
+    }
+
+    [Fact]
     public async Task AddAsync_ShouldNotEnforceTimeout_WhileSequenceIsCompleting()
     {
         ObservableFakeTimeProvider timeProvider = new();
