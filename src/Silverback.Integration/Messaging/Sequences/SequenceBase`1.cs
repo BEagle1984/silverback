@@ -938,7 +938,12 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
                     bool isElapsed = IsTimeoutElapsed();
 
                     if (isElapsed && !IsCompleting)
+                    {
                         await EnforceTimeoutIfStillElapsedAsync().ConfigureAwait(false);
+
+                        if (!IsPending)
+                            return;
+                    }
 
                     // Wake up when the timeout elapses, re-reading the expiration that each message may have moved forward, but at least
                     // every second, to stop soon after the sequence ended. Once elapsed, the timeout is enforced again at the same interval,
