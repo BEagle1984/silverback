@@ -1370,18 +1370,24 @@ public class SequenceBaseTests
     [InlineData(1000)]
     public async Task AddAsync_ShouldElapseTimeoutOnceDue_WhenClockAdvancesWhileStartingTimer(int advancedMilliseconds)
     {
-        AdvancingOnceTimeProvider timeProvider = new(TimeSpan.FromMilliseconds(advancedMilliseconds));
+        HookTimeProvider timeProvider = new();
         using TimeoutTrackingTestSequence sequence = new(
             CreateContext(new HookLogger(), timeProvider: timeProvider),
-            TimeSpan.FromSeconds(1),
+            TimeSpan.FromSeconds(2),
             true);
 
         await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await timeProvider.WaitForStartedTimersAsync(1);
+
+        // The sequence wakes up at least every second: let it wake up one second before the expiration, then advance while it starts
+        // waiting again
+        timeProvider.OnNextTimer(() => timeProvider.Advance(TimeSpan.FromMilliseconds(advancedMilliseconds)));
+        timeProvider.Advance(TimeSpan.FromSeconds(1));
 
         // Advance to the expiration only once the sequence waits again, then leave the clock still
         if (advancedMilliseconds < 1000)
         {
-            await timeProvider.WaitForStartedTimersAsync(2);
+            await timeProvider.WaitForStartedTimersAsync(3);
             timeProvider.Advance(TimeSpan.FromMilliseconds(1000 - advancedMilliseconds));
         }
 
@@ -1392,13 +1398,21 @@ public class SequenceBaseTests
     [Fact]
     public async Task AddAsync_ShouldElapseTimeoutOnceDue_WhenClockAdvancesBeforeAndAfterStartingTimer()
     {
-        AdvancingOnceTimeProvider timeProvider = new(TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500));
+        HookTimeProvider timeProvider = new();
         using TimeoutTrackingTestSequence sequence = new(
             CreateContext(new HookLogger(), timeProvider: timeProvider),
-            TimeSpan.FromSeconds(1),
+            TimeSpan.FromSeconds(2),
             true);
 
         await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await timeProvider.WaitForStartedTimersAsync(1);
+
+        // The sequence wakes up at least every second: let it wake up one second before the expiration, then advance to the expiration in
+        // two steps while it starts waiting again
+        timeProvider.OnNextTimer(
+            () => timeProvider.Advance(TimeSpan.FromMilliseconds(500)),
+            () => timeProvider.Advance(TimeSpan.FromMilliseconds(500)));
+        timeProvider.Advance(TimeSpan.FromSeconds(1));
 
         await sequence.TimeoutElapsed.WaitAsync(Timeout);
         sequence.TimeoutElapsedCount.ShouldBe(1);
@@ -1409,7 +1423,7 @@ public class SequenceBaseTests
     public async Task AddAsync_ShouldElapseTimeoutOnceDue_WhenExtendedRightAfterElapsing()
     {
         TimeSpan timeout = TimeSpan.FromMilliseconds(500);
-        AdvancingOnceTimeProvider timeProvider = new(TimeSpan.Zero);
+        HookTimeProvider timeProvider = new();
         using TimeoutTrackingTestSequence sequence = new(CreateContext(new HookLogger(), timeProvider: timeProvider), timeout, false);
         FieldInfo timeoutExpirationField = typeof(SequenceBase<IInboundEnvelope>)
             .GetField("_timeoutExpiration", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -2200,56 +2214,41 @@ public class SequenceBaseTests
         }
     }
 
-    // Advances the clock right before the first timer is started (0 to not advance it), and optionally again once the clock has been read afterward
-    private sealed class AdvancingOnceTimeProvider : ObservableFakeTimeProvider
+    // Runs an action right before the next timer is started, and optionally another one once the clock has been read afterward
+    private sealed class HookTimeProvider : ObservableFakeTimeProvider
     {
-        private readonly TimeSpan _delta;
+        private TimerHook? _nextTimerHook;
 
-        private TimeSpan _deltaAfterNextRead;
-
-        private bool _hasAdvanced;
-
-        private bool _isTimerStarted;
-
-        private Action? _onNextTimer;
-
-        public AdvancingOnceTimeProvider(TimeSpan delta, TimeSpan deltaAfterNextRead = default)
-        {
-            _delta = delta;
-            _deltaAfterNextRead = deltaAfterNextRead;
-        }
+        private Action? _onNextRead;
 
         public override DateTimeOffset GetUtcNow()
         {
             DateTimeOffset now = base.GetUtcNow();
-
-            if (_isTimerStarted && _deltaAfterNextRead > TimeSpan.Zero)
-            {
-                TimeSpan delta = _deltaAfterNextRead;
-                _deltaAfterNextRead = TimeSpan.Zero;
-                Advance(delta);
-            }
+            Interlocked.Exchange(ref _onNextRead, null)?.Invoke();
 
             return now;
         }
 
-        public void OnNextTimer(Action action) => _onNextTimer = action;
+        // Must be called once the previous timer is started and before advancing the clock, so that the next timer is the one started
+        // after the advance. The next read is the one of the thread starting the timer only if no other thread reads the clock.
+        public void OnNextTimer(Action onStarting, Action? onNextRead = null) =>
+            Interlocked.Exchange(ref _nextTimerHook, new TimerHook(onStarting, onNextRead));
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            Interlocked.Exchange(ref _onNextTimer, null)?.Invoke();
-
-            if (!_hasAdvanced)
-            {
-                _hasAdvanced = true;
-                Advance(_delta);
-            }
+            TimerHook? hook = Interlocked.Exchange(ref _nextTimerHook, null);
+            hook?.OnStarting.Invoke();
 
             ITimer timer = base.CreateTimer(callback, state, dueTime, period);
-            _isTimerStarted = true;
+
+            // Set only now, since starting the timer reads the clock as well
+            if (hook?.OnNextRead != null)
+                Interlocked.Exchange(ref _onNextRead, hook.OnNextRead);
 
             return timer;
         }
+
+        private sealed record TimerHook(Action OnStarting, Action? OnNextRead);
     }
 
     // Records the elapsed timeout, then aborts the sequence (as the base class does) or leaves it pending
