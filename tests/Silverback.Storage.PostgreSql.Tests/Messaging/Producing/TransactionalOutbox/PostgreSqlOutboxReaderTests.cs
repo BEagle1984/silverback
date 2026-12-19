@@ -173,6 +173,42 @@ public sealed class PostgreSqlOutboxReaderTests : PostgresTests
     }
 
     [Fact]
+    public async Task GetAsync_ShouldReturnItemsInInsertionOrder_WhenWrittenAtTheSameTime()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddPostgreSqlOutbox()));
+
+        SilverbackStorageInitializer storageInitializer = serviceProvider.GetRequiredService<SilverbackStorageInitializer>();
+        await storageInitializer.CreatePostgreSqlOutboxAsync(_outboxSettings);
+
+        byte[] expectedContents = [.. Enumerable.Range(0, 200).Select(i => (byte)i)];
+
+        foreach (byte content in expectedContents)
+        {
+            await _outboxWriter.AddAsync(new OutboxMessage([content], null, "test"));
+        }
+
+        IOutboxReaderFactory readerFactory = serviceProvider.GetRequiredService<IOutboxReaderFactory>();
+        IOutboxReader outboxReader = readerFactory.GetReader(_outboxSettings, serviceProvider);
+
+        List<byte> contents = [];
+
+        while (contents.Count < expectedContents.Length)
+        {
+            IDisposableAsyncEnumerable<OutboxMessage> messages = await outboxReader.GetAsync(10);
+            List<OutboxMessage> batch = await messages.ToListAsync();
+            batch.ShouldNotBeEmpty();
+
+            contents.AddRange(batch.Select(message => message.Content!.Single()));
+            await outboxReader.AcknowledgeAsync(batch);
+        }
+
+        contents.ShouldBe(expectedContents);
+    }
+
+    [Fact]
     public async Task GetLengthAsync_ShouldReturnCommittedItemsCount()
     {
         IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services

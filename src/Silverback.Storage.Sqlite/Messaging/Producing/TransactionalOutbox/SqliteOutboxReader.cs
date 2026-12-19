@@ -55,7 +55,7 @@ public class SqliteOutboxReader : IOutboxReader
                        "Headers," +
                        "EndpointName " +
                        $"FROM {settings.TableName} " +
-                       "ORDER BY Created LIMIT @Limit";
+                       "ORDER BY Created, Id LIMIT @Limit";
 
         _countQuerySql = $"SELECT COUNT(*) FROM {settings.TableName}";
 
