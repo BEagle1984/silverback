@@ -27,7 +27,7 @@ public interface IConsumerStatusInfo
     int ConsumedMessagesCount { get; }
 
     /// <summary>
-    ///     Gets the timestamp at which the latest message has been consumed.
+    ///     Gets the UTC timestamp at which the latest message has been consumed.
     /// </summary>
     DateTime? LatestConsumedMessageTimestamp { get; }
 

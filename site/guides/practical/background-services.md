@@ -14,7 +14,7 @@ Two base classes are available in the `Silverback.Background` namespace ([Silver
 - <xref:Silverback.Background.DistributedBackgroundService> acquires the lock and then calls `ExecuteLockedAsync` once. The lock is released when the method returns.
 - <xref:Silverback.Background.RecurringDistributedBackgroundService> acquires the lock and calls `ExecuteLockedAsync` repeatedly, waiting for the specified interval between two executions. The lock is held for as long as the instance keeps running.
 
-Both classes derive from `BackgroundService` and receive an <xref:Silverback.Lock.IDistributedLock> in their constructor. The lock is obtained from the <xref:Silverback.Lock.IDistributedLockFactory>, passing the settings of the desired lock implementation.
+Both classes derive from `BackgroundService` and receive an <xref:Silverback.Lock.IDistributedLock> in their constructor (the recurring one also the `TimeProvider` used to wait for the interval). The lock is obtained from the <xref:Silverback.Lock.IDistributedLockFactory>, passing the settings of the desired lock implementation.
 
 ## Implement the Service
 
@@ -30,12 +30,14 @@ public class CleanupService : RecurringDistributedBackgroundService
         IServiceProvider serviceProvider,
         IServiceScopeFactory serviceScopeFactory,
         IConfiguration configuration,
+        TimeProvider timeProvider,
         ISilverbackLogger<CleanupService> logger)
         : base(
             TimeSpan.FromMinutes(5),
             distributedLockFactory.GetDistributedLock(
                 new PostgreSqlAdvisoryLockSettings("cleanup", configuration.GetConnectionString("Default")!),
                 serviceProvider),
+            timeProvider,
             logger)
     {
         _serviceScopeFactory = serviceScopeFactory;

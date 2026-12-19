@@ -1,8 +1,10 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Silverback.Messaging.Broker;
 using Xunit;
@@ -14,7 +16,7 @@ public class ConsumerStatusInfoTests
     [Fact]
     public void History_ShouldBeRolledOver()
     {
-        ConsumerStatusInfo statusInfo = new();
+        ConsumerStatusInfo statusInfo = new(TimeProvider.System);
 
         for (int i = 0; i < 5; i++)
         {
@@ -34,7 +36,7 @@ public class ConsumerStatusInfoTests
     [Fact]
     public void History_ShouldReturnSnapshot()
     {
-        ConsumerStatusInfo statusInfo = new();
+        ConsumerStatusInfo statusInfo = new(TimeProvider.System);
         statusInfo.SetStarted();
 
         IReadOnlyCollection<IConsumerStatusChange> history = statusInfo.History;
@@ -49,7 +51,7 @@ public class ConsumerStatusInfoTests
     [InlineData(ConsumerStatus.Consuming)]
     public void RevertConnected_ShouldSetStarted_WhenConnected(ConsumerStatus status)
     {
-        ConsumerStatusInfo statusInfo = new();
+        ConsumerStatusInfo statusInfo = new(TimeProvider.System);
         statusInfo.SetStarted();
         statusInfo.SetConnected();
 
@@ -64,7 +66,7 @@ public class ConsumerStatusInfoTests
     [Fact]
     public void RevertConnected_ShouldNotChangeStatus_WhenStopped()
     {
-        ConsumerStatusInfo statusInfo = new();
+        ConsumerStatusInfo statusInfo = new(TimeProvider.System);
         statusInfo.SetStarted();
         statusInfo.SetConnected();
         statusInfo.SetStopped();
@@ -78,12 +80,41 @@ public class ConsumerStatusInfoTests
     [Fact]
     public void RevertConnected_ShouldNotChangeStatus_WhenStarted()
     {
-        ConsumerStatusInfo statusInfo = new();
+        ConsumerStatusInfo statusInfo = new(TimeProvider.System);
         statusInfo.SetStarted();
 
         statusInfo.RevertConnected();
 
         statusInfo.Status.ShouldBe(ConsumerStatus.Started);
         statusInfo.History.Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public void History_ShouldContainUtcTimestamps()
+    {
+        FakeTimeProvider timeProvider = new();
+        ConsumerStatusInfo statusInfo = new(timeProvider);
+        DateTime startTime = timeProvider.GetUtcNow().UtcDateTime;
+
+        statusInfo.SetStarted();
+        timeProvider.Advance(TimeSpan.FromMinutes(1));
+        statusInfo.SetConnected();
+
+        statusInfo.History.Select(change => change.Timestamp).ShouldBe([startTime, startTime.AddMinutes(1)]);
+        statusInfo.History.ShouldAllBe(change => change.Timestamp!.Value.Kind == DateTimeKind.Utc);
+    }
+
+    [Fact]
+    public void RecordConsumedMessage_ShouldSetUtcTimestamp()
+    {
+        FakeTimeProvider timeProvider = new();
+        timeProvider.SetLocalTimeZone(TimeZoneInfo.CreateCustomTimeZone("test", TimeSpan.FromHours(5), "test", "test"));
+        ConsumerStatusInfo statusInfo = new(timeProvider);
+
+        statusInfo.RecordConsumedMessage(null);
+
+        DateTime timestamp = statusInfo.LatestConsumedMessageTimestamp.ShouldNotBeNull();
+        timestamp.ShouldBe(timeProvider.GetUtcNow().UtcDateTime);
+        timestamp.Kind.ShouldBe(DateTimeKind.Utc);
     }
 }

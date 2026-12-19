@@ -34,8 +34,9 @@ internal class ConfluentProducerWrapper : BrokerClient, IConfluentProducerWrappe
         IConfluentProducerBuilder producerBuilder,
         KafkaProducerConfiguration configuration,
         IBrokerClientCallbacksInvoker brokerClientCallbacksInvoker,
+        TimeProvider timeProvider,
         ISilverbackLogger<ConfluentProducerWrapper> logger)
-        : base(name, logger)
+        : base(name, timeProvider, logger)
     {
         Configuration = Check.NotNull(configuration);
         Check.NotNull(brokerClientCallbacksInvoker);

@@ -14,7 +14,7 @@ public sealed class InMemoryTransactionManagerTests : IDisposable
 {
     private const string BootstrapServers = "PLAINTEXT://mock";
 
-    private readonly InMemoryTopicCollection _topics = new(new MockedKafkaOptions { DefaultPartitionsCount = 1 });
+    private readonly InMemoryTopicCollection _topics = new(new MockedKafkaOptions { DefaultPartitionsCount = 1 }, TimeProvider.System);
 
     private readonly InMemoryTransactionManager _transactionManager;
 

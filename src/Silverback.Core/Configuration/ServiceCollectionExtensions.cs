@@ -1,7 +1,9 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Silverback.Diagnostics;
 using Silverback.Lock;
@@ -45,7 +47,8 @@ public static class ServiceCollectionExtensions
                 .AddLogger()
                 .AddArgumentResolvers()
                 .AddReturnValueHandlers()
-                .AddSingleton<IHostedService, SubscribedMethodsLoaderService>();
+                .AddSingleton<IHostedService, SubscribedMethodsLoaderService>()
+                .TryAddSingleton(TimeProvider.System);
         }
 
         return new SilverbackBuilder(services)

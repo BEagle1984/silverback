@@ -262,6 +262,7 @@ public partial class MqttConsumerTests
                 _nativeClient,
                 configuration,
                 Substitute.For<IBrokerClientCallbacksInvoker>(),
+                TimeProvider.System,
                 Substitute.For<ISilverbackLogger>());
 
             IBrokerBehaviorsProvider<IConsumerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>();
@@ -273,7 +274,7 @@ public partial class MqttConsumerTests
                 Client,
                 configuration,
                 behaviors,
-                Substitute.For<IServiceProvider>(),
+                ServiceProviderHelper.GetSubstitute(),
                 new SilverbackLogger<MqttConsumer>(new MappedLevelsLogger<MqttConsumer>([], Logger)));
 
             // Added after the consumer, which updates its status in its own handler

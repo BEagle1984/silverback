@@ -7,11 +7,6 @@ namespace Silverback.Messaging.Broker;
 
 internal sealed class ConsumerStatusChange : IConsumerStatusChange
 {
-    public ConsumerStatusChange(ConsumerStatus status)
-        : this(status, DateTime.UtcNow)
-    {
-    }
-
     public ConsumerStatusChange(ConsumerStatus status, DateTime timestamp)
     {
         Status = status;

@@ -897,7 +897,7 @@ public class IntegrationLoggerExtensionsTests
 
         public IReadOnlyCollection<ConsumerEndpointConfiguration> EndpointsConfiguration { get; } = [];
 
-        public IConsumerStatusInfo StatusInfo { get; } = new ConsumerStatusInfo();
+        public IConsumerStatusInfo StatusInfo { get; } = new ConsumerStatusInfo(TimeProvider.System);
 
         public ValueTask TriggerReconnectAsync() => throw new NotSupportedException();
 

@@ -26,7 +26,7 @@ public class MockedConsumerGroupsCollectionTests
     [Fact]
     public void Get_ShouldReturnSameGroup_WhenGroupIdAndBootstrapServersMatch()
     {
-        MockedConsumerGroupsCollection groups = new(new InMemoryTopicCollection(new MockedKafkaOptions()));
+        MockedConsumerGroupsCollection groups = new(new InMemoryTopicCollection(new MockedKafkaOptions(), TimeProvider.System));
 
         IMockedConsumerGroup group = groups.Get(
             new ConsumerConfig
@@ -51,7 +51,7 @@ public class MockedConsumerGroupsCollectionTests
     [Fact]
     public void GetEnumerator_ShouldEnumerateGroups()
     {
-        MockedConsumerGroupsCollection groups = new(new InMemoryTopicCollection(new MockedKafkaOptions()));
+        MockedConsumerGroupsCollection groups = new(new InMemoryTopicCollection(new MockedKafkaOptions(), TimeProvider.System));
         IMockedConsumerGroup group1 = groups.Get("group1", BootstrapServers);
         IMockedConsumerGroup group2 = groups.Get("group2", BootstrapServers);
 
@@ -90,7 +90,7 @@ public class MockedConsumerGroupsCollectionTests
             DefaultPartitionsCount = 1,
             PartitionsAssignmentDelay = TimeSpan.Zero
         };
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
         MockedConsumerGroupsCollection groups = new(topics);
         MockedConsumerGroup patternGroup = (MockedConsumerGroup)groups.Get("pattern-group", BootstrapServers);
         MockedConsumerGroup nameGroup = (MockedConsumerGroup)groups.Get("name-group", BootstrapServers);
@@ -145,7 +145,7 @@ public class MockedConsumerGroupsCollectionTests
             DefaultPartitionsCount = 1,
             PartitionsAssignmentDelay = TimeSpan.Zero
         };
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
         MockedConsumerGroupsCollection groups = new(topics);
         MockedConsumerGroup group = (MockedConsumerGroup)groups.Get("group", BootstrapServers);
         MockedConfluentConsumer consumer = GetConsumer(group, BootstrapServers, topics, options);
@@ -185,7 +185,7 @@ public class MockedConsumerGroupsCollectionTests
             DefaultPartitionsCount = 1,
             PartitionsAssignmentDelay = TimeSpan.Zero
         };
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
         MockedConsumerGroupsCollection groups = new(topics);
         MockedConsumerGroup group = (MockedConsumerGroup)groups.Get("group", BootstrapServers);
         MockedConfluentConsumer consumer = GetConsumer(group, BootstrapServers, topics, options);

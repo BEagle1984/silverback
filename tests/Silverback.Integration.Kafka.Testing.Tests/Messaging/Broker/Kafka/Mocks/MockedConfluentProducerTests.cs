@@ -31,7 +31,7 @@ public class MockedConfluentProducerTests
         ["SetSaslCredentials"] = producer => producer.SetSaslCredentials("user", "password")
     };
 
-    private readonly InMemoryTopicCollection _topics = new(new MockedKafkaOptions { DefaultPartitionsCount = 3 });
+    private readonly InMemoryTopicCollection _topics = new(new MockedKafkaOptions { DefaultPartitionsCount = 3 }, TimeProvider.System);
 
     private readonly InMemoryTransactionManager _transactionManager;
 
@@ -247,7 +247,7 @@ public class MockedConfluentProducerTests
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The action is invoked before the producer is disposed")]
     public void Produce_ShouldThrow_WhenDeliveryHandlerIsSpecifiedAndDeliveryReportsAreDisabled()
     {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         using MockedConfluentProducer producer = new(
             new ProducerConfig
             {
@@ -266,7 +266,7 @@ public class MockedConfluentProducerTests
     [Fact]
     public void Produce_ShouldProduce_WhenNoDeliveryHandlerIsSpecifiedAndDeliveryReportsAreDisabled()
     {
-        InMemoryTopicCollection topics = new(new MockedKafkaOptions());
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
         using MockedConfluentProducer producer = new(
             new ProducerConfig
             {

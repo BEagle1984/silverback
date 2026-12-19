@@ -68,6 +68,7 @@ public sealed partial class BrokerOptionsBuilder
                     settings,
                     outboxWorker,
                     distributedLock,
+                    serviceProvider.GetRequiredService<TimeProvider>(),
                     serviceProvider.GetRequiredService<ISilverbackLogger<OutboxWorkerService>>());
             });
 

@@ -14,6 +14,8 @@ namespace Silverback.Messaging.Broker;
 /// <inheritdoc cref="IBrokerClient" />
 public abstract class BrokerClient : IBrokerClient
 {
+    private readonly TimeProvider _timeProvider;
+
     private readonly ISilverbackLogger _logger;
 
     // Makes the disconnect requests atomic with the connect requests and with the connect setting the status after ConnectCoreAsync,
@@ -49,12 +51,16 @@ public abstract class BrokerClient : IBrokerClient
     /// <param name="name">
     ///     The client name. Must not be empty.
     /// </param>
+    /// <param name="timeProvider">
+    ///     The <see cref="TimeProvider" /> used to wait before retrying a failed reconnection.
+    /// </param>
     /// <param name="logger">
     ///     The <see cref="ISilverbackLogger" />.
     /// </param>
-    protected BrokerClient(string name, ISilverbackLogger logger)
+    protected BrokerClient(string name, TimeProvider timeProvider, ISilverbackLogger logger)
     {
         Name = Check.NotNullOrEmpty(name);
+        _timeProvider = Check.NotNull(timeProvider);
         _logger = Check.NotNull(logger);
     }
 
@@ -447,7 +453,7 @@ public abstract class BrokerClient : IBrokerClient
             _logger.LogBrokerClientReconnectError(this, BrokerConstants.ConsumerReconnectRetryDelay, ex);
 
             // A disconnect during the delay stops the retries, as when it happens during the connect
-            await Task.Delay(BrokerConstants.ConsumerReconnectRetryDelay, disconnectCancellationToken)
+            await _timeProvider.DelayAsync(BrokerConstants.ConsumerReconnectRetryDelay, disconnectCancellationToken)
                 .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
             if (disconnectCancellationToken.IsCancellationRequested)

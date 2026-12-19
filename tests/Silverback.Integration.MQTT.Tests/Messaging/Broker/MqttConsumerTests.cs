@@ -238,6 +238,7 @@ public partial class MqttConsumerTests
             nativeClient,
             configuration,
             callbacksInvoker,
+            TimeProvider.System,
             Substitute.For<ISilverbackLogger>());
         IBrokerBehaviorsProvider<IConsumerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>();
         behaviors.GetBehaviorsList().Returns([]);
@@ -247,7 +248,7 @@ public partial class MqttConsumerTests
             client,
             configuration,
             behaviors,
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             new SilverbackLogger<MqttConsumer>(new MappedLevelsLogger<MqttConsumer>([], loggerSubstitute)));
 
         await client.ConnectAsync();
@@ -845,6 +846,7 @@ public partial class MqttConsumerTests
             Substitute.For<IMqttClient>(),
             configuration,
             Substitute.For<IBrokerClientCallbacksInvoker>(),
+            TimeProvider.System,
             Substitute.For<ISilverbackLogger>());
         IBrokerBehaviorsProvider<IConsumerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>();
         behaviors.GetBehaviorsList().Returns([]);
@@ -852,7 +854,7 @@ public partial class MqttConsumerTests
             client,
             configuration,
             behaviors,
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<MqttConsumer>>());
 
         consumer.DisposeFromFinalizer();
@@ -942,6 +944,7 @@ public partial class MqttConsumerTests
                 _nativeClient,
                 configuration,
                 Substitute.For<IBrokerClientCallbacksInvoker>(),
+                TimeProvider.System,
                 Substitute.For<ISilverbackLogger>());
             Client.Subscribed.AddHandler(_ =>
             {
@@ -957,7 +960,7 @@ public partial class MqttConsumerTests
                 Client,
                 configuration,
                 behaviors,
-                Substitute.For<IServiceProvider>(),
+                ServiceProviderHelper.GetSubstitute(),
                 Substitute.For<ISilverbackLogger<MqttConsumer>>());
         }
 
@@ -1148,6 +1151,7 @@ public partial class MqttConsumerTests
                 _nativeClient,
                 configuration,
                 Substitute.For<IBrokerClientCallbacksInvoker>(),
+                TimeProvider.System,
                 Substitute.For<ISilverbackLogger>());
 
             IBrokerBehaviorsProvider<IConsumerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>();
@@ -1164,7 +1168,7 @@ public partial class MqttConsumerTests
                 Client,
                 configuration,
                 behaviors,
-                Substitute.For<IServiceProvider>(),
+                ServiceProviderHelper.GetSubstitute(),
                 Substitute.For<ISilverbackLogger<MqttConsumer>>());
 
             // Added after the consumer, which updates its status in its own handler
@@ -1424,6 +1428,7 @@ public partial class MqttConsumerTests
                 _nativeClient,
                 configuration,
                 Substitute.For<IBrokerClientCallbacksInvoker>(),
+                TimeProvider.System,
                 Substitute.For<ISilverbackLogger>());
 
             IBrokerBehaviorsProvider<IConsumerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>();
@@ -1433,7 +1438,7 @@ public partial class MqttConsumerTests
                 Client,
                 configuration,
                 behaviors,
-                Substitute.For<IServiceProvider>(),
+                ServiceProviderHelper.GetSubstitute(),
                 Substitute.For<ISilverbackLogger<MqttConsumer>>());
         }
 

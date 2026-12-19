@@ -114,7 +114,7 @@ public class BrokerClientsConnectorTests
         private int _disconnectCount;
 
         public TestBrokerClient()
-            : base("test-client", Substitute.For<ISilverbackLogger>())
+            : base("test-client", TimeProvider.System, Substitute.For<ISilverbackLogger>())
         {
         }
 

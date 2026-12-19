@@ -261,6 +261,46 @@ Helper.Spy.InboundEnvelopes.Count.ShouldBe(1);
 > Call `BypassOutbox` inside the `WithConnectionToMessageBroker` callback, after any other method overriding the outbox, such as `UseInMemoryOutbox`: the last override wins.
 > If an outbox worker is registered anyway, its distributed lock may still use the database.
 
+## Controlling the Time
+
+Silverback reads the clock and waits for its delays and timeouts through the `TimeProvider` registered in the service collection (`TimeProvider.System` by default). Register the `FakeTimeProvider` of the [Microsoft.Extensions.TimeProvider.Testing](https://www.nuget.org/packages/Microsoft.Extensions.TimeProvider.Testing) package to test the time-based behaviors, such as the retry delays, the batch max wait time, the sequence timeout or the interval of the outbox worker, without waiting for the actual time to elapse.
+
+```csharp
+var timeProvider = new FakeTimeProvider();
+
+services
+    .AddSingleton<TimeProvider>(timeProvider)
+    .AddSilverback()
+    .WithConnectionToMessageBroker(options => options.AddMockedKafka())
+    .AddKafkaClients(
+        clients => clients
+            .WithBootstrapServers("PLAINTEXT://tests")
+            .AddConsumer(
+                consumer => consumer
+                    .WithGroupId("test-consumer")
+                    .Consume<SomeMessage>(
+                        endpoint => endpoint
+                            .ConsumeFrom("test-topic")
+                            .EnableBatchProcessing(100, TimeSpan.FromMinutes(5)))));
+
+// Produce some messages and wait until the subscriber receives them, then complete the batch without waiting for 5 minutes
+timeProvider.Advance(TimeSpan.FromMinutes(5));
+```
+
+> [!Important]
+> A delay or timeout is measured from when it starts, so advance the clock only afterward: the batch above would never complete if the clock were advanced before its first message is consumed. Wait for the subscriber itself to receive the messages, since `WaitUntilAllMessagesAreConsumedAsync` also waits for the pending batches and retries to complete.
+>
+> When the test can't know whether the delay has started (e.g. a retry delay starts only after the subscriber has thrown and the transaction has been rolled back), advance the clock in small steps until the expected outcome is reached. This also covers the outbox worker, which starts its interval only after the rest of the retry delay has elapsed. Advance by whole milliseconds, the resolution of the delays. Don't use the `AutoAdvanceAmount` of the `FakeTimeProvider`, which can run the code of the test waiting for a delay while Silverback reads the clock.
+
+The clock of the `FakeTimeProvider` stands still until the test advances it. This also applies to the internal delays, such as the interval at which a lost MQTT connection is detected and reconnected, and a Kafka rebalance still waits for the pending retry delays. The following times don't depend on it:
+
+- the timeouts of the [testing helpers](#testing-helpers), such as `WaitUntilAllMessagesAreConsumedAsync`
+- the delays simulated by the mocked brokers, such as the partitions assignment delay and the auto-commit interval of the mocked Kafka, or the connection delay of the mocked MQTT
+- the intervals and the expiration of the distributed locks
+- the timeouts that protect from a broker that doesn't respond, such as the Kafka stall detection or the MQTT connection and acknowledgment timeouts
+
+The timestamps of the messages written to the mocked Kafka topics follow the `TimeProvider` instead.
+
 ## Kafka Specifics
 
 ### Auto-Commit Interval

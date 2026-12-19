@@ -31,9 +31,10 @@ public static partial class BrokerOptionsBuilderMemoryExtensions
         (OutboxReaderFactory readerFactory, OutboxWriterFactory writerFactory, InMemoryOutboxFactory outboxFactory) =
             AddInMemoryOutboxFactories(builder);
 
-        readerFactory.OverrideFactories((settings, _) => new InMemoryOutboxReader(outboxFactory.GetOutbox(settings)));
+        readerFactory.OverrideFactories((settings, serviceProvider) => new InMemoryOutboxReader(
+            outboxFactory.GetOutbox(settings, serviceProvider.GetRequiredService<TimeProvider>())));
         writerFactory.OverrideFactories((settings, serviceProvider) => new InMemoryOutboxWriter(
-            outboxFactory.GetOutbox(settings),
+            outboxFactory.GetOutbox(settings, serviceProvider.GetRequiredService<TimeProvider>()),
             serviceProvider.GetRequiredService<ISilverbackLogger<InMemoryOutboxWriter>>()));
 
         return builder;
@@ -69,12 +70,15 @@ public static partial class BrokerOptionsBuilderMemoryExtensions
         InMemoryOutboxFactory outboxFactory = GetInMemoryOutboxFactory(builder);
 
         if (!readerFactory.HasFactory<InMemoryOutboxSettings>())
-            readerFactory.AddFactory<InMemoryOutboxSettings>((settings, _) => new InMemoryOutboxReader(outboxFactory.GetOutbox(settings)));
+        {
+            readerFactory.AddFactory<InMemoryOutboxSettings>((settings, serviceProvider) => new InMemoryOutboxReader(
+                outboxFactory.GetOutbox(settings, serviceProvider.GetRequiredService<TimeProvider>())));
+        }
 
         if (!writerFactory.HasFactory<InMemoryOutboxSettings>())
         {
             writerFactory.AddFactory<InMemoryOutboxSettings>((settings, serviceProvider) => new InMemoryOutboxWriter(
-                outboxFactory.GetOutbox(settings),
+                outboxFactory.GetOutbox(settings, serviceProvider.GetRequiredService<TimeProvider>()),
                 serviceProvider.GetRequiredService<ISilverbackLogger<InMemoryOutboxWriter>>()));
         }
 

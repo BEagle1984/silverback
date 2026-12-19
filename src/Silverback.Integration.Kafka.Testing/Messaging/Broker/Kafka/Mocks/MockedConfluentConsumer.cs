@@ -14,6 +14,8 @@ using Silverback.Util;
 
 namespace Silverback.Messaging.Broker.Kafka.Mocks;
 
+// The simulated delays and polls elapse in real time instead of following the injected TimeProvider, since the consumers couldn't
+// otherwise be assigned any partition, consume or commit in a test whose fake clock is frozen
 internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 {
     private readonly IInMemoryTopicCollection _topics;

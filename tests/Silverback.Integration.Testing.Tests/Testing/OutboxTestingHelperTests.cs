@@ -500,6 +500,7 @@ public class OutboxTestingHelperTests
                     },
                     worker,
                     new FakeLock(),
+                    TimeProvider.System,
                     new SilverbackLoggerSubstitute<OutboxWorkerService>()));
 
             return worker;

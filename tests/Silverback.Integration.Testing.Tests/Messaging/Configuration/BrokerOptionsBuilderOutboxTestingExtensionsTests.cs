@@ -29,6 +29,7 @@ public class BrokerOptionsBuilderOutboxTestingExtensionsTests
             new OutboxWorkerSettings(new TestOutboxSettings(), null),
             Substitute.For<IOutboxWorker>(),
             Substitute.For<IDistributedLock>(),
+            TimeProvider.System,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
         ServiceCollection services = new();
         services

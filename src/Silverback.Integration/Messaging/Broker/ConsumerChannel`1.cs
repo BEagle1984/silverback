@@ -97,6 +97,8 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
             if (!await channel.Writer.WaitToWriteAsync(cancellationToken).ConfigureAwait(false))
                 throw new ChannelClosedException();
 
+            // Waits for the reader to progress rather than for a time to elapse: polled in real time, not to block the writer while the
+            // clock of an injected TimeProvider is frozen
             if (overflowPending)
                 await Task.Delay(10, cancellationToken).ConfigureAwait(false);
         }

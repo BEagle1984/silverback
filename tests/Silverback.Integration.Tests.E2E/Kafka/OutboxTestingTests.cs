@@ -359,7 +359,9 @@ public class OutboxTestingTests : KafkaTests
                 OutboxReaderFactory readerFactory = options.SilverbackBuilder.Services.GetSingletonServiceInstance<OutboxReaderFactory>()!;
                 InMemoryOutboxFactory outboxFactory = options.SilverbackBuilder.Services.GetSingletonServiceInstance<InMemoryOutboxFactory>()!;
                 readerFactory.OverrideFactories(
-                    (settings, _) => new GatedOutboxReader(new InMemoryOutboxReader(outboxFactory.GetOutbox(settings)), replyStored.Task));
+                    (settings, serviceProvider) => new GatedOutboxReader(
+                        new InMemoryOutboxReader(outboxFactory.GetOutbox(settings, serviceProvider.GetRequiredService<TimeProvider>())),
+                        replyStored.Task));
             })
             .AddKafkaClients(clients => clients
                 .WithBootstrapServers("PLAINTEXT://e2e")

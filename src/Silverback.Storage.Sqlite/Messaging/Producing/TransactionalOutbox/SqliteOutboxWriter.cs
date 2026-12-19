@@ -19,6 +19,8 @@ public class SqliteOutboxWriter : IOutboxWriter
 {
     private readonly SqliteOutboxSettings _settings;
 
+    private readonly TimeProvider _timeProvider;
+
     private readonly SqliteDataAccess _dataAccess;
 
     private readonly string _insertSql;
@@ -29,9 +31,13 @@ public class SqliteOutboxWriter : IOutboxWriter
     /// <param name="settings">
     ///     The outbox settings.
     /// </param>
-    public SqliteOutboxWriter(SqliteOutboxSettings settings)
+    /// <param name="timeProvider">
+    ///     The <see cref="TimeProvider" /> used to set the creation timestamp of the messages.
+    /// </param>
+    public SqliteOutboxWriter(SqliteOutboxSettings settings, TimeProvider timeProvider)
     {
         _settings = Check.NotNull(settings);
+        _timeProvider = Check.NotNull(timeProvider);
         _dataAccess = new SqliteDataAccess(settings.ConnectionString);
 
         _insertSql = $"INSERT INTO {settings.TableName} (" +
@@ -68,7 +74,7 @@ public class SqliteOutboxWriter : IOutboxWriter
                 },
                 new SqliteParameter("@Created", SqliteType.Integer)
                 {
-                    Value = DateTime.UtcNow
+                    Value = _timeProvider.GetUtcNow().UtcDateTime
                 }
             ],
             _settings.DbCommandTimeout,
@@ -93,7 +99,7 @@ public class SqliteOutboxWriter : IOutboxWriter
                 new SqliteParameter("@EndpointName", SqliteType.Text),
                 new SqliteParameter("@Created", SqliteType.Integer)
                 {
-                    Value = DateTime.UtcNow
+                    Value = _timeProvider.GetUtcNow().UtcDateTime
                 }
             ],
             (outboxMessage, parameters) =>
@@ -124,7 +130,7 @@ public class SqliteOutboxWriter : IOutboxWriter
                 new SqliteParameter("@EndpointName", SqliteType.Text),
                 new SqliteParameter("@Created", SqliteType.Integer)
                 {
-                    Value = DateTime.UtcNow
+                    Value = _timeProvider.GetUtcNow().UtcDateTime
                 }
             ],
             (outboxMessage, parameters) =>

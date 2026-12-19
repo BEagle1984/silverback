@@ -35,6 +35,8 @@ public class MqttClientWrapperTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
 
+    private static readonly TimeSpan ConnectionMonitorInterval = TimeSpan.FromMilliseconds(500);
+
     [Theory]
     [InlineData(MqttClientSubscribeResultCode.NotAuthorized)]
     [InlineData(MqttClientSubscribeResultCode.UnspecifiedError)] // The only failure code of MQTT 3.1.1 (0x80)
@@ -66,7 +68,7 @@ public class MqttClientWrapperTests
             .WithClientId("test-client")
             .Consume(endpoint => endpoint.ConsumeFrom("topic1", "topic2/#", "topic3"))
             .Build();
-        MqttClientWrapper client = new("client1", nativeClient, configuration, Substitute.For<IBrokerClientCallbacksInvoker>(), logger);
+        MqttClientWrapper client = new("client1", nativeClient, configuration, Substitute.For<IBrokerClientCallbacksInvoker>(), TimeProvider.System, logger);
 
         client.SubscribedTopicsFilters.Select(filter => filter.Topic).ShouldBe(["topic1", "topic2/#", "topic3"]);
 
@@ -128,6 +130,7 @@ public class MqttClientWrapperTests
             nativeClient,
             configuration,
             callbacksInvoker,
+            TimeProvider.System,
             Substitute.For<ISilverbackLogger>());
         bool subscribed = false;
         client.Subscribed.AddHandler(_ =>
@@ -521,6 +524,7 @@ public class MqttClientWrapperTests
         await harness.ConnectAsync();
         harness.LoseConnection();
         publishing.SetResult(harness.ProduceAsync(1));
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
 
         await cleanedUp.Task.WaitAsync(Timeout);
 
@@ -528,6 +532,7 @@ public class MqttClientWrapperTests
         await WaitUntilAsync(() => harness.ConnectionAttempts >= 2);
         harness.RestoreConnection();
         harness.ReleasePublish.TrySetResult(true);
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
         await harness.ProduceAsync(2).WaitAsync(Timeout);
         harness.Published.ToArray().ShouldBe([2]);
     }
@@ -550,10 +555,13 @@ public class MqttClientWrapperTests
         {
             int previousAttempts = harness.ConnectionAttempts;
             harness.LoseConnection();
-            await WaitUntilAsync(() => harness.ConnectionAttempts >= previousAttempts + 2);
+            await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+            await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+            await WaitUntilAsync(() => harness.ConnectionAttempts == previousAttempts + 2);
             notifications.ShouldBe(loss);
 
             harness.RestoreConnection();
+            await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
             await harness.ProduceAsync((byte)loss).WaitAsync(Timeout);
             notifications.ShouldBe(loss);
         }
@@ -592,6 +600,7 @@ public class MqttClientWrapperTests
                 }
             });
         harness.LoseConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
 
         (await disconnected.Task.WaitAsync(Timeout)).ShouldBeTrue();
 
@@ -617,6 +626,8 @@ public class MqttClientWrapperTests
         });
         await harness.ConnectAsync();
         harness.LoseConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
 
         await cleanedUp.Task.WaitAsync(Timeout);
         notifications.ShouldBe(2);
@@ -624,6 +635,7 @@ public class MqttClientWrapperTests
         // Wait until the wrapper has returned from the cleanup callback before publishing again
         await WaitUntilAsync(() => harness.ConnectionAttempts >= 2);
         harness.RestoreConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
         harness.ReleasePublish.TrySetResult(true);
         await harness.ProduceAsync(1).WaitAsync(Timeout);
         notifications.ShouldBe(2);
@@ -644,9 +656,13 @@ public class MqttClientWrapperTests
         });
         await harness.ConnectAsync();
         harness.LoseConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
 
         await stopped.Task.WaitAsync(Timeout);
-        await Task.Delay(TimeSpan.FromSeconds(1));
+
+        // Give the connection loop the time to reconnect, if it still did
+        await Task.Delay(100);
+        harness.TimeProvider.Advance(ConnectionMonitorInterval);
 
         harness.ConnectionAttempts.ShouldBe(1);
         harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
@@ -712,6 +728,7 @@ public class MqttClientWrapperTests
         await harness.ConnectAsync();
         harness.BlockNextConnection();
         harness.DropConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
         await harness.ConnectionStarted.Task.WaitAsync(Timeout);
 
         Task disconnectTask = harness.Client.DisconnectAsync().AsTask();
@@ -737,7 +754,9 @@ public class MqttClientWrapperTests
         await using SubscriberHarness harness = new();
         harness.ReportNotConnectedOnce = true;
 
-        await harness.ConnectAsync();
+        Task connecting = harness.ConnectAsync();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        await connecting;
 
         harness.Client.IsConnected.ShouldBeTrue();
         harness.Logger.Received(
@@ -756,10 +775,11 @@ public class MqttClientWrapperTests
 
         await harness.ConnectionCanceled.Task.WaitAsync(Timeout);
         harness.UnblockConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
         await connecting;
 
         harness.Client.IsConnected.ShouldBeTrue();
-        harness.ConnectionAttempts.ShouldBeGreaterThanOrEqualTo(2);
+        harness.ConnectionAttempts.ShouldBe(2);
         harness.Logger.Received(
             LogLevel.Warning,
             typeof(OperationCanceledException),
@@ -778,7 +798,9 @@ public class MqttClientWrapperTests
         harness.FailPendingSubscribe(new InvalidOperationException("Subscribe failed."));
 
         // The failure is logged before the subscription is retried
-        await harness.ConnectAsync();
+        Task connecting = harness.ConnectAsync();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        await connecting;
 
         harness.Logger.Received(
             LogLevel.Warning,
@@ -832,10 +854,18 @@ public class MqttClientWrapperTests
         });
 
         await harness.Client.ConnectAsync();
+
+        for (int i = 0; i < failures; i++)
+        {
+            setupCompleted.Task.IsCompleted.ShouldBeFalse();
+            await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        }
+
         await setupCompleted.Task.WaitAsync(Timeout);
 
-        // Give the connection loop the time to run a step again, if it still did
-        await Task.Delay(TimeSpan.FromSeconds(1));
+        // Let the connection loop run twice more, which doesn't run any step again
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
 
         connectedCount.ShouldBe(expectedConnectedCount);
         harness.NativeCalls.ToArray().ShouldBe(Enumerable.Repeat("Subscribe", expectedSubscribeCount));
@@ -876,14 +906,15 @@ public class MqttClientWrapperTests
         try
         {
             await harness.Client.ConnectAsync();
-            await WaitUntilAsync(() => CountSubscribeCalls(harness) >= 2);
+            await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+            await WaitUntilAsync(() => CountSubscribeCalls(harness) == 2);
             disconnectTask = harness.Client.DisconnectAsync().AsTask();
             await disconnectingStarted.Task.WaitAsync(Timeout);
 
-            // Let a retry already in progress complete, then give the connection loop the time to retry again, if it still did
-            await Task.Delay(TimeSpan.FromMilliseconds(600));
+            // The connection loop keeps running until the client is disconnected, without retrying
             subscribeCount = CountSubscribeCalls(harness);
-            await Task.Delay(TimeSpan.FromSeconds(1));
+            await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+            await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
 
             CountSubscribeCalls(harness).ShouldBe(subscribeCount);
         }
@@ -894,7 +925,10 @@ public class MqttClientWrapperTests
         }
 
         await disconnectTask.WaitAsync(Timeout);
-        await Task.Delay(TimeSpan.FromSeconds(1));
+
+        // Give the connection loop the time to retry, if it still did
+        harness.TimeProvider.Advance(ConnectionMonitorInterval);
+        await Task.Delay(100);
 
         CountSubscribeCalls(harness).ShouldBe(subscribeCount);
 
@@ -937,6 +971,7 @@ public class MqttClientWrapperTests
         await harness.Client.ConnectAsync();
         await subscribedFailed.Task.WaitAsync(Timeout);
         harness.DropConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
         await subscribedAfterReconnect.Task.WaitAsync(Timeout);
 
         connectedCount.ShouldBe(2);
@@ -973,8 +1008,9 @@ public class MqttClientWrapperTests
         await harness.ConnectAsync();
         await callbackInvoked.Task.WaitAsync(Timeout);
 
-        // Give the connection loop the time to retry the setup, if it still did
-        await Task.Delay(TimeSpan.FromSeconds(1));
+        // Let the connection loop run twice more, which doesn't retry the setup
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
 
         callbackCount.ShouldBe(1);
         subscribedCount.ShouldBe(1);
@@ -1095,6 +1131,7 @@ public class MqttClientWrapperTests
             nativeClient,
             configuration,
             callbacksInvoker,
+            TimeProvider.System,
             Substitute.For<ISilverbackLogger>());
         TaskCompletionSource<bool> connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
         client.Connected.AddHandler(_ =>
@@ -1422,6 +1459,7 @@ public class MqttClientWrapperTests
                 _nativeClient,
                 configure?.Invoke(configuration) ?? configuration,
                 callbacksInvoker ?? Substitute.For<IBrokerClientCallbacksInvoker>(),
+                TimeProvider,
                 Logger);
 
             Client.Subscribed.AddHandler(_ =>
@@ -1431,6 +1469,8 @@ public class MqttClientWrapperTests
                 return ValueTask.CompletedTask;
             });
         }
+
+        public ObservableFakeTimeProvider TimeProvider { get; } = new();
 
         public MqttClientWrapper Client { get; }
 
@@ -1610,6 +1650,7 @@ public class MqttClientWrapperTests
                 _nativeClient,
                 configuration,
                 Substitute.For<IBrokerClientCallbacksInvoker>(),
+                TimeProvider,
                 logger ?? Logger);
             IBrokerBehaviorsProvider<IProducerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IProducerBehavior>>();
             behaviors.GetBehaviorsList().Returns([]);
@@ -1628,6 +1669,8 @@ public class MqttClientWrapperTests
                 return ValueTask.CompletedTask;
             });
         }
+
+        public ObservableFakeTimeProvider TimeProvider { get; } = new();
 
         public MqttClientWrapper Client { get; }
 

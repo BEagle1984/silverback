@@ -22,6 +22,7 @@ internal sealed class OutboxTestingHelper : IOutboxTestingHelper
 {
     private const int ClearBatchSize = 1000;
 
+    // In real time, like the waits of the TestingHelper
     private static readonly TimeSpan DefaultWaitTimeout = TimeSpan.FromSeconds(30);
 
     private readonly IServiceProvider _serviceProvider;

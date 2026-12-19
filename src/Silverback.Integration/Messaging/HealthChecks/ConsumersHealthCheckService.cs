@@ -16,6 +16,8 @@ public class ConsumersHealthCheckService : IConsumersHealthCheckService
 {
     private readonly IConsumerCollection _consumerCollection;
 
+    private readonly TimeProvider _timeProvider;
+
     private bool _applicationIsStopping;
 
     /// <summary>
@@ -27,10 +29,17 @@ public class ConsumersHealthCheckService : IConsumersHealthCheckService
     /// <param name="applicationLifetime">
     ///     The <see cref="IHostApplicationLifetime" /> used to track the application shutdown.
     /// </param>
-    public ConsumersHealthCheckService(IConsumerCollection consumerCollection, IHostApplicationLifetime applicationLifetime)
+    /// <param name="timeProvider">
+    ///     The <see cref="TimeProvider" /> used to check whether the grace period elapsed.
+    /// </param>
+    public ConsumersHealthCheckService(
+        IConsumerCollection consumerCollection,
+        IHostApplicationLifetime applicationLifetime,
+        TimeProvider timeProvider)
     {
         _consumerCollection = Check.NotNull(consumerCollection);
         Check.NotNull(applicationLifetime);
+        _timeProvider = Check.NotNull(timeProvider);
 
         applicationLifetime.ApplicationStopping.Register(() => _applicationIsStopping = true);
     }
@@ -50,10 +59,10 @@ public class ConsumersHealthCheckService : IConsumersHealthCheckService
         return Task.FromResult(disconnectedConsumers);
     }
 
-    private static bool IsDisconnected(IConsumer consumer, ConsumerStatus minStatus, TimeSpan gracePeriod) =>
+    private bool IsDisconnected(IConsumer consumer, ConsumerStatus minStatus, TimeSpan gracePeriod) =>
         consumer.StatusInfo.Status < minStatus &&
         (gracePeriod == TimeSpan.Zero || consumer.StatusInfo.History.Count == 0 || GracePeriodElapsed(consumer, gracePeriod));
 
-    private static bool GracePeriodElapsed(IConsumer consumer, TimeSpan gracePeriod) =>
-        consumer.StatusInfo.History.Last().Timestamp < DateTime.UtcNow.Subtract(gracePeriod);
+    private bool GracePeriodElapsed(IConsumer consumer, TimeSpan gracePeriod) =>
+        consumer.StatusInfo.History.Last().Timestamp <= _timeProvider.GetUtcNow().UtcDateTime.Subtract(gracePeriod);
 }

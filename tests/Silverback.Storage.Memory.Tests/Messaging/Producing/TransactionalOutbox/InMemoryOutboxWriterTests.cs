@@ -46,7 +46,7 @@ public class InMemoryOutboxWriterTests
         await outboxWriter.AddAsync(outboxMessage3);
 
         InMemoryOutboxFactory outboxFactory = serviceProvider.GetRequiredService<InMemoryOutboxFactory>();
-        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings);
+        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings, serviceProvider.GetRequiredService<TimeProvider>());
         outbox.Get(10).ShouldBe([outboxMessage1, outboxMessage2, outboxMessage3]);
     }
 
@@ -67,7 +67,7 @@ public class InMemoryOutboxWriterTests
         await outboxWriter.AddAsync([outboxMessage1, outboxMessage2, outboxMessage3]);
 
         InMemoryOutboxFactory outboxFactory = serviceProvider.GetRequiredService<InMemoryOutboxFactory>();
-        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings);
+        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings, serviceProvider.GetRequiredService<TimeProvider>());
         outbox.Get(10).ShouldBe([outboxMessage1, outboxMessage2, outboxMessage3]);
     }
 
@@ -88,7 +88,7 @@ public class InMemoryOutboxWriterTests
         await outboxWriter.AddAsync(new[] { outboxMessage1, outboxMessage2, outboxMessage3 }.ToAsyncEnumerable());
 
         InMemoryOutboxFactory outboxFactory = serviceProvider.GetRequiredService<InMemoryOutboxFactory>();
-        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings);
+        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings, serviceProvider.GetRequiredService<TimeProvider>());
         outbox.Get(10).ShouldBe([outboxMessage1, outboxMessage2, outboxMessage3]);
     }
 
@@ -111,7 +111,7 @@ public class InMemoryOutboxWriterTests
         await outboxWriter.AddAsync(new[] { outboxMessage3 }.ToAsyncEnumerable());
 
         InMemoryOutboxFactory outboxFactory = serviceProvider.GetRequiredService<InMemoryOutboxFactory>();
-        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings);
+        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings, serviceProvider.GetRequiredService<TimeProvider>());
         outbox.Get(10).ShouldBe([outboxMessage1, outboxMessage2, outboxMessage3]);
     }
 
@@ -132,8 +132,8 @@ public class InMemoryOutboxWriterTests
         await outboxWriter2.AddAsync(new OutboxMessage([0x02], null, "test"));
 
         InMemoryOutboxFactory outboxFactory = serviceProvider.GetRequiredService<InMemoryOutboxFactory>();
-        InMemoryOutbox outbox1 = outboxFactory.GetOutbox(outboxSettings1);
-        InMemoryOutbox outbox2 = outboxFactory.GetOutbox(outboxSettings2);
+        InMemoryOutbox outbox1 = outboxFactory.GetOutbox(outboxSettings1, serviceProvider.GetRequiredService<TimeProvider>());
+        InMemoryOutbox outbox2 = outboxFactory.GetOutbox(outboxSettings2, serviceProvider.GetRequiredService<TimeProvider>());
         outbox1.Get(10).Select(message => message.Content).ShouldBe(
         [
             [0x01]
@@ -173,7 +173,7 @@ public class InMemoryOutboxWriterTests
         await addTask;
 
         InMemoryOutboxFactory outboxFactory = serviceProvider.GetRequiredService<InMemoryOutboxFactory>();
-        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings);
+        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings, serviceProvider.GetRequiredService<TimeProvider>());
         outbox.Get(10).ShouldBe([outboxMessage]);
         logger.Received(
             LogLevel.Warning,
@@ -201,7 +201,7 @@ public class InMemoryOutboxWriterTests
         await outboxWriter.AddAsync(outboxMessage, context);
 
         InMemoryOutboxFactory outboxFactory = serviceProvider.GetRequiredService<InMemoryOutboxFactory>();
-        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings);
+        InMemoryOutbox outbox = outboxFactory.GetOutbox(outboxSettings, serviceProvider.GetRequiredService<TimeProvider>());
         outbox.Get(10).ShouldBe([outboxMessage]);
         logger.DidNotReceive(LogLevel.Warning, null, eventId: StorageMemoryLogEvents.OutboxTransactionUnsupported.EventId.Id);
     }

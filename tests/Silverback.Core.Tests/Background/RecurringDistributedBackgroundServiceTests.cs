@@ -137,10 +137,11 @@ public class RecurringDistributedBackgroundServiceTests
     }
 
     [Fact]
-    public async Task StartAsync_ShouldExecuteJobAgainAfterDelay()
+    public async Task StartAsync_ShouldExecuteJobAgainAfterInterval()
     {
-        DateTime? firstExecution = null;
-        DateTime? secondExecution = null;
+        ObservableFakeTimeProvider timeProvider = new();
+        LoggerSubstitute<RecurringDistributedBackgroundService> logger = new(LogLevel.Trace);
+        int executions = 0;
 
         IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
             .AddFakeLogger()
@@ -150,26 +151,31 @@ public class RecurringDistributedBackgroundServiceTests
         using TestRecurringDistributedBackgroundService service = new(
             _ =>
             {
-                if (firstExecution == null)
-                    firstExecution = DateTime.UtcNow;
-                else if (secondExecution == null)
-                    secondExecution = DateTime.UtcNow;
-
+                Interlocked.Increment(ref executions);
                 return Task.CompletedTask;
             },
-            lockFactory.GetDistributedLock(null, serviceProvider));
+            lockFactory.GetDistributedLock(null, serviceProvider),
+            TimeSpan.FromMinutes(5),
+            timeProvider,
+            CreateSilverbackLogger(logger));
         await service.StartAsync(CancellationToken.None);
 
-        await AsyncTestingUtil.WaitAsync(() => secondExecution != null);
+        await timeProvider.WaitForStartedTimersAsync(1);
+        executions.ShouldBe(1);
+        logger.Received(LogLevel.Debug, null, eventId: 52);
 
-        firstExecution.ShouldNotBeNull();
-        secondExecution.ShouldNotBeNull();
-        (secondExecution.Value - firstExecution.Value).ShouldBeGreaterThan(TimeSpan.FromMilliseconds(90));
+        timeProvider.Advance(TimeSpan.FromMinutes(5));
+
+        await timeProvider.WaitForStartedTimersAsync(2);
+        executions.ShouldBe(2);
+
+        await service.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Fact]
     public async Task StopAsync_ShouldStopExecution()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         int executions = 0;
 
         IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
@@ -180,63 +186,27 @@ public class RecurringDistributedBackgroundServiceTests
         using TestRecurringDistributedBackgroundService service = new(
             _ =>
             {
-                executions++;
+                Interlocked.Increment(ref executions);
                 return Task.CompletedTask;
             },
-            lockFactory.GetDistributedLock(null, serviceProvider));
+            lockFactory.GetDistributedLock(null, serviceProvider),
+            TimeSpan.FromMinutes(5),
+            timeProvider);
         await service.StartAsync(CancellationToken.None);
+        await timeProvider.WaitForStartedTimersAsync(1);
 
-        await AsyncTestingUtil.WaitAsync(() => executions > 1);
-        executions.ShouldBeGreaterThan(0);
+        // Interrupts the delay, even if the clock doesn't advance
+        await service.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        timeProvider.Advance(TimeSpan.FromMinutes(5));
 
-        await service.StopAsync(CancellationToken.None);
-
-        int executionsBeforeStop = executions;
-        await Task.Delay(100);
-
-        executions.ShouldBe(executionsBeforeStop);
+        service.ExecuteTask.ShouldNotBeNull().IsCompleted.ShouldBeTrue();
+        executions.ShouldBe(1);
     }
 
     [Fact]
     public async Task PauseAndResume_ShouldPauseAndResumeExecution()
     {
-        int executions = 0;
-
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
-            .AddFakeLogger()
-            .AddSilverback());
-        IDistributedLockFactory lockFactory = serviceProvider
-            .GetRequiredService<IDistributedLockFactory>();
-
-        using TestRecurringDistributedBackgroundService service = new(
-            _ =>
-            {
-                executions++;
-                return Task.CompletedTask;
-            },
-            lockFactory.GetDistributedLock(null, serviceProvider));
-        await service.StartAsync(CancellationToken.None);
-
-        await AsyncTestingUtil.WaitAsync(() => executions > 1);
-        executions.ShouldBeGreaterThan(0);
-
-        service.Pause();
-
-        int executionsBeforePause = executions;
-        await Task.Delay(100);
-        executions.ShouldBe(executionsBeforePause);
-
-        service.Resume();
-
-        await AsyncTestingUtil.WaitAsync(() => executions > executionsBeforePause);
-        executions.ShouldBeGreaterThan(executionsBeforePause);
-    }
-
-    [Fact]
-    public async Task StartAsync_ShouldSleepBetweenExecutions()
-    {
-        LoggerSubstitute<RecurringDistributedBackgroundService> logger = new(LogLevel.Trace);
-        TaskCompletionSource executedTwice = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ObservableFakeTimeProvider timeProvider = new();
         int executions = 0;
 
         IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
@@ -247,20 +217,27 @@ public class RecurringDistributedBackgroundServiceTests
         using TestRecurringDistributedBackgroundService service = new(
             _ =>
             {
-                if (Interlocked.Increment(ref executions) == 2)
-                    executedTwice.TrySetResult();
-
+                Interlocked.Increment(ref executions);
                 return Task.CompletedTask;
             },
             lockFactory.GetDistributedLock(null, serviceProvider),
-            TimeSpan.FromMilliseconds(10),
-            CreateSilverbackLogger(logger));
+            TimeSpan.FromMinutes(5),
+            timeProvider);
         await service.StartAsync(CancellationToken.None);
+        await timeProvider.WaitForStartedTimersAsync(1);
 
-        await executedTwice.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        service.Pause();
+        timeProvider.Advance(TimeSpan.FromMinutes(5));
+
+        await Task.Delay(200);
+        executions.ShouldBe(1);
+
+        service.Resume();
+
+        await timeProvider.WaitForStartedTimersAsync(2);
+        executions.ShouldBe(2);
+
         await service.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
-
-        logger.Received(LogLevel.Debug, null, eventId: 52);
     }
 
     [Fact]
@@ -285,7 +262,7 @@ public class RecurringDistributedBackgroundServiceTests
             },
             lockFactory.GetDistributedLock(null, serviceProvider),
             TimeSpan.Zero,
-            CreateSilverbackLogger(logger));
+            logger: CreateSilverbackLogger(logger));
         await service.StartAsync(CancellationToken.None);
 
         await executedThreeTimes.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -306,10 +283,12 @@ public class RecurringDistributedBackgroundServiceTests
             Func<CancellationToken, Task> task,
             IDistributedLock distributedLock,
             TimeSpan? interval = null,
+            TimeProvider? timeProvider = null,
             ISilverbackLogger<RecurringDistributedBackgroundService>? logger = null)
             : base(
                 interval ?? TimeSpan.FromMilliseconds(100),
                 distributedLock,
+                timeProvider ?? TimeProvider.System,
                 logger ?? Substitute.For<ISilverbackLogger<RecurringDistributedBackgroundService>>())
         {
             DistributedLock = distributedLock;

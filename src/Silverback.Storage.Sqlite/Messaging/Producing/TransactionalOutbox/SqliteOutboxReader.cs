@@ -22,6 +22,8 @@ public class SqliteOutboxReader : IOutboxReader
 {
     private readonly SqliteOutboxSettings _settings;
 
+    private readonly TimeProvider _timeProvider;
+
     private readonly SqliteDataAccess _dataAccess;
 
     private readonly string _getQuerySql;
@@ -38,9 +40,13 @@ public class SqliteOutboxReader : IOutboxReader
     /// <param name="settings">
     ///     The outbox settings.
     /// </param>
-    public SqliteOutboxReader(SqliteOutboxSettings settings)
+    /// <param name="timeProvider">
+    ///     The <see cref="TimeProvider" /> used to compute the age of the messages.
+    /// </param>
+    public SqliteOutboxReader(SqliteOutboxSettings settings, TimeProvider timeProvider)
     {
         _settings = Check.NotNull(settings);
+        _timeProvider = Check.NotNull(timeProvider);
         _dataAccess = new SqliteDataAccess(_settings.ConnectionString);
 
         _getQuerySql = "SELECT " +
@@ -87,7 +93,7 @@ public class SqliteOutboxReader : IOutboxReader
             return TimeSpan.Zero;
 
         DateTime dateTime = DateTime.Parse(oldestCreated, CultureInfo.InvariantCulture);
-        return DateTime.UtcNow - dateTime;
+        return _timeProvider.GetUtcNow().UtcDateTime - dateTime;
     }
 
     /// <inheritdoc cref="IOutboxReader.AcknowledgeAsync" />

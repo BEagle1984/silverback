@@ -98,7 +98,7 @@ public class MockedConfluentConsumerBuilderTests
     private static MockedConfluentConsumerBuilder GetBuilder()
     {
         MockedKafkaOptions options = new();
-        InMemoryTopicCollection topics = new(options);
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
 
         return new MockedConfluentConsumerBuilder(topics, new MockedConsumerGroupsCollection(topics), options);
     }

@@ -20,6 +20,8 @@ public class PostgreSqlOutboxWriter : IOutboxWriter
 {
     private readonly PostgreSqlOutboxSettings _settings;
 
+    private readonly TimeProvider _timeProvider;
+
     private readonly PostgreSqlDataAccess _dataAccess;
 
     private readonly string _insertSql;
@@ -30,9 +32,13 @@ public class PostgreSqlOutboxWriter : IOutboxWriter
     /// <param name="settings">
     ///     The outbox settings.
     /// </param>
-    public PostgreSqlOutboxWriter(PostgreSqlOutboxSettings settings)
+    /// <param name="timeProvider">
+    ///     The <see cref="TimeProvider" /> used to set the creation timestamp of the messages.
+    /// </param>
+    public PostgreSqlOutboxWriter(PostgreSqlOutboxSettings settings, TimeProvider timeProvider)
     {
         _settings = Check.NotNull(settings);
+        _timeProvider = Check.NotNull(timeProvider);
         _dataAccess = new PostgreSqlDataAccess(settings.ConnectionString);
 
         _insertSql = $"INSERT INTO \"{settings.TableName}\" (" +
@@ -69,7 +75,7 @@ public class PostgreSqlOutboxWriter : IOutboxWriter
                 },
                 new NpgsqlParameter("@Created", NpgsqlDbType.TimestampTz)
                 {
-                    Value = DateTime.UtcNow
+                    Value = _timeProvider.GetUtcNow().UtcDateTime
                 }
             ],
             _settings.DbCommandTimeout,
@@ -94,7 +100,7 @@ public class PostgreSqlOutboxWriter : IOutboxWriter
                 new NpgsqlParameter("@EndpointName", NpgsqlDbType.Text),
                 new NpgsqlParameter("@Created", NpgsqlDbType.TimestampTz)
                 {
-                    Value = DateTime.UtcNow
+                    Value = _timeProvider.GetUtcNow().UtcDateTime
                 }
             ],
             (outboxMessage, parameters) =>
@@ -125,7 +131,7 @@ public class PostgreSqlOutboxWriter : IOutboxWriter
                 new NpgsqlParameter("@EndpointName", NpgsqlDbType.Text),
                 new NpgsqlParameter("@Created", NpgsqlDbType.TimestampTz)
                 {
-                    Value = DateTime.UtcNow
+                    Value = _timeProvider.GetUtcNow().UtcDateTime
                 }
             ],
             (outboxMessage, parameters) =>

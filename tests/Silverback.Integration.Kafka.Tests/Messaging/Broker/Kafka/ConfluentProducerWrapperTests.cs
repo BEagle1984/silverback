@@ -53,7 +53,7 @@ public class ConfluentProducerWrapperTests
     [Fact]
     public async Task ConnectAsync_ShouldDisposePreviousProducer_WhenDisconnectFailedAfterInitializedHandlerFailed()
     {
-        await using ConfluentProducerWrapper producer = new("test", _producerBuilder, new KafkaProducerConfiguration(), _callbacksInvoker, _logger);
+        await using ConfluentProducerWrapper producer = new("test", _producerBuilder, new KafkaProducerConfiguration(), _callbacksInvoker, TimeProvider.System, _logger);
         int initializedCount = 0;
         int disconnectingCount = 0;
 
@@ -1081,6 +1081,7 @@ public class ConfluentProducerWrapperTests
                 FlushTimeout = TimeSpan.FromMilliseconds(200)
             },
             _callbacksInvoker,
+            TimeProvider.System,
             _logger);
         _ = CreateKafkaProducer(producer);
         await producer.ConnectAsync();
@@ -1109,7 +1110,7 @@ public class ConfluentProducerWrapperTests
     [Fact]
     public void Producer_ShouldThrow_WhenNotInitialized()
     {
-        ConfluentProducerWrapper producer = new("test", _producerBuilder, new KafkaProducerConfiguration(), _callbacksInvoker, _logger);
+        ConfluentProducerWrapper producer = new("test", _producerBuilder, new KafkaProducerConfiguration(), _callbacksInvoker, TimeProvider.System, _logger);
 
         Action act = () => _ = producer.Producer;
 
@@ -1119,7 +1120,7 @@ public class ConfluentProducerWrapperTests
     [Fact]
     public void Producer_ShouldReturnKafkaProducerUsingWrapper()
     {
-        ConfluentProducerWrapper producer = new("test", _producerBuilder, new KafkaProducerConfiguration(), _callbacksInvoker, _logger);
+        ConfluentProducerWrapper producer = new("test", _producerBuilder, new KafkaProducerConfiguration(), _callbacksInvoker, TimeProvider.System, _logger);
 
         KafkaProducer kafkaProducer = new(
             "test",
@@ -1301,7 +1302,7 @@ public class ConfluentProducerWrapperTests
 
     private async Task<ConfluentProducerWrapper> CreateConnectedProducerAsync(KafkaProducerConfiguration? configuration = null)
     {
-        ConfluentProducerWrapper producer = new("test", _producerBuilder, configuration ?? new KafkaProducerConfiguration(), _callbacksInvoker, _logger);
+        ConfluentProducerWrapper producer = new("test", _producerBuilder, configuration ?? new KafkaProducerConfiguration(), _callbacksInvoker, TimeProvider.System, _logger);
         await producer.ConnectAsync();
 
         return producer;

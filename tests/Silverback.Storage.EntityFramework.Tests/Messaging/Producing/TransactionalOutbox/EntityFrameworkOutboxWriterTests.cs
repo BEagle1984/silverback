@@ -10,6 +10,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Configuration;
@@ -171,6 +172,34 @@ public sealed class EntityFrameworkOutboxWriterTests : IDisposable
         dbOutboxMessages.Count.ShouldBe(3);
         dbOutboxMessages.ShouldAllBe(dbOutboxMessage => dbOutboxMessage.Content == null);
         dbOutboxMessages.Select(dbOutboxMessage => dbOutboxMessage.EndpointName).ShouldBe(["test1", "test2", "test3"], ignoreOrder: true);
+    }
+
+    [Fact]
+    public async Task AddAsync_ShouldSetCreationTimestampAccordingToTimeProvider()
+    {
+        // In the future, for any message created according to the system clock to be the oldest one
+        FakeTimeProvider timeProvider = new(new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddSingleton<TimeProvider>(timeProvider)
+            .AddFakeLogger()
+            .AddDbContext<TestDbContext>(options => options.UseSqlite(_sqliteConnection))
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddEntityFrameworkOutbox()));
+
+        using IServiceScope scope = serviceProvider.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<TestDbContext>().Database.EnsureCreatedAsync();
+
+        IOutboxWriter outboxWriter = serviceProvider.GetRequiredService<IOutboxWriterFactory>().GetWriter(_outboxSettings, serviceProvider);
+        IOutboxReader outboxReader = serviceProvider.GetRequiredService<IOutboxReaderFactory>().GetReader(_outboxSettings, serviceProvider);
+
+        OutboxMessage[] outboxMessages = [new([0x01], null, "test"), new([0x02], null, "test")];
+        await outboxWriter.AddAsync(outboxMessages[0]);
+        await outboxWriter.AddAsync(outboxMessages);
+        await outboxWriter.AddAsync(outboxMessages.ToAsyncEnumerable());
+
+        timeProvider.Advance(TimeSpan.FromMinutes(10));
+
+        (await outboxReader.GetMaxAgeAsync()).ShouldBe(TimeSpan.FromMinutes(10));
     }
 
     [Fact]

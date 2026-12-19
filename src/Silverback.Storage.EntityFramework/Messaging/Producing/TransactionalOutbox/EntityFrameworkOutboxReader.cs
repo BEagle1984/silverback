@@ -24,6 +24,8 @@ public class EntityFrameworkOutboxReader : IOutboxReader
 
     private readonly IServiceScopeFactory _serviceScopeFactory;
 
+    private readonly TimeProvider _timeProvider;
+
     /// <summary>
     ///     Initializes a new instance of the <see cref="EntityFrameworkOutboxReader" /> class.
     /// </summary>
@@ -33,10 +35,17 @@ public class EntityFrameworkOutboxReader : IOutboxReader
     /// <param name="serviceScopeFactory">
     ///     The <see cref="IServiceScopeFactory" />.
     /// </param>
-    public EntityFrameworkOutboxReader(EntityFrameworkOutboxSettings settings, IServiceScopeFactory serviceScopeFactory)
+    /// <param name="timeProvider">
+    ///     The <see cref="TimeProvider" /> used to compute the age of the messages.
+    /// </param>
+    public EntityFrameworkOutboxReader(
+        EntityFrameworkOutboxSettings settings,
+        IServiceScopeFactory serviceScopeFactory,
+        TimeProvider timeProvider)
     {
         _settings = Check.NotNull(settings);
         _serviceScopeFactory = Check.NotNull(serviceScopeFactory);
+        _timeProvider = Check.NotNull(timeProvider);
     }
 
     /// <inheritdoc cref="IOutboxReader.GetAsync" />
@@ -96,7 +105,7 @@ public class EntityFrameworkOutboxReader : IOutboxReader
         if (oldestCreated == default)
             return TimeSpan.Zero;
 
-        return DateTime.UtcNow - oldestCreated;
+        return _timeProvider.GetUtcNow().UtcDateTime - oldestCreated;
     }
 
     /// <inheritdoc cref="IOutboxReader.AcknowledgeAsync" />

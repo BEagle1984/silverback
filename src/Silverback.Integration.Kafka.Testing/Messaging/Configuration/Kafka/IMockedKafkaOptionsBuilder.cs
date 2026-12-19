@@ -44,6 +44,7 @@ public interface IMockedKafkaOptionsBuilder
     ///     This override only affects consumers with auto-commit enabled and speeds up tests that wait for broker offset commits.
     ///     <see cref="Silverback.Testing.ITestingHelper.WaitUntilAllMessagesAreConsumedAsync(string[])" /> uses locally stored offsets
     ///     and does not depend on this interval.
+    ///     The interval always elapses in real time, also when a fake <see cref="TimeProvider" /> is registered.
     /// </remarks>
     /// <param name="intervalMs">
     ///     The desired auto commit interval in milliseconds.
@@ -56,6 +57,9 @@ public interface IMockedKafkaOptionsBuilder
     /// <summary>
     ///     Specifies the delay to be applied before assigning the partitions.
     /// </summary>
+    /// <remarks>
+    ///     The delay always elapses in real time, also when a fake <see cref="TimeProvider" /> is registered.
+    /// </remarks>
     /// <param name="delay">
     ///     The delay to be applied before assigning the partitions.
     /// </param>

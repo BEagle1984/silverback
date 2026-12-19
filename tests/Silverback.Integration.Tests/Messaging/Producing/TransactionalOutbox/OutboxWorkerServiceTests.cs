@@ -27,22 +27,30 @@ public class OutboxWorkerServiceTests
     [Fact]
     public async Task StartAsync_ShouldProcessOutboxEveryInterval()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         InMemoryLock memoryLock = new(new InMemoryLockSettings("test"), new SilverbackLoggerSubstitute<InMemoryLock>());
         IOutboxWorker outboxWorker = Substitute.For<IOutboxWorker>();
         OutboxWorkerService outboxWorkerService = new(
             new OutboxWorkerSettings(new InMemoryOutboxSettings())
             {
-                Interval = TimeSpan.FromMilliseconds(50)
+                Interval = TimeSpan.FromMinutes(5)
             },
             outboxWorker,
             memoryLock,
+            timeProvider,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
 
         await outboxWorkerService.StartAsync(CancellationToken.None);
 
-        await AsyncTestingUtil.WaitAsync(() => outboxWorker.ReceivedCalls().Count() >= 2);
+        await timeProvider.WaitForStartedTimersAsync(1);
+        await outboxWorker.Received(1).ProcessOutboxAsync(Arg.Any<CancellationToken>());
 
-        await outboxWorker.Received(Quantity.Within(2, 1000)).ProcessOutboxAsync(Arg.Any<CancellationToken>());
+        timeProvider.Advance(TimeSpan.FromMinutes(5));
+
+        await timeProvider.WaitForStartedTimersAsync(2);
+        await outboxWorker.Received(2).ProcessOutboxAsync(Arg.Any<CancellationToken>());
+
+        await outboxWorkerService.StopAsync(CancellationToken.None);
     }
 
     [Fact]
@@ -59,35 +67,7 @@ public class OutboxWorkerServiceTests
             },
             outboxWorker,
             memoryLock,
-            new SilverbackLoggerSubstitute<OutboxWorkerService>());
-
-        outboxWorker.ProcessOutboxAsync(Arg.Any<CancellationToken>())
-            .Returns(_ => ++calls < 3
-                ? Task.FromResult(true)
-                : Task.FromResult(false));
-
-        await outboxWorkerService.StartAsync(CancellationToken.None);
-
-        await AsyncTestingUtil.WaitAsync(() => outboxWorker.ReceivedCalls().Count() == 3);
-
-        await outboxWorker.Received(3).ProcessOutboxAsync(Arg.Any<CancellationToken>());
-    }
-
-    [Fact]
-    public async Task StartAsync_ShouldRetry_WhenProcessingFails()
-    {
-        int calls = 0;
-
-        InMemoryLock memoryLock = new(new InMemoryLockSettings("test"), new SilverbackLoggerSubstitute<InMemoryLock>());
-        IOutboxWorker outboxWorker = Substitute.For<IOutboxWorker>();
-        OutboxWorkerService outboxWorkerService = new(
-            new OutboxWorkerSettings(new InMemoryOutboxSettings())
-            {
-                Interval = TimeSpan.FromHours(2),
-                InitialRetryDelay = TimeSpan.FromMilliseconds(10)
-            },
-            outboxWorker,
-            memoryLock,
+            TimeProvider.System,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
 
         outboxWorker.ProcessOutboxAsync(Arg.Any<CancellationToken>())
@@ -105,26 +85,31 @@ public class OutboxWorkerServiceTests
     [Fact]
     public async Task StartAsync_ShouldNotRetry_WhenProcessingSucceeds()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         InMemoryLock memoryLock = new(new InMemoryLockSettings("test"), new SilverbackLoggerSubstitute<InMemoryLock>());
         IOutboxWorker outboxWorker = Substitute.For<IOutboxWorker>();
         OutboxWorkerService outboxWorkerService = new(
             new OutboxWorkerSettings(new InMemoryOutboxSettings())
             {
-                Interval = TimeSpan.FromMilliseconds(1),
+                Interval = TimeSpan.FromMinutes(5),
                 InitialRetryDelay = TimeSpan.FromHours(2)
             },
             outboxWorker,
             memoryLock,
+            timeProvider,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
 
         outboxWorker.ProcessOutboxAsync(Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(true));
+            .Returns(Task.FromResult(false));
 
         await outboxWorkerService.StartAsync(CancellationToken.None);
 
-        await AsyncTestingUtil.WaitAsync(() => outboxWorker.ReceivedCalls().Count() > 1);
+        await timeProvider.ElapseNextTimerAsync();
+        await timeProvider.WaitForStartedTimersAsync(2);
 
-        await outboxWorker.Received(Quantity.Within(2, int.MaxValue)).ProcessOutboxAsync(Arg.Any<CancellationToken>());
+        await outboxWorker.Received(2).ProcessOutboxAsync(Arg.Any<CancellationToken>());
+
+        await outboxWorkerService.StopAsync(CancellationToken.None);
     }
 
     [Fact]
@@ -140,6 +125,7 @@ public class OutboxWorkerServiceTests
             },
             outboxWorker,
             memoryLock,
+            TimeProvider.System,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
 
         outboxWorker.ProcessOutboxAsync(Arg.Any<CancellationToken>())
@@ -155,6 +141,7 @@ public class OutboxWorkerServiceTests
     [Fact]
     public async Task StartAsync_ShouldUseLock()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         InMemoryLock memoryLock = new(new InMemoryLockSettings("test"), new SilverbackLoggerSubstitute<InMemoryLock>());
         IOutboxWorker outboxWorker1 = Substitute.For<IOutboxWorker>();
         IOutboxWorker outboxWorker2 = Substitute.For<IOutboxWorker>();
@@ -165,6 +152,7 @@ public class OutboxWorkerServiceTests
             },
             outboxWorker1,
             memoryLock,
+            timeProvider,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
         OutboxWorkerService outboxWorkerService2 = new(
             new OutboxWorkerSettings(new InMemoryOutboxSettings())
@@ -173,6 +161,7 @@ public class OutboxWorkerServiceTests
             },
             outboxWorker2,
             memoryLock,
+            timeProvider,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
 
         CancellationTokenSource cancellationTokenSource1 = new();
@@ -181,27 +170,29 @@ public class OutboxWorkerServiceTests
         await outboxWorkerService1.StartAsync(cancellationTokenSource1.Token);
         await outboxWorkerService2.StartAsync(cancellationTokenSource2.Token);
 
-        await AsyncTestingUtil.WaitAsync(() => outboxWorker1.ReceivedCalls().Count() >= 2 ||
-                                               outboxWorker2.ReceivedCalls().Count() >= 2);
+        await timeProvider.ElapseNextTimerAsync();
+        await timeProvider.WaitForStartedTimersAsync(2);
 
         if (outboxWorker1.ReceivedCalls().Any())
         {
-            await outboxWorker1.Received(Quantity.Within(2, 1000)).ProcessOutboxAsync(Arg.Any<CancellationToken>());
+            await outboxWorker1.Received(2).ProcessOutboxAsync(Arg.Any<CancellationToken>());
             await outboxWorker2.DidNotReceive().ProcessOutboxAsync(Arg.Any<CancellationToken>());
             await cancellationTokenSource1.CancelAsync();
         }
         else
         {
             await outboxWorker1.DidNotReceive().ProcessOutboxAsync(Arg.Any<CancellationToken>());
-            await outboxWorker2.Received(Quantity.Within(2, 1000)).ProcessOutboxAsync(Arg.Any<CancellationToken>());
+            await outboxWorker2.Received(2).ProcessOutboxAsync(Arg.Any<CancellationToken>());
             await cancellationTokenSource2.CancelAsync();
         }
 
-        await AsyncTestingUtil.WaitAsync(() => outboxWorker1.ReceivedCalls().Count() >= 2 &&
-                                               outboxWorker2.ReceivedCalls().Count() >= 2);
+        // The other service takes over once the lock is released
+        await timeProvider.WaitForStartedTimersAsync(3);
+        timeProvider.Advance(TimeSpan.FromMilliseconds(50));
+        await timeProvider.WaitForStartedTimersAsync(4);
 
-        await outboxWorker1.Received(Quantity.Within(2, 1000)).ProcessOutboxAsync(Arg.Any<CancellationToken>());
-        await outboxWorker2.Received(Quantity.Within(2, 1000)).ProcessOutboxAsync(Arg.Any<CancellationToken>());
+        await outboxWorker1.Received(2).ProcessOutboxAsync(Arg.Any<CancellationToken>());
+        await outboxWorker2.Received(2).ProcessOutboxAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -220,6 +211,7 @@ public class OutboxWorkerServiceTests
     [Fact]
     public async Task SuspendAutomaticProcessingAsync_ShouldNotWaitForFullDrain()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         int[] calls = [0];
         IOutboxWorker outboxWorker = Substitute.For<IOutboxWorker>();
         outboxWorker.ProcessOutboxAsync(Arg.Any<CancellationToken>()).Returns(
@@ -229,7 +221,7 @@ public class OutboxWorkerServiceTests
                 await Task.Delay(10);
                 return true;
             });
-        using OutboxWorkerService outboxWorkerService = CreateService(outboxWorker, TimeSpan.FromMilliseconds(10));
+        using OutboxWorkerService outboxWorkerService = CreateService(outboxWorker, TimeSpan.FromMilliseconds(10), timeProvider);
 
         await outboxWorkerService.StartAsync(CancellationToken.None);
         await AsyncTestingUtil.WaitAsync(() => Volatile.Read(ref calls[0]) >= 2);
@@ -239,7 +231,11 @@ public class OutboxWorkerServiceTests
         outboxWorkerService.IsAutomaticProcessingSuspended.ShouldBeTrue();
 
         int callsAfterSuspend = Volatile.Read(ref calls[0]);
-        await Task.Delay(150);
+
+        // The rounds keep being scheduled, but they are skipped
+        await timeProvider.ElapseNextTimerAsync();
+        await timeProvider.ElapseNextTimerAsync();
+        await timeProvider.WaitForStartedTimersAsync(3);
         Volatile.Read(ref calls[0]).ShouldBe(callsAfterSuspend);
 
         await outboxWorkerService.StopAsync(CancellationToken.None);
@@ -248,6 +244,7 @@ public class OutboxWorkerServiceTests
     [Fact]
     public async Task ExecuteLockedAsync_ShouldNotHoldSemaphoreDuringRetryDelay()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         int calls = 0;
         IOutboxWorker outboxWorker = Substitute.For<IOutboxWorker>();
         outboxWorker.ProcessOutboxAsync(Arg.Any<CancellationToken>()).Returns(
@@ -264,13 +261,14 @@ public class OutboxWorkerServiceTests
             settings,
             outboxWorker,
             new InMemoryLock(new InMemoryLockSettings("test"), new SilverbackLoggerSubstitute<InMemoryLock>()),
+            timeProvider,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
 
         await outboxWorkerService.StartAsync(CancellationToken.None);
-        await AsyncTestingUtil.WaitAsync(() => Volatile.Read(ref calls) >= 1);
 
-        // The scheduled pass failed and is now waiting for the (very long) retry delay
-        await Task.Delay(100);
+        // The scheduled pass failed and is now waiting for the retry delay
+        await timeProvider.WaitForStartedTimersAsync(1);
+        calls.ShouldBe(1);
 
         await Should.NotThrowAsync(outboxWorkerService.ProcessUntilEmptyAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)));
 
@@ -293,13 +291,17 @@ public class OutboxWorkerServiceTests
     [Fact]
     public async Task SuspendAutomaticProcessingAsync_ShouldStopScheduledProcessing()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         IOutboxWorker outboxWorker = Substitute.For<IOutboxWorker>();
-        using OutboxWorkerService outboxWorkerService = CreateService(outboxWorker, TimeSpan.FromMilliseconds(10));
+        using OutboxWorkerService outboxWorkerService = CreateService(outboxWorker, TimeSpan.FromMilliseconds(10), timeProvider);
 
         await outboxWorkerService.SuspendAutomaticProcessingAsync(CancellationToken.None);
         await outboxWorkerService.StartAsync(CancellationToken.None);
 
-        await Task.Delay(200);
+        // The skipped round and the interval
+        await timeProvider.ElapseNextTimerAsync();
+        await timeProvider.ElapseNextTimerAsync();
+        await timeProvider.WaitForStartedTimersAsync(3);
 
         outboxWorker.ReceivedCalls().ShouldBeEmpty();
 
@@ -309,16 +311,20 @@ public class OutboxWorkerServiceTests
     [Fact]
     public async Task ResumeAutomaticProcessing_ShouldRestartScheduledProcessing()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         IOutboxWorker outboxWorker = Substitute.For<IOutboxWorker>();
-        using OutboxWorkerService outboxWorkerService = CreateService(outboxWorker, TimeSpan.FromMilliseconds(10));
+        using OutboxWorkerService outboxWorkerService = CreateService(outboxWorker, TimeSpan.FromMilliseconds(10), timeProvider);
 
         await outboxWorkerService.SuspendAutomaticProcessingAsync(CancellationToken.None);
         await outboxWorkerService.StartAsync(CancellationToken.None);
-        await Task.Delay(100);
+        await timeProvider.ElapseNextTimerAsync();
+        await timeProvider.WaitForStartedTimersAsync(2);
+        outboxWorker.ReceivedCalls().ShouldBeEmpty();
 
         outboxWorkerService.ResumeAutomaticProcessing();
 
-        await AsyncTestingUtil.WaitAsync(() => outboxWorker.ReceivedCalls().Any());
+        await timeProvider.ElapseNextTimerAsync();
+        await timeProvider.WaitForStartedTimersAsync(3);
         outboxWorker.ReceivedCalls().ShouldNotBeEmpty();
 
         await outboxWorkerService.StopAsync(CancellationToken.None);
@@ -413,8 +419,9 @@ public class OutboxWorkerServiceTests
     [InlineData(true, true)]
     public async Task ExecuteLockedAsync_ShouldApplyRetryDelay_WhenProduceFails(bool enforceMessageOrder, bool failAsynchronously)
     {
+        ObservableFakeTimeProvider timeProvider = new();
         int[] produceCalls = [0];
-        InMemoryOutbox outbox = new();
+        InMemoryOutbox outbox = new(timeProvider);
         IProducerCollection producers = CreateFailingProducers(failAsynchronously, () => Interlocked.Increment(ref produceCalls[0]));
         await new InMemoryOutboxWriter(outbox, Substitute.For<ISilverbackLogger<InMemoryOutboxWriter>>())
             .AddAsync(new OutboxMessage([0x01], null, "one"));
@@ -428,14 +435,21 @@ public class OutboxWorkerServiceTests
             settings,
             new OutboxWorker(settings, new InMemoryOutboxReader(outbox), producers, Substitute.For<ISilverbackLogger<OutboxWorker>>()),
             new InMemoryLock(new InMemoryLockSettings("test"), new SilverbackLoggerSubstitute<InMemoryLock>()),
+            timeProvider,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
 
         await service.StartAsync(CancellationToken.None);
-        await AsyncTestingUtil.WaitAsync(() => Volatile.Read(ref produceCalls[0]) > 0);
 
-        // The failed message must not be retried before the (very long) retry delay elapses
-        await Task.Delay(300);
+        // The failed message must not be retried before the retry delay elapses
+        await timeProvider.WaitForStartedTimersAsync(1);
         Volatile.Read(ref produceCalls[0]).ShouldBe(1);
+
+        // The retry delay includes the interval, which is awaited separately
+        (await timeProvider.ElapseNextTimerAsync()).ShouldBe(TimeSpan.FromHours(1) - settings.Interval);
+        (await timeProvider.ElapseNextTimerAsync()).ShouldBe(settings.Interval);
+
+        await timeProvider.WaitForStartedTimersAsync(3);
+        Volatile.Read(ref produceCalls[0]).ShouldBe(2);
 
         await service.StopAsync(CancellationToken.None);
     }
@@ -443,8 +457,9 @@ public class OutboxWorkerServiceTests
     [Fact]
     public async Task ExecuteLockedAsync_ShouldKeepProducingOtherMessages_WhenSomeMessagesFailWithoutOrderEnforcement()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         int[] failingProduceCalls = [0];
-        InMemoryOutbox outbox = new();
+        InMemoryOutbox outbox = new(timeProvider);
         IProducerCollection producers = CreateFailingProducers(false, () => Interlocked.Increment(ref failingProduceCalls[0]));
         AddHealthyProducer(producers, "two");
         InMemoryOutboxWriter outboxWriter = new(outbox, Substitute.For<ISilverbackLogger<InMemoryOutboxWriter>>());
@@ -466,17 +481,16 @@ public class OutboxWorkerServiceTests
             settings,
             new OutboxWorker(settings, new InMemoryOutboxReader(outbox), producers, Substitute.For<ISilverbackLogger<OutboxWorker>>()),
             new InMemoryLock(new InMemoryLockSettings("test"), new SilverbackLoggerSubstitute<InMemoryLock>()),
+            timeProvider,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
 
         await service.StartAsync(CancellationToken.None);
 
-        // The failing message (always first in the batch) doesn't hold back the others, despite the (very long) retry delay
-        await AsyncTestingUtil.WaitAsync(() => outbox.ItemsCount == 1, TimeSpan.FromSeconds(5));
+        // The failing message (always first in the batch) doesn't hold back the others. The retry delay is applied only once no other
+        // message is left.
+        await timeProvider.WaitForStartedTimersAsync(1);
+        timeProvider.StartedTimers.ShouldBe([TimeSpan.FromHours(1) - settings.Interval]);
         outbox.ItemsCount.ShouldBe(1);
-
-        // Once only the failing message is left, the retry delay is applied
-        await AsyncTestingUtil.WaitAsync(() => Volatile.Read(ref failingProduceCalls[0]) >= 6, TimeSpan.FromSeconds(5));
-        await Task.Delay(300);
         Volatile.Read(ref failingProduceCalls[0]).ShouldBe(6);
 
         await service.StopAsync(CancellationToken.None);
@@ -485,8 +499,9 @@ public class OutboxWorkerServiceTests
     [Fact]
     public async Task ExecuteLockedAsync_ShouldResetFailedAttempts_WhenFailedPassProducedSomeMessages()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         int[] failingProduceCalls = [0];
-        InMemoryOutbox outbox = new();
+        InMemoryOutbox outbox = new(timeProvider);
 
         // The first 3 passes failing without progress (only the failing message read) store a healthy message for the next pass
         IProducerCollection producers = CreateFailingProducers(
@@ -501,11 +516,11 @@ public class OutboxWorkerServiceTests
         AddHealthyProducer(producers, "two");
         outbox.Add(new OutboxMessage([0x01], null, "one"));
 
-        // The first retry is delayed by 10 milliseconds, while a second consecutive failure would be delayed by 10 seconds
+        // The first retry is delayed by 1 second, while a second consecutive failure would be delayed by 1000 seconds
         OutboxWorkerSettings settings = new(new InMemoryOutboxSettings())
         {
             Interval = TimeSpan.FromMilliseconds(10),
-            InitialRetryDelay = TimeSpan.FromMilliseconds(10),
+            InitialRetryDelay = TimeSpan.FromSeconds(1),
             RetryDelayFactor = 1000,
             EnforceMessageOrder = false
         };
@@ -513,15 +528,22 @@ public class OutboxWorkerServiceTests
             settings,
             new OutboxWorker(settings, new InMemoryOutboxReader(outbox), producers, Substitute.For<ISilverbackLogger<OutboxWorker>>()),
             new InMemoryLock(new InMemoryLockSettings("test"), new SilverbackLoggerSubstitute<InMemoryLock>()),
+            timeProvider,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
 
         await service.StartAsync(CancellationToken.None);
 
         // Each healthy message is produced after the first retry delay, since the failed pass producing it resets the attempts: 4 passes
-        // fail without progress and 3 make progress. Without the reset, the second failure would already wait 10 seconds. The last
-        // failure is retried once more after the first retry delay, then the second consecutive failure waits 10 seconds.
-        await AsyncTestingUtil.WaitAsync(() => Volatile.Read(ref failingProduceCalls[0]) >= 7, TimeSpan.FromSeconds(5));
-        Volatile.Read(ref failingProduceCalls[0]).ShouldBeInRange(7, 8);
+        // fail without progress and 3 make progress
+        for (int i = 0; i < 4; i++)
+        {
+            (await timeProvider.ElapseNextTimerAsync()).ShouldBe(TimeSpan.FromSeconds(1) - settings.Interval);
+            (await timeProvider.ElapseNextTimerAsync()).ShouldBe(settings.Interval);
+        }
+
+        // The last failure is retried without any healthy message to produce, so it counts as the second consecutive one
+        (await timeProvider.ElapseNextTimerAsync()).ShouldBe(TimeSpan.FromSeconds(1000) - settings.Interval);
+        Volatile.Read(ref failingProduceCalls[0]).ShouldBe(8);
         outbox.ItemsCount.ShouldBe(1);
 
         await service.StopAsync(CancellationToken.None);
@@ -532,12 +554,14 @@ public class OutboxWorkerServiceTests
     [InlineData(false)]
     public async Task ExecuteLockedAsync_ShouldWaitMinimumDelay_WhenRoundIsSkipped(bool suspended)
     {
+        ObservableFakeTimeProvider timeProvider = new();
         TaskCompletionSource<bool> passResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
         IOutboxWorker outboxWorker = Substitute.For<IOutboxWorker>();
         outboxWorker.ProcessOutboxAsync(Arg.Any<CancellationToken>()).Returns(_ => passResult.Task);
         using TestableOutboxWorkerService service = new(
             new OutboxWorkerSettings(new InMemoryOutboxSettings()) { Interval = TimeSpan.Zero },
-            outboxWorker);
+            outboxWorker,
+            timeProvider);
 
         // The round is skipped because the processing is suspended or a manual pass holds the semaphore
         Task manualPass = Task.CompletedTask;
@@ -547,12 +571,14 @@ public class OutboxWorkerServiceTests
         else
             manualPass = service.ProcessUntilEmptyAsync(CancellationToken.None);
 
-        Stopwatch stopwatch = Stopwatch.StartNew();
-        await service.ExecuteRoundAsync(CancellationToken.None);
-        stopwatch.Stop();
+        Task roundTask = service.ExecuteRoundAsync(CancellationToken.None);
 
         // A zero interval must not make the skipped rounds spin
-        stopwatch.Elapsed.ShouldBeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(80));
+        await timeProvider.WaitForStartedTimersAsync(1);
+        roundTask.IsCompleted.ShouldBeFalse();
+
+        (await timeProvider.ElapseNextTimerAsync()).ShouldBe(TimeSpan.FromMilliseconds(100));
+        await roundTask.WaitAsync(TimeSpan.FromSeconds(10));
 
         passResult.SetResult(false);
         await manualPass;
@@ -561,6 +587,7 @@ public class OutboxWorkerServiceTests
     [Fact]
     public async Task ExecuteLockedAsync_ShouldKeepRetrying_WhenMaxRetryDelayIsReached()
     {
+        ObservableFakeTimeProvider timeProvider = new();
         int[] calls = [0];
         IOutboxWorker outboxWorker = Substitute.For<IOutboxWorker>();
         outboxWorker.ProcessOutboxAsync(Arg.Any<CancellationToken>()).Returns(
@@ -581,11 +608,17 @@ public class OutboxWorkerServiceTests
             },
             outboxWorker,
             new InMemoryLock(new InMemoryLockSettings("test"), new SilverbackLoggerSubstitute<InMemoryLock>()),
+            timeProvider,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
 
         await service.StartAsync(CancellationToken.None);
 
-        await AsyncTestingUtil.WaitAsync(() => Volatile.Read(ref calls[0]) >= 50, TimeSpan.FromSeconds(10));
+        // The first retry delay equals the interval, while the next ones reach the max delay: the interval plus another millisecond
+        for (int i = 0; i < 100; i++)
+        {
+            (await timeProvider.ElapseNextTimerAsync()).ShouldBe(TimeSpan.FromMilliseconds(1));
+        }
+
         Volatile.Read(ref calls[0]).ShouldBeGreaterThanOrEqualTo(50);
 
         await service.StopAsync(CancellationToken.None);
@@ -594,7 +627,7 @@ public class OutboxWorkerServiceTests
     [Fact]
     public async Task ProcessUntilEmptyAsync_ShouldThrow_WhenProduceFailsAsynchronously()
     {
-        InMemoryOutbox outbox = new();
+        InMemoryOutbox outbox = new(TimeProvider.System);
         IProducerCollection producers = CreateFailingProducers(true, () => { });
         await new InMemoryOutboxWriter(outbox, Substitute.For<ISilverbackLogger<InMemoryOutboxWriter>>())
             .AddAsync(new OutboxMessage([0x01], null, "one"));
@@ -603,6 +636,7 @@ public class OutboxWorkerServiceTests
             settings,
             new OutboxWorker(settings, new InMemoryOutboxReader(outbox), producers, Substitute.For<ISilverbackLogger<OutboxWorker>>()),
             new InMemoryLock(new InMemoryLockSettings("test"), new SilverbackLoggerSubstitute<InMemoryLock>()),
+            TimeProvider.System,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
         using CancellationTokenSource cancellationTokenSource = new(TimeSpan.FromSeconds(10));
 
@@ -692,7 +726,7 @@ public class OutboxWorkerServiceTests
         return producers;
     }
 
-    private static OutboxWorkerService CreateService(IOutboxWorker outboxWorker, TimeSpan interval) =>
+    private static OutboxWorkerService CreateService(IOutboxWorker outboxWorker, TimeSpan interval, TimeProvider? timeProvider = null) =>
         new(
             new OutboxWorkerSettings(new InMemoryOutboxSettings())
             {
@@ -700,15 +734,17 @@ public class OutboxWorkerServiceTests
             },
             outboxWorker,
             new InMemoryLock(new InMemoryLockSettings("test"), new SilverbackLoggerSubstitute<InMemoryLock>()),
+            timeProvider ?? TimeProvider.System,
             new SilverbackLoggerSubstitute<OutboxWorkerService>());
 
     private sealed class TestableOutboxWorkerService : OutboxWorkerService
     {
-        public TestableOutboxWorkerService(OutboxWorkerSettings settings, IOutboxWorker outboxWorker)
+        public TestableOutboxWorkerService(OutboxWorkerSettings settings, IOutboxWorker outboxWorker, TimeProvider timeProvider)
             : base(
                 settings,
                 outboxWorker,
                 new InMemoryLock(new InMemoryLockSettings("test"), new SilverbackLoggerSubstitute<InMemoryLock>()),
+                timeProvider,
                 new SilverbackLoggerSubstitute<OutboxWorkerService>())
         {
         }

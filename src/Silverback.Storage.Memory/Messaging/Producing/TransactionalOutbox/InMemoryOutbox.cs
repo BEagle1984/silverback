@@ -17,6 +17,19 @@ public class InMemoryOutbox
 
     private readonly System.Threading.Lock _syncLock = new();
 
+    private readonly TimeProvider _timeProvider;
+
+    /// <summary>
+    ///     Initializes a new instance of the <see cref="InMemoryOutbox" /> class.
+    /// </summary>
+    /// <param name="timeProvider">
+    ///     The <see cref="TimeProvider" /> used to compute the age of the messages.
+    /// </param>
+    public InMemoryOutbox(TimeProvider timeProvider)
+    {
+        _timeProvider = Check.NotNull(timeProvider);
+    }
+
     /// <summary>
     ///     Gets the number of items in the storage.
     /// </summary>
@@ -44,7 +57,7 @@ public class InMemoryOutbox
             if (_storedOutboxMessages.Count == 0)
                 return TimeSpan.Zero;
 
-            return DateTime.UtcNow - _storedOutboxMessages.Min(item => item.InsertDateTime);
+            return _timeProvider.GetUtcNow().UtcDateTime - _storedOutboxMessages.Min(item => item.InsertDateTime);
         }
     }
 
@@ -75,7 +88,7 @@ public class InMemoryOutbox
     {
         lock (_syncLock)
         {
-            _storedOutboxMessages.Add(new StoredOutboxMessage(outboxMessage));
+            _storedOutboxMessages.Add(new StoredOutboxMessage(outboxMessage, _timeProvider.GetUtcNow().UtcDateTime));
         }
     }
 
@@ -101,8 +114,5 @@ public class InMemoryOutbox
         }
     }
 
-    private sealed record StoredOutboxMessage(OutboxMessage OutboxMessage)
-    {
-        public DateTime InsertDateTime { get; } = DateTime.UtcNow;
-    }
+    private sealed record StoredOutboxMessage(OutboxMessage OutboxMessage, DateTime InsertDateTime);
 }

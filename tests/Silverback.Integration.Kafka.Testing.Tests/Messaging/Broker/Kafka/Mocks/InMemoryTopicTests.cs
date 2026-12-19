@@ -15,7 +15,7 @@ public class InMemoryTopicTests
     [Fact]
     public void Constructor_ShouldCreatePartitions()
     {
-        InMemoryTopic topic = new("topic", "server", 3);
+        InMemoryTopic topic = new("topic", "server", 3, TimeProvider.System);
 
         topic.Name.ShouldBe("topic");
         topic.BootstrapServers.ShouldBe("server");
@@ -26,13 +26,13 @@ public class InMemoryTopicTests
     [InlineData(0)]
     [InlineData(-1)]
     public void Constructor_ShouldThrow_WhenPartitionsCountIsLessThanOne(int partitions) =>
-        Should.Throw<ArgumentOutOfRangeException>(() => new InMemoryTopic("topic", "server", partitions))
+        Should.Throw<ArgumentOutOfRangeException>(() => new InMemoryTopic("topic", "server", partitions, TimeProvider.System))
             .ParamName.ShouldBe("partitions");
 
     [Fact]
     public void Push_ShouldAddMessageToPartition()
     {
-        InMemoryTopic topic = new("topic", "server", 2);
+        InMemoryTopic topic = new("topic", "server", 2, TimeProvider.System);
 
         topic.Push(1, CreateMessage(1), Guid.Empty).ShouldBe(new Offset(0));
         topic.Push(1, CreateMessage(2), Guid.Empty).ShouldBe(new Offset(1));
@@ -48,7 +48,7 @@ public class InMemoryTopicTests
     [Fact]
     public void GetLastOffset_ShouldReturnUnset_WhenPartitionIsEmpty()
     {
-        InMemoryTopic topic = new("topic", "server", 2);
+        InMemoryTopic topic = new("topic", "server", 2, TimeProvider.System);
 
         topic.GetLastOffset(new Partition(0)).ShouldBe(Offset.Unset);
     }
@@ -56,7 +56,7 @@ public class InMemoryTopicTests
     [Fact]
     public void MessagesCountAndGetAllMessages_ShouldIncludeCommittedMessagesOfAllPartitions()
     {
-        InMemoryTopic topic = new("topic", "server", 2);
+        InMemoryTopic topic = new("topic", "server", 2, TimeProvider.System);
         Guid transactionalUniqueId = Guid.NewGuid();
         topic.Push(0, CreateMessage(1), Guid.Empty);
         topic.Push(1, CreateMessage(2), Guid.Empty);
@@ -69,7 +69,7 @@ public class InMemoryTopicTests
     [Fact]
     public void CommitTransaction_ShouldCommitMessagesInAllPartitions()
     {
-        InMemoryTopic topic = new("topic", "server", 2);
+        InMemoryTopic topic = new("topic", "server", 2, TimeProvider.System);
         Guid transactionalUniqueId = Guid.NewGuid();
         topic.Push(0, CreateMessage(1), transactionalUniqueId);
         topic.Push(1, CreateMessage(2), transactionalUniqueId);
@@ -84,7 +84,7 @@ public class InMemoryTopicTests
     [Fact]
     public void AbortTransaction_ShouldDiscardMessagesInAllPartitions()
     {
-        InMemoryTopic topic = new("topic", "server", 2);
+        InMemoryTopic topic = new("topic", "server", 2, TimeProvider.System);
         Guid transactionalUniqueId = Guid.NewGuid();
         Guid otherTransactionalUniqueId = Guid.NewGuid();
         topic.Push(0, CreateMessage(1), transactionalUniqueId);

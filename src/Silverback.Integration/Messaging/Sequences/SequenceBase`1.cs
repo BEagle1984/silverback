@@ -35,6 +35,8 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
     private readonly TimeSpan _timeout;
 
+    private readonly TimeProvider _timeProvider;
+
     private readonly CancellationTokenSource _addCancellationTokenSource = new();
 
     private readonly ISilverbackLogger<SequenceBase<TEnvelope>> _logger;
@@ -127,6 +129,8 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
                           new MessageStreamProvider<TEnvelope>();
 
         _logger = context.ServiceProvider.GetRequiredService<ISilverbackLogger<SequenceBase<TEnvelope>>>();
+
+        _timeProvider = context.ServiceProvider.GetRequiredService<TimeProvider>();
 
         _enforceTimeout = enforceTimeout;
 
@@ -772,6 +776,15 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     /// </summary>
     private protected virtual void DisposeContext() => Context.Dispose();
 
+    // Rounded up to the millisecond resolution of the timers, not to wake up before the timeout elapsed
+    private TimeSpan GetTimeoutCheckInterval()
+    {
+        TimeSpan remaining = _timeoutExpiration - _timeProvider.GetUtcNow().UtcDateTime;
+        double milliseconds = Math.Ceiling((remaining > TimeSpan.Zero ? remaining : _timeout).TotalMilliseconds);
+
+        return TimeSpan.FromMilliseconds(Math.Clamp(milliseconds, 1, MaxTimeoutCheckIntervalMilliseconds));
+    }
+
     // Invoked by each stream pulling the envelope being pushed
     private void OnPushedEnvelopePulled()
     {
@@ -810,7 +823,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         _completeSemaphoreSlim.Wait();
     }
 
-    private bool IsTimeoutElapsed() => DateTime.UtcNow >= _timeoutExpiration;
+    private bool IsTimeoutElapsed() => _timeProvider.GetUtcNow().UtcDateTime >= _timeoutExpiration;
 
     // The sequence aborted by the error policies (e.g. skipped) or because the subscriber stopped enumerating is committed, unless its
     // transaction was rolled back (e.g. to be retried). The other aborts (e.g. the incomplete sequences or the consumer stop) aren't
@@ -906,7 +919,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         if (TimeoutMode == SequenceTimeoutMode.Absolute && _timeoutExpiration != DateTime.MaxValue)
             return;
 
-        _timeoutExpiration = DateTime.UtcNow.Add(_timeout);
+        _timeoutExpiration = _timeProvider.GetUtcNow().UtcDateTime.Add(_timeout);
     }
 
     private void InitTimeoutTimer()
@@ -918,26 +931,27 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
         Task.Run(async () =>
             {
-                // The interval at which the timeout is enforced again, if the sequence is still pending once it elapsed (e.g. completing,
-                // or waiting for its other subscribers after a failure)
-                int retryInterval = (int)Math.Clamp(_timeout.TotalMilliseconds, 1, MaxTimeoutCheckIntervalMilliseconds);
-
                 // Stop also when disposed, since a child sequence can be disposed by its parent while still pending
                 while (IsPending && !_isDisposed)
                 {
-                    if (IsTimeoutElapsed())
-                    {
-                        if (!IsCompleting)
-                            await EnforceTimeoutIfStillElapsedAsync().ConfigureAwait(false);
+                    DateTime expiration = _timeoutExpiration;
+                    bool isElapsed = IsTimeoutElapsed();
 
-                        await Task.Delay(retryInterval).ConfigureAwait(false);
-                        continue;
-                    }
+                    if (isElapsed && !IsCompleting)
+                        await EnforceTimeoutIfStillElapsedAsync().ConfigureAwait(false);
 
                     // Wake up when the timeout elapses, re-reading the expiration that each message may have moved forward, but at least
-                    // every second, to stop soon after the sequence ended
-                    double remaining = Math.Ceiling((_timeoutExpiration - DateTime.UtcNow).TotalMilliseconds);
-                    await Task.Delay((int)Math.Clamp(remaining, 1, MaxTimeoutCheckIntervalMilliseconds)).ConfigureAwait(false);
+                    // every second, to stop soon after the sequence ended. Once elapsed, the timeout is enforced again at the same interval,
+                    // if the sequence is still pending (e.g. completing, or waiting for its other subscribers after a failure).
+                    TimeSpan interval = GetTimeoutCheckInterval();
+                    Task wakeUpTask = _timeProvider.DelayAsync(interval);
+
+                    // If the clock advanced before the delay started, the delay elapses after the expiration, or never when the clock of an
+                    // injected TimeProvider is frozen again: start over
+                    if (_timeoutExpiration != expiration || !isElapsed && (GetTimeoutCheckInterval() < interval || IsTimeoutElapsed()))
+                        continue;
+
+                    await wakeUpTask.ConfigureAwait(false);
                 }
             })
             .FireAndForget();

@@ -59,7 +59,7 @@ public class KafkaTransactionTests
             Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
             Substitute.For<IBrokerClientCallbacksInvoker>(),
             Substitute.For<IKafkaOffsetStoreFactory>(),
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<KafkaConsumer>>());
         context.SetConsumerPipelineContext(
             ConsumerPipelineContextHelper.CreateSubstitute(
@@ -99,7 +99,7 @@ public class KafkaTransactionTests
             Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
             Substitute.For<IBrokerClientCallbacksInvoker>(),
             Substitute.For<IKafkaOffsetStoreFactory>(),
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<KafkaConsumer>>());
         ISequence sequence = Substitute.For<ISequence>();
         sequence.GetCommitIdentifiers().Returns(
@@ -149,7 +149,7 @@ public class KafkaTransactionTests
             Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
             Substitute.For<IBrokerClientCallbacksInvoker>(),
             Substitute.For<IKafkaOffsetStoreFactory>(),
-            Substitute.For<IServiceProvider>(),
+            ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<KafkaConsumer>>());
         context.SetConsumerPipelineContext(
             ConsumerPipelineContextHelper.CreateSubstitute(

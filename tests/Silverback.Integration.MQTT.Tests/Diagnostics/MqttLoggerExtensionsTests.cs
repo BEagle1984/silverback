@@ -43,7 +43,7 @@ public sealed class MqttLoggerExtensionsTests : IDisposable
         MappedLevelsLogger<MqttLoggerExtensionsTests> mappedLevelsLogger = new([], _loggerSubstitute);
         _silverbackLogger = new SilverbackLogger<MqttLoggerExtensionsTests>(mappedLevelsLogger);
 
-        IServiceProvider serviceProvider = Substitute.For<IServiceProvider>();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetSubstitute();
         serviceProvider.GetService(typeof(ISequenceStore)).Returns(Substitute.For<ISequenceStore>());
 
         _mqttClientWrapper = new MqttClientWrapper(
@@ -58,6 +58,7 @@ public sealed class MqttLoggerExtensionsTests : IDisposable
                 }
             },
             Substitute.For<IBrokerClientCallbacksInvoker>(),
+            TimeProvider.System,
             _silverbackLogger);
 
         _consumer = new MqttConsumer(
@@ -149,7 +150,7 @@ public sealed class MqttLoggerExtensionsTests : IDisposable
     [Fact]
     public void LogBatchProcessingEnabled_ShouldLog()
     {
-        IServiceProvider serviceProvider = Substitute.For<IServiceProvider>();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetSubstitute();
         serviceProvider.GetService(typeof(ISequenceStore)).Returns(Substitute.For<ISequenceStore>());
         using MqttConsumer consumer = new(
             "consumer2",
@@ -199,6 +200,7 @@ public sealed class MqttLoggerExtensionsTests : IDisposable
             Substitute.For<IMqttClient>(),
             new MqttClientConfiguration { ClientId = "id1" },
             Substitute.For<IBrokerClientCallbacksInvoker>(),
+            TimeProvider.System,
             _silverbackLogger);
 
         _silverbackLogger.LogConnectError(client, new MqttCommunicationException("test"));

@@ -16,15 +16,19 @@ internal class ConfluentProducerWrapperFactory : IConfluentProducerWrapperFactor
 
     private readonly IServiceProvider _serviceProvider;
 
+    private readonly TimeProvider _timeProvider;
+
     private readonly ISilverbackLoggerFactory _silverbackLoggerFactory;
 
     public ConfluentProducerWrapperFactory(
         IBrokerClientCallbacksInvoker brokerClientCallbacksInvoker,
         IServiceProvider serviceProvider,
+        TimeProvider timeProvider,
         ISilverbackLoggerFactory silverbackLoggerFactory)
     {
         _brokerClientCallbacksInvoker = Check.NotNull(brokerClientCallbacksInvoker);
         _serviceProvider = Check.NotNull(serviceProvider);
+        _timeProvider = Check.NotNull(timeProvider);
         _silverbackLoggerFactory = Check.NotNull(silverbackLoggerFactory);
     }
 
@@ -38,6 +42,7 @@ internal class ConfluentProducerWrapperFactory : IConfluentProducerWrapperFactor
             confluentProducerBuilder,
             configuration,
             _brokerClientCallbacksInvoker,
+            _timeProvider,
             _silverbackLoggerFactory.CreateLogger<ConfluentProducerWrapper>());
     }
 }

@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Configuration;
@@ -24,6 +25,8 @@ public sealed class PostgreSqlOutboxReaderTests : PostgresTests
 
     private readonly PostgreSqlDataAccess _dataAccess;
 
+    private readonly FakeTimeProvider _timeProvider = new();
+
     private readonly PostgreSqlOutboxWriter _outboxWriter;
 
     public PostgreSqlOutboxReaderTests(PostgresContainerFixture fixture)
@@ -31,7 +34,7 @@ public sealed class PostgreSqlOutboxReaderTests : PostgresTests
     {
         _outboxSettings = new PostgreSqlOutboxSettings(ConnectionString);
         _dataAccess = new PostgreSqlDataAccess(ConnectionString);
-        _outboxWriter = new PostgreSqlOutboxWriter(_outboxSettings);
+        _outboxWriter = new PostgreSqlOutboxWriter(_outboxSettings, _timeProvider);
     }
 
     [Fact]
@@ -215,6 +218,7 @@ public sealed class PostgreSqlOutboxReaderTests : PostgresTests
     public async Task GetMaxAgeAsync_ShouldReturnOldestItemAge()
     {
         IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddSingleton<TimeProvider>(_timeProvider)
             .AddFakeLogger()
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options.AddPostgreSqlOutbox()));
@@ -223,15 +227,16 @@ public sealed class PostgreSqlOutboxReaderTests : PostgresTests
         await storageInitializer.CreatePostgreSqlOutboxAsync(_outboxSettings);
 
         await _outboxWriter.AddAsync(new OutboxMessage([0x01], null, "test"));
-        await Task.Delay(100);
+        _timeProvider.Advance(TimeSpan.FromMinutes(2));
         await _outboxWriter.AddAsync(new OutboxMessage([0x02], null, "test"));
+        _timeProvider.Advance(TimeSpan.FromMinutes(1));
 
         IOutboxReaderFactory readerFactory = serviceProvider.GetRequiredService<IOutboxReaderFactory>();
         IOutboxReader outboxReader = readerFactory.GetReader(_outboxSettings, serviceProvider);
 
         TimeSpan maxAge = await outboxReader.GetMaxAgeAsync();
 
-        maxAge.ShouldBeGreaterThan(TimeSpan.FromMilliseconds(100));
+        maxAge.ShouldBe(TimeSpan.FromMinutes(3));
     }
 
     [Fact]

@@ -82,6 +82,7 @@ public class ConfluentConsumerWrapperTests
             _callbacksInvoker,
             _offsetStoreFactory,
             _serviceProvider,
+            TimeProvider.System,
             _logger);
 
         await consumer.ConnectAsync();
@@ -116,6 +117,7 @@ public class ConfluentConsumerWrapperTests
             _callbacksInvoker,
             _offsetStoreFactory,
             _serviceProvider,
+            TimeProvider.System,
             _logger);
 
         await consumer.ConnectAsync();
@@ -152,6 +154,7 @@ public class ConfluentConsumerWrapperTests
             _callbacksInvoker,
             _offsetStoreFactory,
             _serviceProvider,
+            TimeProvider.System,
             _logger);
 
         consumer.Consumer = GetKafkaConsumer(consumer);
@@ -789,6 +792,7 @@ public class ConfluentConsumerWrapperTests
             _callbacksInvoker,
             _offsetStoreFactory,
             _serviceProvider,
+            TimeProvider.System,
             _logger);
         consumer.Consumer = GetKafkaConsumer(consumer);
 
@@ -837,6 +841,7 @@ public class ConfluentConsumerWrapperTests
             _callbacksInvoker,
             _offsetStoreFactory,
             _serviceProvider,
+            TimeProvider.System,
             _logger);
         consumer.Consumer = GetKafkaConsumer(consumer);
 
@@ -877,6 +882,7 @@ public class ConfluentConsumerWrapperTests
             _callbacksInvoker,
             _offsetStoreFactory,
             _serviceProvider,
+            TimeProvider.System,
             _logger);
 
         Func<Task> act = () => consumer.ConnectAsync().AsTask();
@@ -915,6 +921,7 @@ public class ConfluentConsumerWrapperTests
             _callbacksInvoker,
             _offsetStoreFactory,
             _serviceProvider,
+            TimeProvider.System,
             _logger);
         int initializedCount = 0;
         int disconnectingCount = 0;
@@ -1161,7 +1168,7 @@ public class ConfluentConsumerWrapperTests
         Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
         Substitute.For<IBrokerClientCallbacksInvoker>(),
         Substitute.For<IKafkaOffsetStoreFactory>(),
-        Substitute.For<IServiceProvider>(),
+        ServiceProviderHelper.GetSubstitute(),
         Substitute.For<ISilverbackLogger<KafkaConsumer>>());
 
     private async Task<ConfluentConsumerWrapper> GetConnectedConsumerAsync(
@@ -1202,6 +1209,7 @@ public class ConfluentConsumerWrapperTests
             _callbacksInvoker,
             _offsetStoreFactory,
             _serviceProvider,
+            TimeProvider.System,
             _logger);
         consumer.Consumer = GetKafkaConsumer(consumer);
 
@@ -1219,6 +1227,7 @@ public class ConfluentConsumerWrapperTests
             _callbacksInvoker,
             _offsetStoreFactory,
             _serviceProvider,
+            TimeProvider.System,
             _logger);
 
     private void RecordPauseAndClose(ConcurrentQueue<string> nativeCalls)

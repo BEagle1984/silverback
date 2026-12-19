@@ -35,7 +35,7 @@ public interface IMockedKafkaOptions
     int? OverriddenAutoCommitIntervalMs { get; set; }
 
     /// <summary>
-    ///     Gets or sets the delay to be applied before and assigning the partitions.
+    ///     Gets or sets the delay to be applied before assigning the partitions.
     /// </summary>
     TimeSpan PartitionsAssignmentDelay { get; set; }
 }

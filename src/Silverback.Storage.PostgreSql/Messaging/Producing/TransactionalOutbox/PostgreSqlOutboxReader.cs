@@ -22,6 +22,8 @@ public class PostgreSqlOutboxReader : IOutboxReader
 {
     private readonly PostgreSqlOutboxSettings _settings;
 
+    private readonly TimeProvider _timeProvider;
+
     private readonly PostgreSqlDataAccess _dataAccess;
 
     private readonly string _getQuerySql;
@@ -38,9 +40,13 @@ public class PostgreSqlOutboxReader : IOutboxReader
     /// <param name="settings">
     ///     The outbox settings.
     /// </param>
-    public PostgreSqlOutboxReader(PostgreSqlOutboxSettings settings)
+    /// <param name="timeProvider">
+    ///     The <see cref="TimeProvider" /> used to compute the age of the messages.
+    /// </param>
+    public PostgreSqlOutboxReader(PostgreSqlOutboxSettings settings, TimeProvider timeProvider)
     {
         _settings = Check.NotNull(settings);
+        _timeProvider = Check.NotNull(timeProvider);
         _dataAccess = new PostgreSqlDataAccess(_settings.ConnectionString);
 
         _getQuerySql = "SELECT " +
@@ -83,7 +89,7 @@ public class PostgreSqlOutboxReader : IOutboxReader
         if (oldestCreated == default)
             return TimeSpan.Zero;
 
-        return DateTime.UtcNow - oldestCreated;
+        return _timeProvider.GetUtcNow().UtcDateTime - oldestCreated;
     }
 
     /// <inheritdoc cref="IOutboxReader.AcknowledgeAsync" />

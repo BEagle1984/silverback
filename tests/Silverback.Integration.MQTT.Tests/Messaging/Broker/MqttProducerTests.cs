@@ -59,6 +59,7 @@ public class MqttProducerTests
             nativeClient,
             configuration,
             Substitute.For<IBrokerClientCallbacksInvoker>(),
+            TimeProvider.System,
             Substitute.For<ISilverbackLogger>());
         IBrokerBehaviorsProvider<IProducerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IProducerBehavior>>();
         behaviors.GetBehaviorsList().Returns([]);
@@ -200,6 +201,7 @@ public class MqttProducerTests
             nativeClient,
             configuration,
             Substitute.For<IBrokerClientCallbacksInvoker>(),
+            TimeProvider.System,
             Substitute.For<ISilverbackLogger>());
         IBrokerBehaviorsProvider<IProducerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IProducerBehavior>>();
         behaviors.GetBehaviorsList().Returns([]);

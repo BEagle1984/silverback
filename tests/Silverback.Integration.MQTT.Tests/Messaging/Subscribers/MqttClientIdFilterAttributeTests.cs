@@ -36,7 +36,7 @@ public class MqttClientIdFilterAttributeTests
         clientWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         clientWrapper.MessageReceived.Returns(new AsyncEvent<MqttApplicationMessageReceivedEventArgs>());
         clientWrapper.Configuration.Returns(new MqttClientConfiguration());
-        IServiceProvider serviceProvider = Substitute.For<IServiceProvider>();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetSubstitute();
         serviceProvider.GetService(typeof(ISequenceStore)).Returns(Substitute.For<ISequenceStore>());
         InboundEnvelope inboundEnvelope = new(
             new MemoryStream(),
