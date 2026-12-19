@@ -929,37 +929,38 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
         _isTimeoutTimerInitialized = true;
 
-        Task.Run(async () =>
+        Task.Run(RunTimeoutLoopAsync).FireAndForget();
+    }
+
+    private async Task RunTimeoutLoopAsync()
+    {
+        // Stop also when disposed, since a child sequence can be disposed by its parent while still pending
+        while (IsPending && !_isDisposed)
+        {
+            DateTime expiration = _timeoutExpiration;
+            bool isElapsed = IsTimeoutElapsed();
+
+            if (isElapsed && !IsCompleting)
             {
-                // Stop also when disposed, since a child sequence can be disposed by its parent while still pending
-                while (IsPending && !_isDisposed)
-                {
-                    DateTime expiration = _timeoutExpiration;
-                    bool isElapsed = IsTimeoutElapsed();
+                await EnforceTimeoutIfStillElapsedAsync().ConfigureAwait(false);
 
-                    if (isElapsed && !IsCompleting)
-                    {
-                        await EnforceTimeoutIfStillElapsedAsync().ConfigureAwait(false);
+                if (!IsPending)
+                    return;
+            }
 
-                        if (!IsPending)
-                            return;
-                    }
+            // Wake up when the timeout elapses, re-reading the expiration that each message may have moved forward, but at least
+            // every second, to stop soon after the sequence ended. Once elapsed, the timeout is enforced again at the same interval,
+            // if the sequence is still pending (e.g. completing, or waiting for its other subscribers after a failure).
+            TimeSpan interval = GetTimeoutCheckInterval();
+            Task wakeUpTask = _timeProvider.DelayAsync(interval);
 
-                    // Wake up when the timeout elapses, re-reading the expiration that each message may have moved forward, but at least
-                    // every second, to stop soon after the sequence ended. Once elapsed, the timeout is enforced again at the same interval,
-                    // if the sequence is still pending (e.g. completing, or waiting for its other subscribers after a failure).
-                    TimeSpan interval = GetTimeoutCheckInterval();
-                    Task wakeUpTask = _timeProvider.DelayAsync(interval);
+            // If the clock advanced before the delay started, the delay elapses after the expiration, or never when the clock of an
+            // injected TimeProvider is frozen again: start over
+            if (_timeoutExpiration != expiration || !isElapsed && (GetTimeoutCheckInterval() < interval || IsTimeoutElapsed()))
+                continue;
 
-                    // If the clock advanced before the delay started, the delay elapses after the expiration, or never when the clock of an
-                    // injected TimeProvider is frozen again: start over
-                    if (_timeoutExpiration != expiration || !isElapsed && (GetTimeoutCheckInterval() < interval || IsTimeoutElapsed()))
-                        continue;
-
-                    await wakeUpTask.ConfigureAwait(false);
-                }
-            })
-            .FireAndForget();
+            await wakeUpTask.ConfigureAwait(false);
+        }
     }
 
     private async Task AbortAsync(SequenceAbortReason reason, Exception? exception, bool isAbortedWithParent)
