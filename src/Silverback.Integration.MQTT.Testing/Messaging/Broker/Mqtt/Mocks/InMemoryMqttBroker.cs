@@ -73,25 +73,17 @@ internal sealed class InMemoryMqttBroker : IInMemoryMqttBroker, IDisposable
 
         lock (_sessionsLock)
         {
-            // Like the broker, close the connection still open: the session continues with the new connection, regardless of whether
-            // it would outlive the closed one. If it belongs to another client instance, that client is disconnected (session takeover).
-            if (TryGetClientSession(client, out ClientSession? session))
+            // Like the broker, close the connection of the other client instance with the same client id (session takeover)
+            if (TryGetClientSession(client, out ClientSession? session) && session.IsConnected)
             {
-                if (session.IsConnected && session.Client != client)
-                {
-                    takenOverClient = session.Client;
-
-                    // Reset inside the lock, so that the old client never reports itself connected while the session is not its own
-                    takenOverClient.IsConnected = false;
-                }
-
+                takenOverClient = session.Client;
                 session.Disconnect();
 
                 // A session that doesn't outlive its connection ends with the connection that is taken over, so the new client gets
                 // a clean one
-                if (takenOverClient != null && !session.IsPersistent)
+                if (!session.IsPersistent)
                 {
-                    RemoveClientSession(client);
+                    RemoveClientSession(session);
                     session = null;
                 }
             }
@@ -99,7 +91,7 @@ internal sealed class InMemoryMqttBroker : IInMemoryMqttBroker, IDisposable
             // Like the broker, discard the existing session when a clean session (MQTT 3.1.1) or a clean start (MQTT 5) is requested
             if (session != null && client.Options.CleanSession)
             {
-                RemoveClientSession(client);
+                RemoveClientSession(session);
                 session = null;
             }
 
@@ -110,9 +102,6 @@ internal sealed class InMemoryMqttBroker : IInMemoryMqttBroker, IDisposable
             }
 
             session.Connect(client, IsSessionPersistent(client.Options));
-
-            // Set together with the registration, so that a client reporting IsConnected can always publish
-            client.IsConnected = true;
         }
 
         takenOverClient?.OnSessionTakenOver();
@@ -127,15 +116,15 @@ internal sealed class InMemoryMqttBroker : IInMemoryMqttBroker, IDisposable
 
         lock (_sessionsLock)
         {
-            // Ignore the client that lost the session to another client instance with the same client id
-            if (!TryGetClientSession(client, out ClientSession? session) || session.Client != client)
+            // A client that lost the session to another client instance with the same client id has none
+            if (client.OpenSession is not { } session)
                 return;
 
             session.Disconnect();
 
             // The options of the connection that is closed decide whether the session outlives it, not the client's current ones
             if (!session.IsPersistent)
-                RemoveClientSession(client);
+                RemoveClientSession(session);
         }
     }
 
@@ -213,7 +202,6 @@ internal sealed class InMemoryMqttBroker : IInMemoryMqttBroker, IDisposable
             if (sessions.All(session => (topicFilters.Count > 0
                                             ? topicFilters.TrueForAll(topicFilter => session.GetPendingMessagesCount(topicFilter) == 0)
                                             : session.GetPendingMessagesCount() == 0) ||
-                                        !session.Client.IsConnected ||
                                         !session.IsConnected))
             {
                 return;
@@ -231,6 +219,7 @@ internal sealed class InMemoryMqttBroker : IInMemoryMqttBroker, IDisposable
         }
     }
 
+    // Not to be used to find the session of a connected client, whose options can be modified after connecting
     private static string GetClientSessionKey(MockedMqttClient client) => $"{client.Options?.ClientId}|{client.Options?.ChannelOptions}";
 
     // Like the broker, keep the session after the disconnection only if it's persistent. In MQTT 5 it depends on the session expiry
@@ -241,7 +230,8 @@ internal sealed class InMemoryMqttBroker : IInMemoryMqttBroker, IDisposable
     private bool TryGetClientSession(MockedMqttClient client, [NotNullWhen(true)] out ClientSession? session) =>
         _sessions.TryGetValue(GetClientSessionKey(client), out session);
 
-    private void RemoveClientSession(MockedMqttClient client) => _sessions.Remove(GetClientSessionKey(client));
+    private void RemoveClientSession(ClientSession session) =>
+        _sessions.Remove(_sessions.Single(sessionPair => sessionPair.Value == session).Key);
 
     // Like a broker, delivers the message to each session with a matching subscription (a single copy for the overlapping subscriptions,
     // with the highest QoS among them) and, for each shared subscription, an additional copy to one of the sessions sharing it, picked

@@ -26,7 +26,17 @@ public sealed class MockedMqttClient : IMqttClient
 
     private readonly IMockedMqttOptions _mockOptions;
 
-    private bool _connecting;
+    // Synchronizes the connection attempts with the disconnection. The broker is called while holding it, and sets OpenSession and
+    // _readTask holding its own lock: the two locks must never be taken in the opposite order.
+    private readonly System.Threading.Lock _connectionLock = new();
+
+    // Set while a connection attempt is in progress
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "Disposed by ConnectAsync")]
+    private CancellationTokenSource? _connectCancellationTokenSource;
+
+    // Completes when the last opened connection is closed and its message handlers returned. It's set when the connection is opened, so
+    // that it's known before another thread can close the connection (e.g. when the session is taken over).
+    private Task _readTask = Task.CompletedTask;
 
     private bool _isDisposed;
 
@@ -61,40 +71,78 @@ public sealed class MockedMqttClient : IMqttClient
     public event Func<InspectMqttPacketEventArgs, Task>? InspectPacketAsync;
 
     /// <inheritdoc cref="IMqttClient.IsConnected" />
-    public bool IsConnected { get; internal set; }
+    public bool IsConnected => OpenSession != null;
 
     /// <inheritdoc cref="IMqttClient.Options" />
     public MqttClientOptions? Options { get; private set; }
 
+    // The session the client is connected to, if any
+    internal ClientSession? OpenSession { get; private set; }
+
     /// <inheritdoc cref="IMqttClient.ConnectAsync" />
+    /// <remarks>
+    ///     It waits for the handlers of <see cref="ApplicationMessageReceivedAsync" /> invoked through the previous connection to
+    ///     return, so they must not wait for the client to be connected again. <see cref="ConnectingAsync" /> is raised afterward, unless
+    ///     the attempt was canceled in the meantime.
+    /// </remarks>
     /// <exception cref="InvalidOperationException">
-    ///     A connection attempt is already in progress.
+    ///     The client is already connected, or a connection attempt is already in progress.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">
+    ///     The client was disconnected or disposed while connecting.
     /// </exception>
     public async Task<MqttClientConnectResult> ConnectAsync(MqttClientOptions options, CancellationToken cancellationToken = default)
     {
         Check.NotNull(options);
 
-        Check.ThrowObjectDisposedIf(_isDisposed, this);
+        using CancellationTokenSource connectCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-        if (_connecting)
-            throw new InvalidOperationException("ConnectAsync shouldn't be called concurrently.");
+        lock (_connectionLock)
+        {
+            Check.ThrowObjectDisposedIf(_isDisposed, this);
 
-        _connecting = true;
+            if (IsConnected)
+                throw new InvalidOperationException("It is not allowed to connect with a server after the connection is established.");
+
+            if (_connectCancellationTokenSource != null)
+                throw new InvalidOperationException("ConnectAsync shouldn't be called concurrently.");
+
+            _connectCancellationTokenSource = connectCancellationTokenSource;
+            Options = options;
+        }
 
         try
         {
-            Options = options;
+            // Like MQTTnet, which waits for them when disconnecting, let the handlers of the previous connection return before beginning
+            // the new one
+            await _readTask.WaitAsync(connectCancellationTokenSource.Token).ConfigureAwait(false);
+            connectCancellationTokenSource.Token.ThrowIfCancellationRequested();
+
+            await InvokeHandlersAsync(ConnectingAsync, new MqttClientConnectingEventArgs(options)).ConfigureAwait(false);
 
             // In real time, for the client to connect also in a test whose fake clock is frozen
-            await Task.Delay(_mockOptions.ConnectionDelay, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(_mockOptions.ConnectionDelay, connectCancellationTokenSource.Token).ConfigureAwait(false);
 
-            // The session is registered only once the connection succeeded, so that a canceled attempt leaves no trace. The broker
-            // sets IsConnected together with the registration, like a real client that reports it only after the CONNACK.
-            _broker.Connect(this);
+            // The session is registered only once the connection succeeded, so that a canceled attempt leaves no trace. The client
+            // is connected from the registration on, like a real one that reports it only after the CONNACK.
+            lock (_connectionLock)
+            {
+                connectCancellationTokenSource.Token.ThrowIfCancellationRequested();
+
+                _broker.Connect(this);
+            }
+        }
+        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
+        {
+            // Report the token of the caller instead of the linked one
+            throw new TaskCanceledException(exception.Message, exception, cancellationToken);
         }
         finally
         {
-            _connecting = false;
+            lock (_connectionLock)
+            {
+                _connectCancellationTokenSource = null;
+            }
         }
 
         return new MqttClientConnectResult();
@@ -108,9 +156,11 @@ public sealed class MockedMqttClient : IMqttClient
     {
         Check.ThrowObjectDisposedIf(_isDisposed, this);
 
-        _broker.Disconnect(this);
-
-        IsConnected = false;
+        lock (_connectionLock)
+        {
+            _broker.Disconnect(this);
+            AbortConnectionAttempt();
+        }
 
         return Task.CompletedTask;
     }
@@ -170,9 +220,16 @@ public sealed class MockedMqttClient : IMqttClient
     public Task PingAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     /// <inheritdoc cref="IDisposable.Dispose" />
-    public void Dispose() => _isDisposed = true;
+    public void Dispose()
+    {
+        lock (_connectionLock)
+        {
+            _isDisposed = true;
+            AbortConnectionAttempt();
+        }
+    }
 
-    // Called by the broker, after it reset IsConnected, when another client instance connects with the same client id. Like MQTTnet,
+    // Called by the broker, after closing the connection, when another client instance connects with the same client id. Like MQTTnet,
     // report the connection as lost: MQTT 5 brokers send a DISCONNECT packet with the session taken over reason, while MQTT 3.1.1
     // brokers just close the connection.
     internal void OnSessionTakenOver()
@@ -186,9 +243,28 @@ public sealed class MockedMqttClient : IMqttClient
         Task.Run(() => DisconnectedAsync?.Invoke(eventArgs) ?? Task.CompletedTask).FireAndForget();
     }
 
-    [SuppressMessage("Usage", "VSTHRD110", MessageId = "Observe result of async calls", Justification = "False positive")]
+    // Called by the session, while the broker holds its lock
+    internal void OnConnectionOpened(ClientSession session, Func<Task> readMessagesAsync)
+    {
+        // Set before invoking any message handler, so that they see the client connected
+        OpenSession = session;
+        _readTask = Task.Run(readMessagesAsync);
+    }
+
+    // Called by the session, while the broker holds its lock
+    internal void OnConnectionClosed() => OpenSession = null;
+
     internal Task HandleMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs eventArgs) =>
-        ApplicationMessageReceivedAsync?.Invoke(eventArgs) ?? Task.CompletedTask;
+        InvokeHandlersAsync(ApplicationMessageReceivedAsync, eventArgs);
+
+    // Like MQTTnet, await each handler before invoking the next one (awaiting the multicast delegate would only await the last one)
+    private static async Task InvokeHandlersAsync<TEventArgs>(Func<TEventArgs, Task>? handlers, TEventArgs eventArgs)
+    {
+        foreach (Func<TEventArgs, Task> handler in Delegate.EnumerateInvocationList(handlers))
+        {
+            await handler.Invoke(eventArgs).ConfigureAwait(false);
+        }
+    }
 
     // The mocked broker always grants the requested quality of service
     private static MqttClientSubscribeResultCode GetGrantedResultCode(MqttTopicFilter filter) =>
@@ -198,4 +274,8 @@ public sealed class MockedMqttClient : IMqttClient
             MqttQualityOfServiceLevel.ExactlyOnce => MqttClientSubscribeResultCode.GrantedQoS2,
             _ => MqttClientSubscribeResultCode.GrantedQoS0
         };
+
+    // Must be called holding the lock. The waits are canceled asynchronously, since the code awaiting the attempt would otherwise run while
+    // holding the lock.
+    private void AbortConnectionAttempt() => _connectCancellationTokenSource?.CancelAsync().FireAndForget();
 }

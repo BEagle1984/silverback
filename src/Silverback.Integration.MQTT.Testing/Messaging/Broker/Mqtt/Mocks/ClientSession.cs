@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using MQTTnet;
+using MQTTnet.Formatter;
 using MQTTnet.Packets;
 using MQTTnet.Protocol;
 using Silverback.Messaging.Configuration.Mqtt;
@@ -37,6 +38,11 @@ internal sealed class ClientSession : IDisposable, IClientSession
     // messages in the channel
     private readonly List<PendingMessage> _messagesToRedeliver = [];
 
+    private readonly MqttPacketIdentifierProvider _packetIdentifierProvider = new();
+
+    // The packet identifiers of the messages that were delivered and not acknowledged yet
+    private readonly HashSet<ushort> _packetIdentifiersInUse = [];
+
     private int _pendingMessagesCount;
 
     // Identifies the current connection, to ignore the acknowledgments of the deliveries made during a previous one
@@ -52,7 +58,7 @@ internal sealed class ClientSession : IDisposable, IClientSession
     // The client owning the current (or last) connection. It changes when another client instance connects with the same client id.
     public MockedMqttClient Client { get; private set; }
 
-    public bool IsConnected { get; private set; }
+    public bool IsConnected => Client.OpenSession == this;
 
     // Whether the session outlives the current (or last) connection, according to the options it was established with
     public bool IsPersistent { get; private set; }
@@ -63,7 +69,6 @@ internal sealed class ClientSession : IDisposable, IClientSession
             return;
 
         Client = Check.NotNull(client);
-        IsConnected = true;
         IsPersistent = isPersistent;
 
         if (_readCancellationTokenSource.IsCancellationRequested)
@@ -77,7 +82,8 @@ internal sealed class ClientSession : IDisposable, IClientSession
         }
 
         CancellationToken cancellationToken = _readCancellationTokenSource.Token;
-        Task.Run(() => ReadChannelAsync(client, connectionIndex, cancellationToken)).FireAndForget();
+
+        client.OnConnectionOpened(this, () => ReadChannelAsync(client, connectionIndex, cancellationToken));
     }
 
     public void Disconnect()
@@ -85,7 +91,7 @@ internal sealed class ClientSession : IDisposable, IClientSession
         if (!IsConnected)
             return;
 
-        IsConnected = false;
+        Client.OnConnectionClosed();
 
         _readCancellationTokenSource.Cancel();
 
@@ -97,11 +103,11 @@ internal sealed class ClientSession : IDisposable, IClientSession
             // messages still to be redelivered, which weren't delivered again during this connection.
             _messagesToRedeliver.InsertRange(
                 0,
-                _unacknowledgedMessages.Where(message => message.QualityOfServiceLevel > MqttQualityOfServiceLevel.AtMostOnce));
+                _unacknowledgedMessages.Where(message => message.RequiresAcknowledgment));
 
             // A QoS 0 delivery is never redelivered: the message is lost and no longer pending
             _unacknowledgedMessages
-                .Where(message => message.QualityOfServiceLevel == MqttQualityOfServiceLevel.AtMostOnce)
+                .Where(message => !message.RequiresAcknowledgment)
                 .ForEach(RemovePendingMessage);
 
             _unacknowledgedMessages.Clear();
@@ -180,32 +186,71 @@ internal sealed class ClientSession : IDisposable, IClientSession
     }
 
     // Called by the reader of the specified connection with the message it read
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Thrown by the user code")]
     internal async Task DeliverAsync(MockedMqttClient client, PendingMessage message, int connectionIndex)
     {
+        MqttApplicationMessage applicationMessage;
+
         // Don't deliver a message through a closed connection, since it's already queued for redelivery (QoS 1 and 2) or lost (QoS 0).
         // This narrows the window between the read and the delivery, without closing it.
         lock (_deliveryLock)
         {
             if (connectionIndex != _connectionIndex)
                 return;
-        }
 
-        Delivery delivery = new(message, connectionIndex);
+            PreparePacket(message);
+
+            // Each delivery has its own application message, since the handlers can modify it
+            applicationMessage = MqttApplicationMessageFactory.Create(message.Packet);
+        }
 
         MqttApplicationMessageReceivedEventArgs eventArgs = new(
             client.Options?.ClientId,
-            message.ApplicationMessage,
-            new MqttPublishPacket(),
-            (_, _) =>
+            applicationMessage,
+            message.Packet,
+            (args, _) =>
             {
-                Acknowledge(delivery);
+                OnMessageProcessed(message, connectionIndex, args.ProcessingFailed);
                 return Task.CompletedTask;
             });
 
-        await client.HandleMessageReceivedAsync(eventArgs).ConfigureAwait(false);
+        try
+        {
+            await client.HandleMessageReceivedAsync(eventArgs).ConfigureAwait(false);
 
-        if (eventArgs.AutoAcknowledge)
-            Acknowledge(delivery);
+            if (eventArgs.AutoAcknowledge)
+                OnMessageProcessed(message, connectionIndex, eventArgs.ProcessingFailed);
+        }
+        catch (Exception)
+        {
+            // Like MQTTnet, go on with the next message. The failed one stays unacknowledged, or is lost if QoS 0.
+            OnMessageProcessed(message, connectionIndex, isFailed: true);
+        }
+    }
+
+    // Must be called holding the lock, once per delivery
+    private void PreparePacket(PendingMessage message)
+    {
+        // Only a message that was already delivered has a packet identifier, which the broker uses again to redeliver it
+        if (message.Packet.PacketIdentifier > 0)
+            message.Packet.Dup = true;
+        else if (message.RequiresAcknowledgment)
+            message.Packet.PacketIdentifier = GetPacketIdentifier();
+    }
+
+    // Must be called holding the lock
+    private ushort GetPacketIdentifier()
+    {
+        ushort packetIdentifier;
+
+        // Share the identifiers only if they are all in use: a real broker would instead hold back the messages in excess
+        do
+        {
+            packetIdentifier = _packetIdentifierProvider.GetNextPacketIdentifier();
+        }
+        while (!_packetIdentifiersInUse.Add(packetIdentifier) && _packetIdentifiersInUse.Count < ushort.MaxValue);
+
+        return packetIdentifier;
     }
 
     private async Task ReadChannelAsync(MockedMqttClient client, int connectionIndex, CancellationToken cancellationToken)
@@ -258,27 +303,30 @@ internal sealed class ClientSession : IDisposable, IClientSession
         return _channel.Reader.TryRead(out message);
     }
 
-    private void Acknowledge(Delivery delivery)
+    private void OnMessageProcessed(PendingMessage message, int connectionIndex, bool isFailed)
     {
-        if (!delivery.TrySetAcknowledged())
+        // Like MQTTnet, don't acknowledge a message whose processing failed. A QoS 0 message needs no acknowledgment and is lost instead.
+        if (isFailed && message.RequiresAcknowledgment)
             return;
 
         lock (_deliveryLock)
         {
-            // Like the broker, ignore the acknowledgment sent after the connection is closed: the message will be redelivered (QoS 1
-            // and 2) or was lost and is no longer pending already (QoS 0)
-            if (delivery.ConnectionIndex != _connectionIndex || !_unacknowledgedMessages.Remove(delivery.Message))
+            // Ignore the acknowledgment sent after the connection is closed: the message will be redelivered (QoS 1 and 2) or was lost and
+            // is no longer pending already (QoS 0). MQTTnet would instead send it through the new connection, if the client reconnected.
+            if (connectionIndex != _connectionIndex || !_unacknowledgedMessages.Remove(message))
                 return;
+
+            _packetIdentifiersInUse.Remove(message.Packet.PacketIdentifier);
         }
 
-        RemovePendingMessage(delivery.Message);
+        RemovePendingMessage(message);
     }
 
     private void RemovePendingMessage(PendingMessage message)
     {
         Interlocked.Decrement(ref _pendingMessagesCount);
         _pendingMessagesCountByTopic.AddOrUpdate(
-            message.ApplicationMessage.Topic,
+            message.Packet.Topic,
             _ => 0,
             (_, count) => count - 1);
     }
@@ -288,30 +336,16 @@ internal sealed class ClientSession : IDisposable, IClientSession
     {
         public PendingMessage(MqttApplicationMessage applicationMessage, MqttQualityOfServiceLevel qualityOfServiceLevel)
         {
-            ApplicationMessage = applicationMessage;
-            QualityOfServiceLevel = qualityOfServiceLevel;
+            // A copy (sharing the lists and the payload), since the publisher can reuse its message after publishing it
+            Packet = MqttPublishPacketFactory.Create(applicationMessage);
+            Packet.QualityOfServiceLevel = qualityOfServiceLevel;
+            Packet.Dup = false;
         }
 
-        public MqttApplicationMessage ApplicationMessage { get; }
+        // Its quality of service is the one of the delivery, the lowest between the published one and the subscription one
+        public MqttPublishPacket Packet { get; }
 
-        // The quality of service of the delivery, which is the lowest between the published one and the subscription one
-        public MqttQualityOfServiceLevel QualityOfServiceLevel { get; }
-    }
-
-    private sealed class Delivery
-    {
-        private int _isAcknowledged;
-
-        public Delivery(PendingMessage message, int connectionIndex)
-        {
-            Message = message;
-            ConnectionIndex = connectionIndex;
-        }
-
-        public PendingMessage Message { get; }
-
-        public int ConnectionIndex { get; }
-
-        public bool TrySetAcknowledged() => Interlocked.Exchange(ref _isAcknowledged, 1) == 0;
+        // A QoS 0 message is neither acknowledged nor redelivered
+        public bool RequiresAcknowledgment => Packet.QualityOfServiceLevel > MqttQualityOfServiceLevel.AtMostOnce;
     }
 }

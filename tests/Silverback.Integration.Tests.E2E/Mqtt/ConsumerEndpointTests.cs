@@ -7,10 +7,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using MQTTnet.Formatter;
+using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Mqtt;
+using Silverback.Messaging.Broker.Mqtt.Mocks;
 using Silverback.Messaging.Configuration;
+using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Messaging.Messages;
 using Silverback.Tests.Integration.E2E.TestHost;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
@@ -368,6 +372,60 @@ public partial class ConsumerEndpointTests : MqttTests
         await Helper.WaitUntilAllMessagesAreConsumedAsync();
 
         Helper.Spy.InboundEnvelopes.Count.ShouldBe(4);
+    }
+
+    [Fact]
+    public async Task ConsumerEndpoint_ShouldReconnectAndConsume_WhenConnectionIsClosedThroughMockedBroker()
+    {
+        MockedMqttClient? mockedClient = null;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .ConnectViaTcp("e2e-mqtt-broker")
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId)
+                    .RequestPersistentSession()
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .WithAtLeastOnceQoS())))
+            .AddIntegrationSpyAndSubscriber()
+            .Services
+            .AddSingleton(CreateClientFactory));
+
+        // Keeps the client created for the consumer, which is the first one
+        IMqttNetClientFactory CreateClientFactory(IServiceProvider serviceProvider)
+        {
+            IMqttNetClientFactory factory = Substitute.For<IMqttNetClientFactory>();
+
+            factory.CreateClient().Returns(_ =>
+            {
+                MockedMqttClient client = new(
+                    serviceProvider.GetRequiredService<IInMemoryMqttBroker>(),
+                    serviceProvider.GetRequiredService<IMockedMqttOptions>());
+                mockedClient ??= client;
+
+                return client;
+            });
+
+            return factory;
+        }
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "1" });
+        await Helper.WaitUntilAllMessagesAreConsumedAsync();
+
+        mockedClient.ShouldNotBeNull();
+        mockedClient.Options!.ClientId.ShouldBe(DefaultClientId);
+        Host.ServiceProvider.GetRequiredService<IInMemoryMqttBroker>().Disconnect(mockedClient);
+
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "2" });
+        await AsyncTestingUtil.WaitAsync(() => Helper.Spy.InboundEnvelopes.Count >= 2);
+
+        mockedClient.IsConnected.ShouldBeTrue();
+        Helper.Spy.InboundEnvelopes.Select(envelope => ((TestEventOne)envelope.Message!).ContentEventOne).ShouldBe(["1", "2"]);
     }
 
     [Fact]
