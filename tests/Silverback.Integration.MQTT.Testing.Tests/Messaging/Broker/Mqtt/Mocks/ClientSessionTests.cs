@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -96,6 +97,34 @@ public class ClientSessionTests
         await session.DeliverAsync(client, message, 0);
 
         receivedCount.ShouldBe(expectedReceivedCount);
+    }
+
+    [Fact]
+    public async Task DeliverAsync_ShouldNotSetDupFlag_WhenPreviousDeliveryNeverReachedClient()
+    {
+        MockedMqttClient client = CreateClient();
+        List<bool> dupFlags = [];
+
+        client.ApplicationMessageReceivedAsync += args =>
+        {
+            dupFlags.Add(args.ApplicationMessage.Dup);
+            return Task.CompletedTask;
+        };
+
+        using ClientSession session = new(client);
+        session.Connect(client, true);
+        session.Disconnect();
+
+        ClientSession.PendingMessage message = new(CreateMessage("topic"), MqttQualityOfServiceLevel.AtLeastOnce);
+
+        // The reader of the first connection (index 0) read the message before the connection was closed
+        await session.DeliverAsync(client, message, 0);
+        dupFlags.ShouldBeEmpty();
+
+        await session.DeliverAsync(client, message, 1);
+        await session.DeliverAsync(client, message, 1);
+
+        dupFlags.ShouldBe([false, true]);
     }
 
     private static MockedMqttClient CreateClient()

@@ -47,6 +47,11 @@ public interface IInMemoryMqttBroker
     /// <summary>
     ///     Connects the specified client.
     /// </summary>
+    /// <remarks>
+    ///     Called by the <see cref="MockedMqttClient" /> and not meant to be called directly: use
+    ///     <see cref="MockedMqttClient.ConnectAsync" /> to connect a client. The client holds a lock during the call, so an implementation
+    ///     must not wait for another thread that connects, disconnects or disposes the same client.
+    /// </remarks>
     /// <param name="client">
     ///     The client.
     /// </param>
@@ -58,6 +63,11 @@ public interface IInMemoryMqttBroker
     /// <summary>
     ///     Disconnects the specified client.
     /// </summary>
+    /// <remarks>
+    ///     Called by the <see cref="MockedMqttClient" />. It can also be called directly to simulate a lost connection: the client is then
+    ///     no longer connected, without raising <see cref="MockedMqttClient.DisconnectedAsync" />. The client may hold a lock during the
+    ///     call, so an implementation must not wait for another thread that connects, disconnects or disposes the same client.
+    /// </remarks>
     /// <param name="client">
     ///     The client.
     /// </param>

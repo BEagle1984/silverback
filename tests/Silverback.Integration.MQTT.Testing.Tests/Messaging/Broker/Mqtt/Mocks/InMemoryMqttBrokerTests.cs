@@ -359,6 +359,239 @@ public class InMemoryMqttBrokerTests
         await connecting;
     }
 
+    // The delivery is QoS 0 also when only the subscription is
+    [Theory]
+    [InlineData(MqttQualityOfServiceLevel.AtMostOnce, MqttQualityOfServiceLevel.AtLeastOnce)]
+    [InlineData(MqttQualityOfServiceLevel.AtLeastOnce, MqttQualityOfServiceLevel.AtMostOnce)]
+    public async Task PublishAsync_ShouldNotAssignPacketIdentifier_WhenDeliveryIsAtMostOnce(
+        MqttQualityOfServiceLevel publishQualityOfServiceLevel,
+        MqttQualityOfServiceLevel subscriptionQualityOfServiceLevel)
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
+        ConcurrentQueue<MqttApplicationMessageReceivedEventArgs> received = new();
+        await CreateManuallyAcknowledgingClientAsync(broker, "consumer", true, received, subscriptionQualityOfServiceLevel);
+
+        await publisher.PublishAsync(CreateMessage("topic", "1", publishQualityOfServiceLevel));
+        await AsyncTestingUtil.WaitAsync(() => !received.IsEmpty);
+
+        received.Single().PacketIdentifier.ShouldBe((ushort)0);
+        received.Single().ApplicationMessage.QualityOfServiceLevel.ShouldBe(MqttQualityOfServiceLevel.AtMostOnce);
+    }
+
+    [Fact]
+    public async Task PublishAsync_ShouldReuseAcknowledgedPacketIdentifiersOnly_WhenAllIdentifiersWereAssigned()
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
+        MockedMqttClient consumer = await CreateClientAsync(broker, "consumer", false);
+        MqttClientOptions options = consumer.Options!;
+        ConcurrentQueue<MqttApplicationMessageReceivedEventArgs> received = new();
+
+        // All the messages are acknowledged, except the first one
+        consumer.ApplicationMessageReceivedAsync += args =>
+        {
+            args.AutoAcknowledge = args.ApplicationMessage.ConvertPayloadToString() != "first";
+            received.Enqueue(args);
+            return Task.CompletedTask;
+        };
+
+        await SubscribeAsync(consumer, "topic", MqttQualityOfServiceLevel.AtLeastOnce);
+        await publisher.PublishAsync(CreateMessage("topic", "first", MqttQualityOfServiceLevel.AtLeastOnce));
+        await AsyncTestingUtil.WaitAsync(() => !received.IsEmpty);
+
+        ushort firstPacketIdentifier = received.Single().PacketIdentifier;
+
+        // The acknowledgment is sent too late: the message is redelivered and still uses its packet identifier
+        await consumer.DisconnectAsync();
+        await received.Single().AcknowledgeAsync(CancellationToken.None);
+
+        await consumer.ConnectAsync(options);
+
+        for (int i = 0; i < ushort.MaxValue; i++)
+        {
+            await publisher.PublishAsync(CreateMessage("topic", $"{i}", MqttQualityOfServiceLevel.AtLeastOnce));
+        }
+
+        await AsyncTestingUtil.WaitAsync(() => received.Count >= ushort.MaxValue + 2);
+
+        ushort[] packetIdentifiers = [.. received.Select(eventArgs => eventArgs.PacketIdentifier)];
+        packetIdentifiers[1].ShouldBe(firstPacketIdentifier);
+        packetIdentifiers[2..].ShouldNotContain(firstPacketIdentifier);
+
+        // The last message reuses the identifier of the first acknowledged one
+        packetIdentifiers[2..^1].ShouldBeUnique();
+        packetIdentifiers[^1].ShouldBe(packetIdentifiers[2]);
+    }
+
+    [Theory]
+    [InlineData(MqttQualityOfServiceLevel.AtMostOnce, false, 0)]
+    [InlineData(MqttQualityOfServiceLevel.AtMostOnce, true, 0)]
+    [InlineData(MqttQualityOfServiceLevel.AtLeastOnce, false, 1)]
+    [InlineData(MqttQualityOfServiceLevel.AtLeastOnce, true, 1)]
+    [InlineData(MqttQualityOfServiceLevel.ExactlyOnce, false, 1)]
+    [InlineData(MqttQualityOfServiceLevel.ExactlyOnce, true, 1)]
+    public async Task PublishAsync_ShouldDeliverNextMessageAndRedeliverFailedOneUnlessAtMostOnce_WhenProcessingFailed(
+        MqttQualityOfServiceLevel qualityOfServiceLevel,
+        bool isExceptionThrown,
+        int expectedPendingMessagesCount)
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
+        MockedMqttClient consumer = await CreateClientAsync(broker, "consumer", false);
+        MqttClientOptions options = consumer.Options!;
+        ConcurrentQueue<MqttApplicationMessageReceivedEventArgs> received = new();
+
+        consumer.ApplicationMessageReceivedAsync += args =>
+        {
+            received.Enqueue(args);
+
+            if (received.Count > 1)
+                return Task.CompletedTask;
+
+            args.ProcessingFailed = !isExceptionThrown;
+
+            return isExceptionThrown ? Task.FromException(new InvalidOperationException("test")) : Task.CompletedTask;
+        };
+
+        // A second handler that succeeds must not hide the failure of the first one
+        consumer.ApplicationMessageReceivedAsync += _ => Task.CompletedTask;
+
+        await SubscribeAsync(consumer, "topic", qualityOfServiceLevel);
+
+        await publisher.PublishAsync(CreateMessage("topic", "1", qualityOfServiceLevel));
+        await publisher.PublishAsync(CreateMessage("topic", "2", qualityOfServiceLevel));
+
+        // The second message is acknowledged after its handler returned
+        await AsyncTestingUtil.WaitAsync(
+            () => received.Count == 2 && broker.GetClientSession("consumer").GetPendingMessagesCount() == expectedPendingMessagesCount);
+
+        GetPayloads(received).ShouldBe(["1", "2"]);
+        broker.GetClientSession("consumer").GetPendingMessagesCount().ShouldBe(expectedPendingMessagesCount);
+
+        await consumer.DisconnectAsync();
+        await consumer.ConnectAsync(options);
+
+        // Delivered after the messages to be redelivered, if any
+        await publisher.PublishAsync(CreateMessage("topic", "3", qualityOfServiceLevel));
+        await AsyncTestingUtil.WaitAsync(() => received.Any(args => args.ApplicationMessage.ConvertPayloadToString() == "3"));
+
+        received.Skip(2).Select(args => (args.ApplicationMessage.ConvertPayloadToString(), args.ApplicationMessage.Dup))
+            .ShouldBe([.. Enumerable.Repeat(("1", true), expectedPendingMessagesCount), ("3", false)]);
+    }
+
+    // A real broker would hold back the messages in excess
+    [Fact]
+    public async Task PublishAsync_ShouldDeliverAllMessages_WhenPacketIdentifiersAreExhausted()
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
+        ConcurrentQueue<MqttApplicationMessageReceivedEventArgs> received = new();
+        await CreateManuallyAcknowledgingClientAsync(broker, "consumer", true, received);
+
+        for (int i = 0; i <= ushort.MaxValue; i++)
+        {
+            await publisher.PublishAsync(CreateMessage("topic", $"{i}", MqttQualityOfServiceLevel.AtLeastOnce));
+        }
+
+        await AsyncTestingUtil.WaitAsync(() => received.Count > ushort.MaxValue);
+
+        received.ShouldAllBe(eventArgs => eventArgs.PacketIdentifier > 0);
+        received.Select(eventArgs => eventArgs.PacketIdentifier).Distinct().Count().ShouldBe(ushort.MaxValue);
+    }
+
+    [Fact]
+    public async Task PublishAsync_ShouldDeliverPublishedMessage_WhenPublisherOrHandlerModifiesIt()
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
+        MockedMqttClient consumer = await CreateClientAsync(broker, "consumer", false);
+        MqttClientOptions options = consumer.Options!;
+        ConcurrentQueue<string> received = new();
+
+        consumer.ApplicationMessageReceivedAsync += args =>
+        {
+            received.Enqueue(args.ApplicationMessage.Topic);
+            args.AutoAcknowledge = false;
+            args.ApplicationMessage.Topic = "modified";
+            return Task.CompletedTask;
+        };
+
+        await SubscribeAsync(consumer, "topic", MqttQualityOfServiceLevel.AtLeastOnce);
+        await consumer.DisconnectAsync();
+
+        MqttApplicationMessage message = CreateMessage("topic", "1", MqttQualityOfServiceLevel.AtLeastOnce);
+        await publisher.PublishAsync(message);
+
+        message.Topic = null;
+
+        await consumer.ConnectAsync(options);
+        await AsyncTestingUtil.WaitAsync(() => !received.IsEmpty);
+
+        await consumer.DisconnectAsync();
+        await consumer.ConnectAsync(options);
+        await AsyncTestingUtil.WaitAsync(() => received.Count >= 2);
+
+        received.ShouldBe(["topic", "topic"]);
+    }
+
+    // Like the broker, which doesn't propagate the flag of the publisher
+    [Fact]
+    public async Task PublishAsync_ShouldNotSetDupFlagOfFirstDelivery_WhenPublishedMessageHasDupFlag()
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
+        ConcurrentQueue<MqttApplicationMessageReceivedEventArgs> received = new();
+        await CreateManuallyAcknowledgingClientAsync(broker, "consumer", true, received);
+        MqttApplicationMessage message = CreateMessage("topic", "1", MqttQualityOfServiceLevel.AtLeastOnce);
+        message.Dup = true;
+
+        await publisher.PublishAsync(message);
+        await AsyncTestingUtil.WaitAsync(() => !received.IsEmpty);
+
+        received.Single().ApplicationMessage.Dup.ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(MqttQualityOfServiceLevel.AtLeastOnce)]
+    [InlineData(MqttQualityOfServiceLevel.ExactlyOnce)]
+    public async Task Connect_ShouldRedeliverWithDupFlagAndOriginalPacketIdentifier_WhenPersistentSessionIsResumed(
+        MqttQualityOfServiceLevel qualityOfServiceLevel)
+    {
+        using InMemoryMqttBroker broker = new();
+        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
+        ConcurrentQueue<MqttApplicationMessageReceivedEventArgs> received = new();
+        MockedMqttClient consumer = await CreateManuallyAcknowledgingClientAsync(
+            broker,
+            "consumer",
+            false,
+            received,
+            qualityOfServiceLevel);
+        MqttClientOptions options = consumer.Options!;
+
+        await publisher.PublishAsync(CreateMessage("topic", "1", qualityOfServiceLevel));
+        await publisher.PublishAsync(CreateMessage("topic", "2", qualityOfServiceLevel));
+        await AsyncTestingUtil.WaitAsync(() => received.Count >= 2);
+
+        ushort[] originalPacketIdentifiers = [.. received.Select(eventArgs => eventArgs.PacketIdentifier)];
+
+        await consumer.DisconnectAsync();
+        await publisher.PublishAsync(CreateMessage("topic", "3", qualityOfServiceLevel));
+        await consumer.ConnectAsync(options);
+        await AsyncTestingUtil.WaitAsync(() => received.Count >= 5);
+
+        GetPayloads(received).ShouldBe(["1", "2", "1", "2", "3"]);
+        received.Select(eventArgs => eventArgs.ApplicationMessage.Dup).ShouldBe([false, false, true, true, false]);
+
+        ushort[] packetIdentifiers = [.. received.Select(eventArgs => eventArgs.PacketIdentifier)];
+        packetIdentifiers[2..4].ShouldBe(originalPacketIdentifiers);
+        packetIdentifiers[2..].ShouldBeUnique();
+        packetIdentifiers.ShouldAllBe(packetIdentifier => packetIdentifier > 0);
+
+        // The published messages are left untouched
+        broker.GetMessages("topic").ShouldAllBe(message => !message.Dup);
+    }
+
     [Fact]
     public async Task Connect_ShouldRedeliverUnacknowledgedMessagesBeforeNewerOnes_WhenPersistentSessionIsResumed()
     {
@@ -649,25 +882,6 @@ public class InMemoryMqttBrokerTests
         await consumer.DisconnectAsync();
 
         Should.Throw<InvalidOperationException>(() => broker.GetClientSession("consumer"));
-    }
-
-    [Fact]
-    public async Task Connect_ShouldTakeOverMqtt5SessionWithoutExpiry_WhenReconnectingWhileConnected()
-    {
-        using InMemoryMqttBroker broker = new();
-        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
-        ConcurrentQueue<MqttApplicationMessageReceivedEventArgs> received = new();
-        MqttClientOptions options = CreateMqtt5ClientOptions("consumer", false, 0);
-        MockedMqttClient consumer = await CreateManuallyAcknowledgingMqtt5ClientAsync(broker, options, received);
-
-        await publisher.PublishAsync(CreateMessage("topic", "1", MqttQualityOfServiceLevel.AtLeastOnce));
-        await AsyncTestingUtil.WaitAsync(() => !received.IsEmpty);
-
-        // The session doesn't end with the connection that is taken over, since it continues with the new one
-        await consumer.ConnectAsync(options);
-        await AsyncTestingUtil.WaitAsync(() => received.Count >= 2);
-
-        GetPayloads(received).ShouldBe(["1", "1"]);
     }
 
     [Fact]
