@@ -2,7 +2,6 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Threading.Tasks;
 using Shouldly;
@@ -215,58 +214,6 @@ public class BinaryMessageDeserializerTests
         IMessageSerializer serializer = deserializer.GetCompatibleSerializer();
 
         serializer.ShouldBeOfType<BinaryMessageSerializer>();
-    }
-
-    [Fact]
-    public void Equals_ShouldReturnTrue_WhenSameInstance()
-    {
-        BinaryMessageDeserializer<BinaryMessage> deserializer1 = new();
-        BinaryMessageDeserializer<BinaryMessage> deserializer2 = deserializer1;
-
-        deserializer1.Equals(deserializer2).ShouldBeTrue();
-        deserializer1.Equals((object)deserializer2).ShouldBeTrue();
-    }
-
-    [Fact]
-    [SuppressMessage("ReSharper", "SuspiciousTypeConversion.Global", Justification = "Test code")]
-    public void Equals_ShouldReturnFalse_WhenDifferentType()
-    {
-        BinaryMessageDeserializer<BinaryMessage> deserializer1 = new();
-        BinaryMessageDeserializer<InheritedBinaryMessage> deserializer2 = new();
-
-        bool result = Equals(deserializer1, deserializer2);
-
-        result.ShouldBeFalse();
-    }
-
-    [Fact]
-    public void Equals_ShouldReturnTrue_WhenSameType()
-    {
-        BinaryMessageDeserializer<BinaryMessage> deserializer1 = new();
-        BinaryMessageDeserializer<BinaryMessage> deserializer2 = new();
-
-        bool result = Equals(deserializer1, deserializer2);
-
-        result.ShouldBeTrue();
-    }
-
-    [Fact]
-    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
-    public void Equals_ShouldReturnFalse_WhenOtherIsNull()
-    {
-        BinaryMessageDeserializer<BinaryMessage> deserializer = new();
-
-        deserializer.Equals(null).ShouldBeFalse();
-        deserializer.Equals((object?)null).ShouldBeFalse();
-    }
-
-    [Fact]
-    public void GetHashCode_ShouldReturnSameValue_WhenEqual()
-    {
-        BinaryMessageDeserializer<BinaryMessage> deserializer1 = new();
-        BinaryMessageDeserializer<BinaryMessage> deserializer2 = new();
-
-        deserializer1.GetHashCode().ShouldBe(deserializer2.GetHashCode());
     }
 
     private sealed class InheritedBinaryMessage : BinaryMessage;

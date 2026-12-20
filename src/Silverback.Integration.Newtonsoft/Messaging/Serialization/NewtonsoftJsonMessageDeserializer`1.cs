@@ -17,7 +17,7 @@ namespace Silverback.Messaging.Serialization;
 /// <typeparam name="TMessage">
 ///     The type of the messages to be deserialized.
 /// </typeparam>
-public sealed class NewtonsoftJsonMessageDeserializer<TMessage> : IMessageDeserializer, IEquatable<NewtonsoftJsonMessageDeserializer<TMessage>>
+public sealed class NewtonsoftJsonMessageDeserializer<TMessage> : IMessageDeserializer
 {
     private readonly Type _type = typeof(TMessage);
 
@@ -99,38 +99,6 @@ public sealed class NewtonsoftJsonMessageDeserializer<TMessage> : IMessageDeseri
 
     /// <inheritdoc cref="IMessageDeserializer.GetCompatibleSerializer" />
     public IMessageSerializer GetCompatibleSerializer() => new NewtonsoftJsonMessageSerializer(Settings, Encoding);
-
-    /// <inheritdoc cref="IEquatable{T}.Equals(T)" />
-    public bool Equals(NewtonsoftJsonMessageDeserializer<TMessage>? other)
-    {
-        if (other is null)
-            return false;
-
-        if (ReferenceEquals(this, other))
-            return true;
-
-        return Encoding == other.Encoding &&
-               TypeHeaderBehavior == other.TypeHeaderBehavior &&
-               JsonSerializerSettingsComparer.AreEqual(Settings, other.Settings);
-    }
-
-    /// <inheritdoc cref="object.Equals(object)" />
-    public override bool Equals(object? obj)
-    {
-        if (obj is null)
-            return false;
-
-        if (ReferenceEquals(this, obj))
-            return true;
-
-        if (obj.GetType() != GetType())
-            return false;
-
-        return Equals((NewtonsoftJsonMessageDeserializer<TMessage>?)obj);
-    }
-
-    /// <inheritdoc cref="object.GetHashCode" />
-    public override int GetHashCode() => HashCode.Combine(1, typeof(TMessage));
 
     private Type GetBaseType(MessageHeaderCollection headers) =>
         TypeHeaderBehavior switch

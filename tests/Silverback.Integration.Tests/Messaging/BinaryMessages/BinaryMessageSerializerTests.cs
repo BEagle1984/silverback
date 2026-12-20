@@ -2,14 +2,12 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 using Shouldly;
 using Silverback.Messaging.BinaryMessages;
 using Silverback.Messaging.Messages;
-using Silverback.Messaging.Serialization;
 using Silverback.Tests.Types;
 using Silverback.Tests.Types.Domain;
 using Silverback.Util;
@@ -145,58 +143,6 @@ public class BinaryMessageSerializerTests
             .SerializeAsync(null, [], TestProducerEndpoint.GetDefault());
 
         serialized.ShouldBeNull();
-    }
-
-    [Fact]
-    public void Equals_ShouldReturnTrue_WhenSameInstance()
-    {
-        BinaryMessageSerializer serializer1 = new();
-        BinaryMessageSerializer serializer2 = serializer1;
-
-        serializer1.Equals(serializer2).ShouldBeTrue();
-        serializer1.Equals((object)serializer2).ShouldBeTrue();
-    }
-
-    [Fact]
-    public void Equals_ShouldReturnTrue_WhenSameSettings()
-    {
-        BinaryMessageSerializer serializer1 = new();
-        BinaryMessageSerializer serializer2 = new();
-
-        bool result = Equals(serializer1, serializer2);
-
-        result.ShouldBeTrue();
-    }
-
-    [Fact]
-    [SuppressMessage("ReSharper", "SuspiciousTypeConversion.Global", Justification = "Test code")]
-    public void Equals_ShouldReturnFalse_WhenDifferentType()
-    {
-        BinaryMessageSerializer serializer1 = new();
-        RawMessageSerializer serializer2 = new();
-
-        bool result = Equals(serializer1, serializer2);
-
-        result.ShouldBeFalse();
-    }
-
-    [Fact]
-    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
-    public void Equals_ShouldReturnFalse_WhenOtherIsNull()
-    {
-        BinaryMessageSerializer serializer = new();
-
-        serializer.Equals(null).ShouldBeFalse();
-        serializer.Equals((object?)null).ShouldBeFalse();
-    }
-
-    [Fact]
-    public void GetHashCode_ShouldReturnSameValue_WhenEqual()
-    {
-        BinaryMessageSerializer serializer1 = new();
-        BinaryMessageSerializer serializer2 = new();
-
-        serializer1.GetHashCode().ShouldBe(serializer2.GetHashCode());
     }
 
     private sealed class InheritedBinaryMessage : BinaryMessage;

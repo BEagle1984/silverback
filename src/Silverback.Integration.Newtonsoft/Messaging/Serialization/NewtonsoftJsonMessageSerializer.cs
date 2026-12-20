@@ -14,7 +14,7 @@ namespace Silverback.Messaging.Serialization;
 /// <summary>
 ///     Serializes the messages as JSON.
 /// </summary>
-public sealed class NewtonsoftJsonMessageSerializer : IMessageSerializer, IEquatable<NewtonsoftJsonMessageSerializer>
+public sealed class NewtonsoftJsonMessageSerializer : IMessageSerializer
 {
     private readonly Encoding _encoding;
 
@@ -86,36 +86,4 @@ public sealed class NewtonsoftJsonMessageSerializer : IMessageSerializer, IEquat
         stream.Position = 0;
         return ValueTask.FromResult<Stream?>(stream);
     }
-
-    /// <inheritdoc cref="IEquatable{T}.Equals(T)" />
-    public bool Equals(NewtonsoftJsonMessageSerializer? other)
-    {
-        if (other is null)
-            return false;
-
-        if (ReferenceEquals(this, other))
-            return true;
-
-        return Encoding == other.Encoding &&
-               MustSetTypeHeader == other.MustSetTypeHeader &&
-               JsonSerializerSettingsComparer.AreEqual(Settings, other.Settings);
-    }
-
-    /// <inheritdoc cref="object.Equals(object)" />
-    public override bool Equals(object? obj)
-    {
-        if (obj is null)
-            return false;
-
-        if (ReferenceEquals(this, obj))
-            return true;
-
-        if (obj.GetType() != GetType())
-            return false;
-
-        return Equals((NewtonsoftJsonMessageSerializer?)obj);
-    }
-
-    /// <inheritdoc cref="object.GetHashCode" />
-    public override int GetHashCode() => 42;
 }

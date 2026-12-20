@@ -22,7 +22,7 @@ namespace Silverback.Messaging.Producing.TransactionalOutbox;
 ///     applying the message side effects to the local database. The <see cref="IOutboxWorker" /> takes care of asynchronously sending
 ///     the messages to the message broker.
 /// </summary>
-public sealed class OutboxProduceStrategy : IProduceStrategy, IEquatable<OutboxProduceStrategy>
+public sealed class OutboxProduceStrategy : IProduceStrategy
 {
     private IOutboxWriter? _outboxWriter;
 
@@ -44,12 +44,6 @@ public sealed class OutboxProduceStrategy : IProduceStrategy, IEquatable<OutboxP
     /// </summary>
     public OutboxSettings Settings { get; }
 
-    /// <inheritdoc cref="op_Equality" />
-    public static bool operator ==(OutboxProduceStrategy? left, OutboxProduceStrategy? right) => Equals(left, right);
-
-    /// <inheritdoc cref="op_Inequality" />
-    public static bool operator !=(OutboxProduceStrategy? left, OutboxProduceStrategy? right) => !Equals(left, right);
-
     /// <inheritdoc cref="IProduceStrategy.Build" />
     public IProduceStrategyImplementation Build(ISilverbackContext context, ProducerEndpointConfiguration endpointConfiguration)
     {
@@ -60,18 +54,6 @@ public sealed class OutboxProduceStrategy : IProduceStrategy, IEquatable<OutboxP
 
         return new OutboxProduceStrategyImplementation(_outboxWriter, endpointConfiguration, context, _logger);
     }
-
-    /// <inheritdoc cref="IEquatable{T}.Equals(T)" />
-    public bool Equals(OutboxProduceStrategy? other) => other?.Settings == Settings;
-
-    /// <inheritdoc cref="IEquatable{T}.Equals(T)" />
-    public bool Equals(IProduceStrategy? other) => other is OutboxProduceStrategy otherOutboxStrategy && Equals(otherOutboxStrategy);
-
-    /// <inheritdoc cref="object.Equals(object)" />
-    public override bool Equals(object? obj) => obj is OutboxProduceStrategy otherOutboxStrategy && Equals(otherOutboxStrategy);
-
-    /// <inheritdoc cref="object.GetHashCode" />
-    public override int GetHashCode() => Settings.GetHashCode();
 
     private sealed class OutboxProduceStrategyImplementation : IProduceStrategyImplementation
     {

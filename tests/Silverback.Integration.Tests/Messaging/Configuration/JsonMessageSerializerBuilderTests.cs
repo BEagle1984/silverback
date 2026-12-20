@@ -124,34 +124,6 @@ public class JsonMessageSerializerBuilderTests
     }
 
     [Fact]
-    public void Build_ShouldReturnEqualSerializers_WhenSameJsonSerializerContexts()
-    {
-        IMessageSerializer serializer1 = new JsonMessageSerializerBuilder()
-            .UseJsonSerializerContext(TestEventOneJsonSerializerContext.Default)
-            .Configure(options => options.TypeInfoResolverChain.Add(TestEventTwoJsonSerializerContext.Default))
-            .Build();
-        IMessageSerializer serializer2 = new JsonMessageSerializerBuilder()
-            .UseJsonSerializerContext(TestEventOneJsonSerializerContext.Default)
-            .Configure(options => options.TypeInfoResolverChain.Add(TestEventTwoJsonSerializerContext.Default))
-            .Build();
-
-        serializer1.ShouldBe(serializer2);
-    }
-
-    [Fact]
-    public void Build_ShouldReturnDifferentSerializers_WhenDifferentJsonSerializerContexts()
-    {
-        IMessageSerializer serializer1 = new JsonMessageSerializerBuilder()
-            .UseJsonSerializerContext(TestEventOneJsonSerializerContext.Default)
-            .Build();
-        IMessageSerializer serializer2 = new JsonMessageSerializerBuilder()
-            .UseJsonSerializerContext(TestEventTwoJsonSerializerContext.Default)
-            .Build();
-
-        serializer1.ShouldNotBe(serializer2);
-    }
-
-    [Fact]
     public void SetTypeHeader_ShouldEnableTypeHeader()
     {
         JsonMessageSerializerBuilder builder = new();

@@ -14,7 +14,7 @@ namespace Silverback.Messaging.Serialization;
 /// <typeparam name="T">
 ///     The type discriminator.
 /// </typeparam>
-public sealed class RawMessageDeserializer<T> : IMessageDeserializer, IEquatable<RawMessageDeserializer<T>>
+public sealed class RawMessageDeserializer<T> : IMessageDeserializer
     where T : RawMessage
 {
     private readonly Type _type = typeof(T);
@@ -36,15 +36,6 @@ public sealed class RawMessageDeserializer<T> : IMessageDeserializer, IEquatable
 
     /// <inheritdoc cref="IMessageDeserializer.GetCompatibleSerializer" />
     public IMessageSerializer GetCompatibleSerializer() => new RawMessageSerializer();
-
-    /// <inheritdoc cref="IEquatable{T}.Equals(T)" />
-    public bool Equals(RawMessageDeserializer<T>? other) => other is not null;
-
-    /// <inheritdoc cref="object.Equals(object)" />
-    public override bool Equals(object? obj) => ReferenceEquals(this, obj) || obj is RawMessageDeserializer<T> other && Equals(other);
-
-    /// <inheritdoc cref="object.GetHashCode" />
-    public override int GetHashCode() => 42;
 
     private object CreateRawMessage(Stream? content) => Activator.CreateInstance(_type, content)!;
 }

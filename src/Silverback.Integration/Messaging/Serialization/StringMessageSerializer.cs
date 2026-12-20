@@ -14,7 +14,7 @@ namespace Silverback.Messaging.Serialization;
 /// <summary>
 ///     Serializes a simple <see cref="string" />.
 /// </summary>
-public sealed class StringMessageSerializer : IMessageSerializer, IEquatable<StringMessageSerializer>
+public sealed class StringMessageSerializer : IMessageSerializer
 {
     private readonly Encoding _encoding;
 
@@ -53,22 +53,4 @@ public sealed class StringMessageSerializer : IMessageSerializer, IEquatable<Str
 
         return ValueTask.FromResult<Stream?>(new OwnedReadOnlyMemoryStream(_encoding.GetBytes(stringMessage.Content)));
     }
-
-    /// <inheritdoc cref="IEquatable{T}.Equals(T)" />
-    public bool Equals(StringMessageSerializer? other)
-    {
-        if (other is null)
-            return false;
-
-        if (ReferenceEquals(this, other))
-            return true;
-
-        return Encoding == other.Encoding;
-    }
-
-    /// <inheritdoc cref="object.Equals(object)" />
-    public override bool Equals(object? obj) => ReferenceEquals(this, obj) || obj is StringMessageSerializer other && Equals(other);
-
-    /// <inheritdoc cref="object.GetHashCode" />
-    public override int GetHashCode() => (int)Encoding;
 }

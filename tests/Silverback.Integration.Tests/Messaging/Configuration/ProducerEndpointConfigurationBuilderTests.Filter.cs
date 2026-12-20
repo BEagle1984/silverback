@@ -88,30 +88,6 @@ public partial class ProducerEndpointConfigurationBuilderTests
         filter.FilterType.ShouldBe(typeof(OtherTestOutboundMessageFilter));
     }
 
-    [Fact]
-    public void Build_ShouldReturnEqualConfigurations_WhenFilterTypeIsSame()
-    {
-        TestProducerEndpointConfigurationBuilder<TestEventOne> builder1 = new(Substitute.For<IServiceProvider>());
-        TestProducerEndpointConfigurationBuilder<TestEventOne> builder2 = new(Substitute.For<IServiceProvider>());
-
-        TestProducerEndpointConfiguration configuration1 = builder1.Filter<TestOutboundMessageFilter>().Build();
-        TestProducerEndpointConfiguration configuration2 = builder2.Filter<TestOutboundMessageFilter>().Build();
-
-        configuration1.ShouldBe(configuration2);
-    }
-
-    [Fact]
-    public void Build_ShouldReturnDifferentConfigurations_WhenFilterTypeIsDifferent()
-    {
-        TestProducerEndpointConfigurationBuilder<TestEventOne> builder1 = new(Substitute.For<IServiceProvider>());
-        TestProducerEndpointConfigurationBuilder<TestEventOne> builder2 = new(Substitute.For<IServiceProvider>());
-
-        TestProducerEndpointConfiguration configuration1 = builder1.Filter<TestOutboundMessageFilter>().Build();
-        TestProducerEndpointConfiguration configuration2 = builder2.Filter<OtherTestOutboundMessageFilter>().Build();
-
-        configuration1.ShouldNotBe(configuration2);
-    }
-
     private sealed class TestOutboundMessageFilter : IOutboundMessageFilter
     {
         public ValueTask<bool> ShouldProduceAsync(IOutboundEnvelope envelope, CancellationToken cancellationToken) =>
