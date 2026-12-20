@@ -16,7 +16,7 @@ namespace Silverback.Messaging.BinaryMessages;
 /// <typeparam name="TModel">
 ///     The type of the <see cref="IBinaryMessage" /> implementation.
 /// </typeparam>
-public sealed class BinaryMessageDeserializer<TModel> : IBinaryMessageDeserializer, IEquatable<BinaryMessageDeserializer<TModel>>
+public sealed class BinaryMessageDeserializer<TModel> : IBinaryMessageDeserializer
     where TModel : IBinaryMessage, new()
 {
     private readonly Type _type = typeof(TModel);
@@ -43,25 +43,4 @@ public sealed class BinaryMessageDeserializer<TModel> : IBinaryMessageDeserializ
 
     /// <inheritdoc cref="IMessageDeserializer.GetCompatibleSerializer" />
     public IMessageSerializer GetCompatibleSerializer() => new BinaryMessageSerializer();
-
-    /// <inheritdoc cref="IEquatable{T}.Equals(T)" />
-    public bool Equals(BinaryMessageDeserializer<TModel>? other) => other is not null;
-
-    /// <inheritdoc cref="object.Equals(object)" />
-    public override bool Equals(object? obj)
-    {
-        if (obj is null)
-            return false;
-
-        if (ReferenceEquals(this, obj))
-            return true;
-
-        if (obj.GetType() != GetType())
-            return false;
-
-        return Equals((BinaryMessageDeserializer<TModel>)obj);
-    }
-
-    /// <inheritdoc cref="object.GetHashCode" />
-    public override int GetHashCode() => 42;
 }

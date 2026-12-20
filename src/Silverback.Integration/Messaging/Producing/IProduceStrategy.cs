@@ -9,7 +9,7 @@ namespace Silverback.Messaging.Producing;
 /// <summary>
 ///     The strategy used to produce the messages.
 /// </summary>
-public interface IProduceStrategy : IEquatable<IProduceStrategy>
+public interface IProduceStrategy
 {
     /// <summary>
     ///     Returns the actual strategy implementation, built using the provided <see cref="IServiceProvider" />.

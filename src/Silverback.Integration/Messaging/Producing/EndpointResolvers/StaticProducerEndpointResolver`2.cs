@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
-using System;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Messages;
 using Silverback.Util;
@@ -17,8 +16,7 @@ namespace Silverback.Messaging.Producing.EndpointResolvers;
 /// <typeparam name="TConfiguration">
 ///     The type of the endpoint configuration.
 /// </typeparam>
-public abstract class StaticProducerEndpointResolver<TEndpoint, TConfiguration>
-    : IStaticProducerEndpointResolver<TEndpoint>, IEquatable<StaticProducerEndpointResolver<TEndpoint, TConfiguration>>
+public abstract class StaticProducerEndpointResolver<TEndpoint, TConfiguration> : IStaticProducerEndpointResolver<TEndpoint>
     where TEndpoint : ProducerEndpoint
     where TConfiguration : ProducerEndpointConfiguration
 {
@@ -38,32 +36,6 @@ public abstract class StaticProducerEndpointResolver<TEndpoint, TConfiguration>
     /// <inheritdoc cref="IProducerEndpointResolver.RawName" />
     public string RawName { get; }
 
-    /// <summary>
-    ///     Equality operator.
-    /// </summary>
-    /// <param name="left">
-    ///     Left-hand operand.
-    /// </param>
-    /// <param name="right">
-    ///     Right-hand operand.
-    /// </param>
-    public static bool operator ==(
-        StaticProducerEndpointResolver<TEndpoint, TConfiguration>? left,
-        StaticProducerEndpointResolver<TEndpoint, TConfiguration>? right) => Equals(left, right);
-
-    /// <summary>
-    ///     Inequality operator.
-    /// </summary>
-    /// <param name="left">
-    ///     Left-hand operand.
-    /// </param>
-    /// <param name="right">
-    ///     Right-hand operand.
-    /// </param>
-    public static bool operator !=(
-        StaticProducerEndpointResolver<TEndpoint, TConfiguration>? left,
-        StaticProducerEndpointResolver<TEndpoint, TConfiguration>? right) => !Equals(left, right);
-
     /// <inheritdoc cref="IStaticProducerEndpointResolver.GetEndpoint(ProducerEndpointConfiguration)" />
     public ProducerEndpoint GetEndpoint(ProducerEndpointConfiguration configuration) =>
         GetEndpoint((TConfiguration)configuration);
@@ -75,36 +47,6 @@ public abstract class StaticProducerEndpointResolver<TEndpoint, TConfiguration>
     /// <inheritdoc cref="IStaticProducerEndpointResolver.GetEndpoint(ProducerEndpointConfiguration)" />
     public TEndpoint GetEndpoint(TConfiguration configuration) =>
         _endpoint ??= GetEndpointCore(configuration);
-
-    /// <inheritdoc cref="IEquatable{T}.Equals(T)" />
-    public virtual bool Equals(StaticProducerEndpointResolver<TEndpoint, TConfiguration>? other)
-    {
-        if (other is null)
-            return false;
-
-        if (ReferenceEquals(this, other))
-            return true;
-
-        return RawName == other.RawName;
-    }
-
-    /// <inheritdoc cref="object.Equals(object)" />
-    public sealed override bool Equals(object? obj)
-    {
-        if (obj is null)
-            return false;
-
-        if (ReferenceEquals(this, obj))
-            return true;
-
-        if (obj.GetType() != GetType())
-            return false;
-
-        return Equals((StaticProducerEndpointResolver<TEndpoint, TConfiguration>)obj);
-    }
-
-    /// <inheritdoc cref="object.GetHashCode" />
-    public override int GetHashCode() => RawName.GetHashCode(StringComparison.Ordinal);
 
     /// <inheritdoc cref="IStaticProducerEndpointResolver.GetEndpoint(ProducerEndpointConfiguration)" />
     /// <remarks>

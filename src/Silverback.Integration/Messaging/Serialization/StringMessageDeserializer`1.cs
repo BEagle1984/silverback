@@ -16,7 +16,7 @@ namespace Silverback.Messaging.Serialization;
 /// <typeparam name="T">
 ///     The type discriminator.
 /// </typeparam>
-public sealed class StringMessageDeserializer<T> : IMessageDeserializer, IEquatable<StringMessageDeserializer<T>>
+public sealed class StringMessageDeserializer<T> : IMessageDeserializer
     where T : StringMessage
 {
     private readonly Type _type = typeof(T);
@@ -63,24 +63,6 @@ public sealed class StringMessageDeserializer<T> : IMessageDeserializer, IEquata
 
     /// <inheritdoc cref="IMessageDeserializer.GetCompatibleSerializer" />
     public IMessageSerializer GetCompatibleSerializer() => new StringMessageSerializer(Encoding);
-
-    /// <inheritdoc cref="IEquatable{T}.Equals(T)" />
-    public bool Equals(StringMessageDeserializer<T>? other)
-    {
-        if (other is null)
-            return false;
-
-        if (ReferenceEquals(this, other))
-            return true;
-
-        return Encoding == other.Encoding;
-    }
-
-    /// <inheritdoc cref="object.Equals(object)" />
-    public override bool Equals(object? obj) => ReferenceEquals(this, obj) || obj is StringMessageDeserializer<T> other && Equals(other);
-
-    /// <inheritdoc cref="object.GetHashCode" />
-    public override int GetHashCode() => (int)Encoding;
 
     private object CreateStringMessage(string? message) => Activator.CreateInstance(_type, message)!;
 }

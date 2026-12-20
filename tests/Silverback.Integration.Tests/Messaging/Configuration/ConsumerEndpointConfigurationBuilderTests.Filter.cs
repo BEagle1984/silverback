@@ -112,30 +112,6 @@ public partial class ConsumerEndpointConfigurationBuilderTests
         configuration.Filter.ShouldBeOfType<GenericInboundMessageFilter<TestEventOne>>();
     }
 
-    [Fact]
-    public void Build_ShouldReturnEqualConfigurations_WhenFilterTypeIsSame()
-    {
-        TestConsumerEndpointConfigurationBuilder<TestEventOne> builder1 = new(Substitute.For<IServiceProvider>());
-        TestConsumerEndpointConfigurationBuilder<TestEventOne> builder2 = new(Substitute.For<IServiceProvider>());
-
-        TestConsumerEndpointConfiguration configuration1 = builder1.Filter<TestInboundMessageFilter>().Build();
-        TestConsumerEndpointConfiguration configuration2 = builder2.Filter<TestInboundMessageFilter>().Build();
-
-        configuration1.ShouldBe(configuration2);
-    }
-
-    [Fact]
-    public void Build_ShouldReturnDifferentConfigurations_WhenFilterTypeIsDifferent()
-    {
-        TestConsumerEndpointConfigurationBuilder<TestEventOne> builder1 = new(Substitute.For<IServiceProvider>());
-        TestConsumerEndpointConfigurationBuilder<TestEventOne> builder2 = new(Substitute.For<IServiceProvider>());
-
-        TestConsumerEndpointConfiguration configuration1 = builder1.Filter<TestInboundMessageFilter>().Build();
-        TestConsumerEndpointConfiguration configuration2 = builder2.Filter<OtherTestInboundMessageFilter>().Build();
-
-        configuration1.ShouldNotBe(configuration2);
-    }
-
     private sealed class TestInboundMessageFilter : IInboundMessageFilter
     {
         public ValueTask<bool> ShouldProcessAsync(IInboundEnvelope envelope, CancellationToken cancellationToken) =>

@@ -14,7 +14,7 @@ namespace Silverback.Messaging.Serialization;
 /// <summary>
 ///     Serializes the messages as JSON.
 /// </summary>
-public sealed class JsonMessageSerializer : IMessageSerializer, IEquatable<JsonMessageSerializer>
+public sealed class JsonMessageSerializer : IMessageSerializer
 {
     /// <summary>
     ///     Initializes a new instance of the <see cref="JsonMessageSerializer" /> class.
@@ -67,34 +67,4 @@ public sealed class JsonMessageSerializer : IMessageSerializer, IEquatable<JsonM
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(message, type, Options);
         return ValueTask.FromResult<Stream?>(new OwnedReadOnlyMemoryStream(bytes));
     }
-
-    /// <inheritdoc cref="IEquatable{T}.Equals(T)" />
-    public bool Equals(JsonMessageSerializer? other)
-    {
-        if (other is null)
-            return false;
-
-        if (ReferenceEquals(this, other))
-            return true;
-
-        return MustSetTypeHeader == other.MustSetTypeHeader && JsonSerializerOptionsComparer.AreEqual(Options, other.Options);
-    }
-
-    /// <inheritdoc cref="object.Equals(object)" />
-    public override bool Equals(object? obj)
-    {
-        if (obj is null)
-            return false;
-
-        if (ReferenceEquals(this, obj))
-            return true;
-
-        if (obj.GetType() != GetType())
-            return false;
-
-        return Equals((JsonMessageSerializer?)obj);
-    }
-
-    /// <inheritdoc cref="object.GetHashCode" />
-    public override int GetHashCode() => 42;
 }

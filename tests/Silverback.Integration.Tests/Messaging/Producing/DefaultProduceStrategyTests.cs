@@ -12,7 +12,6 @@ using Shouldly;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Producing;
-using Silverback.Messaging.Producing.TransactionalOutbox;
 using Silverback.Tests.Types;
 using Silverback.Tests.Types.Domain;
 using Xunit;
@@ -26,81 +25,6 @@ public class DefaultProduceStrategyTests
     private static readonly TimeSpan BlockingWaitTimeout = TimeSpan.FromSeconds(3);
 
     private static readonly TestProducerEndpointConfiguration EndpointConfiguration = new("test");
-
-    [Fact]
-    public void Equals_ShouldReturnTrue_WhenSameType()
-    {
-        DefaultProduceStrategy strategy = new();
-        DefaultProduceStrategy otherStrategy = new();
-
-        strategy.Equals(otherStrategy).ShouldBeTrue();
-    }
-
-    [Fact]
-    public void Equals_ShouldReturnFalse_WhenDifferentType()
-    {
-        DefaultProduceStrategy strategy = new();
-        OutboxProduceStrategy otherStrategy = new(new InMemoryOutboxSettings());
-
-        strategy.Equals(otherStrategy).ShouldBeFalse();
-    }
-
-    [Fact]
-    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
-    public void Equals_ShouldReturnFalse_WhenNull()
-    {
-        DefaultProduceStrategy strategy = new();
-
-        strategy.Equals(null).ShouldBeFalse();
-    }
-
-    [Fact]
-    public void EqualsObject_ShouldReturnTrue_WhenSameType()
-    {
-        DefaultProduceStrategy strategy = new();
-        object otherStrategy = new DefaultProduceStrategy();
-
-        strategy.Equals(otherStrategy).ShouldBeTrue();
-    }
-
-    [Fact]
-    public void EqualsObject_ShouldReturnFalse_WhenDifferentType()
-    {
-        DefaultProduceStrategy strategy = new();
-        object otherStrategy = new OutboxProduceStrategy(new InMemoryOutboxSettings());
-
-        strategy.Equals(otherStrategy).ShouldBeFalse();
-    }
-
-    [Fact]
-    public void EqualityOperators_ShouldReturnEqual_WhenBothAreDefaultStrategies()
-    {
-        DefaultProduceStrategy strategy = new();
-        DefaultProduceStrategy otherStrategy = new();
-
-        (strategy == otherStrategy).ShouldBeTrue();
-        (strategy != otherStrategy).ShouldBeFalse();
-    }
-
-    [Fact]
-    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "Test code")]
-    public void EqualityOperators_ShouldReturnNotEqual_WhenOtherIsNull()
-    {
-        DefaultProduceStrategy strategy = new();
-        DefaultProduceStrategy? nullStrategy = null;
-
-        (strategy == nullStrategy).ShouldBeFalse();
-        (strategy != nullStrategy).ShouldBeTrue();
-    }
-
-    [Fact]
-    public void GetHashCode_ShouldReturnSameValue_WhenStrategiesAreEqual()
-    {
-        DefaultProduceStrategy strategy = new();
-        DefaultProduceStrategy otherStrategy = new();
-
-        strategy.GetHashCode().ShouldBe(otherStrategy.GetHashCode());
-    }
 
     [Fact]
     public async Task ProduceAsync_ShouldProduceSingleEnvelope()

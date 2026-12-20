@@ -13,7 +13,7 @@ namespace Silverback.Messaging.BinaryMessages;
 /// <summary>
 ///     Handles the <see cref="IBinaryMessage" />. It's not really a serializer, since the raw binary content is transmitted as-is.
 /// </summary>
-public sealed class BinaryMessageSerializer : IBinaryMessageSerializer, IEquatable<BinaryMessageSerializer>
+public sealed class BinaryMessageSerializer : IBinaryMessageSerializer
 {
     /// <inheritdoc cref="IMessageSerializer.SerializeAsync" />
     public ValueTask<Stream?> SerializeAsync(object? message, MessageHeaderCollection headers, ProducerEndpoint endpoint)
@@ -37,25 +37,4 @@ public sealed class BinaryMessageSerializer : IBinaryMessageSerializer, IEquatab
 
         return ValueTask.FromResult(binaryMessage.Content);
     }
-
-    /// <inheritdoc cref="IEquatable{T}.Equals(T)" />
-    public bool Equals(BinaryMessageSerializer? other) => other is not null;
-
-    /// <inheritdoc cref="object.Equals(object)" />
-    public override bool Equals(object? obj)
-    {
-        if (obj is null)
-            return false;
-
-        if (ReferenceEquals(this, obj))
-            return true;
-
-        if (obj.GetType() != GetType())
-            return false;
-
-        return Equals((BinaryMessageSerializer)obj);
-    }
-
-    /// <inheritdoc cref="object.GetHashCode" />
-    public override int GetHashCode() => 42;
 }
