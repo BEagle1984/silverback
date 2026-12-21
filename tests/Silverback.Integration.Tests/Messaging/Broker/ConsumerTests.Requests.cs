@@ -987,7 +987,7 @@ public partial class ConsumerTests
         using TestConsumer consumer = await CreateStartedConsumerAsync(client);
 
         Request(consumer, isReconnect: false, consumer.ProcessingToken);
-        await WaitUntilAsync(() => client.Status == ClientStatus.Initialized && !consumer.Started);
+        await WaitUntilAsync(() => disconnectingCalls == 1 && client.Status == ClientStatus.Initialized && !consumer.Started);
         consumer.StopCalls.ShouldBe(1);
 
         // The processing is canceled, hence the consumer can be started again and the requests work as usual
