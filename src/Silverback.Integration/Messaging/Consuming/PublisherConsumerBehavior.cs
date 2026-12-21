@@ -217,7 +217,7 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
         }
         finally
         {
-            AbortAndDisposeWhenProcessedAsync(sequence, processingTask).FireAndForget();
+            context.Incarnation.Track(AbortAndDisposeWhenProcessedAsync(sequence, processingTask));
         }
 
         return sequence;
@@ -288,24 +288,22 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
             // just stopped if the error handling fails
             if (await ErrorPoliciesHelper.ApplyErrorPoliciesAsync(context, exception, isRollbackOnFailure: false).ConfigureAwait(false))
                 return;
-
-            await context.Consumer.StopAsync(context.Envelope.BrokerMessageIdentifier, false).ConfigureAwait(false);
         }
         catch (Exception handlingException)
         {
-            // The client is disconnected anyway, as when the error handling fails in the pipeline
+            // The consumer is stopped anyway, as when the error handling fails in the pipeline
             exception = handlingException;
         }
 
-        _logger.LogProcessingFatalError(context.Envelope, exception);
-
         try
         {
-            await context.Consumer.Client.DisconnectAsync().ConfigureAwait(false);
+            // Not for the specific message, since the failure of the stream must stop the consumer even if its first message was revoked
+            context.Incarnation.RequestStop();
         }
-        catch (Exception)
+        finally
         {
-            // Already logged by DisconnectAsync
+            // Even if the consumer doesn't support the request
+            _logger.LogProcessingFatalError(context.Envelope, exception);
         }
     }
 
@@ -327,7 +325,7 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
             return Task.CompletedTask;
         }
 
-        return Task.Run(
+        return context.Incarnation.RunAsync(
             async () =>
             {
                 try
@@ -388,7 +386,6 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
                 {
                     _logger.LogSequenceProcessingCompleted(context.Envelope, sequence);
                 }
-            },
-            CancellationToken.None); // Let this task run until completion
+            });
     }
 }

@@ -26,6 +26,8 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
 
     private CancellationTokenSource _readCancellationTokenSource = new();
 
+    private SequenceStore _sequenceStore;
+
     private int _isReading; // Using an integer instead of a bool to be able to use it with Interlocked
 
     private bool _isDisposed;
@@ -38,7 +40,7 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
 
         _channel = Channel.CreateBounded<T>(_capacity);
         _overflowChannel = Channel.CreateUnbounded<T>();
-        SequenceStore = CreateSequenceStore();
+        _sequenceStore = CreateSequenceStore();
     }
 
     public string Id { get; }
@@ -57,16 +59,23 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
     /// </summary>
     public Guid InstanceId { get; private set; } = Guid.NewGuid();
 
-    public ISequenceStore SequenceStore { get; private set; }
+    public ISequenceStore SequenceStore => _sequenceStore;
+
+    // The current or last life of the channel, or null if the reading was never started
+    public ChannelIncarnation? Incarnation { get; private set; }
+
+    // The consumer was requested to stop or reconnect, or stopped for any other reason: the reading is canceled, or about to be, and no
+    // further message must be processed
+    public bool IsStopRequested => Incarnation is { IsStopRequested: true };
+
+    // The reader is about to stop (e.g. a restart is pending): the messages being processed are consumed again and must not start new
+    // sequences
+    public virtual bool IsReadingStopping => IsReadCanceled || IsStopRequested;
 
     // A reader restarted after a stop gets a new sequence store when the channel is reused (as MQTT does): the work still pending on the
     // sequences of the stopped reader (e.g., a late abort) must not affect the new sequences with the same id (e.g., the chunk sequence of
     // a replayed message). Kafka creates a new channel instead.
     protected virtual bool IsSequenceStoreReplacedOnRestart => false;
-
-    // The reader is about to stop (e.g. a restart is pending): the messages being processed are consumed again and must not start new
-    // sequences
-    protected virtual bool IsReadingStopping => IsReadCanceled;
 
     public void Complete()
     {
@@ -162,13 +171,18 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
             _overflowChannel = Channel.CreateUnbounded<T>();
         }
 
-        SequenceStore.Dispose();
-        SequenceStore = CreateSequenceStore();
+        _sequenceStore.Dispose();
+        _sequenceStore = CreateSequenceStore();
         InstanceId = Guid.NewGuid();
     }
 
-    public bool StartReading()
+    public bool StartReading(ChannelIncarnation incarnation)
     {
+        // The consumer was requested to stop or reconnect: reading the next messages (e.g. because another partition was assigned) would
+        // skip the failed one. The channels are read again when the consumer is started again, with another processing token.
+        if (incarnation.IsStopRequested)
+            return false;
+
         if (Interlocked.CompareExchange(ref _isReading, 1, 0) == 1)
             return false;
 
@@ -180,8 +194,11 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
             // The stopped reader aborted its pending sequences already (see NotifyReadingStoppedAsync) and the new one isn't started yet.
             // The previous store isn't disposed, not to break the work still pending on its sequences.
             if (IsSequenceStoreReplacedOnRestart)
-                SequenceStore = CreateSequenceStore();
+                _sequenceStore = CreateSequenceStore();
         }
+
+        Incarnation = incarnation;
+        _sequenceStore.Incarnation = incarnation;
 
         if (_readTaskCompletionSource.Task.IsCompleted)
         {
@@ -221,6 +238,9 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
         }
         finally
         {
+            if (hasThrown || IsStopRequested)
+                OnReadingInterrupted();
+
             // Reset the flag before completing the task, to allow the read task continuations to restart reading
             if (Interlocked.CompareExchange(ref _isReading, 0, 1) == 1)
                 _readTaskCompletionSource.TrySetResult(!hasThrown);
@@ -233,13 +253,21 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
         GC.SuppressFinalize(this);
     }
 
+    /// <summary>
+    ///     Called when the reading ended because it failed or because the consumer is stopped or was requested to stop or reconnect, after
+    ///     the pending sequences are aborted and before the reading can be started again. It isn't called when only this channel is stopped.
+    /// </summary>
+    protected virtual void OnReadingInterrupted()
+    {
+    }
+
     protected virtual void Dispose(bool disposing)
     {
         if (_isDisposed)
             return;
 
         _readCancellationTokenSource.Dispose();
-        SequenceStore.Dispose();
+        _sequenceStore.Dispose();
 
         _isDisposed = true;
     }

@@ -459,7 +459,7 @@ internal static partial class IntegrationLoggerExtensions
     [LoggerMessage(
         1003,
         LogLevel.Critical,
-        "Fatal error occurred processing consumed message; the client will be disconnected | EndpointName: {EndpointName}, BrokerMessageId: {BrokerMessageId}",
+        "Fatal error occurred processing consumed message; the client will be disconnected, unless the consumer was already stopped | EndpointName: {EndpointName}, BrokerMessageId: {BrokerMessageId}",
         EventName = "Silverback.Integration_ProcessingConsumedMessageFatalError")]
     private static partial void ProcessingConsumedMessageFatalError(
         ILogger logger,
@@ -474,7 +474,7 @@ internal static partial class IntegrationLoggerExtensions
     [LoggerMessage(
         1004,
         LogLevel.Critical,
-        "Fatal error occurred processing consumed message; the client will be disconnected | ConsumerName: {ConsumerName}",
+        "Fatal error occurred processing consumed message; the client will be disconnected, unless the consumer was already stopped | ConsumerName: {ConsumerName}",
         EventName = "Silverback.Integration_ConsumerFatalError")]
     private static partial void ConsumerFatalError(ILogger logger, string consumerName, Exception exception);
 

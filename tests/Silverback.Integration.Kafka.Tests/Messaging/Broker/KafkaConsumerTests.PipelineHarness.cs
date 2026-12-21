@@ -30,6 +30,7 @@ using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Batch;
 using Silverback.Messaging.Serialization;
+using Silverback.Tests.Integration.Kafka.TestTypes;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Broker;
 
@@ -154,7 +155,7 @@ public partial class KafkaConsumerTests
             services.AddSingleton<IBrokerBehavior>(this);
             _serviceProvider = services.BuildServiceProvider();
 
-            Consumer = new KafkaConsumer(
+            Consumer = new TestKafkaConsumer(
                 "consumer",
                 Client,
                 new KafkaConsumerConfiguration
@@ -193,7 +194,7 @@ public partial class KafkaConsumerTests
 
         public static TopicPartition Partition0 { get; } = new("topic", 0);
 
-        public KafkaConsumer Consumer { get; }
+        public TestKafkaConsumer Consumer { get; }
 
         public IConfluentConsumerWrapper Client { get; }
 

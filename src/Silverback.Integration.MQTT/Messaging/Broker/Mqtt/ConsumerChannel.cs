@@ -9,6 +9,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Silverback.Diagnostics;
+using Silverback.Util;
 
 namespace Silverback.Messaging.Broker.Mqtt;
 
@@ -65,12 +66,12 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
     /// </summary>
     public bool IsRestartPending => _restartRequestsCount > 0;
 
-    // The replayed messages start their sequences again in the restarted reader, with the same ids (e.g., the chunk sequences)
-    protected override bool IsSequenceStoreReplacedOnRestart => true;
-
     // The rollback requests the restart, which cancels the reading only later: a message waiting for the rolled back sequence must not
     // start a new one in the meantime, which would process it before it's replayed
-    protected override bool IsReadingStopping => base.IsReadingStopping || IsRestartPending;
+    public override bool IsReadingStopping => base.IsReadingStopping || IsRestartPending;
+
+    // The replayed messages start their sequences again in the restarted reader, with the same ids (e.g., the chunk sequences)
+    protected override bool IsSequenceStoreReplacedOnRestart => true;
 
     /// <summary>
     ///     Reads the next message to be processed: the oldest message to be replayed, if any, otherwise the next buffered message.
@@ -191,9 +192,8 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
     {
         lock (_messagesLock)
         {
-            // Like the rollback, never replay a message committed with its sequence, which would be acknowledged twice
-            if (IsPendingCore(message) && !message.IsAcknowledging && !message.TaskCompletionSource.Task.IsCompleted)
-                SetReplayPendingCore(message);
+            if (IsPendingCore(message))
+                PutBackCore(message);
         }
     }
 
@@ -321,7 +321,7 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
                 node.Value.TaskCompletionSource.TrySetResult(false);
             }
 
-            if (isObservedByReader || IsReadCanceled)
+            if (isObservedByReader || IsReadCanceled || IsStopRequested)
                 return false;
 
             // Requested under the lock, so that the reader can't take the messages to be replayed before stopping
@@ -396,6 +396,26 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
             _currentMessage = null;
             _replayPendingCount = 0;
         }
+    }
+
+    /// <inheritdoc cref="ConsumerChannel{T}.OnReadingInterrupted" />
+    /// <remarks>
+    ///     The client stays connected if the consumer was stopped in the meantime: the broker doesn't deliver the messages again and nothing
+    ///     else replays the ones that weren't rolled back (e.g. because the rollback or a behavior preceding the transaction failed).
+    /// </remarks>
+    protected override void OnReadingInterrupted()
+    {
+        lock (_messagesLock)
+        {
+            _pendingMessages.ForEach(PutBackCore);
+        }
+    }
+
+    // Like the rollback, never replays a message committed with its sequence, which would be acknowledged twice
+    private void PutBackCore(ConsumedApplicationMessage message)
+    {
+        if (!message.IsAcknowledging && !message.TaskCompletionSource.Task.IsCompleted)
+            SetReplayPendingCore(message);
     }
 
     private bool IsPendingCore(ConsumedApplicationMessage message) => message.PendingNode?.List == _pendingMessages;

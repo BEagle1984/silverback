@@ -31,8 +31,6 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
 
     private readonly MqttConsumerEndpointsCache _endpointsCache;
 
-    private readonly DynamicCountdownEvent _pendingMessagesCountdown = new();
-
     private bool _isDisposed;
 
     private bool _isSubscribed;
@@ -80,6 +78,7 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
         _channelsManager = new ConsumerChannelsManager(this, logger);
         _endpointsCache = new MqttConsumerEndpointsCache(client.Configuration);
 
+        Client.Initialized.AddHandler(OnClientInitializedAsync);
         Client.Connected.AddHandler(OnClientConnectedAsync);
         Client.Subscribed.AddHandler(OnClientSubscribedAsync);
         Client.Disconnecting.AddHandler(OnClientDisconnectingAsync);
@@ -104,41 +103,32 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
 
     internal async Task<ConsumerPipelineContext> HandleMessageAsync(ConsumedApplicationMessage message, ISequenceStore sequenceStore)
     {
-        _pendingMessagesCountdown.AddCount();
+        // Reserve room for the message key, response topic and correlation data headers
+        MessageHeaderCollection headers = Configuration.AreHeadersSupported && message.ApplicationMessage.UserProperties != null
+            ? message.ApplicationMessage.UserProperties.ToSilverbackHeaders(3)
+            : new MessageHeaderCollection(3);
 
-        try
-        {
-            // Reserve room for the message key, response topic and correlation data headers
-            MessageHeaderCollection headers = Configuration.AreHeadersSupported && message.ApplicationMessage.UserProperties != null
-                ? message.ApplicationMessage.UserProperties.ToSilverbackHeaders(3)
-                : new MessageHeaderCollection(3);
+        MqttConsumerEndpoint endpoint = _endpointsCache.GetEndpoint(message.ApplicationMessage.Topic);
 
-            MqttConsumerEndpoint endpoint = _endpointsCache.GetEndpoint(message.ApplicationMessage.Topic);
+        // The chunks of the same message are correlated by the message key
+        headers.AddIfNotExists(DefaultMessageHeaders.MessageKey, headers.GetValue(MqttMessageHeaders.ChunkMessageId) ?? message.Id);
 
-            // The chunks of the same message are correlated by the message key
-            headers.AddIfNotExists(DefaultMessageHeaders.MessageKey, headers.GetValue(MqttMessageHeaders.ChunkMessageId) ?? message.Id);
+        if (message.ApplicationMessage.ResponseTopic != null)
+            headers.AddIfNotExists(MqttMessageHeaders.ResponseTopic, message.ApplicationMessage.ResponseTopic);
 
-            if (message.ApplicationMessage.ResponseTopic != null)
-                headers.AddIfNotExists(MqttMessageHeaders.ResponseTopic, message.ApplicationMessage.ResponseTopic);
+        if (message.ApplicationMessage.CorrelationData != null)
+            headers.AddIfNotExists(MqttMessageHeaders.CorrelationData, message.ApplicationMessage.CorrelationData.ToBase64String());
 
-            if (message.ApplicationMessage.CorrelationData != null)
-                headers.AddIfNotExists(MqttMessageHeaders.CorrelationData, message.ApplicationMessage.CorrelationData.ToBase64String());
+        // The same message is added again when it's replayed, after a rollback or after a stopping reader put it back
+        _inProcessingMessages[message.Id] = message;
 
-            // The same message is added again when it's replayed, after a rollback or after a stopping reader put it back
-            _inProcessingMessages[message.Id] = message;
-
-            return await HandleMessageAsync(
-                    message.ApplicationMessage.Payload.ToArray(),
-                    headers,
-                    endpoint,
-                    new MqttMessageIdentifier(Configuration.ClientId, message.Id),
-                    sequenceStore)
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            _pendingMessagesCountdown.Signal();
-        }
+        return await HandleMessageAsync(
+                message.ApplicationMessage.Payload.ToArray(),
+                headers,
+                endpoint,
+                new MqttMessageIdentifier(Configuration.ClientId, message.Id),
+                sequenceStore)
+            .ConfigureAwait(false);
     }
 
     // Called by the MqttMessageIdentifiersTracker when the message is added to a sequence, which then commits or rolls it back
@@ -177,11 +167,7 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
     }
 
     /// <inheritdoc cref="Consumer{TIdentifier}.WaitUntilConsumingStoppedCoreAsync" />
-    protected override async ValueTask WaitUntilConsumingStoppedCoreAsync()
-    {
-        await _channelsManager.Stopping.ConfigureAwait(false);
-        await _pendingMessagesCountdown.WaitAsync().ConfigureAwait(false);
-    }
+    protected override async ValueTask WaitUntilConsumingStoppedCoreAsync() => await _channelsManager.Stopping.ConfigureAwait(false);
 
     /// <inheritdoc cref="Consumer{TIdentifier}.CommitCoreAsync" />
     protected override async ValueTask CommitCoreAsync(IReadOnlyCollection<MqttMessageIdentifier> brokerMessageIdentifiers)
@@ -248,15 +234,39 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
 
         _channelsManager.Dispose();
 
+        Client.Initialized.RemoveHandler(OnClientInitializedAsync);
         Client.Connected.RemoveHandler(OnClientConnectedAsync);
         Client.Subscribed.RemoveHandler(OnClientSubscribedAsync);
         Client.Disconnecting.RemoveHandler(OnClientDisconnectingAsync);
         Client.Disconnected.RemoveHandler(OnClientDisconnectedAsync);
-
-        _pendingMessagesCountdown.Dispose();
     }
 
-    private ValueTask OnClientConnectedAsync(BrokerClient client) => StartAsync();
+    private static void HandleAcknowledgeFailure(IEnumerable<ConsumedApplicationMessage> consumedMessages, Exception exception)
+    {
+        // A delivery can't be acknowledged twice and only a new connection replays it: the failure must stop the channel reader
+        // like a fatal error, even if an error policy handles it, or the reader would wait forever. Wrapped because the reader
+        // would mistake an acknowledgment timeout for a cancellation and exit without disconnecting.
+        MqttAcknowledgeException acknowledgeException = new("The message couldn't be acknowledged.", exception);
+        ChannelIncarnation? incarnation = null;
+        bool isObservedByReader = false;
+
+        // Checked and faulted atomically, since the reader can move past the message at any time
+        foreach (ConsumedApplicationMessage consumedMessage in consumedMessages)
+        {
+            isObservedByReader |= consumedMessage.Channel.FailAcknowledgment(consumedMessage, acknowledgeException);
+            incarnation ??= consumedMessage.Incarnation;
+        }
+
+        // The reader isn't waiting for the messages of a sequence it moved past: request the stop directly
+        if (!isObservedByReader)
+            incarnation?.RequestStop();
+    }
+
+    // The native client connects in the background, before or after the client is initialized: the consumer is started by the last one
+    private ValueTask OnClientInitializedAsync(BrokerClient client) => Client.IsConnected ? StartAsync() : ValueTask.CompletedTask;
+
+    private ValueTask OnClientConnectedAsync(BrokerClient client) =>
+        Client.Status == ClientStatus.Initialized ? StartAsync() : ValueTask.CompletedTask;
 
     private ValueTask OnClientSubscribedAsync(BrokerClient client)
     {
@@ -283,6 +293,9 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
     {
         _isSubscribed = false;
 
+        // The processing can fail because of the lost connection, which must not stop the consumer being recovered
+        CancelProcessingToken();
+
         // Connection loss does not raise Disconnecting, so release pending native receive callbacks here too
         _channelsManager.CompleteAll();
 
@@ -291,9 +304,16 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
         await StopAsync(false).ConfigureAwait(false);
         await WaitUntilConsumingStoppedCoreAsync().ConfigureAwait(false);
 
+        CancellationToken interruptedProcessingToken = ProcessingToken;
+
         // Old deliveries belong to the disconnected session and must be replayed by the broker (as new deliveries)
         _channelsManager.ResetAll();
         _inProcessingMessages.Clear();
+
+        // The consumer might have been started again before the reset, with the readers that found the channels completed: stop it, for the
+        // reconnection to start all of them. Not if it was started after the reset, possibly by a reconnection that is already completed.
+        await StopCoreAsync(waitUntilStopped: false, interruptedProcessingToken).ConfigureAwait(false);
+
         RevertConnectedStatus();
     }
 
@@ -318,25 +338,6 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
 
         messages.Sort((x, y) => x.Position.CompareTo(y.Position));
         return messages;
-    }
-
-    private void HandleAcknowledgeFailure(IEnumerable<ConsumedApplicationMessage> consumedMessages, Exception exception)
-    {
-        // A delivery can't be acknowledged twice and only a new connection replays it: the failure must stop the channel reader
-        // like a fatal error, even if an error policy handles it, or the reader would wait forever. Wrapped because the reader
-        // would mistake an acknowledgment timeout for a cancellation and exit without disconnecting.
-        MqttAcknowledgeException acknowledgeException = new("The message couldn't be acknowledged.", exception);
-        bool isObservedByReader = false;
-
-        // Checked and faulted atomically, since the reader can move past the message at any time
-        foreach (ConsumedApplicationMessage consumedMessage in consumedMessages)
-        {
-            isObservedByReader |= consumedMessage.Channel.FailAcknowledgment(consumedMessage, acknowledgeException);
-        }
-
-        // The reader isn't waiting for the messages of a sequence it moved past: disconnect directly
-        if (!isObservedByReader)
-            Task.Run(() => Client.DisconnectAsync().AsTask()).FireAndForget();
     }
 
     private async Task AcknowledgeAsync(ConsumedApplicationMessage consumedMessage)

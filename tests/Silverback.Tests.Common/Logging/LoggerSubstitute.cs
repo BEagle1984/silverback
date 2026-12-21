@@ -2,7 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Linq;
 using JetBrains.Annotations;
 using Microsoft.Extensions.Logging;
@@ -13,7 +13,7 @@ public class LoggerSubstitute : ILogger
 {
     private readonly LoggerSubstituteFactory _factory;
 
-    private readonly List<ReceivedCall> _receivedCalls = [];
+    private readonly ConcurrentQueue<ReceivedCall> _receivedCalls = new();
 
     public LoggerSubstitute(ILoggerFactory factory)
     {
@@ -56,7 +56,7 @@ public class LoggerSubstitute : ILogger
     }
 
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-        _receivedCalls.Add(new ReceivedCall(logLevel, exception, formatter.Invoke(state, exception), eventId.Id));
+        _receivedCalls.Enqueue(new ReceivedCall(logLevel, exception, formatter.Invoke(state, exception), eventId.Id));
 
     public bool IsEnabled(LogLevel logLevel) => logLevel >= _factory.MinLevel;
 

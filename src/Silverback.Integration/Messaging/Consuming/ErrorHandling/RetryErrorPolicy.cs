@@ -118,7 +118,7 @@ public record RetryErrorPolicy : ErrorPolicyBase
 
             if (!await TryRollbackAsync(context, exception).ConfigureAwait(false))
             {
-                await context.Consumer.TriggerReconnectAsync().ConfigureAwait(false);
+                context.Incarnation.RequestReconnect();
                 return true;
             }
 

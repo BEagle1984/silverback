@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -600,6 +601,160 @@ public class BrokerClientTests
         client.DisconnectCount.ShouldBe(1);
         client.ConnectCount.ShouldBe(1);
         client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TryBeginDisconnect_ShouldLetNothingComeBeforeDisconnection(bool isReconnecting)
+    {
+        await using TestBrokerClient client = new(new HookLogger());
+        await client.ConnectAsync().AsTask().WaitAsync(Timeout);
+
+        Func<Task> complete = client.TryBeginDisconnect(isReconnecting).ShouldNotBeNull();
+
+        client.Status.ShouldBe(ClientStatus.Disconnecting);
+        client.TryBeginDisconnect(isReconnecting).ShouldBeNull();
+        Task otherReconnecting = client.ReconnectAsync().AsTask();
+        client.DisconnectCount.ShouldBe(0);
+
+        await complete.Invoke().WaitAsync(Timeout);
+        await otherReconnecting.WaitAsync(Timeout);
+
+        client.Status.ShouldBe(isReconnecting ? ClientStatus.Initialized : ClientStatus.Disconnected);
+        client.DisconnectCount.ShouldBeGreaterThanOrEqualTo(1);
+    }
+
+    [Fact]
+    public async Task ReconnectAsync_ShouldDisconnectAgain_WhenBegunDisconnectionFails()
+    {
+        FakeTimeProvider timeProvider = new();
+        await using TestBrokerClient client = new(new HookLogger(), timeProvider);
+        await client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        List<ClientStatus> statuses = [];
+        client.Disconnecting.AddHandler(disconnectingClient =>
+        {
+            statuses.Add(disconnectingClient.Status);
+            return ValueTask.CompletedTask;
+        });
+        AddFailingHandlers(client, initializedFailures: 0, disconnectingFailures: 1);
+
+        // The first attempt runs synchronously until the delay
+        Func<Task> complete = client.TryBeginDisconnect(true).ShouldNotBeNull();
+        Task reconnecting = complete.Invoke();
+        client.Status.ShouldBe(ClientStatus.Initialized);
+        timeProvider.Advance(BrokerConstants.ConsumerReconnectRetryDelay);
+        await reconnecting.WaitAsync(Timeout);
+
+        statuses.ShouldBe([ClientStatus.Disconnecting, ClientStatus.Disconnecting]);
+        client.ConnectCount.ShouldBe(2);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
+    [Fact]
+    public async Task TryBeginDisconnect_ShouldCancelReconnectionBeingRetried()
+    {
+        FakeTimeProvider timeProvider = new();
+        await using TestBrokerClient client = new(new HookLogger(), timeProvider);
+        await client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        AddFailingHandlers(client, initializedFailures: 0, disconnectingFailures: 1);
+
+        // The first attempt runs synchronously until the delay and leaves the client connected
+        Task reconnecting = client.ReconnectAsync().AsTask();
+        client.Status.ShouldBe(ClientStatus.Initialized);
+
+        Func<Task> complete = client.TryBeginDisconnect(false).ShouldNotBeNull();
+        await complete.Invoke().WaitAsync(Timeout);
+        timeProvider.Advance(BrokerConstants.ConsumerReconnectRetryDelay);
+        await reconnecting.WaitAsync(Timeout);
+
+        client.Status.ShouldBe(ClientStatus.Disconnected);
+        client.ConnectCount.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TryBeginDisconnect_ShouldReturnNull_WhenNotConnected(bool isConnecting)
+    {
+        await using TestBrokerClient client = new(new HookLogger());
+        TaskCompletionSource releaseConnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.ConnectCoreHandler = _ => new ValueTask(releaseConnect.Task.WaitAsync(Timeout));
+        Task connecting = isConnecting ? client.ConnectAsync().AsTask() : Task.CompletedTask;
+
+        client.TryBeginDisconnect(false).ShouldBeNull();
+
+        // The connect isn't canceled
+        releaseConnect.SetResult();
+        await connecting.WaitAsync(Timeout);
+        client.Status.ShouldBe(isConnecting ? ClientStatus.Initialized : ClientStatus.Disconnected);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TryBeginDisconnect_ShouldReconnectOnlyIfRequestIsSuperseded_WhenPreviousDisconnectFailed(bool isSuperseded)
+    {
+        await using TestBrokerClient client = new(new HookLogger());
+        await client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        AddFailingHandlers(client, initializedFailures: 0, disconnectingFailures: 1);
+        await Should.ThrowAsync<NotSupportedException>(client.DisconnectAsync().AsTask().WaitAsync(Timeout));
+        client.Status.ShouldBe(ClientStatus.Initialized);
+
+        if (isSuperseded)
+        {
+            lock (client.ConnectionLock)
+            {
+                client.SupersedeDisconnectRequest();
+            }
+        }
+
+        Func<Task> complete = client.TryBeginDisconnect(true).ShouldNotBeNull();
+        await complete.Invoke().WaitAsync(Timeout);
+
+        client.Status.ShouldBe(isSuperseded ? ClientStatus.Initialized : ClientStatus.Disconnected);
+        client.ConnectCount.ShouldBe(isSuperseded ? 2 : 1);
+    }
+
+    [Fact]
+    public async Task SupersedeDisconnectRequest_ShouldBeIgnored_WhenClientIsBeingDisposed()
+    {
+        TestBrokerClient client = new(new HookLogger());
+        await client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        TaskCompletionSource releaseDisconnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Disconnecting.AddHandler(async _ => await releaseDisconnect.Task.WaitAsync(Timeout));
+        Task disposing = client.DisposeAsync().AsTask();
+        await AsyncTestingUtil.WaitAsync(() => client.Status == ClientStatus.Disconnecting, Timeout);
+
+        lock (client.ConnectionLock)
+        {
+            client.SupersedeDisconnectRequest();
+        }
+
+        releaseDisconnect.SetResult();
+        await disposing.WaitAsync(Timeout);
+
+        await Should.NotThrowAsync(client.DisconnectAsync().AsTask().WaitAsync(Timeout));
+        await Should.NotThrowAsync(client.DisposeAsync().AsTask().WaitAsync(Timeout));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TryBeginDisconnect_ShouldReturnNull_WhenDisposed(bool isReconnecting)
+    {
+        TestBrokerClient client = new(new HookLogger());
+        await client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        AddFailingHandlers(client, initializedFailures: 0, disconnectingFailures: 1);
+        await Should.ThrowAsync<NotSupportedException>(client.DisposeAsync().AsTask().WaitAsync(Timeout));
+        client.Status.ShouldBe(ClientStatus.Initialized);
+
+        // E.g. the disposal was still waiting for an ongoing connect. The next one disconnects the client.
+        client.TryBeginDisconnect(isReconnecting).ShouldBeNull();
+        await client.DisposeAsync().AsTask().WaitAsync(Timeout);
+
+        client.Status.ShouldBe(ClientStatus.Disconnected);
+        client.ConnectCount.ShouldBe(1);
     }
 
     [Fact]

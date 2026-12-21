@@ -40,7 +40,7 @@ public class RawSequencerConsumerBehavior : SequencerConsumerBehaviorBase
         Check.NotNull(context);
         Check.NotNull(next);
 
-        Task processingTask = Task.Run(async () => await next(context, cancellationToken).ConfigureAwait(false), CancellationToken.None);
+        Task processingTask = context.Incarnation.RunAsync(async () => await next(context, cancellationToken).ConfigureAwait(false));
 
         context.ProcessingTask ??= processingTask;
 

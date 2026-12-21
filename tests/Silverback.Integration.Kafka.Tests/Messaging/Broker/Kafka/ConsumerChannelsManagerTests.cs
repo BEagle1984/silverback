@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Shouldly;
 using Silverback.Collections;
@@ -16,6 +17,7 @@ using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Consuming.KafkaOffsetStore;
+using Silverback.Tests.Types;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Broker.Kafka;
@@ -28,7 +30,7 @@ public class ConsumerChannelsManagerTests
     public async Task StopReadingAsync_ShouldDiscardBufferedRecordsBeforeReassignment(bool processPartitionsIndependently)
     {
         BlockingBehavior behavior = new();
-        using KafkaConsumer consumer = CreateConsumer(behavior, processPartitionsIndependently);
+        using KafkaConsumer consumer = await CreateStartedConsumerAsync(behavior, processPartitionsIndependently);
         using ConsumerChannelsManager manager = new(
             consumer,
             Substitute.For<IBrokerClientCallbacksInvoker>(),
@@ -84,12 +86,56 @@ public class ConsumerChannelsManagerTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Write_ShouldNotProcessRecord_WhenStopIsRequestedWhileWaitingForIt(bool isEndOfPartition)
+    {
+        BlockingBehavior behavior = new();
+        IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
+        SilverbackLoggerSubstitute<ConsumerChannelsManager> logger = new();
+        const string readingMessage = "Reading channel topic[0] | ConsumerName: consumer";
+        using KafkaConsumer consumer = await CreateStartedConsumerAsync(behavior, true);
+        using ConsumerChannelsManager manager = new(consumer, callbacksInvoker, logger);
+        TopicPartition partition = new("topic", 0);
+        ConsumeResult<byte[]?, byte[]?> consumeResult = isEndOfPartition
+            ? new ConsumeResult<byte[]?, byte[]?> { IsPartitionEOF = true, TopicPartitionOffset = new TopicPartitionOffset(partition, 0) }
+            : CreateRecord(partition, 0);
+
+        manager.StartReading(partition);
+        PartitionChannel channel = manager.GetChannel(partition).ShouldNotBeNull();
+
+        // The reader already checked whether the stop is requested
+        await AsyncTestingUtil.WaitAsync(
+            () =>
+            {
+                logger.Received(LogLevel.Trace, null, readingMessage);
+
+                return true;
+            },
+            TimeSpan.FromSeconds(5));
+        logger.Received(LogLevel.Trace, null, readingMessage);
+
+        // E.g. a batch that failed after its max wait time
+        channel.Incarnation.ShouldNotBeNull().RequestStop();
+        manager.Write(consumeResult, CancellationToken.None);
+
+        // The reader ends without waiting for the stop to cancel the reading
+        await channel.ReadTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        channel.ReadCancellationToken.IsCancellationRequested.ShouldBeFalse();
+        behavior.Offsets.ShouldBeEmpty();
+        callbacksInvoker.DidNotReceiveWithAnyArgs().Invoke<IKafkaPartitionEofCallback>(null!);
+
+        await manager.StopReadingAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Write_ShouldDropRecord_WhenPollingIsCanceledAndChannelIsNotStopping(bool processPartitionsIndependently)
     {
         BlockingBehavior behavior = new();
-        using KafkaConsumer consumer = CreateConsumer(behavior, processPartitionsIndependently);
+        using KafkaConsumer consumer = await CreateStartedConsumerAsync(behavior, processPartitionsIndependently);
         using ConsumerChannelsManager manager = new(
             consumer,
             Substitute.For<IBrokerClientCallbacksInvoker>(),
@@ -131,7 +177,7 @@ public class ConsumerChannelsManagerTests
     public async Task Write_ShouldForwardEndOfPartition_WhenPollingIsCanceledAndChannelIsNotStopping(bool processPartitionsIndependently)
     {
         BlockingBehavior behavior = new();
-        using KafkaConsumer consumer = CreateConsumer(behavior, processPartitionsIndependently);
+        using KafkaConsumer consumer = await CreateStartedConsumerAsync(behavior, processPartitionsIndependently);
 
         TaskCompletionSource<bool> endOfPartitionReported = new(TaskCreationOptions.RunContinuationsAsynchronously);
         IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
@@ -175,7 +221,7 @@ public class ConsumerChannelsManagerTests
     public async Task Write_ShouldNotProcessRecord_WhenPollingIsCanceledAndChannelIsStopping(bool processPartitionsIndependently)
     {
         BlockingBehavior behavior = new();
-        using KafkaConsumer consumer = CreateConsumer(behavior, processPartitionsIndependently);
+        using KafkaConsumer consumer = await CreateStartedConsumerAsync(behavior, processPartitionsIndependently);
         using ConsumerChannelsManager manager = new(
             consumer,
             Substitute.For<IBrokerClientCallbacksInvoker>(),
@@ -214,7 +260,7 @@ public class ConsumerChannelsManagerTests
     public async Task StopReadingAsync_ShouldReturnCompletedTask_WhenPartitionHasNoChannel()
     {
         BlockingBehavior behavior = new();
-        using KafkaConsumer consumer = CreateConsumer(behavior, true);
+        using KafkaConsumer consumer = await CreateStartedConsumerAsync(behavior, true);
         using ConsumerChannelsManager manager = new(
             consumer,
             Substitute.For<IBrokerClientCallbacksInvoker>(),
@@ -255,11 +301,27 @@ public class ConsumerChannelsManagerTests
         Should.Throw<ObjectDisposedException>(() => manager.Write(CreateRecord(new TopicPartition("topic", 0), 0), CancellationToken.None));
     }
 
+    // The channels process the messages only while the consumer is started
+    private static async Task<KafkaConsumer> CreateStartedConsumerAsync(IConsumerBehavior behavior, bool processPartitionsIndependently)
+    {
+        KafkaConsumer consumer = CreateConsumer(behavior, processPartitionsIndependently);
+        await consumer.StartAsync();
+
+        return consumer;
+    }
+
     private static KafkaConsumer CreateConsumer(IConsumerBehavior behavior, bool processPartitionsIndependently)
     {
         IConfluentConsumerWrapper client = Substitute.For<IConfluentConsumerWrapper>();
         client.Initialized.Returns(new AsyncEvent<BrokerClient>());
         client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
+        client.Status.Returns(ClientStatus.Initialized);
+        client.Assignment.Returns([]);
+        client.Consume(Arg.Any<TimeSpan>()).Returns(_ =>
+        {
+            Thread.Sleep(10);
+            return null;
+        });
 
         IBrokerBehaviorsProvider<IConsumerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>();
         behaviors.GetBehaviorsList().Returns([behavior]);

@@ -66,6 +66,12 @@ internal sealed class ConsumedApplicationMessage
     public bool IsAcknowledging { get; set; }
 
     /// <summary>
+    ///     Gets or sets the incarnation of the channel that is processing the message, or <c>null</c> if it wasn't read yet. Set by the
+    ///     reader each time it takes the message.
+    /// </summary>
+    public ChannelIncarnation? Incarnation { get; set; }
+
+    /// <summary>
     ///     Gets or sets the node of the message in the list of the pending messages of its channel, or <c>null</c> if it was acknowledged
     ///     or discarded. Guarded by the channel lock.
     /// </summary>

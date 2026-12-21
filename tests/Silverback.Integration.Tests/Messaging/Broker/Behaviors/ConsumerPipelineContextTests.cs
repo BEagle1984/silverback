@@ -32,6 +32,7 @@ public class ConsumerPipelineContextTests
         clonedContext.Pipeline.ShouldBeSameAs(context.Pipeline);
         clonedContext.ServiceProvider.ShouldBeSameAs(context.ServiceProvider);
         clonedContext.CurrentStepIndex.ShouldBe(context.CurrentStepIndex);
+        clonedContext.Incarnation.ShouldBeSameAs(context.Incarnation);
     }
 
     [Fact]
@@ -49,6 +50,22 @@ public class ConsumerPipelineContextTests
         clonedContext.Pipeline.ShouldBeSameAs(context.Pipeline);
         clonedContext.ServiceProvider.ShouldBeSameAs(context.ServiceProvider);
         clonedContext.CurrentStepIndex.ShouldBe(context.CurrentStepIndex);
+        clonedContext.Incarnation.ShouldBeSameAs(context.Incarnation);
+    }
+
+    [Fact]
+    public void Incarnation_ShouldBeTheOneProcessingTheMessage_WhenChannelIsRestarted()
+    {
+        IConsumer consumer = Substitute.For<IConsumer>();
+        ChannelIncarnation incarnation = new(consumer);
+        using SequenceStore sequenceStore = new(new SilverbackLoggerSubstitute<SequenceStore>()) { Incarnation = incarnation };
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer, sequenceStore: sequenceStore);
+
+        // The store is reused by the next incarnation of the channel
+        sequenceStore.Incarnation = new ChannelIncarnation(consumer);
+
+        context.Incarnation.ShouldBeSameAs(incarnation);
+        context.Clone().Incarnation.ShouldBeSameAs(incarnation);
     }
 
     [Fact]

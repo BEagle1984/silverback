@@ -12,6 +12,7 @@ using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Messages;
@@ -415,5 +416,107 @@ public partial class BatchProcessingTests
         receivedBatches.Where(batch => batch[0] == 3).Select(batch => batch.ToArray()).ShouldBe([[3, 6], [3, 6, 9], [3, 6, 9, 12]]);
         receivedBatches.Count.ShouldBe(9);
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Batch_ShouldReplayBatch_WhenRollbackFailsWhileConsumerIsStoppedAndRestarted(bool isRestartedBeforeFailure)
+    {
+        TestingCollection<List<string?>> receivedBatches = [];
+        TaskCompletionSource rollingBack = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource failRollback = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .ConnectViaTcp("e2e-mqtt-broker")
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId)
+                    .Consume(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .WithAtLeastOnceQoS()
+                        .EnableBatchProcessing(3, TimeSpan.FromSeconds(30))
+                        .OnError(policy => policy.Retry(5)))))
+            .AddSingletonBrokerBehavior(new AbortingHandlerConsumerBehavior(FailFirstRollbackAsync))
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync));
+
+        async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch)
+        {
+            List<string?> messages = [];
+
+            await foreach (TestEventOne message in batch)
+            {
+                messages.Add(message.ContentEventOne);
+            }
+
+            receivedBatches.Add(messages);
+
+            if (receivedBatches.Count == 1)
+                throw new InvalidOperationException("Test");
+        }
+
+        async ValueTask FailFirstRollbackAsync()
+        {
+            if (!rollingBack.TrySetResult())
+                return;
+
+            await failRollback.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            throw new InvalidOperationException("Rollback failed");
+        }
+
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+
+        for (int i = 1; i <= 3; i++)
+        {
+            await producer.ProduceAsync(new TestEventOne { ContentEventOne = $"{i}" });
+        }
+
+        await rollingBack.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        if (isRestartedBeforeFailure)
+        {
+            await consumer.StopAsync(false).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            await consumer.StartAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            failRollback.SetResult();
+        }
+        else
+        {
+            Task stopping = consumer.StopAsync().AsTask();
+            failRollback.SetResult();
+            await stopping.WaitAsync(TimeSpan.FromSeconds(10));
+            await consumer.StartAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        await AsyncTestingUtil.WaitAsync(() => receivedBatches.Count == 2, TimeSpan.FromSeconds(10));
+        await Helper.WaitUntilAllMessagesAreConsumedAsync(TimeSpan.FromSeconds(10));
+
+        receivedBatches.Count.ShouldBe(2);
+        receivedBatches[1].ShouldBe(["1", "2", "3"]);
+        consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
+    }
+
+    private sealed class AbortingHandlerConsumerBehavior : IConsumerBehavior
+    {
+        private readonly Func<ValueTask> _onAborting;
+
+        public AbortingHandlerConsumerBehavior(Func<ValueTask> onAborting)
+        {
+            _onAborting = onAborting;
+        }
+
+        public int SortIndex => BrokerBehaviorsSortIndexes.Consumer.TransactionHandler + 1;
+
+        public ValueTask HandleAsync(ConsumerPipelineContext context, ConsumerBehaviorHandler next, CancellationToken cancellationToken)
+        {
+            context.TransactionManager.Aborting.AddHandler(_ => _onAborting.Invoke());
+
+            return next(context, cancellationToken);
+        }
     }
 }

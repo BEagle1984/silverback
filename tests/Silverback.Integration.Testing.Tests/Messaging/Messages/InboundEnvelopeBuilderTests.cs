@@ -306,7 +306,6 @@ public class InboundEnvelopeBuilderTests
         Should.Throw<NotSupportedException>(() => consumer.TriggerReconnectAsync().AsTask());
         Should.Throw<NotSupportedException>(() => consumer.StartAsync().AsTask());
         Should.Throw<NotSupportedException>(() => consumer.StopAsync().AsTask());
-        Should.Throw<NotSupportedException>(() => consumer.StopAsync(identifier).AsTask());
         Should.Throw<NotSupportedException>(() => consumer.CommitAsync(identifier).AsTask());
         Should.Throw<NotSupportedException>(() => consumer.CommitAsync([identifier]).AsTask());
         Should.Throw<NotSupportedException>(() => consumer.RollbackAsync(identifier).AsTask());

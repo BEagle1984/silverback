@@ -680,9 +680,35 @@ public class SequenceBaseTests
         sequence.AbortException.ShouldBe(exception);
         transactionEvents.ShouldBe(shouldRollBack ? ["Aborting", "Aborted"] : []);
         transactionManager.IsConsumerRolledBack.ShouldBe(shouldRollBack);
-        await transactionContext.Consumer.Received(1).StopAsync(transactionContext.Envelope.BrokerMessageIdentifier, false);
+        transactionContext.Consumer.ShouldHaveReceivedStopRequest(transactionContext.Envelope.BrokerMessageIdentifier);
         await transactionContext.Consumer.Received(shouldRollBack ? 1 : 0)
             .RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AbortAsync_ShouldRollBackInsteadOfCommitting_WhenEnumerationIsAbortedWhileStopping(bool isStopping)
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker());
+        InboundEnvelope envelope = CreateEnvelope();
+        IConsumerTransactionManager transactionManager = Substitute.For<IConsumerTransactionManager>();
+        ConsumerPipelineContext context = new(envelope, envelope.Consumer, Substitute.For<ISequenceStore>(), [], serviceProvider)
+        {
+            TransactionManager = transactionManager,
+            StoppingToken = new CancellationToken(isStopping)
+        };
+        using TestSequence sequence = new(context);
+
+        // The subscriber returned, possibly just because its token was canceled
+        await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).WaitAsync(Timeout);
+
+        sequence.AbortReason.ShouldBe(isStopping ? SequenceAbortReason.ConsumerAborted : SequenceAbortReason.EnumerationAborted);
+        await transactionManager.Received(isStopping ? 0 : 1).CommitAsync();
+        await transactionManager.ReceivedWithAnyArgs(isStopping ? 1 : 0).RollbackAsync(null);
     }
 
     [Theory]
@@ -714,7 +740,7 @@ public class SequenceBaseTests
             .RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
         await transactionContext.Consumer.Received(policy == "skip" ? 1 : 0)
             .CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
-        await transactionContext.Consumer.DidNotReceive().StopAsync(Arg.Any<IBrokerMessageIdentifier>(), Arg.Any<bool>());
+        transactionContext.Consumer.ShouldNotHaveReceivedStopRequest();
     }
 
     [Theory]
@@ -757,7 +783,7 @@ public class SequenceBaseTests
         transactionEvents.ShouldBe(["Aborting", "Aborted"]);
         transactionManager.IsConsumerRolledBack.ShouldBeTrue();
         await transactionContext.Consumer.Received(1).RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
-        await transactionContext.Consumer.DidNotReceive().StopAsync(Arg.Any<IBrokerMessageIdentifier>(), Arg.Any<bool>());
+        transactionContext.Consumer.ShouldNotHaveReceivedStopRequest();
     }
 
     [Theory]
@@ -1441,6 +1467,41 @@ public class SequenceBaseTests
 
         await AsyncTestingUtil.WaitAsync(() => sequence.TimeoutElapsedCount == 2);
         sequence.TimeoutElapsedCount.ShouldBe(2);
+    }
+
+    [Theory]
+    [InlineData("completed")]
+    [InlineData("aborted")]
+    [InlineData("disposed")]
+    public async Task AddAsync_ShouldStopTimeoutLoopWithoutWaitingForDelay_WhenSequenceEnds(string scenario)
+    {
+        // The clock never advances, so the delay of the timeout loop ends only when it's canceled
+        FakeTimeProvider timeProvider = new();
+        ConsumerPipelineContext context = CreateContext(new HookLogger(), timeProvider: timeProvider);
+        using TimeoutTrackingTestSequence sequence = new(context, TimeSpan.FromHours(1), true);
+        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        Task timeoutLoop = context.Incarnation.PendingTasks.ShouldHaveSingleItem();
+
+        await Task.Delay(50);
+        timeoutLoop.IsCompleted.ShouldBeFalse();
+
+        switch (scenario)
+        {
+            case "completed":
+                await sequence.CompleteFromTestAsync().WaitAsync(Timeout);
+                break;
+            case "aborted":
+                await sequence.AbortAsync(SequenceAbortReason.ConsumerAborted).WaitAsync(Timeout);
+                break;
+            case "disposed":
+                await Task.Run(sequence.Dispose).WaitAsync(Timeout);
+                break;
+        }
+
+        await timeoutLoop.WaitAsync(Timeout);
+
+        timeoutLoop.Status.ShouldBe(TaskStatus.RanToCompletion);
+        sequence.TimeoutElapsedCount.ShouldBe(0);
     }
 
     [Fact]
@@ -2276,6 +2337,8 @@ public class SequenceBaseTests
         public int TimeoutElapsedCount => Volatile.Read(ref _timeoutElapsedCount);
 
         private protected override SequenceTimeoutMode TimeoutMode { get; }
+
+        public Task CompleteFromTestAsync() => CompleteAsync();
 
         protected override Task OnTimeoutElapsedAsync()
         {

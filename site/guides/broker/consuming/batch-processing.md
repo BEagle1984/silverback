@@ -97,6 +97,7 @@ public async Task HandleAsync(IAsyncEnumerable<IInboundEnvelope<MyMessage>> enve
 > [!Important]
 > All messages in the batch are committed once the subscriber successfully completes.
 > If the subscriber throws, the configured error policy applies to the whole batch.
+> If the subscriber returns before the batch is complete while the consumer is stopping, the batch isn't committed and its messages are consumed again.
 
 > [!Tip]
 > While the batch is enumerated, the current `Activity` continues the trace of the message being processed. Avoid buffering the batch (e.g. with `ToList()`) if the trace of each message must be preserved. See <xref:consuming-tracing> for details.

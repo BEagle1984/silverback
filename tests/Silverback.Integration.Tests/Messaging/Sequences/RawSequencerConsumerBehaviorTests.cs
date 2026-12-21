@@ -87,8 +87,13 @@ public class RawSequencerConsumerBehaviorTests
         processingTask.IsCompleted.ShouldBeFalse();
         await sequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
 
+        // The processing and the task monitoring its premature completion
+        context.Incarnation.PendingTasks.Count.ShouldBe(2);
+        context.Incarnation.PendingTasks.ShouldContain(processingTask);
+
         releaseNextTaskCompletionSource.SetResult();
         await processingTask.WaitAsync(Timeout);
+        await Task.WhenAll(context.Incarnation.PendingTasks).WaitAsync(Timeout);
     }
 
     [Fact]

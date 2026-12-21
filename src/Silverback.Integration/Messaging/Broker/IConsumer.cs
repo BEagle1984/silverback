@@ -12,6 +12,10 @@ namespace Silverback.Messaging.Broker;
 /// <summary>
 ///     Consumes from one or more endpoints and pushes the received messages via the message bus.
 /// </summary>
+/// <remarks>
+///     A custom implementation must derive from <see cref="Consumer{TIdentifier}" /> for the failed messages to be able to stop or
+///     reconnect it.
+/// </remarks>
 public interface IConsumer
 {
     /// <summary>
@@ -40,15 +44,17 @@ public interface IConsumer
     IConsumerStatusInfo StatusInfo { get; }
 
     /// <summary>
-    ///     Stops the consumer and starts an asynchronous <see cref="Task" /> to disconnect and reconnect it.
+    ///     Starts an asynchronous <see cref="Task" /> to stop the consumer, disconnect its client and reconnect it.
     /// </summary>
     /// <remarks>
     ///     This is used to recover when the consumer is stuck in state where it's not able to rollback or commit anymore.
     ///     The request is ignored if the consumer is stopped or being stopped, since reconnecting would restart it.
+    ///     It isn't ignored if the consumer was started again since the message being processed was consumed, unlike the stop or the
+    ///     reconnection that follow a failure of that message.
     /// </remarks>
     /// <returns>
-    ///     A <see cref="ValueTask" /> representing the asynchronous operation. This <see cref="ValueTask" /> will complete as
-    ///     soon as the stopping signal has been sent, while the process will be completed in another asynchronous
+    ///     A <see cref="ValueTask" /> representing the asynchronous operation. This <see cref="ValueTask" /> completes
+    ///     right away: no further message is processed, while the stop and the reconnection are completed in another asynchronous
     ///     <see cref="Task" />.
     /// </returns>
     ValueTask TriggerReconnectAsync();
@@ -56,17 +62,30 @@ public interface IConsumer
     /// <summary>
     ///     Starts consuming. Used after <see cref="StopAsync(bool)" /> has been called to resume consuming.
     /// </summary>
+    /// <remarks>
+    ///     It does nothing if the consumer is already started. In particular, it doesn't prevent the stop already requested because the
+    ///     processing of a message failed. After a stop, the failures of the messages consumed before don't stop the restarted consumer.
+    ///     It does nothing either while such a stop or a reconnection is pending (see <see cref="TriggerReconnectAsync" />): once the
+    ///     messages consumed before are processed, the client is disconnected, or connected again and the consumer started.
+    ///     The code processing the messages must not wait for it, as for <see cref="StopAsync(bool)" />.
+    /// </remarks>
     /// <returns>
     ///     A <see cref="ValueTask" /> representing the asynchronous operation.
     /// </returns>
     /// <exception cref="InvalidOperationException">
-    ///     The underlying client isn't connected.
+    ///     The underlying client isn't connected yet, or is being disconnected.
     /// </exception>
     ValueTask StartAsync();
 
     /// <summary>
     ///     Stops the consumer without disconnecting. Can be used to pause and resume consuming.
     /// </summary>
+    /// <remarks>
+    ///     If a reconnection is pending (see <see cref="TriggerReconnectAsync" />) it's dropped, unless the client is already reconnecting.
+    ///     The method doesn't wait for the processing in this case.
+    ///     The code processing the messages (e.g. a subscriber) must not wait for it: if the consumer is already being stopped, that stop
+    ///     might be waiting for this very processing to complete.
+    /// </remarks>
     /// <param name="waitUntilStopped">
     ///     A value indicating whether the method should wait until the consumer has been effectively stopped.
     /// </param>
@@ -75,28 +94,6 @@ public interface IConsumer
     ///     accepted stop requests also wait for message processing to finish.
     /// </returns>
     ValueTask StopAsync(bool waitUntilStopped = true);
-
-    /// <summary>
-    ///     Requests that the consumer stop because processing the specified message failed.
-    /// </summary>
-    /// <remarks>
-    ///     The original message identifier allows the broker implementation to ignore obsolete stop requests.
-    ///     For example, delayed error handling for a Kafka message from an earlier partition assignment must not
-    ///     stop consumption after reassignment. Use <see cref="StopAsync(bool)" /> to stop unconditionally.
-    ///     The request is ignored once the message processing is canceled, since the consumer is then already being stopped.
-    /// </remarks>
-    /// <param name="brokerMessageIdentifier">
-    ///     The original identifier from the received message that caused the stop request.
-    /// </param>
-    /// <param name="waitUntilStopped">
-    ///     Whether to wait for message processing to finish. Pass <c>false</c> when calling from message processing
-    ///     to avoid waiting for the calling operation itself.
-    /// </param>
-    /// <returns>
-    ///     A <see cref="ValueTask" /> representing the stop request. If <paramref name="waitUntilStopped" /> is <c>true</c>,
-    ///     accepted stop requests also wait for message processing to finish.
-    /// </returns>
-    ValueTask StopAsync(IBrokerMessageIdentifier brokerMessageIdentifier, bool waitUntilStopped = true);
 
     /// <summary>
     ///     <param>

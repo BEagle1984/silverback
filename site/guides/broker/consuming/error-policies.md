@@ -18,6 +18,8 @@ If no error policy is configured, the <xref:Silverback.Messaging.Consuming.Error
 
 This is a safe default, because no message is ever lost, but a single faulty message (a so-called *poison message*) will block the consumer until the issue is fixed. In most cases you will want to configure an explicit policy.
 
+If the consumer is stopped, or stopped and started again, while a message is still being processed, a later failure of that message doesn't stop the consumer or disconnect its client. The same applies once the client noticed that the connection was lost, or reconnected. With MQTT and the quality of service *exactly once*, this includes a failed acknowledgment: the message, and the following ones of the same batch, stay unacknowledged until the client connects again.
+
 ## Configure a Policy
 
 The error policy is configured per endpoint, using `OnError`.
@@ -323,7 +325,7 @@ The callbacks receive the envelope and the exception that caused the policy to b
 
 The callbacks are invoked before the policy is applied: for example, before the skipped message is committed or before the message is moved. If a callback throws, the policy isn't applied, the message isn't committed and the consumer stops, so that the message will be consumed again once the consumer is restarted.
 
-The <xref:Silverback.Messaging.Consuming.ErrorHandling.IStopConsumerErrorPolicyCallback> is invoked whenever the error handling results in the consumer being stopped, even without an explicit `ThenStop()`. It's also invoked when the error handling itself fails, for example because another callback throws or the message can't be moved; in that case, an exception thrown by the stop callback is logged but doesn't replace the original one.
+The <xref:Silverback.Messaging.Consuming.ErrorHandling.IStopConsumerErrorPolicyCallback> is invoked whenever the error handling results in the consumer being stopped, even without an explicit `ThenStop()`. It's also invoked when the error handling itself fails, for example because another callback throws or the message can't be moved; in that case, an exception thrown by the stop callback is logged but doesn't replace the original one. The callback is invoked even if the consumer was stopped in the meantime, and the failure therefore doesn't stop it.
 
 ### Publish Events (Obsolete)
 

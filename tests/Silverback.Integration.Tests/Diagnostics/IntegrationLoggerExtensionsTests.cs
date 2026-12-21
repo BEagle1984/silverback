@@ -150,7 +150,7 @@ public class IntegrationLoggerExtensionsTests
         _loggerSubstitute.Received(
             LogLevel.Critical,
             typeof(InvalidCastException),
-            "Fatal error occurred processing consumed message; the client will be disconnected | EndpointName: test, BrokerMessageId: 42",
+            "Fatal error occurred processing consumed message; the client will be disconnected, unless the consumer was already stopped | EndpointName: test, BrokerMessageId: 42",
             1003);
     }
 
@@ -162,7 +162,7 @@ public class IntegrationLoggerExtensionsTests
         _loggerSubstitute.Received(
             LogLevel.Critical,
             typeof(InvalidCastException),
-            "Fatal error occurred processing consumed message; the client will be disconnected | ConsumerName: consumer1",
+            "Fatal error occurred processing consumed message; the client will be disconnected, unless the consumer was already stopped | ConsumerName: consumer1",
             1004);
     }
 
@@ -904,8 +904,6 @@ public class IntegrationLoggerExtensionsTests
         public ValueTask StartAsync() => throw new NotSupportedException();
 
         public ValueTask StopAsync(bool waitUntilStopped = true) => throw new NotSupportedException();
-
-        public ValueTask StopAsync(IBrokerMessageIdentifier brokerMessageIdentifier, bool waitUntilStopped = true) => throw new NotSupportedException();
 
         public ValueTask CommitAsync(IBrokerMessageIdentifier brokerMessageIdentifier) => throw new NotSupportedException();
 

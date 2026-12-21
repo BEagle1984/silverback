@@ -61,6 +61,10 @@ public sealed class ConsumerPipelineContext : IDisposable
         SequenceStore = Check.NotNull(sequenceStore);
         Pipeline = Check.NotNull(pipeline);
         ServiceProvider = Check.NotNull(serviceProvider);
+
+        // Captured now, since the store might be reused by the next incarnation of the channel. The stores that don't belong to a channel
+        // (e.g. of a custom broker) don't have any.
+        Incarnation = (sequenceStore as SequenceStore)?.Incarnation ?? new ChannelIncarnation(consumer);
     }
 
     /// <summary>
@@ -158,6 +162,11 @@ public sealed class ConsumerPipelineContext : IDisposable
     internal CancellationToken StoppingToken { get; init; }
 
     /// <summary>
+    ///     Gets the <see cref="ChannelIncarnation" /> that is processing the message.
+    /// </summary>
+    internal ChannelIncarnation Incarnation { get; private init; }
+
+    /// <summary>
     ///     Gets the identifiers to be used to commit after successful processing.
     /// </summary>
     /// <returns>
@@ -240,7 +249,8 @@ public sealed class ConsumerPipelineContext : IDisposable
         new(newEnvelope ?? Envelope, Consumer, SequenceStore, Pipeline, ServiceProvider)
         {
             CurrentStepIndex = CurrentStepIndex,
-            StoppingToken = StoppingToken
+            StoppingToken = StoppingToken,
+            Incarnation = Incarnation
         };
 
     /// <inheritdoc cref="IDisposable.Dispose" />

@@ -426,8 +426,12 @@ public partial class KafkaConsumerTests
 
         await harness.Consumer.CommitAsync(originalOffset);
         await harness.Consumer.RollbackAsync(originalOffset);
-        await harness.Consumer.StopAsync(originalOffset, false);
+        IConsumerRequestHandler requestHandler = harness.Consumer;
+        requestHandler.RequestStop(originalOffset, requestHandler.ProcessingToken);
 
+        // Refused when requested: an accepted request would cancel the processing token before returning
+        requestHandler.ProcessingToken.IsCancellationRequested.ShouldBeFalse();
+        harness.Logs.ShouldContain(log => log.StartsWith("Ignoring the stop request", StringComparison.Ordinal));
         replacementChannel.ReadCancellationToken.IsCancellationRequested.ShouldBeFalse();
         harness.CommittedOffset(0).ShouldBe(0);
         harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0)]);
@@ -501,8 +505,6 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Reconnect is awaited before disposing the harness.")]
-    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     public async Task Rollback_ShouldTriggerRecovery_WhenResumingCurrentAssignmentFails()
     {
         await using PollHarness harness = new();
@@ -512,24 +514,51 @@ public partial class KafkaConsumerTests
         await harness.DeliverAsync((0, 0));
         await active.Started.Task.WaitAsync(Timeout);
 
-        TaskCompletionSource<bool> reconnect = NewSignal();
         harness.Client.When(client => client.Resume(Arg.Any<IEnumerable<TopicPartition>>()))
             .Do(_ => throw new InvalidOperationException("Resume failed"));
-
-        harness.Client.ReconnectAsync().Returns(_ =>
-        {
-            reconnect.TrySetResult(true);
-
-            return ValueTask.CompletedTask;
-        });
 
         await harness.Consumer.RollbackAsync(active.Context!.Envelope.BrokerMessageIdentifier);
         await active.ReaderStopped.Task.WaitAsync(Timeout);
         active.Release.TrySetResult(true);
-        await reconnect.Task.WaitAsync(Timeout);
+        await harness.Reconnected.Task.WaitAsync(Timeout);
 
         harness.GetChannel(0).ShouldBeNull();
         harness.UnsafeCommits.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Rollback_ShouldNotRestartReading_WhenRequestedStopIsStillPending()
+    {
+        await using PollHarness harness = new();
+        await harness.StartAsync(0, 1);
+        ProcessingGate requesting = harness.Block(0, 0);
+        ProcessingGate rolledBack = harness.Block(1, 0);
+        rolledBack.SkipCommit = true;
+        await harness.DeliverAsync((0, 0), (1, 0));
+        await Task.WhenAll(requesting.Started.Task, rolledBack.Started.Task).WaitAsync(Timeout);
+        PartitionChannel requestingChannel = harness.GetChannel(0).ShouldNotBeNull();
+        PartitionChannel otherChannel = harness.GetChannel(1).ShouldNotBeNull();
+
+        // The state of an accepted stop request that isn't carried out yet
+        harness.Consumer.CancelProcessingTokenForTest();
+
+        // The messages of all partitions are consumed again when the client is connected again
+        await harness.Consumer.RollbackAsync(requesting.Context!.Envelope.BrokerMessageIdentifier);
+        await harness.Consumer.RollbackAsync(rolledBack.Context!.Envelope.BrokerMessageIdentifier);
+        rolledBack.Release.TrySetResult(true);
+
+        // No further message is processed
+        await otherChannel.ReadTask.WaitAsync(Timeout);
+
+        harness.GetChannel(0).ShouldBeSameAs(requestingChannel);
+        harness.GetChannel(1).ShouldBeSameAs(otherChannel);
+        requestingChannel.ReadCancellationToken.IsCancellationRequested.ShouldBeFalse();
+        otherChannel.ReadCancellationToken.IsCancellationRequested.ShouldBeFalse();
+        harness.Seeks.ShouldBeEmpty();
+
+        harness.UnsafeCommits.ShouldBeEmpty();
+        harness.CommittedOffset(0).ShouldBe(0);
+        harness.CommittedOffset(1).ShouldBe(0);
     }
 
     [Theory]
@@ -1421,6 +1450,106 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
+    public async Task RequestStop_ShouldBeIgnored_WhenProcessingFailsAfterReconnection()
+    {
+        await using PollHarness harness = new();
+        await harness.StartAsync(0);
+        IConsumerRequestHandler requestHandler = harness.Consumer.RequestHandler;
+        CancellationToken processingToken = requestHandler.ProcessingToken;
+
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        requestHandler.RequestStop(null, processingToken);
+        await PollHarness.WaitUntilAsync(() => CountIgnoredRequests() == 1);
+
+        await harness.RaiseClientInitializedAsync().AsTask().WaitAsync(Timeout);
+        requestHandler.RequestStop(null, processingToken);
+        await PollHarness.WaitUntilAsync(() => CountIgnoredRequests() == 2);
+
+        harness.Consumer.StatusInfo.Status.ShouldNotBe(ConsumerStatus.Stopped);
+        await harness.Client.DidNotReceive().DisconnectAsync();
+
+        int CountIgnoredRequests() => harness.Logs.Count(log => log.StartsWith("Ignoring the stop request", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked only by the stop awaited in the test")]
+    public async Task RequestStop_ShouldBeIgnored_WhenProcessingFailsWhileConsumerIsBeingStopped()
+    {
+        await using LifecycleHarness harness = new();
+        await harness.StartAsync(0);
+        await harness.DeliverAsync((0, 0));
+        await LifecycleHarness.WaitUntilAsync(() => !harness.Handled.IsEmpty);
+        KafkaOffset offset = harness.Handled.Single();
+        IConsumerRequestHandler requestHandler = harness.Consumer.RequestHandler;
+        CancellationToken processingToken = requestHandler.ProcessingToken;
+        bool isRequestedBeforeCancellation = false;
+
+        // The processing fails before being canceled
+        harness.OnLog = message =>
+        {
+            if (message.StartsWith("Stopping consumer...", StringComparison.Ordinal))
+            {
+                isRequestedBeforeCancellation = !processingToken.IsCancellationRequested;
+                requestHandler.RequestStop(offset, processingToken);
+            }
+        };
+
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+
+        harness.OnLog = null;
+        isRequestedBeforeCancellation.ShouldBeTrue();
+        await LifecycleHarness.WaitUntilAsync(() =>
+            harness.Logs.Any(log => log.StartsWith("Ignoring the stop request", StringComparison.Ordinal)));
+        await harness.Client.DidNotReceive().DisconnectAsync();
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The poll is released before the disposal")]
+    public async Task OnPartitionsAssigned_ShouldNotRestartReading_WhenSharedChannelRequestedStop()
+    {
+        using ManualResetEventSlim releasePoll = new();
+        TaskCompletionSource polling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using PollHarness harness = new(independent: false, cooperative: true);
+
+        try
+        {
+            await harness.StartAsync(0);
+            ProcessingGate failing = harness.Block(0, 0);
+            failing.SkipCommit = true;
+            await harness.DeliverAsync((0, 0), (0, 1));
+            await failing.Started.Task.WaitAsync(Timeout);
+            PartitionChannel channel = harness.GetChannel(0).ShouldNotBeNull();
+            ChannelIncarnation? incarnation = channel.Incarnation;
+
+            // The consume loop is polling when the stop is requested, and the poll returns a new assignment once the reader exited: reading
+            // again for the new partition would skip the failed record and commit the next one
+            Task assigning = harness.PollAsync(() =>
+            {
+                polling.TrySetResult();
+                releasePoll.Wait(Timeout);
+                harness.Assign(1);
+                return null;
+            });
+            await polling.Task.WaitAsync(Timeout);
+
+            // The state of an accepted stop request that isn't carried out yet
+            harness.Consumer.CancelProcessingTokenForTest();
+            failing.Release.TrySetResult(true);
+            await channel.ReadTask.WaitAsync(Timeout);
+            releasePoll.Set();
+            await assigning;
+
+            harness.GetChannel(1).ShouldBeSameAs(channel);
+            channel.Incarnation.ShouldBeSameAs(incarnation);
+            harness.UnsafeCommits.ShouldBeEmpty();
+        }
+        finally
+        {
+            releasePoll.Set();
+        }
+    }
+
+    [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The rollback is awaited before the harness is disposed")]
     public async Task Restart_ShouldNotResumePartitionPausedByRollback_WhenClientIsReconnected()
     {
@@ -1578,6 +1707,33 @@ public partial class KafkaConsumerTests
         harness.Completed.Select(item => item.Offset).ShouldBe([0L]);
         harness.UnsafeCommits.ShouldBeEmpty();
         harness.Errors.ShouldHaveSingleItem().ShouldStartWith("HarnessConsumer commit failed");
+    }
+
+    [Fact]
+    public async Task RequestedStop_ShouldPreventWaitingPartitionsFromProcessing_WhenParallelismIsLimited()
+    {
+        await using PollHarness harness = new(backpressure: 1, parallelism: 1);
+        await harness.StartAsync(0, 1);
+        ProcessingGate failing = harness.Block(0, 0);
+        failing.SkipCommit = true;
+        await harness.DeliverAsync((0, 0));
+        await failing.Started.Task.WaitAsync(Timeout);
+
+        // The other reader took its first record, to make room for the second one, and waits for the only processing slot
+        await harness.DeliverAsync((1, 0), (1, 1));
+        PartitionChannel waitingChannel = harness.GetChannel(1).ShouldNotBeNull();
+
+        // The state of an accepted stop request that isn't carried out yet
+        harness.Consumer.CancelProcessingTokenForTest();
+        failing.Release.TrySetResult(true);
+        await waitingChannel.ReadTask.WaitAsync(Timeout);
+
+        // It got the slot before the consumer was stopped
+        waitingChannel.ReadCancellationToken.IsCancellationRequested.ShouldBeFalse();
+        harness.Starts.ShouldHaveSingleItem().Partition.ShouldBe(0);
+
+        harness.CommittedOffset(0).ShouldBe(0);
+        harness.CommittedOffset(1).ShouldBe(0);
     }
 
     [Theory]
@@ -2169,6 +2325,8 @@ public partial class KafkaConsumerTests
         }
 
         public ValueTask RollbackCoreForTestAsync(IReadOnlyCollection<KafkaOffset> offsets) => RollbackCoreAsync(offsets);
+
+        public void CancelProcessingTokenForTest() => CancelProcessingToken();
     }
 
     private sealed class ProcessingGate
@@ -2214,6 +2372,7 @@ public partial class KafkaConsumerTests
 
         private IReadOnlyList<TopicPartition> _assignment = [];
 
+        [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
         public PollHarness(
             bool independent = true,
             bool cooperative = false,
@@ -2228,6 +2387,8 @@ public partial class KafkaConsumerTests
             Client.Initialized.Returns(new AsyncEvent<BrokerClient>());
             Client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
             Client.Status.Returns(ClientStatus.Initialized);
+            Client.DisconnectAsync().Returns(_ => RaiseClientDisconnectingAsync(Disconnected));
+            Client.ReconnectAsync().Returns(_ => RaiseClientDisconnectingAsync(Reconnected));
             Client.Assignment.Returns(_ => _assignment);
             Client.Consume(Arg.Any<TimeSpan>()).Returns(call =>
                 _polls.TryTake(out Func<ConsumeResult<byte[]?, byte[]?>?>? poll, call.Arg<TimeSpan>()) ? poll() : null);
@@ -2373,6 +2534,10 @@ public partial class KafkaConsumerTests
         // Completed by the first skipped rollback restart or native resume, including the one issued by a restart or a new
         // assignment: after those, wait for the expected log instead
         public TaskCompletionSource<bool> RollbackRestartObserved { get; } = NewSignal();
+
+        public TaskCompletionSource<bool> Disconnected { get; } = NewSignal();
+
+        public TaskCompletionSource<bool> Reconnected { get; } = NewSignal();
 
         public int SortIndex => 0;
 
@@ -2649,6 +2814,14 @@ public partial class KafkaConsumerTests
 
             if (logLevel >= LogLevel.Error)
                 Errors.Enqueue(formatter(state, exception));
+        }
+
+        // Stops the consumer, like the disconnecting client does
+        private async ValueTask RaiseClientDisconnectingAsync(TaskCompletionSource<bool> completed)
+        {
+            await Client.Disconnecting.InvokeAsync(
+                Substitute.For<BrokerClient>("client", TimeProvider.System, Substitute.For<ISilverbackLogger>()));
+            completed.TrySetResult(true);
         }
 
         private async ValueTask HandleBatchRecordAsync(ConsumerPipelineContext context, ConsumerBehaviorHandler next, CancellationToken cancellationToken)

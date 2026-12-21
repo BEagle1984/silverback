@@ -73,7 +73,7 @@ public record SkipMessageErrorPolicy : ErrorPolicyBase
             _logger.LogMessageSkipped(context.Envelope);
 
             if (!await TryRollbackAsync(context, exception).ConfigureAwait(false))
-                await context.Consumer.TriggerReconnectAsync().ConfigureAwait(false);
+                context.Incarnation.RequestReconnect();
 
             return true;
         }

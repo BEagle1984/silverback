@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Channels;
@@ -12,6 +13,7 @@ using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Sequences;
+using Silverback.Tests.Types;
 using Silverback.Util;
 using Xunit;
 
@@ -33,18 +35,87 @@ public class ConsumerChannelTests
     }
 
     [Fact]
+    public async Task StartReading_ShouldSetIncarnation()
+    {
+        using ConsumerChannel<TestMessage> channel = new(10, "test", Substitute.For<ISilverbackLogger>());
+        ChannelIncarnation incarnation1 = CreateIncarnation();
+        ChannelIncarnation incarnation2 = CreateIncarnation();
+
+        channel.Incarnation.ShouldBeNull();
+        channel.IsStopRequested.ShouldBeFalse();
+
+        channel.StartReading(incarnation1).ShouldBeTrue();
+        channel.StartReading(incarnation2).ShouldBeFalse();
+
+        channel.Incarnation.ShouldBeSameAs(incarnation1);
+        SequenceStore sequenceStore = channel.SequenceStore.ShouldBeOfType<SequenceStore>();
+        sequenceStore.Incarnation.ShouldBeSameAs(incarnation1);
+        sequenceStore.IsReadingCanceled.ShouldBeFalse();
+
+        // The messages being processed must not start new sequences
+        incarnation1.RequestStop();
+        channel.IsStopRequested.ShouldBeTrue();
+        sequenceStore.IsReadingCanceled.ShouldBeTrue();
+
+        Task stopping = channel.StopReadingAsync();
+        await channel.NotifyReadingStoppedAsync(false);
+        await stopping.WaitAsync(Timeout);
+
+        // The request of the previous incarnation doesn't affect the next one
+        channel.StartReading(incarnation2).ShouldBeTrue();
+        channel.Incarnation.ShouldBeSameAs(incarnation2);
+        channel.IsStopRequested.ShouldBeFalse();
+        sequenceStore.Incarnation.ShouldBeSameAs(incarnation2);
+        sequenceStore.IsReadingCanceled.ShouldBeFalse();
+
+        await channel.NotifyReadingStoppedAsync(false);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked only by the calls awaited in the test")]
+    public async Task NotifyReadingStoppedAsync_ShouldNotifyFailureBeforeReadingCanStartAgain(bool hasThrown, bool isStopRequested)
+    {
+        using NotifiedConsumerChannel channel = new();
+        ChannelIncarnation incarnation = CreateIncarnation();
+        channel.StartReading(incarnation).ShouldBeTrue();
+        Task readTask = channel.ReadTask;
+        List<(bool IsReading, bool IsReadCompleted)> notifications = [];
+        channel.OnReadingInterruptedCallback = () => notifications.Add((!channel.StartReading(CreateIncarnation()), readTask.IsCompleted));
+
+        if (isStopRequested)
+            incarnation.RequestStop();
+
+        // The reading can't start again after a stop request, until the stop cancels it
+        Task stopping = channel.StopReadingAsync();
+        await channel.NotifyReadingStoppedAsync(hasThrown);
+        await stopping.WaitAsync(Timeout);
+
+        if (hasThrown || isStopRequested)
+            notifications.ShouldBe([(true, false)]);
+        else
+            notifications.ShouldBeEmpty();
+
+        readTask.IsCompleted.ShouldBeTrue();
+        channel.StartReading(CreateIncarnation()).ShouldBeTrue();
+        await channel.NotifyReadingStoppedAsync(false);
+    }
+
+    [Fact]
     public async Task InstanceId_ShouldRemainUnchanged_WhenReadingRestartsWithoutReset()
     {
         using ConsumerChannel<TestMessage> channel = new(10, "test", Substitute.For<ISilverbackLogger>());
         Guid instanceId = channel.InstanceId;
 
-        channel.StartReading().ShouldBeTrue();
+        channel.StartReading(CreateIncarnation()).ShouldBeTrue();
 
         Task stop = channel.StopReadingAsync();
         await channel.NotifyReadingStoppedAsync(false);
         await stop;
 
-        channel.StartReading().ShouldBeTrue();
+        channel.StartReading(CreateIncarnation()).ShouldBeTrue();
 
         channel.InstanceId.ShouldBe(instanceId);
 
@@ -57,13 +128,13 @@ public class ConsumerChannelTests
         using ConsumerChannel<TestMessage> channel = new(10, "test", Substitute.For<ISilverbackLogger>());
         ISequenceStore sequenceStore = channel.SequenceStore;
 
-        channel.StartReading().ShouldBeTrue();
+        channel.StartReading(CreateIncarnation()).ShouldBeTrue();
 
         Task stop = channel.StopReadingAsync();
         await channel.NotifyReadingStoppedAsync(false);
         await stop;
 
-        channel.StartReading().ShouldBeTrue();
+        channel.StartReading(CreateIncarnation()).ShouldBeTrue();
 
         channel.SequenceStore.ShouldBeSameAs(sequenceStore);
 
@@ -427,7 +498,7 @@ public class ConsumerChannelTests
         await channel.StopReadingAsync().WaitAsync(TimeSpan.FromSeconds(2));
         channel.Reset();
 
-        channel.StartReading().ShouldBeTrue();
+        channel.StartReading(CreateIncarnation()).ShouldBeTrue();
 
         try
         {
@@ -469,7 +540,7 @@ public class ConsumerChannelTests
             await channel.SequenceStore.AddAsync(sequence);
         }
 
-        channel.StartReading().ShouldBeTrue();
+        channel.StartReading(CreateIncarnation()).ShouldBeTrue();
 
         Task stop = channel.StopReadingAsync();
         await channel.NotifyReadingStoppedAsync(false);
@@ -487,7 +558,7 @@ public class ConsumerChannelTests
         TaskCompletionSource<bool> lateAdded = NewSignal();
         await channel.SequenceStore.AddAsync(CreateSequenceAddingSequenceWhenAwaited(channel, lateSequence, lateAdded));
 
-        channel.StartReading().ShouldBeTrue();
+        channel.StartReading(CreateIncarnation()).ShouldBeTrue();
 
         try
         {
@@ -521,7 +592,7 @@ public class ConsumerChannelTests
         TaskCompletionSource<bool> aborting = NewSignal();
         await channel.SequenceStore.AddAsync(CreatePendingSequence(channel, "pending", processing.Task, () => aborting.TrySetResult(true)));
 
-        channel.StartReading().ShouldBeTrue();
+        channel.StartReading(CreateIncarnation()).ShouldBeTrue();
 
         try
         {
@@ -575,7 +646,7 @@ public class ConsumerChannelTests
         await channel.SequenceStore.AddAsync(
             CreatePendingSequence(channel, "pending", processing.Task, () => processing.TrySetResult(true)));
 
-        channel.StartReading().ShouldBeTrue();
+        channel.StartReading(CreateIncarnation()).ShouldBeTrue();
 
         try
         {
@@ -611,7 +682,7 @@ public class ConsumerChannelTests
                     processing.TrySetResult(true);
                 }));
 
-        channel.StartReading().ShouldBeTrue();
+        channel.StartReading(CreateIncarnation()).ShouldBeTrue();
 
         try
         {
@@ -636,13 +707,13 @@ public class ConsumerChannelTests
         TaskCompletionSource<bool> aborting = NewSignal();
         await channel.SequenceStore.AddAsync(CreatePendingSequence(channel, "pending", processing.Task, () => aborting.TrySetResult(true)));
 
-        channel.StartReading().ShouldBeTrue();
+        channel.StartReading(CreateIncarnation()).ShouldBeTrue();
 
         try
         {
             // Like the ConsumerChannelsManager deferring the restart of a channel until its read task completes
             Task<bool> restart = channel.ReadTask.ContinueWith(
-                _ => channel.StartReading(),
+                _ => channel.StartReading(CreateIncarnation()),
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
@@ -651,7 +722,7 @@ public class ConsumerChannelTests
             await aborting.Task.WaitAsync(Timeout);
 
             restart.IsCompleted.ShouldBeFalse();
-            channel.StartReading().ShouldBeFalse();
+            channel.StartReading(CreateIncarnation()).ShouldBeFalse();
 
             processing.TrySetResult(true);
             await notify.WaitAsync(Timeout);
@@ -717,5 +788,19 @@ public class ConsumerChannelTests
         return sequence;
     }
 
+    private static ChannelIncarnation CreateIncarnation() => new(RequestHandlingConsumer.CreateSubstitute());
+
     private record TestMessage;
+
+    private sealed class NotifiedConsumerChannel : ConsumerChannel<TestMessage>
+    {
+        public NotifiedConsumerChannel()
+            : base(10, "test", Substitute.For<ISilverbackLogger>())
+        {
+        }
+
+        public Action? OnReadingInterruptedCallback { get; set; }
+
+        protected override void OnReadingInterrupted() => OnReadingInterruptedCallback?.Invoke();
+    }
 }

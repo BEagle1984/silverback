@@ -74,6 +74,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
     public void RestartReading(ConsumerChannel channel)
     {
         int stopGeneration;
+        CancellationToken processingToken = _consumer.RequestHandler.ProcessingToken;
 
         // Captured when the restart is requested: a restart delayed until after a stop (and maybe a start) must not handle the requests
         // added afterwards, which belong to another restart
@@ -82,8 +83,9 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
             stopGeneration = _stopGeneration;
         }
 
-        // The rollback is usually requested by the processing, which the stop awaits: never wait for the restart
-        Task.Run(() => RestartReadingCoreAsync(channel, stopGeneration)).FireAndForget();
+        // The rollback is usually requested by the processing, which the stop awaits: never wait for the restart. Not tracked by the
+        // incarnation of the channel, whose end it waits for.
+        Task.Run(() => RestartReadingCoreAsync(channel, stopGeneration, processingToken)).FireAndForget();
     }
 
     protected override IEnumerable<ConsumerChannel> GetChannels() => _channels;
@@ -116,13 +118,14 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
         channel.ReadCancellationToken.ThrowIfCancellationRequested();
 
         ConsumedApplicationMessage consumedMessage = await channel.ReadNextAsync().ConfigureAwait(false);
+        consumedMessage.Incarnation = channel.Incarnation;
 
         // Clear the current activity to ensure we don't propagate the previous traceId
         Activity.Current = null;
 
-        // The stop cancels the reading before the processing, but a reader must never process the message with the canceled
-        // processing, which is rolled back right away
-        ThrowAndPutBackIfCanceled(channel, consumedMessage);
+        // The reading can be stopped, or the consumer requested to stop, while waiting for the message: it's then left to the next reader,
+        // since its canceled processing would only be rolled back
+        ThrowAndPutBackIfStopping(channel, consumedMessage);
 
         ConsumerPipelineContext context;
 
@@ -133,8 +136,8 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
         catch (OperationCanceledException) when (consumedMessage.TaskCompletionSource.Task.IsFaulted)
         {
             // The acknowledgment of the message failed while the reader awaited its sequence (e.g. timed out) and surfaced as a
-            // cancellation through the failed processing (e.g. stopped by the error policy): rethrow the acknowledgment failure, which
-            // disconnects the client, otherwise the reader would exit as canceled, leaving the deliveries pending
+            // cancellation through the failed processing (e.g. stopped by the error policy): rethrow the acknowledgment failure, for
+            // the reader to exit as failed, otherwise it would exit as canceled, leaving the deliveries pending
             context = await RethrowAcknowledgmentFailureAsync(consumedMessage.TaskCompletionSource.Task).ConfigureAwait(false);
         }
 
@@ -158,11 +161,11 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
             case ConsumerChannel.PendingState.Tracked:
                 // The sequence the message was added to (e.g. a batch) commits or rolls it back. When stopping, the pending sequences
                 // are aborted and their messages replayed when the reader restarts.
-                ThrowAndPutBackIfCanceled(channel, consumedMessage);
+                ThrowAndPutBackIfStopping(channel, consumedMessage);
                 return;
             default:
                 // When stopping, the message is processed again when the reader restarts
-                ThrowAndPutBackIfCanceled(channel, consumedMessage);
+                ThrowAndPutBackIfStopping(channel, consumedMessage);
 
                 // No sequence commits the message: it was ignored by the sequence (no subscriber stream accepted it), skipped while a
                 // sequence was pending (the commit would otherwise commit the pending sequence with Kafka) or left out of an aborted
@@ -173,13 +176,24 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
                     // The sequence started by the message is rolled back through its identifier (when the sequence is aborted, it's no
                     // longer pending and its context identifier is used): acknowledge it only after the sequence is processed, unless
                     // it's rolled back and replayed in the meantime
-                    Task.Run(() => AcknowledgeAfterSequenceAsync(consumedMessage, replayCount, startedSequence)).FireAndForget();
+                    context.Incarnation.RunAsync(() => AcknowledgeAfterSequenceAsync(consumedMessage, replayCount, startedSequence))
+                        .FireAndForget();
                     return;
                 }
 
                 await AcknowledgeUntrackedAsync(consumedMessage).ConfigureAwait(false);
                 return;
         }
+    }
+
+    private static void ThrowAndPutBackIfStopping(ConsumerChannel channel, ConsumedApplicationMessage consumedMessage)
+    {
+        if (!channel.IsReadingStopping)
+            return;
+
+        // The message is neither processed nor acknowledged: put it back to process it when restarting
+        channel.PutBack(consumedMessage);
+        throw new OperationCanceledException(channel.ReadCancellationToken);
     }
 
     // Returns a context only to let the caller assign it, since awaiting the faulted acknowledgment always throws
@@ -202,7 +216,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
         }
         catch (Exception ex)
         {
-            // The acknowledgment failure disconnects the client (see MqttConsumer.CommitCoreAsync)
+            // The acknowledgment failure already requested the consumer to stop (see MqttConsumer.HandleAcknowledgeFailure)
             _logger.LogConsumerFatalError(_consumer, ex);
         }
     }
@@ -210,18 +224,8 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
     private ValueTask AcknowledgeUntrackedAsync(ConsumedApplicationMessage consumedMessage) =>
         _consumer.CommitAsync(new MqttMessageIdentifier(_consumer.Configuration.ClientId, consumedMessage.Id));
 
-    private void ThrowAndPutBackIfCanceled(ConsumerChannel channel, ConsumedApplicationMessage consumedMessage)
-    {
-        if (!channel.ReadCancellationToken.IsCancellationRequested && !_consumer.IsProcessingCanceled && !channel.IsRestartPending)
-            return;
-
-        // The message is neither processed nor acknowledged: put it back to process it when restarting
-        channel.PutBack(consumedMessage);
-        throw new OperationCanceledException(channel.ReadCancellationToken);
-    }
-
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    private async Task RestartReadingCoreAsync(ConsumerChannel channel, int stopGeneration)
+    private async Task RestartReadingCoreAsync(ConsumerChannel channel, int stopGeneration, CancellationToken processingToken)
     {
         try
         {
@@ -238,7 +242,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
         {
             // The reconnection stops the consumer, which takes over the pending restart requests
             _logger.LogConsumerStartError(_consumer, ex);
-            await _consumer.TriggerReconnectAsync().ConfigureAwait(false);
+            _consumer.RequestHandler.RequestReconnect(processingToken);
         }
     }
 
@@ -250,7 +254,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
         // and the messages to replay are processed when the consumer is started again. The generation is captured when the restart is
         // requested, before checking the consumer status: a stop either incremented it already (and is then visible as stopping) or
         // increments it later, skipping the restart.
-        if (!_consumer.IsRunning || _consumer.IsProcessingCanceled)
+        if (!_consumer.IsRunning)
             return SkipRestart(channel);
 
         int requestsCount;

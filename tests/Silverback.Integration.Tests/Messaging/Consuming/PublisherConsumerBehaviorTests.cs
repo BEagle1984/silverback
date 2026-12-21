@@ -770,7 +770,7 @@ public class PublisherConsumerBehaviorTests
         context.UnboundedSequence.ShouldBeNull();
         await AsyncTestingUtil.WaitAsync(() => sequenceStore.Count == 0, Timeout);
         sequenceStore.Count.ShouldBe(0);
-        await context.Consumer.DidNotReceive().StopAsync(Arg.Any<IBrokerMessageIdentifier>(), Arg.Any<bool>());
+        context.Incarnation.IsStopRequested.ShouldBeFalse();
     }
 
     [Fact]
@@ -814,57 +814,86 @@ public class PublisherConsumerBehaviorTests
         context2.UnboundedSequence.ShouldBeSameAs(unboundedSequence);
     }
 
-    [Theory]
-    [InlineData("consumer stopped")]
-    [InlineData("stop failed")]
-    [InlineData("disconnect failed")]
-    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
-    public async Task HandleAsync_ShouldStopConsumerAndDisconnectClient_WhenStreamSubscriberFailsWhileNoMessageIsAdded(string scenario)
+    [Fact]
+    public async Task HandleAsync_ShouldRequestStop_WhenStreamSubscriberFailsWhileNoMessageIsAdded()
     {
         using CancellationTokenSource failureCancellationTokenSource = new();
         IServiceProvider serviceProvider = GetServiceProviderWithFailingStreamSubscriber(failureCancellationTokenSource.Token);
         await using SequenceStore sequenceStore = new(new SilverbackLoggerSubstitute<SequenceStore>());
-        TestOffset offset = new("test", "1");
-        IConsumer consumer = Substitute.For<IConsumer>();
-        using ConsumerPipelineContext context = CreateStreamingContext(serviceProvider, sequenceStore, consumer: consumer, identifier: offset);
+        RequestHandlingConsumer consumer = RequestHandlingConsumer.CreateSubstitute();
+        using ConsumerPipelineContext context = CreateStreamingContext(serviceProvider, sequenceStore, consumer: consumer);
         RecordingLogger logger = new();
         PublisherConsumerBehavior behavior = new(logger);
 
-        InvalidOperationException stopException = new("Stop failed");
-        if (scenario == "stop failed")
-        {
-            consumer.StopAsync(Arg.Any<IBrokerMessageIdentifier>(), Arg.Any<bool>())
-                .Returns(_ => ValueTask.FromException(stopException));
-        }
-
-        TaskCompletionSource disconnectedTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        consumer.Client.DisconnectAsync().Returns(_ =>
-        {
-            disconnectedTaskCompletionSource.TrySetResult();
-            return scenario == "disconnect failed"
-                ? ValueTask.FromException(new InvalidOperationException("Disconnect failed"))
-                : ValueTask.CompletedTask;
-        });
-
         await behavior.HandleAsync(context, (_, _) => default, CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        // The subscriber and the task closing the sequence once processed
+        context.Incarnation.PendingTasks.Count.ShouldBe(2);
 
         // The subscriber fails while waiting for the next message: no pipeline rethrows the error, which is handled by the abort,
         // applying the error policies to the message that started the sequence and stopping the consumer
         await failureCancellationTokenSource.CancelAsync();
-        await disconnectedTaskCompletionSource.Task.WaitAsync(Timeout);
-
-        await consumer.Received(1).StopAsync(offset, false);
         Exception? loggedException = await logger.WaitForLogAsync(IntegrationLogEvents.ProcessingConsumedMessageFatalError);
+        loggedException.ShouldBeOfType<InvalidOperationException>().Message.ShouldBe("Subscriber failed");
+        await Task.WhenAll(context.Incarnation.PendingTasks).WaitAsync(Timeout);
 
-        if (scenario == "stop failed")
-            loggedException.ShouldBeSameAs(stopException);
-        else
-            loggedException.ShouldBeOfType<InvalidOperationException>().Message.ShouldBe("Subscriber failed");
+        // Not requested for a specific message, since the failure of the stream must stop the consumer in any case
+        consumer.ShouldHaveReceivedStopRequest(null);
+        context.Incarnation.IsStopRequested.ShouldBeTrue();
+        await consumer.DidNotReceive().StopAsync(Arg.Any<bool>());
+        await consumer.Client.DidNotReceive().DisconnectAsync();
 
-        // The sequence is released anyway
+        // The sequence is released
         await AsyncTestingUtil.WaitAsync(() => sequenceStore.Count == 0, Timeout);
         sequenceStore.Count.ShouldBe(0);
         ((UnboundedSequence)context.UnboundedSequence.ShouldNotBeNull()).IsErrorHandledByAbort.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldLogFatalError_WhenStreamSubscriberFailsAndConsumerDoesNotSupportRequests()
+    {
+        using CancellationTokenSource failureCancellationTokenSource = new();
+        IServiceProvider serviceProvider = GetServiceProviderWithFailingStreamSubscriber(failureCancellationTokenSource.Token);
+        await using SequenceStore sequenceStore = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        using ConsumerPipelineContext context = CreateStreamingContext(serviceProvider, sequenceStore, consumer: Substitute.For<IConsumer>());
+        RecordingLogger logger = new();
+        PublisherConsumerBehavior behavior = new(logger);
+
+        await behavior.HandleAsync(context, (_, _) => default, CancellationToken.None).AsTask().WaitAsync(Timeout);
+        await failureCancellationTokenSource.CancelAsync();
+
+        // The consumer isn't derived from Consumer<TIdentifier>: this is the only trace of the failure
+        Exception? loggedException = await logger.WaitForLogAsync(IntegrationLogEvents.ProcessingConsumedMessageFatalError);
+        loggedException.ShouldNotBeNull();
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked only before the disposal")]
+    public async Task HandleAsync_ShouldRequestStop_WhenErrorHandlingFailsAndMessageIsNotCurrent()
+    {
+        using CancellationTokenSource failureCancellationTokenSource = new();
+        IServiceProvider serviceProvider = GetServiceProviderWithFailingStreamSubscriber(failureCancellationTokenSource.Token);
+        await using SequenceStore sequenceStore = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        using CancellationTokenSource processingTokenSource = new();
+        CancellationToken processingToken = processingTokenSource.Token;
+        RequestHandlingConsumer consumer = Substitute.For<RequestHandlingConsumer>();
+        consumer.ProcessingToken.Returns(processingToken);
+        consumer.IncrementFailedAttempts(Arg.Any<IInboundEnvelope>())
+            .Returns(_ => throw new InvalidOperationException("Error handling failed"));
+        consumer.When(substitute => substitute.RequestStop(null, Arg.Any<CancellationToken>())).Do(_ => processingTokenSource.Cancel());
+        using ConsumerPipelineContext context = CreateStreamingContext(serviceProvider, sequenceStore, consumer: consumer);
+        RecordingLogger logger = new();
+        PublisherConsumerBehavior behavior = new(logger);
+
+        await behavior.HandleAsync(context, (_, _) => default, CancellationToken.None).AsTask().WaitAsync(Timeout);
+        await failureCancellationTokenSource.CancelAsync();
+        Exception? loggedException = await logger.WaitForLogAsync(IntegrationLogEvents.ProcessingConsumedMessageFatalError);
+        loggedException.ShouldBeOfType<InvalidOperationException>().Message.ShouldBe("Error handling failed");
+
+        // The stop for the message that started the sequence was refused
+        consumer.Received(1).RequestStop(context.Envelope.BrokerMessageIdentifier, processingToken);
+        consumer.Received(1).RequestStop(null, processingToken);
+        context.Incarnation.IsStopRequested.ShouldBeTrue();
     }
 
     [Fact]
@@ -873,22 +902,21 @@ public class PublisherConsumerBehaviorTests
         using CancellationTokenSource failureCancellationTokenSource = new();
         IServiceProvider serviceProvider = GetServiceProviderWithFailingStreamSubscriber(failureCancellationTokenSource.Token);
         await using SequenceStore sequenceStore = new(new SilverbackLoggerSubstitute<SequenceStore>());
-        IConsumer consumer = Substitute.For<IConsumer>();
+        IConsumer consumer = RequestHandlingConsumer.CreateSubstitute();
         using ConsumerPipelineContext context = CreateStreamingContext(serviceProvider, sequenceStore, consumer: consumer);
         RecordingLogger logger = new() { FailingEventId = IntegrationLogEvents.ProcessingConsumedMessageFatalError.EventId.Id };
         PublisherConsumerBehavior behavior = new(logger);
 
         await behavior.HandleAsync(context, (_, _) => default, CancellationToken.None).AsTask().WaitAsync(Timeout);
 
-        // The subscriber fails while waiting for the next message: the abort handles the error, which throws once the consumer is stopped
+        // The subscriber fails while waiting for the next message: the abort handles the error, which throws once the stop is requested
         await failureCancellationTokenSource.CancelAsync();
         await logger.WaitForLogAsync(IntegrationLogEvents.ProcessingConsumedMessageFatalError);
 
         // The sequence is released anyway
         await AsyncTestingUtil.WaitAsync(() => sequenceStore.Count == 0, Timeout);
         sequenceStore.Count.ShouldBe(0);
-        await consumer.Received(1).StopAsync(Arg.Any<IBrokerMessageIdentifier>(), false);
-        await consumer.Client.DidNotReceive().DisconnectAsync();
+        consumer.ShouldHaveReceivedStopRequest(null);
     }
 
     [Fact]
@@ -918,8 +946,7 @@ public class PublisherConsumerBehaviorTests
             Arg.Is(true),
             Arg.Any<bool>(),
             Arg.Any<bool>());
-        await consumer.DidNotReceive().StopAsync(Arg.Any<IBrokerMessageIdentifier>(), Arg.Any<bool>());
-        await consumer.Client.DidNotReceive().DisconnectAsync();
+        context.Incarnation.IsStopRequested.ShouldBeFalse();
     }
 
     // The stream subscriber fails while waiting for the next message, once the token is canceled

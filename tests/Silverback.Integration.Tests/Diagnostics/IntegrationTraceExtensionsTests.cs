@@ -205,7 +205,7 @@ public class IntegrationTraceExtensionsTests
         logger.Received(
             LogLevel.Trace,
             null,
-            "All policies have been applied but the message(s) couldn't be successfully processed. The client will be disconnected. | EndpointName: test, BrokerMessageId: 42",
+            "All policies have been applied but the message(s) couldn't be successfully processed. The client will be disconnected, unless the consumer was already stopped. | EndpointName: test, BrokerMessageId: 42",
             1999);
     }
 

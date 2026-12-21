@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Concurrent;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,6 +11,7 @@ using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Messages;
@@ -80,6 +82,122 @@ public partial class ErrorPoliciesTests
         callback.ReceivedCalls().ShouldBeEmpty();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopPolicy_ShouldNotStopNorDisconnect_WhenMessageFailsAfterConsumerWasStopped(bool isRestartedBeforeFailure)
+    {
+        int tryCount = 0;
+        int disconnectingCount = 0;
+        TaskCompletionSource processingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource failProcessing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .ConnectViaTcp("e2e-mqtt-broker")
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId)
+                    .Consume(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
+            .AddDelegateSubscriber<IIntegrationEvent>(HandleMessageAsync));
+
+        // The first attempt ignores the cancellation and fails only once the consumer was stopped
+        async Task HandleMessageAsync(IIntegrationEvent message)
+        {
+            if (Interlocked.Increment(ref tryCount) > 1)
+                return;
+
+            processingStarted.TrySetResult();
+            await failProcessing.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            throw new InvalidOperationException("Test");
+        }
+
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        consumer.Client.Disconnecting.AddHandler(_ =>
+        {
+            Interlocked.Increment(ref disconnectingCount);
+            return ValueTask.CompletedTask;
+        });
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "Hello E2E!" });
+        await processingStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        if (isRestartedBeforeFailure)
+        {
+            await consumer.StopAsync(false).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            await consumer.StartAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            failProcessing.TrySetResult();
+        }
+        else
+        {
+            Task stopping = consumer.StopAsync().AsTask();
+            failProcessing.TrySetResult();
+            await stopping.WaitAsync(TimeSpan.FromSeconds(10));
+
+            // The client would be disconnected right after the failure
+            await Task.Delay(100);
+            consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
+            disconnectingCount.ShouldBe(0);
+
+            await consumer.StartAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        await AsyncTestingUtil.WaitAsync(() => tryCount > 1, TimeSpan.FromSeconds(10));
+        await Helper.WaitUntilAllMessagesAreConsumedAsync(TimeSpan.FromSeconds(10));
+
+        tryCount.ShouldBe(2);
+        disconnectingCount.ShouldBe(0);
+        consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Consuming);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task CustomPolicy_ShouldNotLoseFailedMessage_WhenTriggeringReconnect()
+    {
+        ConcurrentQueue<string?> received = new();
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .ConnectViaTcp("e2e-mqtt-broker")
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId)
+                    .RequestPersistentSession()
+                    .Consume(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .WithAtLeastOnceQoS()
+                        .OnError(new ReconnectErrorPolicy()))))
+            .AddDelegateSubscriber<TestEventOne>(HandleMessage));
+
+        void HandleMessage(TestEventOne message)
+        {
+            received.Enqueue(message.ContentEventOne);
+
+            if (message.ContentEventOne == "2" && received.Count(content => content == "2") == 1)
+                throw new InvalidOperationException("Test");
+        }
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+
+        for (int i = 1; i <= 5; i++)
+        {
+            await producer.ProduceAsync(new TestEventOne { ContentEventOne = $"{i}" });
+        }
+
+        // Neither the failed message nor the following ones are processed until the client reconnects, which delivers them again
+        await AsyncTestingUtil.WaitAsync(() => received.Count >= 6, TimeSpan.FromSeconds(10));
+        await Helper.WaitUntilAllMessagesAreConsumedAsync(TimeSpan.FromSeconds(10));
+
+        received.ShouldBe(["1", "2", "2", "3", "4", "5"]);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
+    }
+
     private static void ConfigureErrorPolicy(IErrorPolicyBuilder errorPolicy, string policy)
     {
         switch (policy)
@@ -96,6 +214,20 @@ public partial class ErrorPoliciesTests
             default:
                 errorPolicy.Retry(10);
                 break;
+        }
+    }
+
+    private sealed class ReconnectErrorPolicy : IErrorPolicy, IErrorPolicyImplementation
+    {
+        public IErrorPolicyImplementation Build(IServiceProvider serviceProvider) => this;
+
+        public bool CanHandle(ConsumerPipelineContext context, Exception exception) => true;
+
+        public async Task<bool> HandleErrorAsync(ConsumerPipelineContext context, Exception exception)
+        {
+            await context.Consumer.TriggerReconnectAsync();
+
+            return true;
         }
     }
 }

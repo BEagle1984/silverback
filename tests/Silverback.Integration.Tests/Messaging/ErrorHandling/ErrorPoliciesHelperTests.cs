@@ -49,7 +49,7 @@ public class ErrorPoliciesHelperTests
         _callback.Exceptions.ShouldBe([_exception]);
 
         // The consumer is stopped by the rollback (see ConsumerTransactionManager)
-        await context.Consumer.DidNotReceive().StopAsync(Arg.Any<IBrokerMessageIdentifier>(), Arg.Any<bool>());
+        context.Consumer.ShouldNotHaveReceivedStopRequest();
     }
 
     [Fact]
@@ -66,7 +66,7 @@ public class ErrorPoliciesHelperTests
         // The error handling failed, so the rollback won't stop the consumer
         ErrorPolicyCallbackInvocationException exception = await act.ShouldThrowAsync<ErrorPolicyCallbackInvocationException>();
         exception.InnerException?.Message.ShouldBe("Stop callback failed.");
-        await context.Consumer.Received(1).StopAsync(context.Envelope.BrokerMessageIdentifier, false);
+        context.Consumer.ShouldHaveReceivedStopRequest(context.Envelope.BrokerMessageIdentifier);
     }
 
     [Fact]
@@ -152,7 +152,7 @@ public class ErrorPoliciesHelperTests
         _callback.Invocations.ShouldBe([nameof(IStopConsumerErrorPolicyCallback.OnStoppingConsumerAsync)]);
         _callback.Envelopes.ShouldBe([context.Envelope]);
         _callback.Exceptions.ShouldBe([_exception]);
-        await context.Consumer.Received(1).StopAsync(context.Envelope.BrokerMessageIdentifier, false);
+        context.Consumer.ShouldHaveReceivedStopRequest(context.Envelope.BrokerMessageIdentifier);
     }
 
     [Fact]
@@ -174,7 +174,7 @@ public class ErrorPoliciesHelperTests
         ErrorPolicyCallbackInvocationException exception = await act.ShouldThrowAsync<ErrorPolicyCallbackInvocationException>();
         exception.InnerException?.Message.ShouldBe("Skip callback failed.");
         await stopCallback.Received(1).OnStoppingConsumerAsync(context.Envelope, _exception);
-        await context.Consumer.Received(1).StopAsync(context.Envelope.BrokerMessageIdentifier, false);
+        context.Consumer.ShouldHaveReceivedStopRequest(context.Envelope.BrokerMessageIdentifier);
     }
 
     [Theory]
@@ -208,7 +208,7 @@ public class ErrorPoliciesHelperTests
         transactionManager.IsConsumerRolledBack.ShouldBe(isRollbackOnFailure);
         await context.Consumer.Received(isRollbackOnFailure ? 1 : 0).RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
         await context.Consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
-        await context.Consumer.Received(1).StopAsync(context.Envelope.BrokerMessageIdentifier, false);
+        context.Consumer.ShouldHaveReceivedStopRequest(context.Envelope.BrokerMessageIdentifier);
     }
 
     [Fact]
@@ -235,7 +235,7 @@ public class ErrorPoliciesHelperTests
         transactionManager.IsConsumerRolledBack.ShouldBeTrue();
         await context.Consumer.Received(1).RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
         await context.Consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
-        await context.Consumer.Received(1).StopAsync(context.Envelope.BrokerMessageIdentifier, false);
+        context.Consumer.ShouldHaveReceivedStopRequest(context.Envelope.BrokerMessageIdentifier);
     }
 
     [Theory]
@@ -280,7 +280,7 @@ public class ErrorPoliciesHelperTests
         // The skip policy is applied, but it can't roll back the committed transaction and reconnects the consumer
         result.ShouldBeTrue();
         _callback.Invocations.ShouldBe([nameof(ISkipMessageErrorPolicyCallback.OnSkippingMessageAsync)]);
-        await context.Consumer.Received(1).TriggerReconnectAsync();
+        context.Consumer.ShouldHaveReceivedReconnectRequest();
     }
 
     [Fact]
@@ -291,7 +291,7 @@ public class ErrorPoliciesHelperTests
         await ErrorPoliciesHelper.RollbackOrStopConsumerAsync(context, _exception);
 
         await context.TransactionManager.Received(1).RollbackAsync(_exception);
-        await context.Consumer.DidNotReceive().StopAsync(Arg.Any<IBrokerMessageIdentifier>(), Arg.Any<bool>());
+        context.Consumer.ShouldNotHaveReceivedStopRequest();
     }
 
     [Fact]
@@ -311,7 +311,7 @@ public class ErrorPoliciesHelperTests
         abortedCount.ShouldBe(1);
         transactionManager.IsConsumerRolledBack.ShouldBeTrue();
         await context.Consumer.Received(1).RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
-        await context.Consumer.Received(1).StopAsync(context.Envelope.BrokerMessageIdentifier, false);
+        context.Consumer.ShouldHaveReceivedStopRequest(context.Envelope.BrokerMessageIdentifier);
     }
 
     [Fact]
@@ -333,7 +333,7 @@ public class ErrorPoliciesHelperTests
         abortedCount.ShouldBe(0);
         transactionManager.IsConsumerRolledBack.ShouldBeFalse();
         await context.Consumer.DidNotReceive().RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
-        await context.Consumer.Received(1).StopAsync(context.Envelope.BrokerMessageIdentifier, false);
+        context.Consumer.ShouldHaveReceivedStopRequest(context.Envelope.BrokerMessageIdentifier);
     }
 
     // The consumer is committed, but the commit fails afterwards (e.g., a Committed handler throws)
@@ -368,7 +368,7 @@ public class ErrorPoliciesHelperTests
         IServiceProvider? serviceProvider = null,
         bool isTransactionManagerInitialized = false)
     {
-        IConsumer consumer = Substitute.For<IConsumer>();
+        RequestHandlingConsumer consumer = RequestHandlingConsumer.CreateSubstitute();
         InboundEnvelope envelope = new(
             new MemoryStream(),
             [],

@@ -23,7 +23,7 @@ namespace Silverback.Messaging.Broker;
 /// <typeparam name="TIdentifier">
 ///     The type of the <see cref="IBrokerMessageIdentifier" /> used by the consumer implementation.
 /// </typeparam>
-public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer, IDisposable
+public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler, IDisposable
     where TIdentifier : class, IBrokerMessageIdentifier
 {
     private readonly IReadOnlyList<IConsumerBehavior> _behaviors;
@@ -36,9 +36,22 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
 
     private readonly SemaphoreSlim _startStopSemaphore = new(1);
 
-    private CancellationTokenSource _processingCancellationTokenSource = new();
+    // The lock of the client, which makes the start of the consumer atomic with the disconnect. Unlike the semaphore, it's never held while
+    // waiting, and the locks of the broker are never taken while holding it, since it can be taken while holding them (e.g. by the
+    // callbacks of the broker).
+    private readonly System.Threading.Lock _stateLock;
 
-    private int _startGeneration;
+    // Passed to the subscribers. It's canceled only once the reading is stopped, since they may finish as soon as it's canceled. The source is
+    // never disposed, since a disconnect doesn't wait for the stop in progress and may cancel it after the consumer was disposed.
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "Canceled after the disposal and holding no resources")]
+    private CancellationTokenSource _stoppingTokenSource = new();
+
+    // Canceled, holding the state lock, as soon as a stop or a reconnection is requested, or together with the subscribers when the consumer
+    // stops for another reason. Nothing must register a callback on it. Its token identifies the start, since every start gets a new one,
+    // and can still be read after the consumer was disposed (e.g. by a late failure): the source is never disposed, since it holds no
+    // resources without callbacks nor timers.
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "Read after the disposal and holding no resources")]
+    private CancellationTokenSource _processingTokenSource = new();
 
     // The start and stop flags are updated under the start/stop semaphore but read from any thread (e.g. by the consume loop and the
     // broker callbacks). They are volatile and IsStartedAndNotStopping reads them in the reverse order of their updates (the start
@@ -50,8 +63,10 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
 
     private volatile bool _isStopping;
 
-    // 1 while a reconnect is in progress, set and reset via Interlocked
-    private int _isReconnecting;
+    // A stop or a reconnection was accepted and its processing is being completed, before the client is disconnected (and connected again).
+    // The consumer isn't started meanwhile. A disconnect by anyone else replaces it, while a stop by the user drops only a reconnection.
+    // Guarded by the state lock.
+    private PendingRequest _pendingRequest;
 
     private bool _isDisposed;
 
@@ -94,10 +109,24 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
 
         Client.Initialized.AddHandler(OnClientConnectedAsync);
         Client.Disconnecting.AddHandler(OnClientDisconnectingAsync);
+
+        _stateLock = (Client as BrokerClient)?.ConnectionLock ?? new System.Threading.Lock();
+    }
+
+    private enum PendingRequest
+    {
+        None,
+
+        Stop,
+
+        Reconnect
     }
 
     /// <inheritdoc cref="IConsumer.Name" />
     public string Name { get; }
+
+    /// <inheritdoc cref="IConsumerRequestHandler.ProcessingToken" />
+    CancellationToken IConsumerRequestHandler.ProcessingToken => ProcessingToken;
 
     /// <inheritdoc cref="IConsumer.DisplayName" />
     /// <remarks>
@@ -115,10 +144,9 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
     public IConsumerStatusInfo StatusInfo => _statusInfo;
 
     /// <summary>
-    ///     Gets a value indicating whether the processing was canceled by stopping the consumer and the consumer wasn't restarted
-    ///     since.
+    ///     Gets the <see cref="IConsumerRequestHandler" /> to be used to request a stop or a reconnection.
     /// </summary>
-    internal bool IsProcessingCanceled => _processingCancellationTokenSource.IsCancellationRequested;
+    internal IConsumerRequestHandler RequestHandler => this;
 
     /// <summary>
     ///     Gets the <see cref="IServiceProvider" /> to be used to resolve the necessary services.
@@ -126,7 +154,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
     protected IServiceProvider ServiceProvider { get; }
 
     /// <summary>
-    ///     Gets a value indicating whether the consumer is starting (or connecting to start).
+    ///     Gets a value indicating whether the consumer is starting.
     /// </summary>
     protected bool IsStarting
     {
@@ -152,56 +180,16 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
         private set => _isStopping = value;
     }
 
+    /// <summary>
+    ///     Gets the processing token of the last start (see <see cref="IConsumerRequestHandler.ProcessingToken" />).
+    /// </summary>
+    private protected CancellationToken ProcessingToken => _processingTokenSource.Token;
+
     /// <inheritdoc cref="IConsumer.TriggerReconnectAsync" />
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    public async ValueTask TriggerReconnectAsync()
+    public ValueTask TriggerReconnectAsync()
     {
-        if (_isDisposed || Interlocked.CompareExchange(ref _isReconnecting, 1, 0) != 0)
-            return;
-
-        _logger.LogConsumerReconnectTriggered(this);
-
-        // Await stopping but disconnect/reconnect in a separate thread to avoid deadlocks. Reconnecting restarts the consumer: a
-        // consumer that is stopped or being stopped (e.g. by StopAsync) is left stopped.
-        bool isStopped;
-
-        try
-        {
-            isStopped = await StopCoreAsync(null, waitUntilStopped: false, ignoreOnceCanceled: true).ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            // The failed stop leaves the consumer started: a later request must still be able to reconnect it
-            Interlocked.Exchange(ref _isReconnecting, 0);
-            throw;
-        }
-
-        if (!isStopped)
-        {
-            Interlocked.Exchange(ref _isReconnecting, 0);
-            _logger.LogConsumerReconnectIgnored(this);
-            return;
-        }
-
-        // The reconnect outlives the caller, which may be processing the consumed message (e.g. the error policies): it must not
-        // inherit its async context, or its activity and the objects stored in its SilverbackContext would leak into the reconnected
-        // client
-        using (ExecutionContext.SuppressFlow())
-        {
-            Task.Run(async () =>
-                {
-                    try
-                    {
-                        await WaitUntilConsumingStoppedAsync().ConfigureAwait(false);
-                        await Client.ReconnectAsync().ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        Interlocked.Exchange(ref _isReconnecting, 0);
-                    }
-                })
-                .FireAndForget();
-        }
+        RequestHandler.RequestReconnect(ProcessingToken);
+        return default;
     }
 
     /// <inheritdoc cref="IConsumer.StartAsync" />
@@ -209,45 +197,24 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
     {
         await _startStopSemaphore.WaitAsync().ConfigureAwait(false);
 
-        if (IsStarted)
-        {
-            _startStopSemaphore.Release();
-            return;
-        }
-
-        // Set before reading the status, with a full fence between the write and the read: the disconnect changes the status and then
-        // reads IsStarting, so at least one of the two sides must see the other and a pending start is never missed
-        IsStarting = true;
-        Interlocked.MemoryBarrier();
-
-        if (Client.Status is not (ClientStatus.Initialized or ClientStatus.Initializing))
-        {
-            IsStarting = false;
-            _startStopSemaphore.Release();
-            throw new InvalidOperationException("The underlying client is not connected.");
-        }
-
-        _logger.LogConsumerStarting(this);
-
         try
         {
-            if (_processingCancellationTokenSource.IsCancellationRequested)
-            {
-                _processingCancellationTokenSource.Dispose();
-                _processingCancellationTokenSource = new CancellationTokenSource();
-            }
+            if (!TryBeginStart())
+                return;
 
-            Interlocked.Increment(ref _startGeneration);
+            _logger.LogConsumerStarting(this);
 
             await StartCoreAsync().ConfigureAwait(false);
 
             // Set before resetting IsStarting, as IsStartedAndNotStopping requires
             IsStarted = true;
-
-            _logger.LogConsumerStarted(this);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (IsStarting)
         {
+            // The consumer isn't started: neither the token of the failed start nor a reconnection requested with it must stay live
+            DropPendingReconnect();
+            CancelProcessingToken();
+
             _logger.LogConsumerStartError(this, ex);
             throw;
         }
@@ -256,51 +223,28 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
             IsStarting = false;
             _startStopSemaphore.Release();
         }
+
+        _logger.LogConsumerStarted(this);
     }
 
     /// <inheritdoc cref="IConsumer.StopAsync(bool)" />
     public async ValueTask StopAsync(bool waitUntilStopped = true) =>
-        await StopCoreAsync(null, waitUntilStopped, ignoreOnceCanceled: false).ConfigureAwait(false);
+        await StopCoreAsync(waitUntilStopped, null).ConfigureAwait(false);
 
-    /// <inheritdoc cref="IConsumer.StopAsync(IBrokerMessageIdentifier, bool)" />
-    public async ValueTask StopAsync(IBrokerMessageIdentifier brokerMessageIdentifier, bool waitUntilStopped = true)
+    /// <inheritdoc cref="IConsumerRequestHandler.RequestStop" />
+    void IConsumerRequestHandler.RequestStop(IBrokerMessageIdentifier? brokerMessageIdentifier, CancellationToken processingToken)
     {
-        Check.NotNull(brokerMessageIdentifier);
-
-        await StopCoreAsync((TIdentifier)brokerMessageIdentifier, waitUntilStopped, ignoreOnceCanceled: true).ConfigureAwait(false);
+        if (!IsFailedMessageStillAssigned(brokerMessageIdentifier) || !TryAcceptRequest(isReconnect: false, processingToken))
+            _logger.LogConsumerStopIgnored(this);
     }
 
-    /// <inheritdoc cref="IStopOnFailureConsumer.TryStopOnFailureAsync" />
-    async ValueTask<int?> IStopOnFailureConsumer.TryStopOnFailureAsync(
-        IBrokerMessageIdentifier brokerMessageIdentifier,
-        CancellationToken processingCancellationToken)
+    /// <inheritdoc cref="IConsumerRequestHandler.RequestReconnect" />
+    void IConsumerRequestHandler.RequestReconnect(CancellationToken processingToken)
     {
-        Check.NotNull(brokerMessageIdentifier);
+        _logger.LogConsumerReconnectTriggered(this);
 
-        // Read before requesting the stop. The stop is accepted only if the processing token isn't canceled (checked by StopCoreAsync under
-        // the start/stop semaphore): the consumer wasn't stopped, and therefore not restarted, since the processing started, so the
-        // generation read here is still current
-        int startGeneration = _startGeneration;
-
-        bool isStopped = await StopCoreAsync(
-                (TIdentifier)brokerMessageIdentifier,
-                waitUntilStopped: false,
-                ignoreOnceCanceled: true,
-                processingCancellationToken)
-            .ConfigureAwait(false);
-
-        return isStopped ? startGeneration : null;
-    }
-
-    /// <inheritdoc cref="IStopOnFailureConsumer.DisconnectAfterStopOnFailureAsync" />
-    async ValueTask IStopOnFailureConsumer.DisconnectAfterStopOnFailureAsync(int startGeneration)
-    {
-        // Restarted after the stop (and possibly stopped again). The consumer can still be restarted before the disconnection begins, as
-        // when the exception reaches the reader.
-        if (_startGeneration != startGeneration)
-            return;
-
-        await Client.DisconnectAsync().ConfigureAwait(false);
+        if (!TryAcceptRequest(isReconnect: true, processingToken))
+            _logger.LogConsumerReconnectIgnored(this);
     }
 
     /// <inheritdoc cref="IConsumer.CommitAsync(IBrokerMessageIdentifier)" />
@@ -386,32 +330,13 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
     protected abstract ValueTask StartCoreAsync();
 
     /// <summary>
-    ///     Checks whether consuming should stop and marks the consumer as stopping.
-    /// </summary>
-    /// <remarks>
-    ///     Called after acquiring the start/stop semaphore, before canceling processing. Overrides must keep any
-    ///     broker-specific validation atomic with the call to the base implementation that marks the consumer as stopping.
-    /// </remarks>
-    /// <param name="brokerMessageIdentifier">
-    ///     The original identifier from the message that caused the stop request, or <c>null</c> for an unconditional stop.
-    /// </param>
-    /// <returns>A value indicating whether the stop request was accepted.</returns>
-    protected virtual bool TryBeginStop(TIdentifier? brokerMessageIdentifier)
-    {
-        if (!IsStarted)
-            return false;
-
-        IsStopping = true;
-
-        return true;
-    }
-
-    /// <summary>
     ///     Stops consuming while staying connected to the message broker.
     /// </summary>
     /// <remarks>
     ///     Called before the processing is canceled, so that no further message is read when the subscribers react to the
-    ///     cancellation. It must therefore not wait for the pending processing to complete.
+    ///     cancellation. It must therefore not wait for the pending processing to complete. It can be called more than once and also for a
+    ///     consumer that isn't started, when the client disconnects. It must not throw: the consumer would still be considered started, for
+    ///     the next stop to call it again, but it might not process any message until then, and the client might stay connected.
     /// </remarks>
     /// <returns>
     ///     A <see cref="ValueTask" /> representing the asynchronous operation.
@@ -450,6 +375,22 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
     protected abstract ValueTask WaitUntilConsumingStoppedCoreAsync();
 
     /// <summary>
+    ///     Checks whether the message is still assigned to the consumer, for its failure to stop the consumer. The status of the consumer
+    ///     is checked separately.
+    /// </summary>
+    /// <remarks>
+    ///     It isn't called for the exceptions that nothing handled and that reach the reader of the message, which always stop the consumer.
+    /// </remarks>
+    /// <param name="brokerMessageIdentifier">
+    ///     The identifier of the message.
+    /// </param>
+    /// <returns>
+    ///     <c>true</c> if the failure of the message can stop the consumer, or <c>false</c> if it must be ignored (e.g. because the message
+    ///     belongs to a partition that was revoked in the meantime).
+    /// </returns>
+    protected virtual bool IsStillAssigned(TIdentifier brokerMessageIdentifier) => true;
+
+    /// <summary>
     ///     Handles the consumed message invoking each <see cref="IConsumerBehavior" /> in the pipeline.
     /// </summary>
     /// <param name="message">
@@ -467,6 +408,9 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
     /// <param name="sequenceStore">
     ///     The <see cref="ISequenceStore" /> to be used.
     /// </param>
+    /// <exception cref="OperationCanceledException">
+    ///     The consumer is stopped or was requested to stop or reconnect. The message isn't processed and must be consumed again.
+    /// </exception>
     /// <returns>
     ///     A <see cref="ValueTask{TResult}" /> representing the asynchronous operation. The task result contains the
     ///     <see cref="ConsumerPipelineContext" />, which can be used to inspect the sequence the message was added to. The context may be
@@ -489,8 +433,15 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
             brokerMessageIdentifier);
         ConsumerPipelineContext context = new(envelope, this, sequenceStore, _behaviors, ServiceProvider)
         {
-            StoppingToken = _processingCancellationTokenSource.Token
+            StoppingToken = _stoppingTokenSource.Token
         };
+
+        // The reading is stopped later: the message isn't acknowledged and is consumed again
+        if (context.Incarnation.IsStopRequested)
+        {
+            context.Dispose();
+            throw new OperationCanceledException("The consumer is stopping.");
+        }
 
         _statusInfo.RecordConsumedMessage(brokerMessageIdentifier);
 
@@ -522,12 +473,12 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
             return;
 
         StopAsync(false).SafeWait();
+        CancelProcessingToken();
 
         Client.Initialized.RemoveHandler(OnClientConnectedAsync);
         Client.Disconnecting.RemoveHandler(OnClientDisconnectingAsync);
 
         _startStopSemaphore.Dispose();
-        _processingCancellationTokenSource.Dispose();
 
         _isDisposed = true;
     }
@@ -539,7 +490,79 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
     ///     A value indicating whether the consumer is started and not being stopped.
     /// </returns>
     protected bool IsStartedAndNotStopping() =>
-        Client.Status is ClientStatus.Initialized or ClientStatus.Initializing && !IsStopping && (IsStarting || IsStarted);
+        Client.Status == ClientStatus.Initialized && !IsStopping && (IsStarting || IsStarted);
+
+    /// <summary>
+    ///     Cancels the processing without notifying the subscribers yet: its requests are ignored and no further message is processed. The
+    ///     consumer must be stopped right after.
+    /// </summary>
+    private protected void CancelProcessingToken()
+    {
+        lock (_stateLock)
+        {
+            _processingTokenSource.Cancel();
+        }
+    }
+
+    /// <summary>
+    ///     Stops the consumer.
+    /// </summary>
+    /// <param name="waitUntilStopped">
+    ///     A value indicating whether to wait for the processing to complete.
+    /// </param>
+    /// <param name="processingToken">
+    ///     The processing token of the start to be stopped, for the consumer not to be stopped if it was started again since. If it's
+    ///     <c>null</c> the consumer is stopped in any case, and a pending reconnection is dropped, not to start it again.
+    /// </param>
+    /// <returns>
+    ///     A <see cref="ValueTask" /> representing the asynchronous operation.
+    /// </returns>
+    private protected async ValueTask StopCoreAsync(bool waitUntilStopped, CancellationToken? processingToken)
+    {
+        // Before waiting for the semaphore, since the reconnection goes ahead as soon as its processing is completed
+        if (processingToken == null)
+            DropPendingReconnect();
+
+        await _startStopSemaphore.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+
+        try
+        {
+            bool isStopBegun = BeginStop(processingToken);
+
+            // Again, since it might have been requested in the meantime. From now on it can't be, until the consumer is started again.
+            if (processingToken == null)
+                DropPendingReconnect();
+
+            if (!isStopBegun)
+                return;
+
+            _logger.LogConsumerStopping(this);
+
+            // Stop reading before notifying subscribers, which may finish as soon as their token is canceled. The consumer is still started
+            // and processing if it fails, for the next stop to try again.
+            await StopCoreAsync().ConfigureAwait(false);
+            IsStarted = false;
+            CancelProcessingToken();
+
+            await CancelSubscribersAsync().ConfigureAwait(false);
+
+            if (waitUntilStopped)
+                await WaitUntilConsumingStoppedAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogConsumerStopError(this, ex);
+            throw;
+        }
+        finally
+        {
+            // Reset after IsStarted, as IsStartedAndNotStopping requires
+            IsStopping = false;
+            _startStopSemaphore.Release();
+        }
+
+        _logger.LogConsumerStopped(this);
+    }
 
     private static ValueTask ExecutePipelineAsync(ConsumerPipelineContext context, CancellationToken cancellationToken)
     {
@@ -556,80 +579,184 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
             cancellationToken);
     }
 
-    private async ValueTask<bool> StopCoreAsync(
-        TIdentifier? brokerMessageIdentifier,
-        bool waitUntilStopped,
-        bool ignoreOnceCanceled,
-        CancellationToken processingCancellationToken = default)
+    // A callback registered by a subscriber on its token is user code: its failure doesn't fail the stop
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
+    private async ValueTask CancelSubscribersAsync()
     {
-        if (!await TryWaitStartStopSemaphoreAsync(ignoreOnceCanceled).ConfigureAwait(false))
-            return false;
-
         try
         {
-            // The processing requesting the stop was canceled by a stop, which might have been followed by a restart: checked while
-            // holding the semaphore, which the stop and the start hold as well
-            if (processingCancellationToken.IsCancellationRequested)
-            {
-                _logger.LogConsumerStopIgnored(this);
-                return false;
-            }
-
-            if (!TryBeginStop(brokerMessageIdentifier))
-                return false;
-
-            _logger.LogConsumerStopping(this);
-
-            // Stop reading before notifying subscribers, which may finish as soon as their token is canceled
-            await StopCoreAsync().ConfigureAwait(false);
-            await _processingCancellationTokenSource.CancelAsync().ConfigureAwait(false);
-
-            if (waitUntilStopped)
-                await WaitUntilConsumingStoppedAsync().ConfigureAwait(false);
-
-            // Reset before IsStopping, as IsStartedAndNotStopping requires
-            IsStarted = false;
+            await _stoppingTokenSource.CancelAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             _logger.LogConsumerStopError(this, ex);
-
-            throw;
         }
-        finally
-        {
-            IsStopping = false;
-            _startStopSemaphore.Release();
-        }
-
-        _logger.LogConsumerStopped(this);
-
-        return true;
     }
 
-    // A stop request for a specific message comes from its processing (e.g. from the error policies) and gives up as soon as the
-    // processing is canceled: the consumer is then already being stopped, and that stop might be holding the semaphore while waiting
-    // for this very processing to complete. The stop to reconnect, which may come from the processing as well, also gives up, since
-    // reconnecting would restart the consumer being stopped.
-    private async ValueTask<bool> TryWaitStartStopSemaphoreAsync(bool ignoreOnceCanceled)
+    // Checks whether the consumer must be started and marks it as starting. It's atomic with the disconnect, which either finds the consumer
+    // starting (and waits for it to stop it) or is found by it.
+    private bool TryBeginStart()
     {
-        if (!ignoreOnceCanceled)
+        lock (_stateLock)
         {
-            await _startStopSemaphore.WaitAsync().ConfigureAwait(false);
+            if (IsStarted)
+                return false;
+
+            if (Client.Status != ClientStatus.Initialized)
+                throw new InvalidOperationException("The underlying client is not connected.");
+
+            if (_pendingRequest != PendingRequest.None)
+                return false;
+
+            // The previous sources aren't disposed, since the readers stopped without waiting can still read their tokens. The processing
+            // token is replaced before setting IsStarting, for whoever sees the consumer as starting (e.g. a rebalance callback) not to get
+            // the previous one.
+            _stoppingTokenSource = new CancellationTokenSource();
+            _processingTokenSource = new CancellationTokenSource();
+
+            IsStarting = true;
+
             return true;
         }
+    }
+
+    // Checks whether the consumer must be stopped and marks it as stopping: the requests of its processing are ignored from now on
+    private bool BeginStop(CancellationToken? processingToken)
+    {
+        lock (_stateLock)
+        {
+            if (!IsStarted || processingToken is { } token && token != ProcessingToken)
+                return false;
+
+            IsStopping = true;
+
+            return true;
+        }
+    }
+
+    private bool IsRequestPending(CancellationToken processingToken)
+    {
+        lock (_stateLock)
+        {
+            return _pendingRequest != PendingRequest.None && processingToken == ProcessingToken;
+        }
+    }
+
+    // The pending stop isn't dropped with the reconnection, since the client must still be disconnected
+    private void DropPendingReconnect()
+    {
+        lock (_stateLock)
+        {
+            if (_pendingRequest == PendingRequest.Reconnect)
+                _pendingRequest = PendingRequest.None;
+        }
+    }
+
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
+    private bool IsFailedMessageStillAssigned(IBrokerMessageIdentifier? brokerMessageIdentifier)
+    {
+        if (brokerMessageIdentifier == null)
+            return true;
 
         try
         {
-            await _startStopSemaphore.WaitAsync(_processingCancellationTokenSource.Token).ConfigureAwait(false);
+            return IsStillAssigned((TIdentifier)brokerMessageIdentifier);
+        }
+        catch (Exception ex)
+        {
+            // Stop when in doubt, not to consume past the failed message
+            _logger.LogConsumerStopError(this, ex);
+
             return true;
         }
-        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+    }
+
+    // The request is accepted in a single step, if the processing that makes it isn't outdated: its processing token is canceled, whatever
+    // follows, for no channel to process or commit any further message. No start can come in between while the request is pending. The rest
+    // is carried out later, since it waits for the processing.
+    private bool TryAcceptRequest(bool isReconnect, CancellationToken processingToken)
+    {
+        bool isAccepted = false;
+
+        lock (_stateLock)
         {
-            // Disposed only when restarting (after being canceled) or disposing the consumer: the request is obsolete in either case
-            _logger.LogConsumerStopIgnored(this);
-            return false;
+            if (processingToken != ProcessingToken || processingToken.IsCancellationRequested)
+                return false;
+
+            _processingTokenSource.Cancel();
+
+            if (IsStartedAndNotStopping())
+            {
+                // A disconnect requested from now on prevents the client from being connected again, even if it fails
+                if (isReconnect)
+                    (Client as BrokerClient)?.SupersedeDisconnectRequest();
+
+                _pendingRequest = isReconnect ? PendingRequest.Reconnect : PendingRequest.Stop;
+                isAccepted = true;
+            }
         }
+
+        // The task outlives the processing: it must not inherit its async context, or its activity and the objects stored in its
+        // SilverbackContext would leak into the broker callbacks and into the reconnected client. It isn't tracked by the incarnation
+        // either, since it waits for the processing.
+        using (ExecutionContext.SuppressFlow())
+        {
+            Task.Run(() => CarryOutRequestAsync(isReconnect, processingToken), CancellationToken.None).FireAndForget();
+        }
+
+        return isAccepted;
+    }
+
+    // The client stays connected until the processing is completed, for a disconnect requested in the meantime to wait for it
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Logged by StopCoreAsync, or failing the disconnect as well")]
+    private async Task CarryOutRequestAsync(bool isReconnect, CancellationToken processingToken)
+    {
+        try
+        {
+            await StopCoreAsync(waitUntilStopped: false, processingToken).ConfigureAwait(false);
+
+            // Otherwise it would wait for the processing of the next start
+            if (IsRequestPending(processingToken))
+                await WaitUntilConsumingStoppedCoreAsync().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Disconnecting the client stops the reading, trying again if it failed, and waits for the processing
+        }
+
+        Func<Task>? disconnect = null;
+
+        lock (_stateLock)
+        {
+            // The consumer might have been stopped, or the client disconnected, and another request made in the meantime
+            if (IsRequestPending(processingToken))
+            {
+                _pendingRequest = PendingRequest.None;
+                disconnect = TryBeginDisconnect(isReconnect);
+            }
+        }
+
+        if (disconnect != null)
+            await disconnect.Invoke().ConfigureAwait(false);
+        else if (isReconnect)
+            _logger.LogConsumerReconnectIgnored(this);
+    }
+
+    private Func<Task>? TryBeginDisconnect(bool isReconnect)
+    {
+        if (Client is BrokerClient brokerClient)
+            return brokerClient.TryBeginDisconnect(isReconnect);
+
+        if (Client.Status != ClientStatus.Initialized)
+            return null;
+
+        return async () =>
+        {
+            if (isReconnect)
+                await Client.ReconnectAsync().ConfigureAwait(false);
+            else
+                await Client.DisconnectAsync().ConfigureAwait(false);
+        };
     }
 
     private ValueTask OnClientConnectedAsync(BrokerClient client)
@@ -640,9 +767,16 @@ public abstract class Consumer<TIdentifier> : IConsumer, IStopOnFailureConsumer,
 
     private async ValueTask OnClientDisconnectingAsync(BrokerClient client)
     {
-        // A pending start (e.g. from the Initialized handlers) must be awaited, otherwise it would leave the consumer started
+        // Whoever disconnects the client decides whether to connect it again. No other request can be accepted in the meantime.
+        lock (_stateLock)
+        {
+            _pendingRequest = PendingRequest.None;
+        }
+
+        // A pending start (e.g. from the Initialized handlers) must be awaited, otherwise it would leave the consumer started. A stop in
+        // progress isn't waited for, since it can be waiting for this disconnect.
         if (IsStarting || IsStarted && !IsStopping)
-            await StopAsync(false).ConfigureAwait(false);
+            await StopCoreAsync(waitUntilStopped: false, processingToken: null).ConfigureAwait(false);
         else
             await StopCoreAsync().ConfigureAwait(false);
 

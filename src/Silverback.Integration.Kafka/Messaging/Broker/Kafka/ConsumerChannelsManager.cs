@@ -136,6 +136,10 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
         // restart or rollback, or after the partition is reassigned
         channel.ReadCancellationToken.ThrowIfCancellationRequested();
 
+        // Requested while waiting for the record (e.g. by a batch failed after its max wait time)
+        if (channel.IsStopRequested)
+            return;
+
         if (consumeResult.IsPartitionEOF)
         {
             _logger.LogEndOfPartition(consumeResult, _consumer);
@@ -176,7 +180,7 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
 
     // A stopping reader leaves its pending sequences to be aborted: the records are consumed again by the next reader
     private ValueTask OnRecordReadAsync(PartitionChannel channel, TopicPartition topicPartition, Offset? offset) =>
-        channel.ReadCancellationToken.IsCancellationRequested
+        channel.IsReadingStopping
             ? ValueTask.CompletedTask
             : _consumer.OnRecordReadAsync(channel, topicPartition, offset);
 

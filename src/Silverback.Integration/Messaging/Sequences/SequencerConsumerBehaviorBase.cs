@@ -8,6 +8,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using Silverback.Diagnostics;
+using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Consuming;
 using Silverback.Messaging.Diagnostics;
@@ -118,6 +119,7 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
     protected virtual ValueTask AwaitOtherBehaviorIfNeededAsync(ISequence sequence) => default;
 
     private static void MonitorProcessingTaskPrematureCompletion(
+        ChannelIncarnation incarnation,
         Task processingTask,
         ISequence sequence,
         CancellationToken cancellationToken)
@@ -126,7 +128,7 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
             return;
 
         // The token is only used to recognize the cancellation requested by the consumer stop, the monitor must run until completion
-        Task.Run(() => MonitorProcessingTaskAsync(processingTask, sequence, cancellationToken), CancellationToken.None).FireAndForget();
+        incarnation.RunAsync(() => MonitorProcessingTaskAsync(processingTask, sequence, cancellationToken)).FireAndForget();
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception passed to AbortAsync to be logged and forwarded.")]
@@ -357,7 +359,7 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
         await PublishSequenceAsync(context, next, cancellationToken).ConfigureAwait(false);
 
         if (context.ProcessingTask != null)
-            MonitorProcessingTaskPrematureCompletion(context.ProcessingTask, sequence, cancellationToken);
+            MonitorProcessingTaskPrematureCompletion(context.Incarnation, context.ProcessingTask, sequence, cancellationToken);
 
         _logger.LogSequenceStarted(sequence);
     }
