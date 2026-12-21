@@ -12,6 +12,7 @@ using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
+using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Messages;
@@ -159,6 +160,8 @@ public partial class ErrorPoliciesTests
     public async Task CustomPolicy_ShouldNotLoseFailedMessage_WhenTriggeringReconnect()
     {
         ConcurrentQueue<string?> received = new();
+        TaskCompletionSource allMessagesDelivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int deliveredCount = 0;
 
         await Host.ConfigureServicesAndRunAsync(services => services
             .AddLogging()
@@ -169,19 +172,34 @@ public partial class ErrorPoliciesTests
                 .AddClient(client => client
                     .WithClientId(DefaultClientId)
                     .RequestPersistentSession()
+                    .LimitBackpressure(5)
                     .Consume(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
                         .WithAtLeastOnceQoS()
                         .OnError(new ReconnectErrorPolicy()))))
             .AddDelegateSubscriber<TestEventOne>(HandleMessage));
 
-        void HandleMessage(TestEventOne message)
+        async Task HandleMessage(TestEventOne message)
         {
             received.Enqueue(message.ContentEventOne);
 
             if (message.ContentEventOne == "2" && received.Count(content => content == "2") == 1)
+            {
+                // A message still being delivered when the client disconnects might be processed before the ones delivered again
+                await allMessagesDelivered.Task.WaitAsync(TimeSpan.FromSeconds(10));
                 throw new InvalidOperationException("Test");
+            }
         }
+
+        // Invoked after the handler of the consumer, which wrote the message to its channel already
+        IMqttClientWrapper client = (IMqttClientWrapper)Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single().Client;
+        client.MessageReceived.AddHandler(_ =>
+        {
+            if (Interlocked.Increment(ref deliveredCount) == 5)
+                allMessagesDelivered.TrySetResult();
+
+            return ValueTask.CompletedTask;
+        });
 
         IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
 

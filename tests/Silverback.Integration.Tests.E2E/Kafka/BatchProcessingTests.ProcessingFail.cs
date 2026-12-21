@@ -333,6 +333,11 @@ public partial class BatchProcessingTests
         transactionEventsTracker.Events.ShouldBe(["Committing", "Committed"]);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
 
+        // The error is logged after requesting the stop, which doesn't wait for it
+        await AsyncTestingUtil.WaitAsync(
+            () => logEventsCollector.Count(IntegrationLogEvents.SequenceProcessingError.EventId) >= 1,
+            TimeSpan.FromSeconds(10));
+
         // The commit exception is logged and rethrown to the message completing the batch (if any), which logs it as fatal, instead of the
         // failure of the rollback
         logEventsCollector.Count(IntegrationLogEvents.SequenceProcessingError.EventId).ShouldBe(1);
@@ -419,6 +424,11 @@ public partial class BatchProcessingTests
         // Only the stop callbacks are invoked
         await callback.Received(1).OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>());
         callback.ReceivedCalls().Count().ShouldBe(1);
+
+        // The error is logged after requesting the stop, which doesn't wait for it
+        await AsyncTestingUtil.WaitAsync(
+            () => logEventsCollector.Count(IntegrationLogEvents.SequenceProcessingError.EventId) >= 1,
+            TimeSpan.FromSeconds(10));
 
         // The commit exception is logged once and rethrown to the message completing the batch (none when the batch is completed by its max
         // wait time), which logs it as fatal, instead of the failure of the rollback

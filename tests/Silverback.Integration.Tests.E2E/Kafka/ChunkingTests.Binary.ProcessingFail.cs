@@ -220,6 +220,11 @@ public partial class ChunkingTests
         await callback.Received(1).OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>());
         callback.ReceivedCalls().Count().ShouldBe(1);
 
+        // The error is logged after requesting the stop, which doesn't wait for it
+        await AsyncTestingUtil.WaitAsync(
+            () => logEventsCollector.Count(IntegrationLogEvents.SequenceProcessingError.EventId) >= 1,
+            TimeSpan.FromSeconds(10));
+
         // The commit exception is logged once and rethrown to the last chunk of the chunked message, which logs it as fatal, instead of the
         // failure of the rollback. The batch is instead committed after its last chunked message was added, so no chunk rethrows it.
         logEventsCollector.Count(IntegrationLogEvents.SequenceProcessingError.EventId).ShouldBe(1);
