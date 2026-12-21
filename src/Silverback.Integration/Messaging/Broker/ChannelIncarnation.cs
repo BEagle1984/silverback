@@ -52,7 +52,7 @@ internal sealed class ChannelIncarnation
     }
 
     /// <summary>
-    ///     Starts a background task on another thread and tracks it.
+    ///     Tracks a background task and starts it on another thread.
     /// </summary>
     /// <param name="function">
     ///     The function to be executed.
@@ -62,8 +62,11 @@ internal sealed class ChannelIncarnation
     /// </returns>
     public Task RunAsync(Func<Task> function)
     {
-        Task task = Task.Run(function, CancellationToken.None);
+        // Not Task.Run, which could execute the function before the task is tracked
+        Task<Task> functionTask = new(function, CancellationToken.None, TaskCreationOptions.DenyChildAttach);
+        Task task = functionTask.Unwrap();
         Track(task);
+        functionTask.Start(TaskScheduler.Default);
 
         return task;
     }

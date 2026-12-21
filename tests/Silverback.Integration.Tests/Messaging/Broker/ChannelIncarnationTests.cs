@@ -40,6 +40,27 @@ public class ChannelIncarnationTests
     }
 
     [Fact]
+    public async Task RunAsync_ShouldTrackTaskBeforeStartingIt()
+    {
+        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
+        int untrackedCount = 0;
+
+        // Repeated, since a task tracked too late would only sometimes be executed before
+        for (int i = 0; i < 10_000; i++)
+        {
+            await incarnation.RunAsync(() =>
+            {
+                if (incarnation.GetPendingTasks().Count == 0)
+                    untrackedCount++;
+
+                return Task.CompletedTask;
+            }).WaitAsync(Timeout);
+        }
+
+        untrackedCount.ShouldBe(0);
+    }
+
+    [Fact]
     public void Track_ShouldNotKeepTask_WhenAlreadyCompleted()
     {
         ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
