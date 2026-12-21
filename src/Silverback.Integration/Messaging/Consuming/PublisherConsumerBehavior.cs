@@ -217,7 +217,7 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
         }
         finally
         {
-            context.Incarnation.Track(AbortAndDisposeWhenProcessedAsync(sequence, processingTask));
+            context.Incarnation.RunAsync(() => AbortAndDisposeWhenProcessedAsync(sequence, processingTask)).FireAndForget();
         }
 
         return sequence;

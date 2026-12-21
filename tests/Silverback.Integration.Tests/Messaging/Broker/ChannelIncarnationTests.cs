@@ -61,12 +61,13 @@ public class ChannelIncarnationTests
     }
 
     [Fact]
-    public void Track_ShouldNotKeepTask_WhenAlreadyCompleted()
+    public async Task RunAsync_ShouldNotKeepTask_WhenFunctionReturnsCompletedTask()
     {
         ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
 
-        incarnation.Track(Task.CompletedTask);
+        await incarnation.RunAsync(() => Task.CompletedTask).WaitAsync(Timeout);
 
+        await AsyncTestingUtil.WaitAsync(() => incarnation.GetPendingTasks().Count == 0, Timeout);
         incarnation.GetPendingTasks().ShouldBeEmpty();
     }
 

@@ -72,27 +72,6 @@ internal sealed class ChannelIncarnation
     }
 
     /// <summary>
-    ///     Tracks a background task until it completes.
-    /// </summary>
-    /// <param name="task">
-    ///     The <see cref="Task" /> to be tracked.
-    /// </param>
-    public void Track(Task task)
-    {
-        lock (_tasksLock)
-        {
-            _pendingTasks.Add(task);
-        }
-
-        // Added before: a task completed already is removed right away
-        _ = task.ContinueWith(
-            Untrack,
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-    }
-
-    /// <summary>
     ///     Requests the consumer to stop and its client to disconnect, without waiting (see
     ///     <see cref="IConsumerRequestHandler.RequestStop" />).
     /// </summary>
@@ -110,6 +89,21 @@ internal sealed class ChannelIncarnation
     private IConsumerRequestHandler GetRequestHandler() =>
         _requestHandler ??
         throw new NotSupportedException("Only the consumers derived from Consumer<TIdentifier> can be stopped or reconnected by the processing.");
+
+    // Requires a task that isn't started yet, or it could be executing without being tracked
+    private void Track(Task task)
+    {
+        lock (_tasksLock)
+        {
+            _pendingTasks.Add(task);
+        }
+
+        _ = task.ContinueWith(
+            Untrack,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
 
     private void Untrack(Task task)
     {
