@@ -711,6 +711,9 @@ public class KafkaTransactionsTests : KafkaTests
         }
 
         await AsyncTestingUtil.WaitAsync(() => committedOutputMessages >= 1 && isDisconnecting && consumer.Client.Status == ClientStatus.Initialized);
+        isDisconnecting.ShouldBeTrue();
+        consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
+
         await publisher.PublishEventAsync(new TestEventOne());
         await AsyncTestingUtil.WaitAsync(() => committedOutputMessages >= 2);
 
