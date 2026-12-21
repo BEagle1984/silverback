@@ -28,7 +28,7 @@ namespace Silverback.Tests.Integration.Mqtt.Messaging.Broker;
 public partial class MqttConsumerTests
 {
     private const string FatalErrorMessage =
-        "Fatal error occurred processing consumed message; the client will be disconnected | ConsumerName: acknowledgment-test";
+        "Fatal error occurred processing consumed message; the client will be disconnected, unless the consumer was already stopped | ConsumerName: acknowledgment-test";
 
     private static readonly TimeSpan AcknowledgmentTestTimeout = TimeSpan.FromSeconds(10);
 
@@ -203,6 +203,51 @@ public partial class MqttConsumerTests
         harness.Logger.DidNotReceive(LogLevel.Warning, typeof(InvalidOperationException), null, 4012);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the commit, before the harness is disposed")]
+    public async Task CommitAsync_ShouldNotDisconnect_WhenQoS2AcknowledgmentFailsAfterConsumerWasStopped(bool isRestarted)
+    {
+        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.ExactlyOnce);
+        TaskCompletionSource<bool> acknowledging = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> releaseAcknowledgment = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.BeforeAcknowledge = async (number, _) =>
+        {
+            if (number != 0)
+                return;
+
+            acknowledging.TrySetResult(true);
+            await releaseAcknowledgment.Task.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+            throw new InvalidOperationException("Acknowledgment failed.");
+        };
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await acknowledging.Task.WaitAsync(AcknowledgmentTestTimeout);
+
+        // The message is still being acknowledged when the user stops the consumer (and starts it again)
+        await harness.Consumer.StopAsync(false).AsTask().WaitAsync(AcknowledgmentTestTimeout);
+
+        if (isRestarted)
+            await harness.Consumer.StartAsync().AsTask().WaitAsync(AcknowledgmentTestTimeout);
+
+        releaseAcknowledgment.TrySetResult(true);
+        Exception? commitFailure = await harness.Behavior.GetCommitResultAsync(0);
+        commitFailure.ShouldBeOfType<InvalidOperationException>();
+
+        if (isRestarted)
+        {
+            await harness.DeliverAsync(1);
+            await harness.Behavior.GetCommitResultAsync(1);
+            harness.Acknowledged.ShouldBe([1]);
+        }
+
+        // The client would be disconnected right after the failure
+        await Task.Delay(100);
+
+        harness.Client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
     private static Func<int, CancellationToken, Task> CreateHangingAcknowledgment(TaskCompletionSource<bool> canceled) =>
         async (_, cancellationToken) =>
         {
@@ -217,8 +262,6 @@ public partial class MqttConsumerTests
         private readonly MqttQualityOfServiceLevel _qualityOfServiceLevel;
 
         private readonly TaskCompletionSource<bool> _subscribed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        private readonly MqttConsumer _consumer;
 
         private Func<MqttApplicationMessageReceivedEventArgs, Task>? _messageReceived;
 
@@ -269,7 +312,7 @@ public partial class MqttConsumerTests
             behaviors.GetBehaviorsList().Returns([Behavior]);
 
             // Only the warnings and errors are recorded, which are written after the tests synchronized with them
-            _consumer = new MqttConsumer(
+            Consumer = new MqttConsumer(
                 "acknowledgment-test",
                 Client,
                 configuration,
@@ -287,6 +330,8 @@ public partial class MqttConsumerTests
         }
 
         public MqttClientWrapper Client { get; }
+
+        public MqttConsumer Consumer { get; }
 
         public LoggerSubstitute<MqttConsumer> Logger { get; } = new(LogLevel.Warning);
 
@@ -323,7 +368,7 @@ public partial class MqttConsumerTests
         public async ValueTask DisposeAsync()
         {
             await Client.DisconnectAsync().AsTask().WaitAsync(AcknowledgmentTestTimeout);
-            _consumer.Dispose();
+            Consumer.Dispose();
             await Client.DisposeAsync();
             _nativeClient.Dispose();
         }

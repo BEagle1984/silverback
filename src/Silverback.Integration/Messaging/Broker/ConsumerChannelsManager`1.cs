@@ -66,7 +66,9 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
             return;
         }
 
-        if (!channel.StartReading())
+        ChannelIncarnation incarnation = new(_consumer);
+
+        if (!channel.StartReading(incarnation))
         {
             _logger.LogChannelProcessingLoopStartupIgnored(_consumer, channel);
 
@@ -77,7 +79,7 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
         // or the objects stored in the SilverbackContext would leak into the messages read by the new loop
         using (ExecutionContext.SuppressFlow())
         {
-            Task.Run(() => ReadChannelAsync(channel)).FireAndForget();
+            incarnation.RunAsync(() => ReadChannelAsync(channel, incarnation)).FireAndForget();
         }
     }
 
@@ -111,7 +113,7 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
     protected abstract Task ReadChannelOnceAsync(TChannel channel);
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    private async Task ReadChannelAsync(TChannel channel)
+    private async Task ReadChannelAsync(TChannel channel, ChannelIncarnation incarnation)
     {
         bool hasThrown = false;
 
@@ -119,7 +121,7 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
         {
             _logger.LogChannelProcessingLoopStarting(_consumer, channel);
 
-            while (!channel.ReadCancellationToken.IsCancellationRequested)
+            while (!channel.ReadCancellationToken.IsCancellationRequested && !incarnation.IsStopRequested)
             {
                 _logger.LogChannelReading(_consumer, channel);
 
@@ -146,12 +148,13 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
 
         _logger.LogChannelProcessingLoopExited(_consumer, channel);
 
-        // Notify exactly once, since the channel can be restarted as soon as it's notified and the new loop must not be notified by this
-        // one. Notify before disconnecting, since the disconnection stops the channel and awaits its read task.
-        await channel.NotifyReadingStoppedAsync(hasThrown).ConfigureAwait(false);
-
+        // Request the stop before notifying, for the channel not to be restarted (e.g. by the rollback of the sequences being aborted)
         if (hasThrown)
-            await _consumer.Client.DisconnectAsync().ConfigureAwait(false);
+            incarnation.RequestStop();
+
+        // Notify exactly once, since the channel can be restarted as soon as it's notified and the new loop must not be notified by this
+        // one
+        await channel.NotifyReadingStoppedAsync(hasThrown).ConfigureAwait(false);
     }
 
     private int GetStopGeneration()
@@ -160,6 +163,7 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
             return _stopGeneration;
     }
 
+    // Not tracked by any incarnation, since it waits for the current one to end before starting the next
     private async Task StartReadingAfterStopAsync(TChannel channel, int stopGeneration)
     {
         await channel.ReadTask.ConfigureAwait(false);

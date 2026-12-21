@@ -587,9 +587,9 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         lock (_assignmentLock)
         {
             // A rollback (registered before its sequence leaves the store) or a revocation replays the records: the uncommitted ones
-            // aren't the ones that will never be committed
-            if (!IsStartedAndNotStopping() || !IsNotRevoked(topicPartition) || _rollingBackPartitions.Contains(topicPartition) ||
-                !IsCurrentChannelCore(channel, channelInstanceId, topicPartition))
+            // aren't the ones that will never be committed. So does a requested stop or reconnection, even if not begun yet.
+            if (!IsStartedAndNotStopping() || ProcessingToken.IsCancellationRequested || !IsNotRevoked(topicPartition) ||
+                _rollingBackPartitions.Contains(topicPartition) || !IsCurrentChannelCore(channel, channelInstanceId, topicPartition))
             {
                 return;
             }
@@ -657,21 +657,20 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         return default;
     }
 
-    /// <inheritdoc />
-    protected override bool TryBeginStop(KafkaOffset? brokerMessageIdentifier)
-    {
-        lock (_assignmentLock)
-        {
-            if (brokerMessageIdentifier != null && !IsCurrentOffset(brokerMessageIdentifier))
-                return false;
-
-            return base.TryBeginStop(brokerMessageIdentifier);
-        }
-    }
-
     /// <inheritdoc cref="Consumer{TIdentifier}.WaitUntilConsumingStoppedCoreAsync" />
     protected override async ValueTask WaitUntilConsumingStoppedCoreAsync() =>
         await Task.WhenAll(WaitUntilChannelsManagerStopsAsync(), WaitUntilConsumeLoopHandlerStopsAsync()).ConfigureAwait(false);
+
+    /// <inheritdoc cref="Consumer{TIdentifier}.IsStillAssigned" />
+    protected override bool IsStillAssigned(KafkaOffset brokerMessageIdentifier)
+    {
+        Check.NotNull(brokerMessageIdentifier);
+
+        lock (_assignmentLock)
+        {
+            return IsOwnedOffset(brokerMessageIdentifier);
+        }
+    }
 
     /// <inheritdoc cref="Consumer{TIdentifier}.CommitCoreAsync(IReadOnlyCollection{TIdentifier})" />
     protected override ValueTask CommitCoreAsync(IReadOnlyCollection<KafkaOffset> brokerMessageIdentifiers)
@@ -725,11 +724,14 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         Check.NotNull(brokerMessageIdentifiers);
 
         Dictionary<TopicPartition, long> versions;
+        CancellationToken processingToken;
 
         lock (_assignmentLock)
         {
             if (!IsStartedAndNotStopping())
                 return ValueTask.CompletedTask;
+
+            processingToken = ProcessingToken;
 
             // Capture before enumerating offsets: enumeration itself may overlap a rebalance
             versions = new Dictionary<TopicPartition, long>(_assignmentVersions);
@@ -776,7 +778,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
                     _rollingBackPartitions.Contains(offset.TopicPartition) ||
                     !versions.TryGetValue(offset.TopicPartition, out long version) ||
                     _assignmentVersions.GetValueOrDefault(offset.TopicPartition) != version ||
-                    _channelsManager.GetChannel(offset.TopicPartition) is not { } channel)
+                    _channelsManager.GetChannel(offset.TopicPartition) is not { IsStopRequested: false } channel)
                 {
                     continue;
                 }
@@ -786,8 +788,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
                 partitions.Add(new RollbackPartition(offset.AsTopicPartitionOffset(), version));
             }
 
-            // Empty only if the client starts disconnecting between the filter above and the loop, since its status changes outside the
-            // assignment lock
+            // Empty if the channel requested the consumer to stop, which consumes the messages again once restarted, or if the client
+            // starts disconnecting between the filter above and the loop, since its status changes outside the assignment lock
             if (partitions.Count == 0)
                 return ValueTask.CompletedTask;
 
@@ -800,7 +802,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         // Stop the captured instances, never whichever channel now happens to occupy their partition keys
         Task stopping = Task.WhenAll(channels.Select(_channelsManager.StopChannelAsync).Append(pollCompleted));
 
-        Task.Run(() => RestartChannelsAfterRollbackAsync(stopping, partitions)).FireAndForget();
+        // Not tracked by the incarnations of the channels, whose end it waits for
+        Task.Run(() => RestartChannelsAfterRollbackAsync(stopping, partitions, processingToken)).FireAndForget();
 
         return ValueTask.CompletedTask;
     }
@@ -888,7 +891,10 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
     [SuppressMessage("Critical Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Concurrency-sensitive channels restart, where splitting would obscure the stop and restart ordering")]
-    private async Task RestartChannelsAfterRollbackAsync(Task stopping, IReadOnlyCollection<RollbackPartition> partitions)
+    private async Task RestartChannelsAfterRollbackAsync(
+        Task stopping,
+        IReadOnlyCollection<RollbackPartition> partitions,
+        CancellationToken processingToken)
     {
         try
         {
@@ -965,7 +971,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             }
 
             _logger.LogConsumerStartError(this, ex);
-            await TriggerReconnectAsync().ConfigureAwait(false);
+            RequestHandler.RequestReconnect(processingToken);
         }
     }
 
@@ -1056,7 +1062,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         !channel.ReadCancellationToken.IsCancellationRequested && channel.InstanceId == channelInstanceId &&
         _channelsManager.GetChannel(topicPartition) == channel;
 
-    // The notification runs in its own task: it's triggered by the polling, the reading or the commit, which the disconnect waits for
+    // The notification runs in its own task: it's triggered by the polling, the reading or the commit, which the disconnect waits for. It
+    // isn't tracked by their incarnation for the same reason.
     private void NotifyIfCaughtUp(CatchUpTracker.CaughtUpNotification? notification)
     {
         if (notification != null)

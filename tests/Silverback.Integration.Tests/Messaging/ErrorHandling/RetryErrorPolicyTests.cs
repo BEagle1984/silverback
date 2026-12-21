@@ -333,7 +333,7 @@ public class RetryErrorPolicyTests
         {
             InitialDelay = TimeSpan.FromMilliseconds(10)
         }.Build(serviceProvider);
-        IConsumer consumer = Substitute.For<IConsumer>();
+        IConsumer consumer = RequestHandlingConsumer.CreateSubstitute();
         InboundEnvelope envelope = new(
             "hey oh!",
             new MemoryStream(),
@@ -351,7 +351,7 @@ public class RetryErrorPolicyTests
 
         // The message can't be retried without rolling back: the consumer is reconnected instead, without delaying the retry
         result.ShouldBeTrue();
-        await consumer.Received(1).TriggerReconnectAsync();
+        consumer.ShouldHaveReceivedReconnectRequest();
         logger.Received(LogLevel.Warning, typeof(InvalidOperationException), eventId: 1061, exceptionMessage: "Rollback failed.");
         logger.DidNotReceive(LogLevel.Trace, null, eventId: 1999);
     }
@@ -360,7 +360,7 @@ public class RetryErrorPolicyTests
     public async Task HandleErrorAsync_ShouldNotTriggerReconnect_WhenRollbackSucceeds()
     {
         IErrorPolicyImplementation policy = new RetryErrorPolicy().Build(_serviceProvider);
-        IConsumer consumer = Substitute.For<IConsumer>();
+        IConsumer consumer = RequestHandlingConsumer.CreateSubstitute();
         InboundEnvelope envelope = new(
             "hey oh!",
             new MemoryStream(),
@@ -374,7 +374,7 @@ public class RetryErrorPolicyTests
             new InvalidOperationException("test"));
 
         result.ShouldBeTrue();
-        await consumer.DidNotReceive().TriggerReconnectAsync();
+        consumer.ShouldNotHaveReceivedReconnectRequest();
     }
 
     [Fact]

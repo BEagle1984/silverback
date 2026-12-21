@@ -22,7 +22,6 @@ namespace Silverback.Tests.Integration.Kafka.Messaging.Broker;
 public partial class KafkaConsumerTests
 {
     [Fact]
-    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     public async Task Start_ShouldStopLoopAndDisconnect_WhenRestoringPartitionsFails()
     {
         await using PollHarness harness = new();
@@ -33,14 +32,6 @@ public partial class KafkaConsumerTests
         await harness.DeliverAsync((0, 0));
         await active.Started.Task.WaitAsync(Timeout);
 
-        TaskCompletionSource<bool> disconnected = NewSignal();
-        harness.Client.DisconnectAsync().Returns(_ =>
-        {
-            disconnected.TrySetResult(true);
-
-            return ValueTask.CompletedTask;
-        });
-
         harness.Client.When(client => client.Seek(Arg.Any<TopicPartitionOffset>()))
             .Do(_ => throw new InvalidOperationException("Seek failed"));
 
@@ -48,7 +39,7 @@ public partial class KafkaConsumerTests
         await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
 
-        await disconnected.Task.WaitAsync(Timeout);
+        await harness.Disconnected.Task.WaitAsync(Timeout);
         await harness.PollingStopped.WaitAsync(Timeout);
 
         harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0)]);
@@ -57,9 +48,11 @@ public partial class KafkaConsumerTests
         await harness.Client.Received(1).DisconnectAsync();
     }
 
-    [Fact]
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The seek is awaited before the harness is disposed.")]
-    public async Task Start_ShouldStopLoopWithoutError_WhenRestoringPartitionsFailsWhileStopping()
+    public async Task Start_ShouldStopLoopWithoutError_WhenRestoringPartitionsFailsWhileStopping(bool isStopRequested)
     {
         await using PollHarness harness = new();
         await harness.StartAsync(0);
@@ -69,11 +62,21 @@ public partial class KafkaConsumerTests
         await harness.DeliverAsync((0, 0));
         await active.Started.Task.WaitAsync(Timeout);
 
-        // The consume loop is stopped while it is seeking, so the resulting exception is expected
+        // The consume loop is stopped while it is seeking, or is about to be because a channel requested the stop, so the resulting
+        // exception is expected
         TaskCompletionSource<Task> stopRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
         harness.Client.When(client => client.Seek(Arg.Any<TopicPartitionOffset>())).Do(_ =>
         {
-            stopRequested.TrySetResult(harness.StopPollingAsync());
+            if (isStopRequested)
+            {
+                harness.Consumer.RequestHandler.RequestStop(null, harness.Consumer.RequestHandler.ProcessingToken);
+                stopRequested.TrySetResult(harness.Disconnected.Task);
+            }
+            else
+            {
+                stopRequested.TrySetResult(harness.StopPollingAsync());
+            }
+
             throw new InvalidOperationException("Seek failed");
         });
 
@@ -82,11 +85,12 @@ public partial class KafkaConsumerTests
 
         Task stopping = await stopRequested.Task.WaitAsync(Timeout);
         await stopping.WaitAsync(Timeout);
+        await harness.PollingStopped.WaitAsync(Timeout);
 
         harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0)]);
         harness.Logs.ShouldContain(log => log.StartsWith("Consuming canceled", StringComparison.Ordinal));
         harness.Errors.ShouldBeEmpty();
-        await harness.Client.DidNotReceive().DisconnectAsync();
+        await harness.Client.Received(isStopRequested ? 1 : 0).DisconnectAsync();
     }
 
     [Fact]

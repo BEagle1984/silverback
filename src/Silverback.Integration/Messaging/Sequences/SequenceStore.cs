@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Silverback.Diagnostics;
+using Silverback.Messaging.Broker;
 using Silverback.Messaging.Sequences.Unbounded;
 using Silverback.Util;
 
@@ -35,6 +36,9 @@ internal sealed class SequenceStore : ISequenceStore
     // The reading of the channel owning the store was canceled (e.g. to stop the consumer, roll back or revoke the partition): the
     // messages being processed are consumed again (or by another consumer) and must not start new sequences
     public bool IsReadingCanceled => _isReadingCanceled?.Invoke() ?? false;
+
+    // The current life of the channel owning the store, or null if the channel isn't reading yet
+    public ChannelIncarnation? Incarnation { get; set; }
 
     public int Count
     {

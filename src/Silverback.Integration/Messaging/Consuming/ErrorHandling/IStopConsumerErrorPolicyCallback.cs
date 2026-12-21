@@ -17,6 +17,9 @@ public interface IStopConsumerErrorPolicyCallback : IErrorPolicyCallback
     ///     <see cref="StopConsumerErrorPolicy" /> is applied or because no other policy could handle the error (e.g. after
     ///     the maximum number of retries has been reached).
     /// </summary>
+    /// <remarks>
+    ///     It's also called if the stop is then ignored because the consumer was stopped in the meantime (e.g. by the user).
+    /// </remarks>
     /// <param name="envelope">
     ///     The envelope containing the message that couldn't be processed. Check <see cref="IInboundEnvelope.IsDeserialized" />
     ///     before using the <see cref="IEnvelope.Message" />, since the error could have occurred before or during the deserialization.

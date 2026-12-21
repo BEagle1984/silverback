@@ -261,10 +261,11 @@ public class SequenceStoreTests
     public async Task DisposeAsync_ShouldAbortPendingSequencesOnlyOnce_WhenDisposedTwice()
     {
         SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(sequenceStore: store);
         ISequence sequence = Substitute.For<ISequence>();
         sequence.SequenceId.Returns("aaa");
         sequence.IsPending.Returns(true);
-        sequence.Context.Returns(ConsumerPipelineContextHelper.CreateSubstitute(sequenceStore: store));
+        sequence.Context.Returns(context);
         await store.AddAsync(sequence);
 
         await store.DisposeAsync();

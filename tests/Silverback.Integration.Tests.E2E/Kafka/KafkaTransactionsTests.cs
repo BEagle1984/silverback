@@ -1,8 +1,10 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -638,5 +640,82 @@ public class KafkaTransactionsTests : KafkaTests
 
         await Helper.WaitUntilAllMessagesAreConsumedAsync();
         Helper.Spy.InboundEnvelopes.Count.ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task KafkaTransactions_ShouldSendOffsetsToTransactionAndCommit_WhenReconnectIsTriggeredMeanwhile()
+    {
+        TaskCompletionSource processing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseProcessing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int processedInputMessages = 0;
+        int committedOutputMessages = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddProducer(producer => producer
+                    .EnableTransactions("transactional-id")
+                    .Produce<TestEventTwo>(endpoint => endpoint.ProduceTo("output")))
+                .AddProducer(producer => producer
+                    .Produce<TestEventOne>(endpoint => endpoint.ProduceTo("input")))
+                .AddConsumer("input-consumer", consumer => consumer
+                    .WithGroupId("input")
+                    .SendOffsetsToTransaction()
+                    .CommitOffsetEach(1)
+                    .Consume(endpoint => endpoint.ConsumeFrom("input")))
+                .AddConsumer(consumer => consumer
+                    .WithGroupId("output")
+                    .Consume<TestEventTwo>(endpoint => endpoint.ConsumeFrom("output"))))
+            .AddDelegateSubscriber<TestEventOne, IPublisher>(HandleInput)
+            .AddDelegateSubscriber<TestEventTwo>(HandleOutput));
+
+        async ValueTask HandleInput(TestEventOne eventOne, IPublisher publisher)
+        {
+            Interlocked.Increment(ref processedInputMessages);
+            using IKafkaTransaction transaction = publisher.InitKafkaTransaction();
+            await publisher.PublishEventAsync(new TestEventTwo { ContentEventTwo = eventOne.ContentEventOne });
+            processing.TrySetResult();
+            await releaseProcessing.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            transaction.Commit();
+        }
+
+        void HandleOutput(TestEventTwo dummy) => Interlocked.Increment(ref committedOutputMessages);
+
+        IPublisher publisher = Host.ServiceProvider.GetRequiredService<IPublisher>();
+        await publisher.PublishEventAsync(new TestEventOne());
+        await processing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // The client stays connected until the processing completes, which still needs it to send the offsets
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>()
+            .Single(consumer => consumer.Name == "input-consumer");
+        bool isDisconnecting = false;
+        ((BrokerClient)consumer.Client).Disconnecting.AddHandler(_ =>
+        {
+            isDisconnecting = true;
+            return ValueTask.CompletedTask;
+        });
+
+        try
+        {
+            await consumer.TriggerReconnectAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            await Task.Delay(100);
+            isDisconnecting.ShouldBeFalse();
+        }
+        finally
+        {
+            releaseProcessing.SetResult();
+        }
+
+        await AsyncTestingUtil.WaitAsync(() => committedOutputMessages >= 1 && isDisconnecting && consumer.Client.Status == ClientStatus.Initialized);
+        await publisher.PublishEventAsync(new TestEventOne());
+        await AsyncTestingUtil.WaitAsync(() => committedOutputMessages >= 2);
+
+        processedInputMessages.ShouldBe(2);
+        committedOutputMessages.ShouldBe(2);
+        Helper.GetConsumerGroup("input").GetCommittedOffsetsCount("input").ShouldBe(2);
     }
 }

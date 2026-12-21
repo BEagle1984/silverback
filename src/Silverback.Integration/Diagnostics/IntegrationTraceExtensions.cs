@@ -535,7 +535,7 @@ internal static partial class IntegrationTraceExtensions
     [LoggerMessage(
         IntegrationLogEvents.TracingEventId,
         LogLevel.Trace,
-        "Ignoring the stop request: the processing was already canceled. | ConsumerName: {ConsumerName}",
+        "Ignoring the stop request: the consumer was already stopped or the message isn't assigned to it anymore. | ConsumerName: {ConsumerName}",
         EventName = "Silverback.Integration_Tracing_ConsumerStopIgnored")]
     private static partial void ConsumerStopIgnored(ILogger logger, string consumerName);
 
@@ -549,7 +549,7 @@ internal static partial class IntegrationTraceExtensions
     [LoggerMessage(
         IntegrationLogEvents.TracingEventId,
         LogLevel.Trace,
-        "Ignoring the reconnect request: the consumer is stopped or being stopped. | ConsumerName: {ConsumerName}",
+        "Ignoring the reconnect request: the consumer is stopped or already being stopped. | ConsumerName: {ConsumerName}",
         EventName = "Silverback.Integration_Tracing_ConsumerReconnectIgnored")]
     private static partial void ConsumerReconnectIgnored(ILogger logger, string consumerName);
 
@@ -612,7 +612,7 @@ internal static partial class IntegrationTraceExtensions
     [LoggerMessage(
         IntegrationLogEvents.TracingEventId,
         LogLevel.Trace,
-        "Ignoring processing loop startup of channel {Channel} (still reading) | ConsumerName: {ConsumerName}",
+        "Ignoring processing loop startup of channel {Channel} (still reading or stop requested) | ConsumerName: {ConsumerName}",
         EventName = "Silverback.Integration_Tracing_ChannelProcessingLoopStartupIgnored")]
     private static partial void ChannelProcessingLoopStartupIgnored(ILogger logger, string channel, string consumerName);
 
@@ -683,7 +683,7 @@ internal static partial class IntegrationTraceExtensions
     [LoggerMessage(
         IntegrationLogEvents.TracingEventId,
         LogLevel.Trace,
-        "All policies have been applied but the message(s) couldn't be successfully processed. The client will be disconnected. | EndpointName: {EndpointName}, BrokerMessageId: {BrokerMessageId}",
+        "All policies have been applied but the message(s) couldn't be successfully processed. The client will be disconnected, unless the consumer was already stopped. | EndpointName: {EndpointName}, BrokerMessageId: {BrokerMessageId}",
         EventName = "Silverback.Integration_Tracing_AllErrorPoliciesApplied")]
     private static partial void AllErrorPoliciesApplied(ILogger logger, string endpointName, string brokerMessageId);
 

@@ -81,6 +81,64 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
+    public async Task OnRecordReadAsync_ShouldNotCatchUp_WhenStopIsRequestedWhileLastRecordIsRead()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.Disconnect });
+        TaskCompletionSource<bool> processing = NewSignal();
+        TaskCompletionSource<bool> releaseProcessing = NewSignal();
+        harness.OnMessage = async (_, _) =>
+        {
+            // Not canceled by the request, for the record to be read completely
+            processing.TrySetResult(true);
+            await releaseProcessing.Task.WaitAsync(Timeout, CancellationToken.None);
+        };
+        await harness.StartAsync(0);
+        await harness.DeliverAsync((0, 0));
+        await harness.DeliverEndOfPartitionAsync(0, 1);
+        await processing.Task.WaitAsync(Timeout);
+
+        try
+        {
+            // The state of an accepted stop request that isn't carried out yet: the messages that aren't committed are consumed again
+            // when the client is connected again
+            PartitionChannel channel = harness.GetChannel(0);
+            harness.Consumer.CancelProcessingTokenForTest();
+            releaseProcessing.TrySetResult(true);
+            await channel.ReadTask.WaitAsync(Timeout);
+
+            channel.ReadCancellationToken.IsCancellationRequested.ShouldBeFalse();
+            harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+        }
+        finally
+        {
+            releaseProcessing.TrySetResult(true);
+        }
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The hook runs before the harness is disposed")]
+    public async Task OnRecordReadAsync_ShouldNotCatchUp_WhenStopIsRequestedWhileCheckingLastRecord()
+    {
+        await using PipelineHarness harness = new(CatchUpMode.Disconnect);
+        await harness.StartAsync(0);
+        harness.SkipCommit(0, 0);
+        TaskCompletionSource<bool> gate = harness.Block(0, 0);
+
+        // E.g. a batch that failed while the last record is being checked: it isn't in the store anymore. The state of an accepted stop
+        // request that isn't carried out yet.
+        harness.BeforeCatchUpUpdate(0, 0, _ => harness.Consumer.CancelProcessingTokenForTest());
+
+        await harness.DeliverAsync((0, 0));
+        await harness.DeliverEndOfPartitionAsync(0, 1);
+        gate.TrySetResult(true);
+
+        // The reading isn't stopped yet
+        await PollHarness.WaitUntilAsync(() => harness.Logs.Any(log =>
+            log.Message.StartsWith("Exited processing loop of channel topic[0]", StringComparison.Ordinal)));
+        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task OnRecordReadAsync_ShouldCatchUp_WhenEndOfPartitionIsReadAfterLastRecordThatIsNeverCommitted()
     {
         await using PipelineHarness harness = new(CatchUpMode.KeepConsuming, independent: false);

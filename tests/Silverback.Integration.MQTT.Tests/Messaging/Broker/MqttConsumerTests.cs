@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -528,7 +529,6 @@ public partial class MqttConsumerTests
         harness.Behavior.ReleaseFirst.TrySetResult(true);
         await stopping.WaitAsync(ReconnectTimeout);
 
-        harness.Behavior.IsStopRequestCompleted.ShouldBeTrue();
         harness.Behavior.Processed.ShouldBeEmpty();
         harness.Acknowledged.ShouldBeEmpty();
 
@@ -542,6 +542,9 @@ public partial class MqttConsumerTests
             new Acknowledgement(0, 1, 1),
             new Acknowledgement(1, 1, 1)
         ]);
+
+        // The request of the processing already canceled by the user was ignored
+        harness.Client.Status.ShouldBe(ClientStatus.Initialized);
     }
 
     [Fact]
@@ -623,6 +626,71 @@ public partial class MqttConsumerTests
         harness.Acknowledged.ShouldAllBe(acknowledgement => acknowledgement.ReceivedConnection == acknowledgement.AcknowledgedConnection);
         harness.Acknowledged.ShouldBe([new Acknowledgement(2, 2, 2)]);
         harness.Disconnections.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RequestStop_ShouldBeIgnoredAndLetConsumerRecover_WhenProcessingFailsAfterReconnection(bool isConnectionLost)
+    {
+        await using ReconnectConsumerHarness harness = new(MqttQualityOfServiceLevel.AtLeastOnce);
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await harness.Behavior.FirstStarted.Task.WaitAsync(ReconnectTimeout);
+        CancellationToken processingToken = harness.Consumer.RequestHandler.ProcessingToken;
+
+        Task reconnecting = Task.CompletedTask;
+
+        if (isConnectionLost)
+            harness.LoseConnection();
+        else
+            reconnecting = harness.Client.ReconnectAsync().AsTask();
+
+        // The processing canceled by the lost connection fails before the consumer is started again
+        await harness.Behavior.Stopping.Task.WaitAsync(ReconnectTimeout);
+        harness.Consumer.RequestHandler.RequestStop(null, processingToken);
+
+        harness.Behavior.ReleaseFirst.TrySetResult(true);
+        await harness.Reconnected.Task.WaitAsync(ReconnectTimeout);
+        await reconnecting.WaitAsync(ReconnectTimeout);
+
+        // Or afterwards
+        harness.Consumer.RequestHandler.RequestStop(null, processingToken);
+        await harness.DeliverAsync(2);
+        await harness.Behavior.FreshMessageProcessed.Task.WaitAsync(ReconnectTimeout);
+
+        harness.Client.Status.ShouldBe(ClientStatus.Initialized);
+
+        // The current processing can still stop it
+        harness.Consumer.RequestHandler.RequestStop(null, harness.Consumer.RequestHandler.ProcessingToken);
+        await AsyncTestingUtil.WaitAsync(() => harness.Client.Status == ClientStatus.Disconnected, ReconnectTimeout);
+
+        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task StartAsync_ShouldReadFromAllChannelsAfterReconnection_WhenConnectionIsLost(int degreeOfParallelism)
+    {
+        await using ReconnectConsumerHarness harness = new(MqttQualityOfServiceLevel.AtLeastOnce, degreeOfParallelism);
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await harness.Behavior.FirstStarted.Task.WaitAsync(ReconnectTimeout);
+        harness.LoseConnection();
+        await harness.Behavior.Stopping.Task.WaitAsync(ReconnectTimeout);
+
+        // The processing canceled by the lost connection is still running
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(ReconnectTimeout);
+        harness.Behavior.ReleaseFirst.TrySetResult(true);
+        await harness.Reconnected.Task.WaitAsync(ReconnectTimeout);
+
+        await harness.DeliverAsync(1);
+        await harness.DeliverAsync(2);
+
+        await harness.Behavior.BufferedMessageProcessed.Task.WaitAsync(ReconnectTimeout);
+        await harness.Behavior.FreshMessageProcessed.Task.WaitAsync(ReconnectTimeout);
+        harness.Client.Status.ShouldBe(ClientStatus.Initialized);
     }
 
     [Fact]
@@ -834,6 +902,57 @@ public partial class MqttConsumerTests
         act.ShouldNotThrow();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "The substitute returns the current state")]
+    public async Task Constructor_ShouldStartConsumerOnceClientIsInitializedAndConnected(bool isInitializedFirst)
+    {
+        MqttClientConfiguration configuration = new MqttClientConfigurationBuilder(Substitute.For<IServiceProvider>())
+            .ConnectViaTcp("test-broker")
+            .Consume(endpoint => endpoint.ConsumeFrom("topic"))
+            .Build();
+        bool isConnected = false;
+        IMqttClient nativeClient = Substitute.For<IMqttClient>();
+        nativeClient.IsConnected.Returns(_ => isConnected);
+
+        // The events of the connection are raised by the test
+        nativeClient.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>()).Returns(async call =>
+        {
+            await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+
+            return new MqttClientConnectResult();
+        });
+        await using MqttClientWrapper client = new(
+            "test",
+            nativeClient,
+            configuration,
+            Substitute.For<IBrokerClientCallbacksInvoker>(),
+            TimeProvider.System,
+            Substitute.For<ISilverbackLogger>());
+        IBrokerBehaviorsProvider<IConsumerBehavior> behaviors = Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>();
+        behaviors.GetBehaviorsList().Returns([]);
+        using FinalizableMqttConsumer consumer = new(
+            client,
+            configuration,
+            behaviors,
+            ServiceProviderHelper.GetSubstitute(),
+            Substitute.For<ISilverbackLogger<MqttConsumer>>());
+
+        // The native client connects in the background and can notify it before the client is initialized
+        await client.Connected.InvokeAsync(client);
+        consumer.Started.ShouldBeFalse();
+
+        await client.ConnectAsync().AsTask().WaitAsync(BackpressureTimeout);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+        consumer.Started.ShouldBeFalse();
+
+        isConnected = true;
+        await (isInitializedFirst ? client.Connected : client.Initialized).InvokeAsync(client);
+        consumer.Started.ShouldBeTrue();
+        isConnected = false;
+    }
+
     [Fact]
     public async Task Dispose_ShouldReleaseClientOnlyWhenDisposing()
     {
@@ -841,9 +960,11 @@ public partial class MqttConsumerTests
             .ConnectViaTcp("test-broker")
             .Consume(endpoint => endpoint.ConsumeFrom("topic"))
             .Build();
+        IMqttClient nativeClient = Substitute.For<IMqttClient>();
+        nativeClient.IsConnected.Returns(true);
         await using MqttClientWrapper client = new(
             "test",
-            Substitute.For<IMqttClient>(),
+            nativeClient,
             configuration,
             Substitute.For<IBrokerClientCallbacksInvoker>(),
             TimeProvider.System,
@@ -859,13 +980,13 @@ public partial class MqttConsumerTests
 
         consumer.DisposeFromFinalizer();
 
-        // The consumer still handles the Connected event, starting and failing since the client isn't initialized
-        AggregateException exception = await Should.ThrowAsync<AggregateException>(() => client.Connected.InvokeAsync(client).AsTask());
+        // The consumer still handles the Initialized event, starting and failing since the client isn't initialized
+        AggregateException exception = await Should.ThrowAsync<AggregateException>(() => client.Initialized.InvokeAsync(client).AsTask());
         exception.InnerExceptions.ShouldHaveSingleItem().ShouldBeOfType<InvalidOperationException>();
 
         consumer.Dispose();
 
-        await Should.NotThrowAsync(() => client.Connected.InvokeAsync(client).AsTask());
+        await Should.NotThrowAsync(() => client.Initialized.InvokeAsync(client).AsTask());
     }
 
     [Fact]
@@ -1298,8 +1419,6 @@ public partial class MqttConsumerTests
 
         public bool RollbackCanceledProcessing { get; set; }
 
-        public bool IsStopRequestCompleted { get; private set; }
-
         public int CanceledAttempts => _canceledAttempts;
 
         public TaskCompletionSource<bool> CanceledProcessingRetried { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1341,7 +1460,7 @@ public partial class MqttConsumerTests
                     if (RollbackFirstAttempt && Interlocked.Exchange(ref _isFirstAttemptRolledBack, 1) == 0)
                     {
                         if (StopBeforeRollback)
-                            await RequestStopAsync(context);
+                            context.Incarnation.RequestStop(context.Envelope.BrokerMessageIdentifier);
 
                         await context.Consumer.RollbackAsync(context.Envelope.BrokerMessageIdentifier);
                         return;
@@ -1386,16 +1505,6 @@ public partial class MqttConsumerTests
                 else if (number == 2)
                     FreshMessageProcessed.TrySetResult(true);
             }
-        }
-
-        // Stop without waiting for the processing itself, as the error policies do when the processing fails
-        private async Task RequestStopAsync(ConsumerPipelineContext context)
-        {
-            Task stopRequest = context.Consumer.StopAsync(context.Envelope.BrokerMessageIdentifier, false).AsTask();
-
-            // Bounded, not to deadlock the test when the stop request waits for the stop in progress
-            await Task.WhenAny(stopRequest, Task.Delay(TimeSpan.FromSeconds(2), CancellationToken.None));
-            IsStopRequestCompleted = stopRequest.IsCompletedSuccessfully;
         }
     }
 
@@ -1506,6 +1615,8 @@ public partial class MqttConsumerTests
             : base("test", client, configuration, behaviorsProvider, serviceProvider, logger)
         {
         }
+
+        public bool Started => IsStarted;
 
         public void DisposeFromFinalizer() => Dispose(false);
     }

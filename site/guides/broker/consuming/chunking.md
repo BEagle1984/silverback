@@ -18,6 +18,8 @@ No special configuration is required on the consumer to support chunked messages
 
 > [!Note]
 > All chunks belonging to the same message are acknowledged/committed at once, when the full message has been reassembled and processed by the subscriber. Similarly, when an exception is thrown, the error policy is applied to all chunks.
+>
+> If the subscriber of a <xref:Silverback.Messaging.Messages.BinaryMessage> returns without reading its `Content` to the end while the consumer is stopping, the message isn't committed and is consumed again.
 
 > [!Important]
 > The chunks belonging to the same message are expected to be contiguous and in strict order. When using Kafka, the chunks belonging to the same message must also be in the same partition, with no other message in between, and the partitions must be processed independently (the default): chunking isn't supported with `ProcessAllPartitionsTogether`, since the chunks would be interleaved with the messages of the other partitions (see [Interleaved or Missing Chunks](#interleaved-or-missing-chunks)).

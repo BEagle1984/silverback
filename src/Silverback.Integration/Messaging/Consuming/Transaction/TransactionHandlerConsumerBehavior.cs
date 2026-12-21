@@ -227,61 +227,6 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
             await processingTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
-    // The error handling of the failed sequence stopped the consumer, because the error policies don't handle the error or the error
-    // handling failed (see ConsumerTransactionManager.TryStopConsumerAsync, which ignores the stop requested by a stale processing): the
-    // client must be disconnected as well, as when the exception reaches the reader (see ConsumerChannelsManager), but no reader rethrows
-    // it when no reader awaits the sequence (e.g., a batch completed by its max wait time, or ended by a chunked message, which the
-    // processing of its chunk sequence adds)
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Logged by DisconnectAsync")]
-    private static void DisconnectIfStoppedByErrorHandling(ISequence sequence, ISequence? ownedOuterSequence)
-    {
-        ConsumerTransactionManager? transactionManager = GetTransactionManagerIfStoppedByErrorHandling(sequence) ??
-                                                         (ownedOuterSequence != null
-                                                             ? GetTransactionManagerIfStoppedByErrorHandling(ownedOuterSequence)
-                                                             : null);
-
-        if (transactionManager == null)
-            return;
-
-        IConsumer consumer = sequence.Context.Consumer;
-        int? stoppedConsumerStartGeneration = transactionManager.StoppedConsumerStartGeneration;
-
-        // On another thread, since the disconnection waits for the readers to stop, while this continuation might run synchronously in the
-        // abort of the sequence, which a reader might be waiting for. The consumer restarted after the stop isn't disconnected, unless
-        // the stop failed (and the start generation is unknown).
-        Task.Run(
-                async () =>
-                {
-                    try
-                    {
-                        if (consumer is IStopOnFailureConsumer stopOnFailureConsumer && stoppedConsumerStartGeneration != null)
-                        {
-                            await stopOnFailureConsumer.DisconnectAfterStopOnFailureAsync(stoppedConsumerStartGeneration.Value)
-                                .ConfigureAwait(false);
-                        }
-                        else
-                        {
-                            await consumer.Client.DisconnectAsync().ConfigureAwait(false);
-                        }
-                    }
-                    catch (Exception)
-                    {
-                        // Logged by DisconnectAsync
-                    }
-                },
-                CancellationToken.None)
-            .FireAndForget();
-    }
-
-    // The sequence was aborted because of an error and its error handling stopped the consumer (its processing might have been completed
-    // already, e.g., when it's a chunk sequence added to a batch, which completes it, failing afterwards). The sequence whose commit failed
-    // after the subscribers stopped enumerating it is aborted because of the error as well (see SequenceBase).
-    private static ConsumerTransactionManager? GetTransactionManagerIfStoppedByErrorHandling(ISequence sequence) =>
-        sequence.AbortReason == SequenceAbortReason.Error &&
-        sequence.Context.TransactionManager is ConsumerTransactionManager { IsConsumerStopped: true } transactionManager
-            ? transactionManager
-            : null;
-
     private async Task AwaitProcessedIfNecessaryAsync(ConsumerPipelineContext context)
     {
         // At the end of the sequence (or when the processing task exits prematurely), ensure that the
@@ -326,7 +271,7 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
     {
         Task? processingTask = context.ProcessingTask;
         ISequence sequence = context.GetRequiredSequence();
-        Task.Run(() => AwaitSequenceProcessingAsync(sequence, processingTask, cancellationToken), CancellationToken.None).FireAndForget();
+        context.Incarnation.RunAsync(() => AwaitSequenceProcessingAsync(sequence, processingTask, cancellationToken)).FireAndForget();
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception passed to AbortAsync")]
@@ -375,8 +320,8 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
                 else if (processedSequence.ParentSequence == null)
                 {
                     // Aborted while being completed (e.g., by its max wait time, elapsed after the subscriber returned, see
-                    // SequenceBase.CompleteAsync): await the abort, which commits it or handles the failure of the commit, before checking
-                    // whether its error handling stopped the consumer
+                    // SequenceBase.CompleteAsync): await the abort, which commits it or handles the failure of the commit, before disposing
+                    // the sequence
                     await processedSequence.AbortAsync(SequenceAbortReason.EnumerationAborted).ConfigureAwait(false);
                 }
             }
@@ -413,19 +358,11 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
         {
             try
             {
-                // Before disposing the sequences, which might throw (e.g., when a scoped service fails to dispose)
-                DisconnectIfStoppedByErrorHandling(sequence, ownedOuterSequence);
+                ownedOuterSequence?.Dispose();
             }
             finally
             {
-                try
-                {
-                    ownedOuterSequence?.Dispose();
-                }
-                finally
-                {
-                    sequence.Dispose();
-                }
+                sequence.Dispose();
             }
         }
     }

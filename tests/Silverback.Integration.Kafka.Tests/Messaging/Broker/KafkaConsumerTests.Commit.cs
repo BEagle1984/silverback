@@ -198,4 +198,44 @@ public partial class KafkaConsumerTests
         harness.Seeks.ShouldBeEmpty();
         harness.Resumes.ShouldBeEmpty();
     }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The restart is awaited before the harness is disposed")]
+    public async Task Rollback_ShouldNotReconnect_WhenLoadingStoredOffsetsFailsAndConsumerIsRestarted()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { ClientSideOffsetStore = new InMemoryKafkaOffsetStoreSettings() });
+        harness.OnMessage = (_, _) => Task.CompletedTask;
+        await harness.StartAsync(0);
+
+        await harness.DeliverAsync((0, 0));
+        await LifecycleHarness.WaitUntilAsync(() => harness.Handled.Count == 1);
+        KafkaOffset offset = harness.Handled.ShouldHaveSingleItem();
+
+        harness.BeforeStore = _ => throw new KafkaException(ErrorCode.Local_State);
+        await Should.ThrowAsync<KafkaException>(() => harness.Consumer.CommitAsync(offset).AsTask());
+        harness.BeforeStore = null;
+
+        harness.BeforeGetStore = () =>
+        {
+            harness.BeforeGetStore = null;
+
+            throw new InvalidOperationException("The offset store is unavailable.");
+        };
+
+        // The user restarts the consumer after the failure is found to be still relevant, but before the reconnection is requested
+        harness.OnLog = text =>
+        {
+            if (!text.StartsWith("Error occurred (re)starting", StringComparison.Ordinal))
+                return;
+
+            harness.OnLog = null;
+            harness.Consumer.StopAsync(false).AsTask().Wait(Timeout).ShouldBeTrue();
+            harness.Consumer.StartAsync().AsTask().Wait(Timeout).ShouldBeTrue();
+        };
+
+        await harness.Consumer.RollbackAsync(offset);
+        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog("Ignoring the reconnect request"));
+
+        await harness.Client.DidNotReceive().ReconnectAsync();
+    }
 }

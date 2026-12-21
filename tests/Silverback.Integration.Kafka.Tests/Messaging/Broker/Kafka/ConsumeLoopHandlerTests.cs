@@ -19,6 +19,7 @@ using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Consuming.KafkaOffsetStore;
+using Silverback.Tests.Integration.Kafka.TestTypes;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Broker.Kafka;
@@ -27,9 +28,15 @@ public class ConsumeLoopHandlerTests
 {
     private const string ConsumeLoopStartingEventName = "Silverback.Integration.Kafka_Tracing_ConsumeLoopStarting";
 
+    private const string ConsumeLoopStoppedEventName = "Silverback.Integration.Kafka_Tracing_ConsumeLoopStopped";
+
     private const string ConsumeLoopHandlerDisposingEventName = "Silverback.Integration.Kafka_Tracing_ConsumeLoopHandlerDisposing";
 
     private const string ConsumerReconnectTriggeredEventName = "Silverback.Integration_Tracing_ConsumerReconnectTriggered";
+
+    private const string ConsumerReconnectIgnoredEventName = "Silverback.Integration_Tracing_ConsumerReconnectIgnored";
+
+    private const string ConsumerStopIgnoredEventName = "Silverback.Integration_Tracing_ConsumerStopIgnored";
 
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
@@ -37,6 +44,7 @@ public class ConsumeLoopHandlerTests
     public async Task Start_ShouldNotStartAnotherLoop_WhenAlreadyConsuming()
     {
         using LoopFixture fixture = new();
+        await fixture.StartConsumerWithBlockedPollAsync();
 
         fixture.Handler.Start();
         Task stopping = fixture.Handler.Stopping;
@@ -50,7 +58,9 @@ public class ConsumeLoopHandlerTests
         await fixture.Handler.StopAsync().WaitAsync(Timeout);
 
         stopping.IsCompleted.ShouldBeTrue();
-        fixture.Logger.Count(ConsumeLoopStartingEventName).ShouldBe(1);
+
+        // The loop of the handler and the one of the consumer
+        fixture.Logger.Count(ConsumeLoopStartingEventName).ShouldBe(2);
     }
 
     [Fact]
@@ -68,6 +78,7 @@ public class ConsumeLoopHandlerTests
     public async Task WaitUntilCurrentPollCompletesAsync_ShouldCompleteAllWaits_WhenPendingPollCompletes()
     {
         using LoopFixture fixture = new();
+        await fixture.StartConsumerWithBlockedPollAsync();
         TaskCompletionSource<bool> pollEntered = NewSignal();
         using ManualResetEventSlim releasePoll = new();
         fixture.EnqueuePoll(() =>
@@ -109,6 +120,7 @@ public class ConsumeLoopHandlerTests
     public async Task Start_ShouldKeepPolling_WhenConsumeIsCanceledWhileNotStopping()
     {
         using LoopFixture fixture = new();
+        await fixture.StartConsumerWithBlockedPollAsync();
         OperationCanceledException exception = new("canceled poll");
         TaskCompletionSource<bool> nextPollStarted = NewSignal();
         fixture.EnqueuePoll(() => throw exception);
@@ -137,35 +149,237 @@ public class ConsumeLoopHandlerTests
         KafkaException exception = new(ErrorCode.Local_Fatal);
         fixture.EnqueuePoll(() => throw exception);
 
-        fixture.Handler.Start();
+        await fixture.StartConsumerAsync();
         await fixture.Disconnected.Task.WaitAsync(Timeout);
-        await fixture.Handler.Stopping.WaitAsync(Timeout);
+        await fixture.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await AsyncTestingUtil.WaitAsync(() => fixture.Logger.Count(ConsumeLoopStoppedEventName) > 0, Timeout);
 
         fixture.Logger.Exceptions(KafkaLogEvents.KafkaExceptionNoAutoRecovery.EventId.Name).ShouldBe([exception]);
         fixture.Logger.Count(KafkaLogEvents.KafkaExceptionAutoRecovery.EventId.Name).ShouldBe(0);
         fixture.Logger.Count(ConsumerReconnectTriggeredEventName).ShouldBe(0);
+        fixture.Logger.Count(ConsumeLoopStoppedEventName).ShouldBe(1);
         await fixture.Client.Received(1).DisconnectAsync();
     }
 
     [Fact]
-    public async Task Start_ShouldStopLoopAndTriggerReconnect_WhenNothingIsConsumedWithinStallDetectionThreshold()
+    public async Task Start_ShouldStopLoopAndReconnect_WhenNothingIsConsumedWithinStallDetectionThreshold()
     {
         using LoopFixture fixture = new(stallDetectionThreshold: TimeSpan.FromMilliseconds(1));
 
-        fixture.Handler.Start();
-        await fixture.Disconnected.Task.WaitAsync(Timeout);
-        await fixture.Handler.Stopping.WaitAsync(Timeout);
+        await fixture.StartConsumerAsync();
+        await fixture.Reconnected.Task.WaitAsync(Timeout);
+        await AsyncTestingUtil.WaitAsync(() => fixture.Logger.Count(ConsumeLoopStoppedEventName) > 0, Timeout);
 
         fixture.Logger.Count(KafkaLogEvents.StaleConsumer.EventId.Name).ShouldBe(1);
-        await AsyncTestingUtil.WaitAsync(() => fixture.Logger.Count(ConsumerReconnectTriggeredEventName) > 0, Timeout);
         fixture.Logger.Count(ConsumerReconnectTriggeredEventName).ShouldBe(1);
-        await fixture.Client.Received(1).DisconnectAsync();
+        fixture.Logger.Count(ConsumeLoopStoppedEventName).ShouldBe(1);
+        await fixture.Client.Received(1).ReconnectAsync();
+
+        // The client is disconnected by the reconnection only
+        await fixture.Client.DidNotReceive().DisconnectAsync();
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The polls complete before the disposal")]
+    public async Task Start_ShouldNotReconnect_WhenStallIsDetectedAfterConsumerWasRestarted()
+    {
+        using LoopFixture fixture = new(stallDetectionThreshold: TimeSpan.FromMilliseconds(1));
+        using ManualResetEventSlim releaseStalledPoll = new();
+        using ManualResetEventSlim releaseRestartedPoll = new();
+        Task stalledPolling = fixture.EnqueueBlockingPoll(releaseStalledPoll);
+        Task restartedPolling = fixture.EnqueueBlockingPoll(releaseRestartedPoll);
+        await fixture.StartConsumerAsync();
+
+        try
+        {
+            await stalledPolling.WaitAsync(Timeout);
+            await Task.Delay(10);
+
+            // The loop started by the restart waits for the stalled one
+            await fixture.RestartConsumerAsync();
+            releaseStalledPoll.Set();
+            await restartedPolling.WaitAsync(Timeout);
+
+            fixture.Logger.Count(KafkaLogEvents.StaleConsumer.EventId.Name).ShouldBe(1);
+            fixture.Logger.Count(ConsumerReconnectIgnoredEventName).ShouldBe(1);
+            await fixture.Client.DidNotReceive().ReconnectAsync();
+        }
+        finally
+        {
+            releaseStalledPoll.Set();
+
+            // Stopped first, not to detect a stall as soon as it's released
+            await fixture.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+            releaseRestartedPoll.Set();
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The poll completes before the disposal")]
+    public async Task Start_ShouldNeitherReconnectNorDisconnect_WhenHandlingResultFailsAfterConsumerWasStopped(
+        bool enableAutoRecovery,
+        bool isRestarted)
+    {
+        using LoopFixture fixture = new(enableAutoRecovery);
+        using ManualResetEventSlim releasePoll = new();
+        TaskCompletionSource<bool> pollStarted = NewSignal();
+        fixture.EnqueuePoll(() =>
+        {
+            pollStarted.TrySetResult(true);
+            releasePoll.Wait(Timeout);
+
+            // Without topic, to fail while tracking its offset
+            return new ConsumeResult<byte[]?, byte[]?>();
+        });
+        await fixture.StartConsumerAsync();
+
+        try
+        {
+            await pollStarted.Task.WaitAsync(Timeout);
+            await fixture.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+
+            if (isRestarted)
+                await fixture.StartConsumerAsync();
+        }
+        finally
+        {
+            releasePoll.Set();
+        }
+
+        await AsyncTestingUtil.WaitAsync(() => fixture.Logger.Count(ConsumeLoopStoppedEventName) > 0, Timeout);
+
+        // The stop isn't even requested, or it would be ignored and logged
+        fixture.Logger.Count(ConsumeLoopStoppedEventName).ShouldBe(1);
+        fixture.Logger.Count(KafkaLogEvents.KafkaExceptionNoAutoRecovery.EventId.Name).ShouldBe(enableAutoRecovery ? 0 : 1);
+        fixture.Logger.Count(KafkaLogEvents.KafkaExceptionAutoRecovery.EventId.Name).ShouldBe(enableAutoRecovery ? 1 : 0);
+        fixture.Logger.Count(ConsumerReconnectIgnoredEventName).ShouldBe(enableAutoRecovery ? 1 : 0);
+        fixture.Logger.Count(ConsumerStopIgnoredEventName).ShouldBe(0);
+        await fixture.Client.DidNotReceive().DisconnectAsync();
+        await fixture.Client.DidNotReceive().ReconnectAsync();
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The poll completes before the disposal")]
+    public async Task Start_ShouldNotRestorePartitions_WhenStopIsRequestedWhileWaitingForPreviousLoop()
+    {
+        using LoopFixture fixture = new();
+        using ManualResetEventSlim releasePoll = new();
+        int assignmentReads = 0;
+        Task polling = fixture.EnqueueBlockingPoll(releasePoll);
+        await fixture.StartConsumerAsync();
+
+        try
+        {
+            await polling.WaitAsync(Timeout);
+            await fixture.RestartConsumerAsync();
+            fixture.Client.Assignment.Returns(_ =>
+            {
+                Interlocked.Increment(ref assignmentReads);
+
+                return [];
+            });
+
+            // The state of an accepted stop request that isn't carried out yet
+            fixture.Consumer.CancelProcessingTokenForTest();
+            releasePoll.Set();
+            await AsyncTestingUtil.WaitAsync(() => fixture.Logger.Count(ConsumeLoopStoppedEventName) > 1, Timeout);
+
+            fixture.Logger.Count(ConsumeLoopStoppedEventName).ShouldBe(2);
+            assignmentReads.ShouldBe(0);
+        }
+        finally
+        {
+            releasePoll.Set();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The poll completes before the disposal")]
+    public async Task Start_ShouldNeitherReconnectNorDisconnect_WhenConsumeFailsAfterConsumerWasRestarted(bool enableAutoRecovery)
+    {
+        using LoopFixture fixture = new(enableAutoRecovery);
+        using ManualResetEventSlim releasePoll = new();
+        TaskCompletionSource<bool> pollStarted = NewSignal();
+        fixture.EnqueuePoll(() =>
+        {
+            pollStarted.TrySetResult(true);
+            releasePoll.Wait(Timeout);
+
+            throw new KafkaException(ErrorCode.Local_Fatal);
+        });
+        await fixture.StartConsumerAsync();
+
+        try
+        {
+            await pollStarted.Task.WaitAsync(Timeout);
+            await fixture.RestartConsumerAsync();
+        }
+        finally
+        {
+            releasePoll.Set();
+        }
+
+        await AsyncTestingUtil.WaitAsync(() => fixture.Logger.Count(ConsumeLoopStartingEventName) > 1, Timeout);
+
+        // The failure is caused by the stop
+        fixture.Logger.Count(ConsumeLoopStartingEventName).ShouldBe(2);
+        fixture.Logger.Count(ConsumeLoopStoppedEventName).ShouldBe(1);
+        fixture.Logger.Count(KafkaLogEvents.ConsumingCanceled.EventId.Name).ShouldBe(1);
+        fixture.Logger.Count(KafkaLogEvents.KafkaExceptionAutoRecovery.EventId.Name).ShouldBe(0);
+        fixture.Logger.Count(KafkaLogEvents.KafkaExceptionNoAutoRecovery.EventId.Name).ShouldBe(0);
+        await fixture.Client.DidNotReceive().DisconnectAsync();
+        await fixture.Client.DidNotReceive().ReconnectAsync();
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The poll completes before the disposal")]
+    public async Task Start_ShouldEndLoopWithoutHandlingFailure_WhenConsumeFailsBecauseStopIsRequested()
+    {
+        using LoopFixture fixture = new();
+        using ManualResetEventSlim releasePoll = new();
+        TaskCompletionSource<bool> pollStarted = NewSignal();
+        fixture.EnqueuePoll(() =>
+        {
+            pollStarted.TrySetResult(true);
+            releasePoll.Wait(Timeout);
+
+            throw new InvalidOperationException("The consumer is not connected.");
+        });
+        await fixture.StartConsumerAsync();
+
+        try
+        {
+            await pollStarted.Task.WaitAsync(Timeout);
+
+            // The state of an accepted stop request that isn't carried out yet
+            fixture.Consumer.CancelProcessingTokenForTest();
+            releasePoll.Set();
+
+            // The loop ends by itself, since the consumer isn't stopped yet
+            await AsyncTestingUtil.WaitAsync(() => fixture.Logger.Count(ConsumeLoopStoppedEventName) > 0, Timeout);
+            fixture.Logger.Count(ConsumeLoopStoppedEventName).ShouldBe(1);
+            fixture.Logger.Count(KafkaLogEvents.ConsumingCanceled.EventId.Name).ShouldBe(1);
+            fixture.Logger.Count(KafkaLogEvents.KafkaExceptionAutoRecovery.EventId.Name).ShouldBe(0);
+        }
+        finally
+        {
+            releasePoll.Set();
+        }
+
+        await fixture.Client.DidNotReceive().ReconnectAsync();
     }
 
     [Fact]
     public async Task Start_ShouldKeepPolling_WhenStallDetectionThresholdIsNotExceeded()
     {
         using LoopFixture fixture = new(stallDetectionThreshold: TimeSpan.FromHours(1));
+        await fixture.StartConsumerWithBlockedPollAsync();
 
         fixture.Handler.Start();
         await fixture.WaitForPollsAsync(3);
@@ -184,6 +398,8 @@ public class ConsumeLoopHandlerTests
 
         private readonly ConsumerChannelsManager _channels;
 
+        private readonly ManualResetEventSlim _releaseConsumerPoll = new();
+
         private int _pollsCount;
 
         [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
@@ -193,6 +409,8 @@ public class ConsumeLoopHandlerTests
             Client = Substitute.For<IConfluentConsumerWrapper>();
             Client.Initialized.Returns(new AsyncEvent<BrokerClient>());
             Client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
+            Client.Status.Returns(ClientStatus.Initialized);
+            Client.Assignment.Returns([]);
 
             Client.Consume(Arg.Any<TimeSpan>()).Returns(call =>
             {
@@ -208,9 +426,16 @@ public class ConsumeLoopHandlerTests
                 return ValueTask.CompletedTask;
             });
 
+            Client.ReconnectAsync().Returns(_ =>
+            {
+                Reconnected.TrySetResult(true);
+
+                return ValueTask.CompletedTask;
+            });
+
             IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
 
-            Consumer = new KafkaConsumer(
+            Consumer = new TestKafkaConsumer(
                 "consumer",
                 Client,
                 new KafkaConsumerConfiguration
@@ -239,7 +464,7 @@ public class ConsumeLoopHandlerTests
 
         public IConfluentConsumerWrapper Client { get; }
 
-        public KafkaConsumer Consumer { get; }
+        public TestKafkaConsumer Consumer { get; }
 
         public ConsumeLoopHandler Handler { get; }
 
@@ -247,7 +472,43 @@ public class ConsumeLoopHandlerTests
 
         public TaskCompletionSource<bool> Disconnected { get; } = NewSignal();
 
+        public TaskCompletionSource<bool> Reconnected { get; } = NewSignal();
+
+        // Starts the polling loop of the consumer, which isn't the one of the handler
+        public Task StartConsumerAsync() => Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+        // Lets only the handler take the next polls: its loop polls only while the consumer is started
+        public async Task StartConsumerWithBlockedPollAsync()
+        {
+            Task polling = EnqueueBlockingPoll(_releaseConsumerPoll);
+            await StartConsumerAsync();
+            await polling.WaitAsync(Timeout);
+            Interlocked.Exchange(ref _pollsCount, 0);
+        }
+
+        // Doesn't wait for the current poll of the loop being stopped
+        public async Task RestartConsumerAsync()
+        {
+            await Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+            await StartConsumerAsync();
+        }
+
         public void EnqueuePoll(Func<ConsumeResult<byte[]?, byte[]?>?> poll) => _polls.Add(poll);
+
+        // Returns a task completed when the poll starts
+        public Task EnqueueBlockingPoll(ManualResetEventSlim release)
+        {
+            TaskCompletionSource<bool> pollStarted = NewSignal();
+            EnqueuePoll(() =>
+            {
+                pollStarted.TrySetResult(true);
+                release.Wait(Timeout);
+
+                return null;
+            });
+
+            return pollStarted.Task;
+        }
 
         public async Task WaitForPollsAsync(int count)
         {
@@ -261,10 +522,12 @@ public class ConsumeLoopHandlerTests
 
         public void Dispose()
         {
+            _releaseConsumerPoll.Set();
             Handler.Dispose();
             _channels.Dispose();
             Consumer.Dispose();
             _polls.Dispose();
+            _releaseConsumerPoll.Dispose();
         }
     }
 

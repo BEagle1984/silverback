@@ -929,13 +929,16 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
         _isTimeoutTimerInitialized = true;
 
-        Task.Run(RunTimeoutLoopAsync).FireAndForget();
+        // Canceled only once the sequence is being completed or was aborted or disposed
+        CancellationToken cancellationToken = _addCancellationTokenSource.Token;
+
+        Context.Incarnation.RunAsync(() => RunTimeoutLoopAsync(cancellationToken)).FireAndForget();
     }
 
-    private async Task RunTimeoutLoopAsync()
+    private async Task RunTimeoutLoopAsync(CancellationToken cancellationToken)
     {
-        // Stop also when disposed, since a child sequence can be disposed by its parent while still pending
-        while (IsPending && !_isDisposed)
+        // The token also covers the child sequence disposed by its parent while still pending
+        while (IsPending && !cancellationToken.IsCancellationRequested)
         {
             DateTime expiration = _timeoutExpiration;
             bool isElapsed = IsTimeoutElapsed();
@@ -948,18 +951,18 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
                     return;
             }
 
-            // Wake up when the timeout elapses, re-reading the expiration that each message may have moved forward, but at least
-            // every second, to stop soon after the sequence ended. Once elapsed, the timeout is enforced again at the same interval,
-            // if the sequence is still pending (e.g. completing, or waiting for its other subscribers after a failure).
+            // Wake up when the timeout elapses, re-reading the expiration that each message may have moved forward, but at least every
+            // second: once elapsed, the timeout is enforced again at that interval, if the sequence is still pending (e.g. waiting for
+            // its other subscribers after a failure)
             TimeSpan interval = GetTimeoutCheckInterval();
-            Task wakeUpTask = _timeProvider.DelayAsync(interval);
+            Task wakeUpTask = _timeProvider.DelayAsync(interval, cancellationToken);
 
             // If the clock advanced before the delay started, the delay elapses after the expiration, or never when the clock of an
             // injected TimeProvider is frozen again: start over
             if (_timeoutExpiration != expiration || !isElapsed && (GetTimeoutCheckInterval() < interval || IsTimeoutElapsed()))
                 continue;
 
-            await wakeUpTask.ConfigureAwait(false);
+            await wakeUpTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
 
@@ -1003,6 +1006,15 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
             return false;
 
         _isAbortedWithParent = isAbortedWithParent;
+
+        // The subscribers may have returned just because their token was canceled, without processing the messages: roll the sequence back,
+        // as when they throw the cancellation, instead of committing it. The unbounded sequence leaves it to the message being added.
+        if (reason == SequenceAbortReason.EnumerationAborted &&
+            CompletesTransactionOnAbort &&
+            Context.StoppingToken.IsCancellationRequested)
+        {
+            reason = SequenceAbortReason.ConsumerAborted;
+        }
 
         // Set the completion source, the reason and the exception before switching the state, for the readers checking IsAborted
         // without the complete semaphore
@@ -1199,7 +1211,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     // already (e.g., a Committed handler threw): the error policies aren't applied and the consumer is just stopped then, as for a single
     // message (see TransactionHandlerConsumerBehavior). The commit exception is notified, and therefore rethrown to the reader awaiting the
     // sequence (if any).
-    // The cancellation requested by the consumer stop (an OperationCanceledException thrown while the processing token is canceled) isn't
+    // The cancellation requested by the consumer stop (an OperationCanceledException thrown while the stopping token is canceled) isn't
     // a failure, as for the completed sequence, which is then aborted as ConsumerAborted (see StopCancellationHelper.GetSequenceAbortReason):
     // the sequence is rolled back as when the consumer aborts it, without applying the error policies, logging the error or stopping the
     // consumer, which is already stopping. Like that abort, it returns false if the transaction was already committed to the consumer.

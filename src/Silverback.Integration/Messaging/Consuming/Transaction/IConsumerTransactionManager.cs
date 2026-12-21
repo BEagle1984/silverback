@@ -3,6 +3,7 @@
 
 using System;
 using System.Threading.Tasks;
+using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 
 namespace Silverback.Messaging.Consuming.Transaction;
@@ -86,6 +87,9 @@ public interface IConsumerTransactionManager
     /// </returns>
     /// <exception cref="InvalidOperationException">
     ///     The transaction was already committed (or is being committed) and <paramref name="throwIfAlreadyCommitted" /> is <c>true</c>.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     The consumer must be stopped but it isn't derived from <see cref="Consumer{TIdentifier}" />.
     /// </exception>
     Task<bool> RollbackAsync(
         Exception? exception,

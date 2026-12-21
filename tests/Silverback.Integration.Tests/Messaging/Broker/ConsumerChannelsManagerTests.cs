@@ -11,6 +11,7 @@ using NSubstitute;
 using Shouldly;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
+using Silverback.Tests.Types;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Messaging.Broker;
@@ -20,48 +21,75 @@ public class ConsumerChannelsManagerTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
     [Fact]
-    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
-    public async Task StartReading_ShouldNotifyReadingStoppedOnce_WhenReadingThrowsAndChannelIsRestartedWhileDisconnecting()
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked only before the disposal")]
+    public async Task StartReading_ShouldRequestStopBeforeNotifyingReadingStopped_WhenReadingThrows()
     {
         using ConsumerChannel<int> innerChannel = new(10, "test", Substitute.For<ISilverbackLogger>());
         RecordingChannel channel = new(innerChannel);
-
-        // Created without RunContinuationsAsynchronously, so that the failed loop resumes synchronously when the disconnection completes
-        TaskCompletionSource disconnection = new();
-        TaskCompletionSource<bool> disconnecting = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        IConsumer consumer = Substitute.For<IConsumer>();
-        consumer.Client.DisconnectAsync().Returns(_ =>
-        {
-            channel.Events.Enqueue("Disconnect");
-            disconnecting.TrySetResult(true);
-            return new ValueTask(disconnection.Task);
-        });
+        using CancellationTokenSource processingTokenSource = new();
+        RequestHandlingConsumer consumer = Substitute.For<RequestHandlingConsumer>();
+        consumer.ProcessingToken.Returns(processingTokenSource.Token);
+        consumer.When(substitute => substitute.RequestStop(Arg.Any<IBrokerMessageIdentifier?>(), Arg.Any<CancellationToken>()))
+            .Do(callInfo =>
+            {
+                channel.Events.Enqueue($"RequestStop({callInfo.ArgAt<CancellationToken>(1) == processingTokenSource.Token})");
+                processingTokenSource.Cancel();
+            });
 
         using FailingOnceConsumerChannelsManager manager = new(consumer, channel);
 
-        try
-        {
-            manager.StartReading();
-            await disconnecting.Task.WaitAsync(Timeout);
+        manager.StartReading();
 
-            // Like a reconnection or an assignment restarting the channel while the failed loop is disconnecting the client
-            manager.StartReading();
-            await manager.Restarted.Task.WaitAsync(Timeout);
+        // The stop isn't awaited
+        await channel.ReadTask.WaitAsync(Timeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+        channel.Events.ShouldBe(["RequestStop(True)", "NotifyReadingStopped(True)"]);
+        channel.ReadTask.IsCompleted.ShouldBeTrue();
 
-            // The failed loop runs to its end within this call
-            disconnection.SetResult();
+        // Carry out the request and start again
+        await manager.StopReadingAsync().WaitAsync(Timeout);
+        consumer.ProcessingToken.Returns(CancellationToken.None);
+        manager.StartReading();
+        await manager.Restarted.Task.WaitAsync(Timeout);
 
-            channel.Events.ShouldBe(["NotifyReadingStopped(True)", "Disconnect"]);
-            channel.ReadTask.IsCompleted.ShouldBeFalse();
+        channel.ReadTask.IsCompleted.ShouldBeFalse();
 
-            await manager.StopReadingAsync().WaitAsync(Timeout);
+        await manager.StopReadingAsync().WaitAsync(Timeout);
 
-            channel.Events.ShouldBe(["NotifyReadingStopped(True)", "Disconnect", "NotifyReadingStopped(False)"]);
-        }
-        finally
-        {
-            disconnection.TrySetResult();
-        }
+        channel.Events.ShouldBe(["RequestStop(True)", "NotifyReadingStopped(True)", "NotifyReadingStopped(False)"]);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked only before the disposal")]
+    public async Task StartReading_ShouldReadAgainOnlyOnceStopped_WhenStopIsRequestedByProcessing()
+    {
+        using ConsumerChannel<int> channel = new(10, "test", Substitute.For<ISilverbackLogger>());
+        RequestHandlingConsumer consumer = RequestHandlingConsumer.CreateSubstitute();
+        using StopRequestingConsumerChannelsManager manager = new(consumer, channel);
+
+        manager.StartReading();
+        await channel.ReadTask.WaitAsync(Timeout);
+
+        // The processing didn't throw: the reader ends without waiting for the stop to cancel the reading
+        manager.ReadCount.ShouldBe(1);
+        channel.ReadCancellationToken.IsCancellationRequested.ShouldBeFalse();
+
+        // Started again in the meantime (e.g. because another partition of the channel was assigned), it would skip the failed message
+        ChannelIncarnation? incarnation = channel.Incarnation;
+        manager.StartReading();
+        await channel.ReadTask.WaitAsync(Timeout);
+        channel.Incarnation.ShouldBeSameAs(incarnation);
+        manager.ReadCount.ShouldBe(1);
+
+        await manager.StopReadingAsync().WaitAsync(Timeout);
+
+        // Started again
+        using CancellationTokenSource processingTokenSource = new();
+        consumer.ProcessingToken.Returns(processingTokenSource.Token);
+        consumer.When(substitute => substitute.RequestStop(Arg.Any<IBrokerMessageIdentifier?>(), Arg.Any<CancellationToken>()))
+            .Do(_ => processingTokenSource.Cancel());
+        manager.StartReading();
+        await channel.ReadTask.WaitAsync(Timeout);
+        manager.ReadCount.ShouldBe(2);
     }
 
     [Fact]
@@ -167,7 +195,7 @@ public class ConsumerChannelsManagerTests
 
         public void Reset() => _innerChannel.Reset();
 
-        public bool StartReading() => _innerChannel.StartReading();
+        public bool StartReading(ChannelIncarnation incarnation) => _innerChannel.StartReading(incarnation);
 
         public Task StopReadingAsync() => _innerChannel.StopReadingAsync();
 
@@ -206,6 +234,31 @@ public class ConsumerChannelsManagerTests
 
             Restarted.TrySetResult(true);
             await channel.ReadAsync();
+        }
+    }
+
+    private sealed class StopRequestingConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel<int>>
+    {
+        private readonly ConsumerChannel<int> _channel;
+
+        public StopRequestingConsumerChannelsManager(IConsumer consumer, ConsumerChannel<int> channel)
+            : base(consumer, Substitute.For<ISilverbackLogger>())
+        {
+            _channel = channel;
+        }
+
+        public int ReadCount { get; private set; }
+
+        public void StartReading() => StartReading(_channel);
+
+        protected override IEnumerable<ConsumerChannel<int>> GetChannels() => [_channel];
+
+        protected override Task ReadChannelOnceAsync(ConsumerChannel<int> channel)
+        {
+            ReadCount++;
+            channel.Incarnation.ShouldNotBeNull().RequestStop();
+
+            return Task.CompletedTask;
         }
     }
 

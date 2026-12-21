@@ -10,8 +10,10 @@ using MQTTnet.Packets;
 using NSubstitute;
 using Shouldly;
 using Silverback.Diagnostics;
+using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Sequences;
+using Silverback.Tests.Types;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Mqtt.Messaging.Broker.Mqtt;
@@ -372,6 +374,60 @@ public class ConsumerChannelTests
     }
 
     [Fact]
+    public async Task NotifyReadingStoppedAsync_ShouldPutBackUnresolvedMessages_WhenReadingHasThrown()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        channel.StartReading(new ChannelIncarnation(Substitute.For<IConsumer>())).ShouldBeTrue();
+        ConsumedApplicationMessage[] messages = await WriteMessagesAsync(channel, 5);
+        await ReadMessagesAsync(channel, 4);
+        channel.MarkTracked(messages[0]);
+        channel.BeginAcknowledgment(messages[1]).ShouldBeTrue();
+        channel.FailAcknowledgment(messages[2], new InvalidOperationException("test"));
+
+        await channel.NotifyReadingStoppedAsync(true);
+
+        // The message that wasn't read yet is still buffered
+        messages.Select(message => message.IsReplayPending).ShouldBe([true, false, false, true, false]);
+        (await ReadMessagesAsync(channel, 3)).ShouldBe([messages[0], messages[3], messages[4]]);
+    }
+
+    [Fact]
+    public async Task NotifyReadingStoppedAsync_ShouldNotPutBackMessages_WhenReadingDidNotThrow()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        channel.StartReading(new ChannelIncarnation(Substitute.For<IConsumer>())).ShouldBeTrue();
+        ConsumedApplicationMessage message = await WriteMessageAsync(channel, 1);
+        await ReadNextAsync(channel);
+
+        await channel.NotifyReadingStoppedAsync(false);
+
+        message.IsReplayPending.ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NotifyReadingStoppedAsync_ShouldPutBackUnresolvedMessages_WhenProcessingRequestedStopOrReconnect(bool isReconnect)
+    {
+        using ConsumerChannel channel = CreateChannel();
+        ChannelIncarnation incarnation = new(RequestHandlingConsumer.CreateSubstitute());
+        channel.StartReading(incarnation).ShouldBeTrue();
+        ConsumedApplicationMessage message = await WriteMessageAsync(channel, 1);
+        await ReadNextAsync(channel);
+
+        // The request might be ignored, since the consumer is already being stopped
+        if (isReconnect)
+            incarnation.RequestReconnect();
+        else
+            incarnation.RequestStop();
+
+        await channel.NotifyReadingStoppedAsync(false);
+
+        message.IsReplayPending.ShouldBeTrue();
+        (await ReadNextAsync(channel)).ShouldBeSameAs(message);
+    }
+
+    [Fact]
     public async Task Acknowledged_ShouldRemoveMessageAndCompleteTaskWithTrue()
     {
         using ConsumerChannel channel = CreateChannel();
@@ -654,7 +710,7 @@ public class ConsumerChannelTests
         (await tasks[1].WaitAsync(Timeout)).ShouldBeFalse();
         tasks[2].IsCompleted.ShouldBeFalse();
 
-        channel.StartReading().ShouldBeTrue();
+        channel.StartReading(new ChannelIncarnation(Substitute.For<IConsumer>())).ShouldBeTrue();
 
         ConsumedApplicationMessage[] readMessages = await ReadMessagesAsync(channel, 3);
         readMessages.ShouldBe(messages);
@@ -1063,19 +1119,52 @@ public class ConsumerChannelTests
     }
 
     [Fact]
+    public void IsReadingStopping_ShouldReturnTrue_WhenStopIsRequested()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        ChannelIncarnation incarnation = new(RequestHandlingConsumer.CreateSubstitute());
+        channel.StartReading(incarnation).ShouldBeTrue();
+        channel.IsReadingStopping.ShouldBeFalse();
+
+        incarnation.RequestStop();
+
+        channel.IsReadCanceled.ShouldBeFalse();
+        channel.IsReadingStopping.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Rollback_ShouldNotRequireRestart_WhenStopIsRequested()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        ChannelIncarnation incarnation = new(RequestHandlingConsumer.CreateSubstitute());
+        channel.StartReading(incarnation).ShouldBeTrue();
+        ConsumedApplicationMessage message = await WriteMessageAsync(channel, 0);
+        await ReadNextAsync(channel);
+        channel.Defer(message, out _).ShouldBe(ConsumerChannel.PendingState.Untracked);
+
+        incarnation.RequestStop();
+
+        // The message is replayed when the consumer is started again
+        channel.Rollback([message]).ShouldBeFalse();
+        channel.GetRestartRequestsCount().ShouldBe(0);
+
+        await channel.NotifyReadingStoppedAsync(false);
+    }
+
+    [Fact]
     public async Task StartReading_ShouldReplaceSequenceStoreWithoutDisposingIt_WhenReadingRestartsAfterStop()
     {
         using ConsumerChannel channel = CreateChannel();
         ISequenceStore initialSequenceStore = channel.SequenceStore;
 
-        channel.StartReading().ShouldBeTrue();
+        channel.StartReading(new ChannelIncarnation(Substitute.For<IConsumer>())).ShouldBeTrue();
         channel.SequenceStore.ShouldBeSameAs(initialSequenceStore);
 
         Task stop = channel.StopReadingAsync();
         await channel.NotifyReadingStoppedAsync(false);
         await stop.WaitAsync(Timeout);
 
-        channel.StartReading().ShouldBeTrue();
+        channel.StartReading(new ChannelIncarnation(Substitute.For<IConsumer>())).ShouldBeTrue();
 
         // The work still pending on the sequences of the stopped reader must neither affect the restarted one nor fail
         channel.SequenceStore.ShouldNotBeSameAs(initialSequenceStore);

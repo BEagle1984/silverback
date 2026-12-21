@@ -112,7 +112,7 @@ public class SkipMessageErrorPolicyTests
         LoggerSubstitute<SkipMessageErrorPolicy> logger =
             (LoggerSubstitute<SkipMessageErrorPolicy>)serviceProvider.GetRequiredService<ILogger<SkipMessageErrorPolicy>>();
         IErrorPolicyImplementation policy = new SkipMessageErrorPolicy().Build(serviceProvider);
-        IConsumer consumer = Substitute.For<IConsumer>();
+        IConsumer consumer = RequestHandlingConsumer.CreateSubstitute();
         InboundEnvelope envelope = new(
             "hey oh!",
             new MemoryStream(),
@@ -130,7 +130,7 @@ public class SkipMessageErrorPolicyTests
 
         // The message can't be skipped without rolling back and committing: the consumer is reconnected instead
         result.ShouldBeTrue();
-        await consumer.Received(1).TriggerReconnectAsync();
+        consumer.ShouldHaveReceivedReconnectRequest();
         logger.Received(LogLevel.Warning, typeof(InvalidOperationException), eventId: 1062, exceptionMessage: "Rollback failed.");
     }
 
@@ -138,7 +138,7 @@ public class SkipMessageErrorPolicyTests
     public async Task HandleErrorAsync_ShouldNotTriggerReconnect_WhenRollbackSucceeds()
     {
         IErrorPolicyImplementation policy = new SkipMessageErrorPolicy().Build(_serviceProvider);
-        IConsumer consumer = Substitute.For<IConsumer>();
+        IConsumer consumer = RequestHandlingConsumer.CreateSubstitute();
         InboundEnvelope envelope = new(
             "hey oh!",
             new MemoryStream(),
@@ -152,7 +152,7 @@ public class SkipMessageErrorPolicyTests
             new InvalidOperationException("test"));
 
         result.ShouldBeTrue();
-        await consumer.DidNotReceive().TriggerReconnectAsync();
+        consumer.ShouldNotHaveReceivedReconnectRequest();
     }
 
     [Fact]

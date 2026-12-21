@@ -23,7 +23,7 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
 
     private readonly System.Threading.Lock _syncLock = new();
 
-    private readonly CancellationToken _processingCancellationToken; // Canceled by the consumer stop
+    private readonly CancellationToken _stoppingToken; // Passed to the subscribers and canceled by the consumer stop
 
     private Task? _commitTask;
 
@@ -49,10 +49,10 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
     internal ConsumerTransactionManager(
         ConsumerPipelineContext context,
         ISilverbackLogger<ConsumerTransactionManager> logger,
-        CancellationToken processingCancellationToken)
+        CancellationToken stoppingToken)
         : this(context, logger)
     {
-        _processingCancellationToken = processingCancellationToken;
+        _stoppingToken = stoppingToken;
     }
 
     /// <inheritdoc cref="IConsumerTransactionManager.Committing" />
@@ -92,19 +92,6 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
             }
         }
     }
-
-    /// <summary>
-    ///     Gets a value indicating whether the consumer was stopped because of the message, by the rollback when the error policies don't
-    ///     handle the error, or when the error handling fails (see <see cref="TryStopConsumerAsync" />). It's set when the stop fails as
-    ///     well, since it might have failed after being accepted.
-    /// </summary>
-    internal bool IsConsumerStopped { get; private set; }
-
-    /// <summary>
-    ///     Gets the start generation of the consumer stopped because of the message (see <see cref="IStopOnFailureConsumer" />), or
-    ///     <c>null</c> if unknown (e.g., because the stop failed).
-    /// </summary>
-    internal int? StoppedConsumerStartGeneration { get; private set; }
 
     /// <summary>
     ///     Gets a value indicating whether the transaction can't be rolled back anymore, because it was committed to the consumer (e.g., by
@@ -183,55 +170,11 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
     }
 
     /// <summary>
-    ///     Requests the consumer to stop because of the message, as the rollback does when the error policies don't handle the error.
+    ///     Requests the consumer to stop because of the message, as the rollback does when the error policies don't handle the error. The
+    ///     request is ignored when the processing is outdated (see <see cref="ChannelIncarnation.RequestStop" />).
     /// </summary>
-    /// <returns>
-    ///     A <see cref="Task{TResult}" /> representing the asynchronous operation. The task result contains a value indicating whether
-    ///     the consumer was stopped because of the message.
-    /// </returns>
-    internal async Task<bool> TryStopConsumerAsync()
-    {
-        // The stop is ignored when the processing is stale (e.g. its Kafka partition was revoked in the meantime) and when the processing
-        // was canceled by a stop (the consumer might have been restarted since)
-        bool isStopped;
-
-        try
-        {
-            if (_context.Consumer is IStopOnFailureConsumer consumer)
-            {
-                int? stoppedConsumerStartGeneration = await consumer
-                    .TryStopOnFailureAsync(_context.Envelope.BrokerMessageIdentifier, _processingCancellationToken)
-                    .ConfigureAwait(false);
-
-                isStopped = stoppedConsumerStartGeneration != null;
-
-                if (isStopped)
-                    StoppedConsumerStartGeneration = stoppedConsumerStartGeneration;
-            }
-            else
-            {
-                // The consumers not deriving from Consumer<TIdentifier> don't report whether the stop was accepted: it's assumed when the
-                // stop cancels the processing token, also when another stop does it concurrently
-                if (_processingCancellationToken.IsCancellationRequested)
-                    return IsConsumerStopped;
-
-                await _context.Consumer.StopAsync(_context.Envelope.BrokerMessageIdentifier, false).ConfigureAwait(false);
-                isStopped = _processingCancellationToken.IsCancellationRequested;
-            }
-        }
-        catch (Exception)
-        {
-            // The stop failed, possibly after being accepted: handled like an accepted stop, so that the client is disconnected, as when
-            // the exception reaches the reader
-            IsConsumerStopped = true;
-            throw;
-        }
-
-        if (isStopped)
-            IsConsumerStopped = true;
-
-        return IsConsumerStopped;
-    }
+    internal void RequestConsumerStop() =>
+        _context.Incarnation.RequestStop(_context.Envelope.BrokerMessageIdentifier);
 
     /// <summary>
     ///     Checks whether the exception is the cancellation requested by the consumer stop (see <see cref="StopCancellationHelper" />),
@@ -244,7 +187,7 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
     ///     <c>true</c> if the operation was canceled by the consumer stop, otherwise <c>false</c>.
     /// </returns>
     internal bool IsStopCancellation(Exception exception) =>
-        StopCancellationHelper.IsStopCancellation(exception, _processingCancellationToken);
+        StopCancellationHelper.IsStopCancellation(exception, _stoppingToken);
 
     /// <summary>
     ///     Returns a value indicating whether the consumer can be committed for the message that doesn't belong to a sequence and wasn't
@@ -255,7 +198,7 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
     ///     A value indicating whether the consumer can be committed.
     /// </returns>
     internal bool CanCommitUnprocessedMessage() =>
-        !_processingCancellationToken.IsCancellationRequested &&
+        !IsConsumerStopping() &&
         _context.SequenceStore.GetPendingSequences(includeChildren: true).Count == 0 && !HasUnresolvedSequences();
 
     /// <summary>
@@ -266,8 +209,9 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
     ///     before failing), the consumer is just stopped.
     /// </summary>
     /// <remarks>
-    ///     It never throws, so that the exception thrown by the failed operation is rethrown instead. The consumer is stopped even if the
-    ///     rollback fails, and the rollback failure is logged.
+    ///     It throws only if the consumer can't be stopped by the processing (see <see cref="ChannelIncarnation" />), so that the exception
+    ///     thrown by the failed operation is rethrown otherwise. The consumer is stopped even if the rollback fails, and the rollback
+    ///     failure is logged.
     /// </remarks>
     /// <param name="exception">
     ///     The exception that caused the rollback.
@@ -289,7 +233,7 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
 
         if (rollbackTask == null)
         {
-            await TryStopConsumerAfterFailureAsync().ConfigureAwait(false);
+            RequestConsumerStop();
             return;
         }
 
@@ -323,19 +267,6 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
         return rollbackStarted.Task.Unwrap();
     }
 
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Logged by the consumer")]
-    private async Task TryStopConsumerAfterFailureAsync()
-    {
-        try
-        {
-            await TryStopConsumerAsync().ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            // The exception thrown by the failed operation is rethrown instead
-        }
-    }
-
     private async Task CommitCoreAsync()
     {
         _logger.LogConsumerTransactionCommitting(_context.Envelope);
@@ -364,7 +295,7 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
         catch (Exception) when (!commitConsumer && stopConsuming)
         {
             // The rollback failed: stop the consumer anyway, as when the error handling fails (see ErrorPoliciesHelper)
-            await TryStopConsumerAfterFailureAsync().ConfigureAwait(false);
+            RequestConsumerStop();
             throw;
         }
 
@@ -388,7 +319,7 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
         else
         {
             if (stopConsuming)
-                await TryStopConsumerAsync().ConfigureAwait(false);
+                RequestConsumerStop();
 
             await _context.Consumer.RollbackAsync(_context.GetRollbackIdentifiers()).ConfigureAwait(false);
         }
@@ -406,7 +337,11 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
     // must be acknowledged anyway, since nothing else would acknowledge them.
     private bool CanCommitSequence() =>
         _context.Consumer is not ICumulativeCommitConsumer ||
-        !_processingCancellationToken.IsCancellationRequested && !_context.SequenceStore.Any(IsOtherUnresolvedSequence);
+        !IsConsumerStopping() && !_context.SequenceStore.Any(IsOtherUnresolvedSequence);
+
+    // A requested stop cancels the token passed to the subscribers only later, once the channels stopped reading
+    private bool IsConsumerStopping() =>
+        _context.Incarnation.IsStopRequested || _stoppingToken.IsCancellationRequested;
 
     private bool IsOtherUnresolvedSequence(ISequence sequence) =>
         sequence != _context.Sequence && sequence.ParentSequence != _context.Sequence && sequence is not UnboundedSequence &&

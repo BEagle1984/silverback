@@ -66,6 +66,10 @@ public interface IBrokerClient : IDisposable, IAsyncDisposable
     /// <summary>
     ///     Disconnects from the message broker.
     /// </summary>
+    /// <remarks>
+    ///     The code processing the messages (e.g. a subscriber) must not wait for it: the client waits for the processing to complete before
+    ///     disconnecting.
+    /// </remarks>
     /// <returns>
     ///     A <see cref="ValueTask" /> representing the asynchronous operation.
     /// </returns>
@@ -76,6 +80,8 @@ public interface IBrokerClient : IDisposable, IAsyncDisposable
     /// </summary>
     /// <remarks>
     ///     This is used to recover when the consumer is stuck in state where it's not able to rollback or commit anymore.
+    ///     The code processing the messages (e.g. a subscriber) must not wait for it: the client waits for the processing to complete before
+    ///     disconnecting.
     /// </remarks>
     /// <returns>
     ///     A <see cref="ValueTask" /> representing the asynchronous operation.

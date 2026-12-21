@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
@@ -73,6 +74,84 @@ public partial class BatchProcessingTests
         receivedBatches.Count.ShouldBe(2);
         receivedBatches[0].ShouldBe(["1", "2"]);
         receivedBatches[1].ShouldBe(["1", "2", "3"]);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Batch_ShouldBeConsumedAgain_WhenSubscriberReturnsBecauseConsumerIsStopping(bool isReconnecting)
+    {
+        // The batch can be aborted by the stopped reader before the subscriber returns. The opposite order is covered by SequenceBaseTests.
+        TestingCollection<List<string?>> completedBatches = [];
+        TaskCompletionSource<bool> secondMessageReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .ConnectViaTcp("e2e-mqtt-broker")
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId)
+                    .RequestPersistentSession()
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .WithAtLeastOnceQoS()
+                        .EnableBatchProcessing(3, TimeSpan.FromMinutes(5))))
+                .AddClient(client => client
+                    .WithClientId("other-client")
+                    .Produce<TestEventOne>(endpoint => endpoint
+                        .ProduceTo(DefaultTopicName)
+                        .WithAtLeastOnceQoS())))
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>, CancellationToken>(HandleBatchAsync));
+
+        async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch, CancellationToken cancellationToken)
+        {
+            List<string?> list = [];
+
+            try
+            {
+                await foreach (TestEventOne message in batch.WithCancellation(cancellationToken))
+                {
+                    list.Add(message.ContentEventOne);
+
+                    if (list.Count == 2)
+                        secondMessageReceived.TrySetResult(true);
+                }
+
+                completedBatches.Add(list);
+            }
+            catch (OperationCanceledException)
+            {
+                // Returns normally, expecting the incomplete batch to be consumed again
+            }
+        }
+
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        IPublisher publisher = Host.ServiceProvider.GetRequiredService<IPublisher>();
+
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "1" });
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "2" });
+        await secondMessageReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        if (isReconnecting)
+        {
+            await consumer.TriggerReconnectAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        else
+        {
+            await consumer.StopAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            DefaultClientSession.GetPendingMessagesCount().ShouldBe(2);
+            await consumer.StartAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "3" });
+        await AsyncTestingUtil.WaitAsync(() => completedBatches.Count >= 1);
+        await Helper.WaitUntilAllMessagesAreConsumedAsync();
+
+        completedBatches.Count.ShouldBe(1);
+        completedBatches[0].ShouldBe(["1", "2", "3"]);
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
     }
 }

@@ -50,7 +50,7 @@ internal static class ErrorPoliciesHelper
             if (callbacksInvoker != null)
                 await TryInvokeStopCallbacksAsync(callbacksInvoker, context.Envelope, exception).ConfigureAwait(false);
 
-            await TryRollbackAndStopConsumerAsync(context, exception, isRollbackOnFailure).ConfigureAwait(false);
+            await RollbackAndStopConsumerAsync(context, exception, isRollbackOnFailure).ConfigureAwait(false);
             throw;
         }
 
@@ -66,7 +66,7 @@ internal static class ErrorPoliciesHelper
         catch (Exception)
         {
             // The error handling failed, so the caller won't roll back and stop the consumer
-            await TryRollbackAndStopConsumerAsync(context, exception, isRollbackOnFailure).ConfigureAwait(false);
+            await RollbackAndStopConsumerAsync(context, exception, isRollbackOnFailure).ConfigureAwait(false);
             throw;
         }
 
@@ -78,7 +78,7 @@ internal static class ErrorPoliciesHelper
     // when the commit of the sequence whose subscribers stopped enumerating it fails (see SequenceBase.HandleCommitFailureAsync), instead
     // of failing the rollback. The failed rollback would leave the consumer running when no reader awaits the sequence (e.g., a batch
     // completed by its max wait time) and rethrow the rollback exception instead of the commit exception otherwise, to the reader of the
-    // sequence or to the pipeline of the message that doesn't belong to a sequence, which logs it as fatal and disconnects the client.
+    // sequence or to the pipeline of the message that doesn't belong to a sequence, which logs it as fatal and requests the stop.
     public static async Task RollbackOrStopConsumerAsync(ConsumerPipelineContext context, Exception exception)
     {
         if (context.TransactionManager is not ConsumerTransactionManager transactionManager)
@@ -92,27 +92,18 @@ internal static class ErrorPoliciesHelper
     }
 
     // Stop the consumer when the error handling fails, before rethrowing the exception: no reader rethrows it when no reader awaits the
-    // failed sequence (e.g., a batch completed by its max wait time), and the consumer must be stopped before the next sequence can start
-    // and commit the failed one with it (Kafka). The transaction is rolled back first, without committing the consumer, as when the error
-    // policies don't handle the error, raising the Aborting and Aborted events: it would otherwise be left neither committed nor rolled
-    // back. It's just stopped if the transaction was already completed or aborted (e.g., by the error policy, before failing). The rollback
-    // never throws and logs its own failure, while the failure of the stop alone is logged by the consumer.
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "The stop failure is logged by the consumer, the rollback failure by the transaction manager")]
-    private static async Task TryRollbackAndStopConsumerAsync(ConsumerPipelineContext context, Exception exception, bool isRollbackOnFailure)
+    // failed sequence (e.g., a batch completed by its max wait time), and the stop must be requested before the next sequence can start:
+    // from then on the channel neither processes nor commits any other message, which would commit the failed one with it (Kafka). The
+    // transaction is rolled back first, without committing the consumer, as when the error policies don't handle the error, raising the
+    // Aborting and Aborted events: it would otherwise be left neither committed nor rolled back. It's just stopped if the transaction was
+    // already completed or aborted (e.g., by the error policy, before failing). It throws only if the consumer can't be stopped by the
+    // processing (see ChannelIncarnation): the rollback logs its own failure and the stop is only requested.
+    private static async Task RollbackAndStopConsumerAsync(ConsumerPipelineContext context, Exception exception, bool isRollbackOnFailure)
     {
-        try
-        {
-            if (context.TransactionManager is not ConsumerTransactionManager transactionManager)
-                await context.Consumer.StopAsync(context.Envelope.BrokerMessageIdentifier, false).ConfigureAwait(false);
-            else if (isRollbackOnFailure)
-                await transactionManager.RollbackAndStopConsumerAfterFailureAsync(exception).ConfigureAwait(false);
-            else
-                await transactionManager.TryStopConsumerAsync().ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-            // The exception thrown by the error handling is rethrown instead
-        }
+        if (isRollbackOnFailure && context.TransactionManager is ConsumerTransactionManager transactionManager)
+            await transactionManager.RollbackAndStopConsumerAfterFailureAsync(exception).ConfigureAwait(false);
+        else
+            context.Incarnation.RequestStop(context.Envelope.BrokerMessageIdentifier);
     }
 
     private static bool IsRollbackPrevented(ConsumerPipelineContext context) =>

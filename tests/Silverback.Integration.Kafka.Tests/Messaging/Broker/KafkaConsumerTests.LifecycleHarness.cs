@@ -51,6 +51,8 @@ public partial class KafkaConsumerTests
         public ValueTask RollbackCoreForTestAsync(IReadOnlyCollection<KafkaOffset> offsets) => RollbackCoreAsync(offsets);
 
         public void DisposeForTest(bool disposing) => Dispose(disposing);
+
+        public void CancelProcessingTokenForTest() => CancelProcessingToken();
     }
 
     // Only the native client, the callbacks and the offset store are scripted: the consumer, its polling loop and its channels are real.
@@ -174,6 +176,9 @@ public partial class KafkaConsumerTests
         public Action<TopicPartitionOffset>? BeforeStore { get; set; }
 
         public Action? BeforeGetStore { get; set; }
+
+        // Invoked with the message by the thread logging it
+        public Action<string>? OnLog { get; set; }
 
         public ConcurrentQueue<KafkaOffset> Handled { get; } = new();
 
@@ -335,6 +340,7 @@ public partial class KafkaConsumerTests
 
         public async ValueTask DisposeAsync()
         {
+            OnLog = null;
             Status = ClientStatus.Initialized;
 
             if (!_isConsumerDisposed)
@@ -363,6 +369,7 @@ public partial class KafkaConsumerTests
                 Errors.Enqueue(text);
 
             Logs.Enqueue(text);
+            OnLog?.Invoke(text);
         }
 
         public bool HasLog(string prefix) => Logs.Any(log => log.StartsWith(prefix, StringComparison.Ordinal));
