@@ -210,6 +210,9 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
 
             // Set before resetting IsStarting, as IsStartedAndNotStopping requires
             IsStarted = true;
+
+            // Still stopped, if the client wasn't connected again since the consumer was stopped
+            _statusInfo.SetStarted();
         }
         catch (Exception ex) when (IsStarting)
         {
@@ -231,7 +234,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
 
     /// <inheritdoc cref="IConsumer.StopAsync(bool)" />
     public async ValueTask StopAsync(bool waitUntilStopped = true) =>
-        await StopCoreAsync(waitUntilStopped, null).ConfigureAwait(false);
+        await StopCoreAsync(waitUntilStopped, processingToken: null, isRequestedByUser: true).ConfigureAwait(false);
 
     /// <inheritdoc cref="IConsumerRequestHandler.RequestStop" />
     void IConsumerRequestHandler.RequestStop(IBrokerMessageIdentifier? brokerMessageIdentifier, CancellationToken processingToken)
@@ -516,10 +519,14 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     ///     The processing token of the start to be stopped, for the consumer not to be stopped if it was started again since. If it's
     ///     <c>null</c> the consumer is stopped in any case, and a pending reconnection is dropped, not to start it again.
     /// </param>
+    /// <param name="isRequestedByUser">
+    ///     A value indicating whether the user is stopping the consumer, whose status is then <see cref="ConsumerStatus.Stopped" /> in any
+    ///     case. Otherwise the caller sets the status, e.g. not to report as stopped a consumer whose lost connection is being recovered.
+    /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> representing the asynchronous operation.
     /// </returns>
-    private protected async ValueTask StopCoreAsync(bool waitUntilStopped, CancellationToken? processingToken)
+    private protected async ValueTask StopCoreAsync(bool waitUntilStopped, CancellationToken? processingToken, bool isRequestedByUser = false)
     {
         // Before waiting for the semaphore, since the reconnection goes ahead as soon as its processing is completed
         if (processingToken == null)
@@ -536,7 +543,13 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
                 DropPendingReconnect();
 
             if (!isStopBegun)
+            {
+                // The reconnection dropped above might have stopped the consumer already, without changing its status
+                if (isRequestedByUser)
+                    _statusInfo.SetStopped();
+
                 return;
+            }
 
             _logger.LogConsumerStopping(this);
 
@@ -550,6 +563,8 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
 
             if (waitUntilStopped)
                 await WaitUntilConsumingStoppedAsync().ConfigureAwait(false);
+            else if (isRequestedByUser)
+                _statusInfo.SetStopped();
         }
         catch (Exception ex)
         {

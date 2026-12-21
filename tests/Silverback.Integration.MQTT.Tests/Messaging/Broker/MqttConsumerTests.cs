@@ -669,6 +669,59 @@ public partial class MqttConsumerTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConnectionLost_ShouldReportStartedUntilConsumingAgain(bool isReconnectionPending)
+    {
+        await using ReconnectConsumerHarness harness = new(MqttQualityOfServiceLevel.AtLeastOnce);
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await harness.Behavior.FirstStarted.Task.WaitAsync(ReconnectTimeout);
+
+        if (isReconnectionPending)
+        {
+            await harness.Consumer.TriggerReconnectAsync();
+            await harness.Behavior.Stopping.Task.WaitAsync(ReconnectTimeout);
+        }
+
+        TaskCompletionSource releaseConnection = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.PendingReceive = releaseConnection.Task;
+        harness.LoseConnection();
+        await AsyncTestingUtil.WaitAsync(() => harness.Disconnections == 1, ReconnectTimeout);
+
+        // Let the consumer handle the lost connection and drop the reconnection, which would go ahead once the processing is completed
+        await Task.Delay(100);
+        harness.Behavior.ReleaseFirst.TrySetResult(true);
+        await harness.Reconnecting.Task.WaitAsync(ReconnectTimeout);
+
+        harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
+
+        // The connection is lost again before the consumer is started
+        await harness.Client.Disconnected.InvokeAsync(harness.Client);
+        harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
+
+        TaskCompletionSource subscribing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseSubscription = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.BeforeSubscribe = () =>
+        {
+            subscribing.TrySetResult();
+
+            return releaseSubscription.Task;
+        };
+        releaseConnection.SetResult();
+        await subscribing.Task.WaitAsync(ReconnectTimeout);
+        await harness.DeliverAsync(2);
+        await harness.Behavior.FreshMessageProcessed.Task.WaitAsync(ReconnectTimeout);
+
+        // Already consuming, even if the topics aren't subscribed again yet
+        harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Consuming);
+
+        releaseSubscription.SetResult();
+        await harness.Reconnected.Task.WaitAsync(ReconnectTimeout);
+        harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Consuming);
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(2)]
     public async Task StartAsync_ShouldReadFromAllChannelsAfterReconnection_WhenConnectionIsLost(int degreeOfParallelism)

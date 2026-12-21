@@ -301,7 +301,7 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
 
         // Stop readers before notifying subscribers, which may finish as soon as their token is canceled
         await StopCoreAsync().ConfigureAwait(false);
-        await StopAsync(false).ConfigureAwait(false);
+        await StopCoreAsync(waitUntilStopped: false, processingToken: null).ConfigureAwait(false);
         await WaitUntilConsumingStoppedCoreAsync().ConfigureAwait(false);
 
         CancellationToken interruptedProcessingToken = ProcessingToken;

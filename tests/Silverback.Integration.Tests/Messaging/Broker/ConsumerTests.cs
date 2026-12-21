@@ -111,6 +111,27 @@ public partial class ConsumerTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopAsync_ShouldReportStoppedUntilStartedAgain(bool waitUntilStopped)
+    {
+        TestBrokerClient client = new();
+        await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
+        using TestConsumer consumer = await CreateStartedConsumerAsync(client);
+        await consumer.ConsumeAsync().AsTask().WaitAsync(Timeout);
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Consuming);
+
+        await consumer.StopAsync(waitUntilStopped).AsTask().WaitAsync(Timeout);
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
+
+        await consumer.ConsumeAsync().AsTask().WaitAsync(Timeout);
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Consuming);
+    }
+
     [Fact]
     public async Task StopAsync_ShouldNotBeStartedAndNotStopping_WhileStoppingAndOnceStopped()
     {

@@ -469,6 +469,7 @@ public partial class ConsumerTests
 
         await WaitUntilIgnoredAsync(consumer, isReconnect: true);
         consumer.Started.ShouldBeFalse();
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
         client.DisconnectCalls.ShouldBe(0);
 
         await consumer.StartAsync().AsTask().WaitAsync(Timeout);
@@ -521,6 +522,61 @@ public partial class ConsumerTests
 
         consumer.Started.ShouldBeFalse();
         client.DisconnectCalls.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopAsync_ShouldReportStopped_WhenItStopsConsumerBeforePendingReconnection(bool waitUntilStopped)
+    {
+        TestBrokerClient client = new();
+        await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
+        using TestConsumer consumer = CreateConsumerStartedByClient(client);
+        TaskCompletionSource releaseStart = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.StartGate = releaseStart.Task;
+        Task connecting = client.ConnectAsync().AsTask();
+        await WaitUntilAsync(() => consumer.StartCalls == 1);
+
+        // The stop waits for the start before the reconnection does
+        Task stopping = consumer.StopAsync(waitUntilStopped).AsTask();
+        Request(consumer, isReconnect: true, consumer.ProcessingToken);
+        releaseStart.SetResult();
+        await connecting.WaitAsync(Timeout);
+        await stopping.WaitAsync(Timeout);
+
+        consumer.Started.ShouldBeFalse();
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+
+        await WaitUntilIgnoredAsync(consumer, isReconnect: true);
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+    }
+
+    [Fact]
+    public async Task StartAsync_ShouldReportStarted_WhenPreviousStopIsCarriedOutAfterReconnecting()
+    {
+        TestBrokerClient client = new();
+        await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
+        using TestConsumer consumer = await CreateStartedConsumerAsync(client);
+        TaskCompletionSource releaseStop = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.StopGate = releaseStop.Task;
+        Request(consumer, isReconnect: true, consumer.ProcessingToken);
+        await WaitUntilAsync(() => consumer.StopCalls == 1);
+
+        // The client is connected again while the stop waits for the one of the reconnection
+        Task stopping = consumer.StopAsync().AsTask();
+        consumer.StopGate = Task.CompletedTask;
+        await client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+        Task connecting = client.ConnectAsync().AsTask();
+        await WaitUntilAsync(() => consumer.StatusInfo.Status == ConsumerStatus.Started);
+        releaseStop.SetResult();
+        await stopping.WaitAsync(Timeout);
+        await connecting.WaitAsync(Timeout);
+
+        consumer.StartedAndNotStopping.ShouldBeTrue();
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
+
+        await consumer.ConsumeAsync().AsTask().WaitAsync(Timeout);
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Consuming);
     }
 
     [Fact]
