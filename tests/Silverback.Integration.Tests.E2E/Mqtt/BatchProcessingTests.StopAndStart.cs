@@ -7,11 +7,13 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Publishing;
+using Silverback.Tests.Integration.E2E.TestTypes.Logging;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
 using Xunit;
 
@@ -85,9 +87,10 @@ public partial class BatchProcessingTests
         // The batch can be aborted by the stopped reader before the subscriber returns. The opposite order is covered by SequenceBaseTests.
         TestingCollection<List<string?>> completedBatches = [];
         TaskCompletionSource<bool> secondMessageReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        LogEventsCollector logEventsCollector = new();
 
         await Host.ConfigureServicesAndRunAsync(services => services
-            .AddLogging()
+            .AddLogging(logging => logging.AddProvider(logEventsCollector))
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
             .AddMqttClients(clients => clients
@@ -143,6 +146,13 @@ public partial class BatchProcessingTests
         {
             await consumer.StopAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
             DefaultClientSession.GetPendingMessagesCount().ShouldBe(2);
+
+            // The stop doesn't wait for the rollback of the batch, which would replay its messages again if it ended after the restart
+            await AsyncTestingUtil.WaitAsync(
+                () => logEventsCollector.ContainsSequenceAborted("BatchSequence batch-"),
+                TimeSpan.FromSeconds(10));
+            logEventsCollector.ContainsSequenceAborted("BatchSequence batch-").ShouldBeTrue();
+
             await consumer.StartAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         }
 
