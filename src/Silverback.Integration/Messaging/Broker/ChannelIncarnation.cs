@@ -40,14 +40,14 @@ internal sealed class ChannelIncarnation
     /// <summary>
     ///     Gets the background tasks that aren't completed yet.
     /// </summary>
-    public IReadOnlyCollection<Task> PendingTasks
+    /// <returns>
+    ///     A copy of the pending tasks.
+    /// </returns>
+    public IReadOnlyCollection<Task> GetPendingTasks()
     {
-        get
+        lock (_tasksLock)
         {
-            lock (_tasksLock)
-            {
-                return [.. _pendingTasks];
-            }
+            return [.. _pendingTasks];
         }
     }
 

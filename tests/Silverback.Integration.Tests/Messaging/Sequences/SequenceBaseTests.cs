@@ -1480,7 +1480,7 @@ public class SequenceBaseTests
         ConsumerPipelineContext context = CreateContext(new HookLogger(), timeProvider: timeProvider);
         using TimeoutTrackingTestSequence sequence = new(context, TimeSpan.FromHours(1), true);
         await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
-        Task timeoutLoop = context.Incarnation.PendingTasks.ShouldHaveSingleItem();
+        Task timeoutLoop = context.Incarnation.GetPendingTasks().ShouldHaveSingleItem();
 
         await Task.Delay(50);
         timeoutLoop.IsCompleted.ShouldBeFalse();

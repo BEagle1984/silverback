@@ -828,14 +828,14 @@ public class PublisherConsumerBehaviorTests
         await behavior.HandleAsync(context, (_, _) => default, CancellationToken.None).AsTask().WaitAsync(Timeout);
 
         // The subscriber and the task closing the sequence once processed
-        context.Incarnation.PendingTasks.Count.ShouldBe(2);
+        context.Incarnation.GetPendingTasks().Count.ShouldBe(2);
 
         // The subscriber fails while waiting for the next message: no pipeline rethrows the error, which is handled by the abort,
         // applying the error policies to the message that started the sequence and stopping the consumer
         await failureCancellationTokenSource.CancelAsync();
         Exception? loggedException = await logger.WaitForLogAsync(IntegrationLogEvents.ProcessingConsumedMessageFatalError);
         loggedException.ShouldBeOfType<InvalidOperationException>().Message.ShouldBe("Subscriber failed");
-        await Task.WhenAll(context.Incarnation.PendingTasks).WaitAsync(Timeout);
+        await Task.WhenAll(context.Incarnation.GetPendingTasks()).WaitAsync(Timeout);
 
         // Not requested for a specific message, since the failure of the stream must stop the consumer in any case
         consumer.ShouldHaveReceivedStopRequest(null);
