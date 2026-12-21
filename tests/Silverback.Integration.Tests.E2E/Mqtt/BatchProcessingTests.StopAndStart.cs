@@ -86,7 +86,7 @@ public partial class BatchProcessingTests
     {
         // The batch can be aborted by the stopped reader before the subscriber returns. The opposite order is covered by SequenceBaseTests.
         TestingCollection<List<string?>> completedBatches = [];
-        TaskCompletionSource<bool> secondMessageReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int secondMessageReceivedCount = 0;
         LogEventsCollector logEventsCollector = new();
 
         await Host.ConfigureServicesAndRunAsync(services => services
@@ -120,7 +120,7 @@ public partial class BatchProcessingTests
                     list.Add(message.ContentEventOne);
 
                     if (list.Count == 2)
-                        secondMessageReceived.TrySetResult(true);
+                        Interlocked.Increment(ref secondMessageReceivedCount);
                 }
 
                 completedBatches.Add(list);
@@ -136,11 +136,17 @@ public partial class BatchProcessingTests
 
         await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "1" });
         await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "2" });
-        await secondMessageReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await AsyncTestingUtil.WaitAsync(() => secondMessageReceivedCount == 1, TimeSpan.FromSeconds(10));
+        secondMessageReceivedCount.ShouldBe(1);
 
         if (isReconnecting)
         {
             await consumer.TriggerReconnectAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+            // Not to publish while reconnecting: the mocked client can still deliver the message through the closed connection, and it would
+            // be consumed before the ones delivered again
+            await AsyncTestingUtil.WaitAsync(() => secondMessageReceivedCount == 2, TimeSpan.FromSeconds(10));
+            secondMessageReceivedCount.ShouldBe(2);
         }
         else
         {
