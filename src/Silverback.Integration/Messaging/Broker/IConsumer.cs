@@ -83,6 +83,7 @@ public interface IConsumer
     /// <remarks>
     ///     If a reconnection is pending (see <see cref="TriggerReconnectAsync" />) it's dropped, unless the client is already reconnecting.
     ///     The method doesn't wait for the processing in this case.
+    ///     The status is <see cref="ConsumerStatus.Stopped" /> once the method completes, even if it didn't wait for the processing.
     ///     The code processing the messages (e.g. a subscriber) must not wait for it: if the consumer is already being stopped, that stop
     ///     might be waiting for this very processing to complete.
     /// </remarks>
