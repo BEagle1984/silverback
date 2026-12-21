@@ -44,6 +44,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     // Passed to the subscribers. It's canceled only once the reading is stopped, since they may finish as soon as it's canceled. The source is
     // never disposed, since a disconnect doesn't wait for the stop in progress and may cancel it after the consumer was disposed.
     [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "Canceled after the disposal and holding no resources")]
+    [SuppressMessage("Blocker Bug", "S2930:\"IDisposables\" should be disposed", Justification = "Canceled after the disposal and holding no resources")]
     private CancellationTokenSource _stoppingTokenSource = new();
 
     // Canceled, holding the state lock, as soon as a stop or a reconnection is requested, or together with the subscribers when the consumer
@@ -51,6 +52,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     // and can still be read after the consumer was disposed (e.g. by a late failure): the source is never disposed, since it holds no
     // resources without callbacks nor timers.
     [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "Read after the disposal and holding no resources")]
+    [SuppressMessage("Blocker Bug", "S2930:\"IDisposables\" should be disposed", Justification = "Read after the disposal and holding no resources")]
     private CancellationTokenSource _processingTokenSource = new();
 
     // The start and stop flags are updated under the start/stop semaphore but read from any thread (e.g. by the consume loop and the
@@ -595,6 +597,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
 
     // Checks whether the consumer must be started and marks it as starting. It's atomic with the disconnect, which either finds the consumer
     // starting (and waits for it to stop it) or is found by it.
+    [SuppressMessage("Blocker Bug", "S2930:\"IDisposables\" should be disposed", Justification = "The previous sources can still be read by the readers stopped without waiting")]
     private bool TryBeginStart()
     {
         lock (_stateLock)

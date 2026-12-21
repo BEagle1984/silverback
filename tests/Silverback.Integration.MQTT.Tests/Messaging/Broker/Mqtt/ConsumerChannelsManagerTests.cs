@@ -143,7 +143,7 @@ public class ConsumerChannelsManagerTests
         harness.Acknowledged.ShouldBe([1]);
 
         // The acknowledgment is pending besides the reader itself
-        harness.Channels.Single().Incarnation.ShouldNotBeNull().PendingTasks.Count.ShouldBe(2);
+        harness.Channels.Single().Incarnation.ShouldNotBeNull().GetPendingTasks().Count.ShouldBe(2);
 
         sequenceProcessed.TrySetResult(true);
         await harness.WaitUntilAcknowledgedAsync(2);

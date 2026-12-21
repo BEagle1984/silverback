@@ -1053,7 +1053,7 @@ public class TransactionHandlerConsumerBehaviorTests
             cancellationTokenSource.Token).AsTask().WaitAsync(Timeout);
 
         // The awaiter of the sequence is running in the background
-        context.Incarnation.PendingTasks.Count.ShouldBe(1);
+        context.Incarnation.GetPendingTasks().Count.ShouldBe(1);
 
         // The subscriber fails while no message is being added (e.g., after the batch was completed by its max wait time), or the sequence
         // is aborted by an error while the subscriber returns (e.g., when the max wait time elapses, see BatchSequence): the stop error
@@ -1118,7 +1118,7 @@ public class TransactionHandlerConsumerBehaviorTests
             CancellationToken.None).AsTask().WaitAsync(Timeout);
 
         await aborting.Task.WaitAsync(Timeout);
-        context.Incarnation.PendingTasks.Count.ShouldBe(1);
+        context.Incarnation.GetPendingTasks().Count.ShouldBe(1);
 
         releaseAbort.SetResult(true);
         await WaitPendingTasksAsync(context);
@@ -1853,7 +1853,7 @@ public class TransactionHandlerConsumerBehaviorTests
 
     // The awaiter of the sequence runs in the background, tracked by the incarnation of the channel
     private static Task WaitPendingTasksAsync(ConsumerPipelineContext context) =>
-        Task.WhenAll(context.Incarnation.PendingTasks).WaitAsync(Timeout);
+        Task.WhenAll(context.Incarnation.GetPendingTasks()).WaitAsync(Timeout);
 
     private static InboundEnvelope CreateEnvelope(IBrokerMessageIdentifier identifier, IErrorPolicy? errorPolicy = null)
     {

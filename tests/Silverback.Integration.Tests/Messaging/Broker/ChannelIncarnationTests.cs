@@ -26,17 +26,17 @@ public class ChannelIncarnationTests
         Task task1 = incarnation.RunAsync(() => release1.Task);
         Task task2 = incarnation.RunAsync(() => release2.Task);
 
-        incarnation.PendingTasks.ShouldBe([task1, task2], true);
+        incarnation.GetPendingTasks().ShouldBe([task1, task2], true);
 
         release1.SetResult();
-        await AsyncTestingUtil.WaitAsync(() => incarnation.PendingTasks.Count == 1, Timeout);
-        incarnation.PendingTasks.ShouldBe([task2]);
+        await AsyncTestingUtil.WaitAsync(() => incarnation.GetPendingTasks().Count == 1, Timeout);
+        incarnation.GetPendingTasks().ShouldBe([task2]);
 
         // A failed task is completed as well
         release2.SetException(new InvalidOperationException("test"));
         await Should.ThrowAsync<InvalidOperationException>(task2.WaitAsync(Timeout));
-        await AsyncTestingUtil.WaitAsync(() => incarnation.PendingTasks.Count == 0, Timeout);
-        incarnation.PendingTasks.ShouldBeEmpty();
+        await AsyncTestingUtil.WaitAsync(() => incarnation.GetPendingTasks().Count == 0, Timeout);
+        incarnation.GetPendingTasks().ShouldBeEmpty();
     }
 
     [Fact]
@@ -46,7 +46,7 @@ public class ChannelIncarnationTests
 
         incarnation.Track(Task.CompletedTask);
 
-        incarnation.PendingTasks.ShouldBeEmpty();
+        incarnation.GetPendingTasks().ShouldBeEmpty();
     }
 
     [Fact]
