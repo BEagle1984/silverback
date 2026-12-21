@@ -141,6 +141,7 @@ dotnet test --solution Silverback.slnx
   - A long-running loop or background task started with `Task.Run` or a client library inherits the starter's execution context unless
     it's started inside `ExecutionContext.SuppressFlow()`.
 - A review of such code tries to reproduce the suspected interleavings with an experiment, instead of checking only the listed scenarios.
+- Check a lifecycle fix on its sibling paths too: stop and reconnect, Kafka and MQTT, user call and host shutdown.
 
 ## Test organization
 
