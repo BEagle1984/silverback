@@ -8,7 +8,8 @@
     so that a finding that predates the change (e.g. one that a newer jb version reports) doesn't fail it. The analysis itself always
     covers the whole solution: limiting it to the changed files saves little, since loading the solution takes most of the time.
 
-    Exits with code 1 if there are findings. In GitHub Actions, each finding is also an error annotation.
+    Exits with code 1 if there are findings. In GitHub Actions, each finding is also an error annotation and the result is added to
+    the job summary.
 
 .EXAMPLE
     ./tools/scripts/inspect.ps1 -Changed
@@ -27,7 +28,10 @@ param(
     [string] $Configuration = "Debug",
 
     # Don't build the solution first: it must be built already, in the same configuration
-    [switch] $NoBuild
+    [switch] $NoBuild,
+
+    # Write the result as Markdown to this file too. The file isn't written if the inspection fails to run.
+    [string] $ReportPath
 )
 
 Set-StrictMode -Version Latest
@@ -44,18 +48,19 @@ if ($Changed) {
         [StringComparer]::OrdinalIgnoreCase)
     if ($changedFiles.Count -eq 0) {
         Write-Host "No C# file changed since $(if ($Base) { $Base } else { Get-DefaultBase })."
+        Write-MarkdownReport -Path $ReportPath -Markdown "## Inspection`n`n:white_check_mark: No C# file changed."
         exit 0
     }
 
     Write-Host "Inspecting the solution and reporting the findings in $($changedFiles.Count) changed C# files."
 }
 
-$reportPath = Join-Path ([IO.Path]::GetTempPath()) "silverback-inspect-$([Guid]::NewGuid().ToString('N')).sarif"
+$sarifPath = Join-Path ([IO.Path]::GetTempPath()) "silverback-inspect-$([Guid]::NewGuid().ToString('N')).sarif"
 $inspectArguments = @(
     "jb", "inspectcode", (Join-Path $repositoryPath "Silverback.slnx"),
     "--severity=WARNING",
     "--format=Sarif",
-    "--output=$reportPath",
+    "--output=$sarifPath",
     "--verbosity=ERROR",
     "--properties:Configuration=$Configuration"
 )
@@ -73,11 +78,11 @@ try {
         throw "jb inspectcode failed with exit code $LASTEXITCODE."
     }
 
-    $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+    $report = Get-Content -LiteralPath $sarifPath -Raw | ConvertFrom-Json
 }
 finally {
     Pop-Location
-    Remove-Item -LiteralPath $reportPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $sarifPath -Force -ErrorAction SilentlyContinue
 }
 
 $findings = @(
@@ -113,15 +118,25 @@ $findings = @(
 
 if ($findings.Count -eq 0) {
     Write-Host "No inspection findings." -ForegroundColor Green
+    Write-MarkdownReport -Path $ReportPath -Markdown "## Inspection`n`n:white_check_mark: No findings."
     exit 0
 }
+
+$suppression = '[SuppressMessage("ReSharper", "<InspectionId>", Justification = "...")]'
+$markdown = [Text.StringBuilder]::new()
+$markdown.AppendLine("## Inspection").AppendLine() | Out-Null
+$markdown.AppendLine(":x: Findings: $($findings.Count). Fix them, or suppress the false positives with ``$suppression``.") | Out-Null
+$markdown.AppendLine().AppendLine("| Location | Inspection | Message |").AppendLine("|---|---|---|") | Out-Null
 
 foreach ($finding in $findings | Sort-Object Path, Line) {
     Write-Host "$($finding.Path):$($finding.Line): $($finding.Level) $($finding.Rule): $($finding.Message)"
     Write-GitHubAnnotation -Level error -Path $finding.Path -Line $finding.Line -Title "Inspection $($finding.Rule)" `
         -Message $finding.Message
+
+    $cells = @("$($finding.Path):$($finding.Line)", $finding.Rule, $finding.Message) | ForEach-Object { ConvertTo-MarkdownCode $_ }
+    $markdown.AppendLine("| $($cells -join ' | ') |") | Out-Null
 }
 
-$suppression = '[SuppressMessage("ReSharper", "<InspectionId>", Justification = "...")]'
+Write-MarkdownReport -Path $ReportPath -Markdown $markdown.ToString()
 Write-Host "$($findings.Count) inspection findings. Fix them, or suppress the false positives with $suppression." -ForegroundColor Red
 exit 1

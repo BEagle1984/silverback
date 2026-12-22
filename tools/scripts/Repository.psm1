@@ -349,5 +349,30 @@ function Write-GitHubAnnotation {
     Write-Output "::$Level file=$Path,line=$Line,title=${escapedTitle}::$escapedMessage"
 }
 
+function ConvertTo-MarkdownCode {
+    # Formats the text as a code span for a table cell: unlike plain text, its @names, #numbers, <tags> and so on have no effect.
+    # The double delimiters allow single backticks in the text, as in the name of a generic type's file.
+    param([string] $Text)
+
+    return "```` $($Text -replace '\s+', ' ' -replace '\|', '\|') ````"
+}
+
+function Write-MarkdownReport {
+    # Adds the Markdown to the job summary, in GitHub Actions, and writes it to the file, if a path is specified
+    param(
+        [string] $Markdown,
+        [string] $Path
+    )
+
+    if ($env:GITHUB_STEP_SUMMARY) {
+        Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $Markdown
+    }
+
+    if ($Path) {
+        Set-Content -LiteralPath $Path -Value $Markdown
+    }
+}
+
 Export-ModuleMember -Function Get-RepositoryPath, Invoke-Native, Invoke-Git, Get-DefaultBase, Get-MergeBase, Get-ChangedFile,
-    Get-ChangedLine, New-ComparisonCopy, Remove-ComparisonCopy, Resolve-TestProject, Invoke-TestRun, Write-GitHubAnnotation
+    Get-ChangedLine, New-ComparisonCopy, Remove-ComparisonCopy, Resolve-TestProject, Invoke-TestRun, Write-GitHubAnnotation,
+    ConvertTo-MarkdownCode, Write-MarkdownReport
