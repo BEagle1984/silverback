@@ -292,7 +292,7 @@ timeProvider.Advance(TimeSpan.FromMinutes(5));
 >
 > When the test can't know whether the delay has started (e.g. a retry delay starts only after the subscriber has thrown and the transaction has been rolled back), advance the clock in small steps until the expected outcome is reached. This also covers the outbox worker, which starts its interval only after the rest of the retry delay has elapsed. Advance by whole milliseconds, the resolution of the delays. Don't use the `AutoAdvanceAmount` of the `FakeTimeProvider`, which can run the code of the test waiting for a delay while Silverback reads the clock.
 
-The clock of the `FakeTimeProvider` stands still until the test advances it. This also applies to the internal delays, such as the interval at which a lost MQTT connection is detected and reconnected, and a Kafka rebalance still waits for the pending retry delays. The following times don't depend on it:
+The clock of the `FakeTimeProvider` stands still until the test advances it. This also applies to the internal delays, such as the interval at which a lost MQTT connection is detected and reconnected. The following times don't depend on it:
 
 - the timeouts of the [testing helpers](#testing-helpers), such as `WaitUntilAllMessagesAreConsumedAsync`
 - the delays simulated by the mocked brokers, such as the partitions assignment delay and the auto-commit interval of the mocked Kafka, or the connection delay of the mocked MQTT

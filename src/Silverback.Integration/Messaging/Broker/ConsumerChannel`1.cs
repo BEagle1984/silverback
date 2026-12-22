@@ -197,6 +197,7 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
                 _sequenceStore = CreateSequenceStore();
         }
 
+        incarnation.ReadCancellationToken = ReadCancellationToken;
         Incarnation = incarnation;
         _sequenceStore.Incarnation = incarnation;
 
@@ -228,6 +229,9 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
     {
         if (_isReading == 0)
             return;
+
+        // The reader may have exited on its own, without being stopped
+        Incarnation!.NotifyReadingStopped();
 
         // Abort the pending sequences before completing the read task, since StopReadingAsync can't await the sequences added after its
         // snapshot (e.g., a batch started by the message being handled when the stop was requested). The channel is still reading until

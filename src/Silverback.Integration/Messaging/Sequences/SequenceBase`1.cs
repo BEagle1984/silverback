@@ -1213,10 +1213,10 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     // already (e.g., a Committed handler threw): the error policies aren't applied and the consumer is just stopped then, as for a single
     // message (see TransactionHandlerConsumerBehavior). The commit exception is notified, and therefore rethrown to the reader awaiting the
     // sequence (if any).
-    // The cancellation requested by the consumer stop (an OperationCanceledException thrown while the stopping token is canceled) isn't
-    // a failure, as for the completed sequence, which is then aborted as ConsumerAborted (see StopCancellationHelper.GetSequenceAbortReason):
-    // the sequence is rolled back as when the consumer aborts it, without applying the error policies, logging the error or stopping the
-    // consumer, which is already stopping. Like that abort, it returns false if the transaction was already committed to the consumer.
+    // The cancellation requested by the consumer stop or by the end of the incarnation (see StopCancellationHelper) isn't a failure, as for
+    // the completed sequence, which is then aborted as ConsumerAborted (see StopCancellationHelper.GetSequenceAbortReason): the sequence is
+    // rolled back as when the consumer aborts it, without applying the error policies, logging the error or stopping the consumer. Like
+    // that abort, it returns false if the transaction was already committed to the consumer.
     private async Task<bool> HandleCommitFailureAsync(Exception exception)
     {
         if (Context.TransactionManager is ConsumerTransactionManager stoppingTransactionManager &&

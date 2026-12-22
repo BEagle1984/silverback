@@ -210,7 +210,9 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
         {
             // The subscribers couldn't be invoked (e.g., because they can't be resolved): abort the sequence and let the pipeline of this
             // message handle the exception
-            await sequence.AbortAsync(StopCancellationHelper.GetSequenceAbortReason(exception, cancellationToken), exception)
+            await sequence.AbortAsync(
+                    StopCancellationHelper.GetSequenceAbortReason(exception, context.Incarnation, cancellationToken),
+                    exception)
                 .ConfigureAwait(false);
             sequence.EndAdd();
             throw;
@@ -378,7 +380,9 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
                 }
                 catch (Exception exception)
                 {
-                    await sequence.AbortAsync(StopCancellationHelper.GetSequenceAbortReason(exception, cancellationToken), exception)
+                    await sequence.AbortAsync(
+                            StopCancellationHelper.GetSequenceAbortReason(exception, context.Incarnation, cancellationToken),
+                            exception)
                         .ConfigureAwait(false);
                     throw;
                 }

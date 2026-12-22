@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Silverback.Diagnostics;
@@ -122,9 +123,13 @@ public record RetryErrorPolicy : ErrorPolicyBase
                 return true;
             }
 
-            // The delay is canceled by the stop, which waits for this processing to complete. The message isn't retried until the consumer
-            // is started again.
-            await ApplyDelayAsync(context).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            // The delay is canceled by the stop and by the revocation of the partitions, which wait for this processing to complete. The
+            // message isn't retried until the consumer is started again or the partition is read again (by this or another consumer).
+            using CancellationTokenSource cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(
+                context.StoppingToken,
+                context.Incarnation.DelaysCancellationToken);
+
+            await ApplyDelayAsync(context, cancellationTokenSource.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
             _logger.LogRetryProcessing(context.Envelope);
 
@@ -147,7 +152,7 @@ public record RetryErrorPolicy : ErrorPolicyBase
             }
         }
 
-        private Task ApplyDelayAsync(ConsumerPipelineContext context)
+        private Task ApplyDelayAsync(ConsumerPipelineContext context, CancellationToken cancellationToken)
         {
             int failedAttempts = context.Envelope.Headers.GetValueOrDefault<int>(DefaultMessageHeaders.FailedAttempts);
 
@@ -158,7 +163,7 @@ public record RetryErrorPolicy : ErrorPolicyBase
 
             _logger.LogRetryDelayWaiting(context.Envelope, delay);
 
-            return _timeProvider.DelayAsync(delay, context.StoppingToken);
+            return _timeProvider.DelayAsync(delay, cancellationToken);
         }
     }
 }

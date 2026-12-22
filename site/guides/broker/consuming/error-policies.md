@@ -10,7 +10,7 @@ When a subscriber throws while processing a consumed message, or the message can
 This guide covers the built-in policies, how to combine them, and the caveats to be aware of.
 
 > [!Note]
-> Stopping the consumer (e.g. when the application shuts down) cancels the `CancellationToken` passed to the subscribers. If a subscriber throws an `OperationCanceledException` because of that cancellation, the error policies aren't applied: the message is rolled back, without being committed (Kafka) or acknowledged (MQTT), to be consumed again. Any other `OperationCanceledException` (e.g. a timed out HTTP request) is handled by the error policies like any other exception.
+> Stopping the consumer (e.g. when the application shuts down) cancels the `CancellationToken` passed to the subscribers. If a subscriber throws an `OperationCanceledException` because of that cancellation, the error policies aren't applied: the message is rolled back, without being committed (Kafka) or acknowledged (MQTT), to be consumed again. The same applies to an `OperationCanceledException` thrown while the Kafka partition (any partition, with `ProcessAllPartitionsTogether`) is being revoked, or while its messages (with MQTT, only the ones of a batch, a chunked message or a custom sequence) are being rolled back because of another failure, although the token isn't canceled then, unless the message was already committed (see [Commit Failures](#commit-failures)). An `AggregateException` that contains nothing else (e.g. because multiple subscribers invoked in parallel were canceled) counts as an `OperationCanceledException`. Any other `OperationCanceledException` (e.g. a timed out HTTP request) is handled by the error policies like any other exception.
 
 ## Default Behavior
 
@@ -123,7 +123,7 @@ By default, the message is retried immediately. Use one of the following methods
 In this example, the retries are delayed by 100 milliseconds, 200 milliseconds, 400 milliseconds and so on, up to 30 seconds.
 
 > [!Important]
-> The delay is applied in-process, while the consumer holds on to the failed message: no further message is processed from the same partition (Kafka) or by the same processing channel (MQTT) in the meantime. Long delays can therefore cause broker timeouts. See [Kafka Considerations](#kafka-considerations) and [MQTT Considerations](#mqtt-considerations).
+> The delay is applied in-process, while the consumer holds on to the failed message: no further message is processed from the same partition (Kafka) or by the same processing channel (MQTT) in the meantime. Long delays can therefore cause broker timeouts. See [Kafka Considerations](#kafka-considerations) and [MQTT Considerations](#mqtt-considerations). The delay is interrupted when the consumer is stopped or disconnected, or the partition (any partition, with `ProcessAllPartitionsTogether`) is revoked: the message is then consumed again afterwards, instead of being retried (with MQTT, after a disconnection only with QoS 1 or 2 and a persistent session).
 
 ### Move
 

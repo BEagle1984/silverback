@@ -6,7 +6,7 @@ using System.Threading;
 namespace Silverback.Messaging.Broker;
 
 /// <summary>
-///     Handles the requests to stop or reconnect the consumer that come from the processing of the consumed messages. A request is carried
+///     Handles the requests that come from the processing of the consumed messages. A request to stop or reconnect the consumer is carried
 ///     out later, since the stop waits for the processing, which must therefore never wait for it.
 /// </summary>
 internal interface IConsumerRequestHandler
@@ -50,4 +50,14 @@ internal interface IConsumerRequestHandler
     ///     The <see cref="ProcessingToken" /> retrieved when the calling processing started.
     /// </param>
     void CancelProcessing(CancellationToken processingToken);
+
+    /// <summary>
+    ///     Forgets the failed attempts to process the specified message, or the sequence that it started. To be used when the error policies
+    ///     handled it (e.g. skipping or moving it) but it isn't committed, since the consumer is stopping or the incarnation is ending: when
+    ///     it's consumed again its failed attempts start over, instead of exhausting the policies.
+    /// </summary>
+    /// <param name="brokerMessageIdentifier">
+    ///     The identifier that the failed attempts were counted for (see <see cref="IConsumer.IncrementFailedAttempts" />).
+    /// </param>
+    void ResetFailedAttempts(IBrokerMessageIdentifier brokerMessageIdentifier);
 }

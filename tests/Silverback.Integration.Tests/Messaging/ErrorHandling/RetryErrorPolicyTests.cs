@@ -209,8 +209,10 @@ public class RetryErrorPolicyTests
             1999);
     }
 
-    [Fact]
-    public async Task HandleErrorAsync_ShouldInterruptDelay_WhenConsumerIsStopped()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HandleErrorAsync_ShouldInterruptDelay_WhenConsumerIsStoppedOrDelaysAreCanceled(bool isStopped)
     {
         ObservableFakeTimeProvider timeProvider = new();
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
@@ -247,7 +249,11 @@ public class RetryErrorPolicyTests
         await timeProvider.WaitForStartedTimersAsync(1);
         handleTask.IsCompleted.ShouldBeFalse();
 
-        await stoppingTokenSource.CancelAsync();
+        // The revocation of the partitions doesn't cancel the stopping token
+        if (isStopped)
+            await stoppingTokenSource.CancelAsync();
+        else
+            context.Incarnation.CancelDelays();
 
         (await handleTask.WaitAsync(TimeSpan.FromSeconds(10))).ShouldBeTrue();
     }

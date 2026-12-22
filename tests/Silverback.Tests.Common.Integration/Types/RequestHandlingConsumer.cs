@@ -70,4 +70,6 @@ public abstract class RequestHandlingConsumer : IConsumer, IConsumerRequestHandl
     public abstract void RequestReconnect(CancellationToken processingToken);
 
     public abstract void CancelProcessing(CancellationToken processingToken);
+
+    public abstract void ResetFailedAttempts(IBrokerMessageIdentifier brokerMessageIdentifier);
 }

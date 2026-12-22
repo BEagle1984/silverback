@@ -177,29 +177,30 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
         _context.Incarnation.RequestStop(_context.Envelope.BrokerMessageIdentifier);
 
     /// <summary>
-    ///     Checks whether the exception is the cancellation requested by the consumer stop (see <see cref="StopCancellationHelper" />),
-    ///     according to the cancellation token passed to the consumer pipeline that created the transaction.
+    ///     Checks whether the exception is the cancellation requested by the consumer stop or by the end of the incarnation (see
+    ///     <see cref="StopCancellationHelper" />), according to the cancellation token passed to the consumer pipeline that created the
+    ///     transaction and to whether the transaction was already committed to the consumer.
     /// </summary>
     /// <param name="exception">
     ///     The exception thrown by the processing or the commit.
     /// </param>
     /// <returns>
-    ///     <c>true</c> if the operation was canceled by the consumer stop, otherwise <c>false</c>.
+    ///     <c>true</c> if the operation was canceled by the consumer stop or by the end of the incarnation, otherwise <c>false</c>.
     /// </returns>
     internal bool IsStopCancellation(Exception exception) =>
-        StopCancellationHelper.IsStopCancellation(exception, _stoppingToken);
+        StopCancellationHelper.IsStopCancellation(exception, _context, _stoppingToken);
 
     /// <summary>
     ///     Returns a value indicating whether the consumer can be committed for the message that doesn't belong to a sequence and wasn't
     ///     processed (e.g. skipped by the error policies or by the sequencer), without implicitly committing the messages of the other
-    ///     sequences, which are pending or not resolved yet, or which the consumer stop aborted without rolling them back.
+    ///     sequences, which are pending or not resolved yet, or which were aborted by the consumer stop or by the end of the incarnation.
     /// </summary>
     /// <returns>
     ///     A value indicating whether the consumer can be committed.
     /// </returns>
     internal bool CanCommitUnprocessedMessage() =>
-        !IsConsumerStopping() &&
-        _context.SequenceStore.GetPendingSequences(includeChildren: true).Count == 0 && !HasUnresolvedSequences();
+        _context.SequenceStore.GetPendingSequences(includeChildren: true).Count == 0 && !HasUnresolvedSequences() &&
+        !IsStoppingOrEnding();
 
     /// <summary>
     ///     Rolls back the transaction without committing the consumer and stops the consumer, when the error handling fails (e.g., an
@@ -306,14 +307,20 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
             // completed by its max wait time, still being processed or handled by its error policies, which may roll it back).
             // The unbounded sequences don't count: their messages are committed one by one by their own pipelines, like the messages
             // outside a sequence, and with MQTT the skipped message would never be acknowledged, stalling the consumer.
-            // Not while the consumer is stopping either: the stop aborts the pending sequences and removes them from the store without
-            // rolling them back (Kafka consumes them again from the first uncommitted offset after the restart), so the commit could
-            // commit their messages. The skipped message is consumed (and skipped) again after the restart.
+            // Not while the consumer is stopping or, if the commit is cumulative, the incarnation is ending either: the sequences aborted
+            // by it are removed from the store without being committed (Kafka consumes them again from the first uncommitted offset), so
+            // the commit could commit their messages. The skipped message is consumed (and skipped) again as well.
             if (_context.Sequence != null ? CanCommitSequence() : CanCommitUnprocessedMessage())
             {
                 await Skipping.InvokeAsync(_context).ConfigureAwait(false);
 
                 await _context.Consumer.CommitAsync(_context.GetCommitIdentifiers()).ConfigureAwait(false);
+            }
+            else if (IsStoppingOrEnding())
+            {
+                // Only when the message is certainly consumed again because of the stop or the ending: while another sequence is just
+                // pending, each retry of a later message would otherwise repeat all the retries of the skipped ones
+                (_context.Consumer as IConsumerRequestHandler)?.ResetFailedAttempts(_context.Envelope.BrokerMessageIdentifier);
             }
         }
         else
@@ -333,15 +340,21 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
 
     // The skipped (or incomplete) sequence, e.g. a batch or a chunked message, is committed right away, unless the commit is cumulative
     // (Kafka) and would implicitly commit the messages of another sequence that isn't resolved yet (e.g. a pending batch, when a chunked
-    // message fails before being added to it) or that the stop aborted without rolling it back. With MQTT, the messages of the sequence
-    // must be acknowledged anyway, since nothing else would acknowledge them.
+    // message fails before being added to it) or that was aborted by the consumer stop or by the end of the incarnation. With MQTT, the
+    // messages of the sequence must be acknowledged anyway, since nothing else would acknowledge them.
     private bool CanCommitSequence() =>
         _context.Consumer is not ICumulativeCommitConsumer ||
-        !IsConsumerStopping() && !_context.SequenceStore.Any(IsOtherUnresolvedSequence);
+        !_context.SequenceStore.Any(IsOtherUnresolvedSequence) && !IsStoppingOrEnding();
 
-    // A requested stop cancels the token passed to the subscribers only later, once the channels stopped reading
-    private bool IsConsumerStopping() =>
-        _context.Incarnation.IsStopRequested || _stoppingToken.IsCancellationRequested;
+    // Must be checked after the sequence store: the sequences aborted by the end of the incarnation leave the store only after it's marked
+    // as ending, so when they aren't found in the store anymore the mark is visible.
+    // The incarnation ends before the consumer is flagged as stopping (the channels are stopped first, one after the other), or without the
+    // consumer stopping at all (e.g. when the partitions are revoked). It matters only for the cumulative commits: with MQTT, a message is
+    // acknowledged on its own, and not acknowledging the skipped one would only let it be consumed and skipped again. A requested stop
+    // cancels the token passed to the subscribers only later, once the channels stopped reading.
+    private bool IsStoppingOrEnding() =>
+        _context.Incarnation.IsStopRequested || _stoppingToken.IsCancellationRequested ||
+        _context.Consumer is ICumulativeCommitConsumer && _context.Incarnation.IsEnding;
 
     private bool IsOtherUnresolvedSequence(ISequence sequence) =>
         sequence != _context.Sequence && sequence.ParentSequence != _context.Sequence && sequence is not UnboundedSequence &&

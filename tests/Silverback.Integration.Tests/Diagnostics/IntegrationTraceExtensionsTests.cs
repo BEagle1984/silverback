@@ -191,7 +191,7 @@ public class IntegrationTraceExtensionsTests
         logger.Received(
             LogLevel.Trace,
             typeof(OperationCanceledException),
-            "Processing canceled by the consumer stop: rolling back the transaction. | EndpointName: test, BrokerMessageId: 42",
+            "Processing canceled by the consumer stop or by the end of the reading: rolling back the transaction. | EndpointName: test, BrokerMessageId: 42",
             1999);
     }
 

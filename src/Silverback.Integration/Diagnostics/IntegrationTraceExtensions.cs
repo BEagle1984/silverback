@@ -672,7 +672,7 @@ internal static partial class IntegrationTraceExtensions
     [LoggerMessage(
         IntegrationLogEvents.TracingEventId,
         LogLevel.Trace,
-        "Processing canceled by the consumer stop: rolling back the transaction. | EndpointName: {EndpointName}, BrokerMessageId: {BrokerMessageId}",
+        "Processing canceled by the consumer stop or by the end of the reading: rolling back the transaction. | EndpointName: {EndpointName}, BrokerMessageId: {BrokerMessageId}",
         EventName = "Silverback.Integration_Tracing_ProcessingCanceledByConsumerStop")]
     private static partial void ProcessingCanceledByConsumerStop(
         ILogger logger,

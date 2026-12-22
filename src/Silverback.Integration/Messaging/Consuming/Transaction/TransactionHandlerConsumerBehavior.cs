@@ -95,7 +95,8 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
                 return;
             }
 
-            // The cancellation requested by the consumer stop isn't a processing failure: roll back without applying the error policies
+            // The cancellation requested by the consumer stop or by the end of the incarnation isn't a processing failure: roll back without
+            // applying the error policies
             if (IsStopCancellation(context, exception, cancellationToken))
             {
                 await RollbackStopCancellationAsync(context, exception).ConfigureAwait(false);
@@ -117,10 +118,10 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
 
     // The message that doesn't belong to a sequence and is discarded before being published (e.g., a duplicated chunk or a chunk of an
     // incomplete sequence, skipped by the sequencer) isn't committed while other sequences are pending or unresolved (e.g., the batch that
-    // a chunked message was added to), or while the consumer is stopping, when the commit is cumulative (Kafka): it would implicitly commit
-    // their messages before they're processed. As when the error policies skip a message (see ConsumerTransactionManager.RollbackCoreAsync),
-    // it's committed by the next commit or it's consumed, and discarded, again after the restart. With MQTT, the message must be
-    // acknowledged anyway, since nothing else would acknowledge it.
+    // a chunked message was added to), or while the consumer is stopping or the incarnation is ending, when the commit is cumulative
+    // (Kafka): it would implicitly commit their messages before they're processed. As when the error policies skip a message (see
+    // ConsumerTransactionManager.RollbackCoreAsync), it's committed by the next commit or it's consumed, and discarded, again. With MQTT,
+    // the message must be acknowledged anyway, since nothing else would acknowledge it.
     private static bool CanCommit(ConsumerPipelineContext context) =>
         IsPublished(context) ||
         context.Consumer is not ICumulativeCommitConsumer ||
@@ -137,13 +138,13 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
 
     // When streaming, the exception might come from the unbounded sequence processing: rely on its abort reason, like for the other
     // sequences, since the token might have been canceled in the meantime by a stop that didn't cause the exception. Rely on the token
-    // for the exceptions thrown by the rest of the pipeline (e.g., by the other subscribers or by the early exit handling, which rolls
-    // back the message when the consumer is stopping), as for the messages that aren't streamed.
+    // and on the incarnation for the exceptions thrown by the rest of the pipeline (e.g., by the other subscribers or by the early exit
+    // handling, which rolls back the message when the consumer is stopping), as for the messages that aren't streamed.
     private static bool IsStopCancellation(ConsumerPipelineContext context, Exception exception, CancellationToken cancellationToken) =>
         context.UnboundedSequence is { AbortReason: not SequenceAbortReason.None } unboundedSequence &&
         exception == unboundedSequence.AbortException
             ? StopCancellationHelper.IsStopCancellation(exception, unboundedSequence)
-            : StopCancellationHelper.IsStopCancellation(exception, cancellationToken);
+            : StopCancellationHelper.IsStopCancellation(exception, context, cancellationToken);
 
     // The unbounded sequence abort applied the error policies already, because the subscriber failed while no message was being added:
     // the message added afterwards just rolls back and stops the consumer
@@ -263,10 +264,10 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
             context.Dispose();
     }
 
-    // The token is only used to recognize the cancellation requested by the consumer stop, the awaiter must run until completion. The
-    // sequence and its processing task are captured before the awaiter runs, since the message might be added to an outer sequence in
-    // the meantime (e.g., the chunked message added to a batch, which replaces the processing task of the context): the processing task of
-    // the sequence must be awaited first, not to miss its failure.
+    // The token is only used to recognize the cancellation requested by the consumer stop (see StopCancellationHelper), the awaiter must run
+    // until completion. The sequence and its processing task are captured before the awaiter runs, since the message might be added to an
+    // outer sequence in the meantime (e.g., the chunked message added to a batch, which replaces the processing task of the context): the
+    // processing task of the sequence must be awaited first, not to miss its failure.
     private void StartSequenceProcessingAwaiter(ConsumerPipelineContext context, CancellationToken cancellationToken)
     {
         Task? processingTask = context.ProcessingTask;
@@ -328,7 +329,7 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
         }
         catch (Exception exception)
         {
-            SequenceAbortReason abortReason = StopCancellationHelper.GetSequenceAbortReason(exception, cancellationToken);
+            SequenceAbortReason abortReason = StopCancellationHelper.GetSequenceAbortReason(exception, context, cancellationToken);
 
             if (IsOuterSequenceFailure(context, sequence, exception, out ISequence outerSequence))
             {
@@ -421,8 +422,8 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
         bool isSequenceProcessingAwaiterStarted,
         CancellationToken cancellationToken)
     {
-        await sequence.AbortAsync(StopCancellationHelper.GetSequenceAbortReason(exception, cancellationToken), exception)
-            .ConfigureAwait(false);
+        SequenceAbortReason abortReason = StopCancellationHelper.GetSequenceAbortReason(exception, context, cancellationToken);
+        await sequence.AbortAsync(abortReason, exception).ConfigureAwait(false);
 
         if (sequence.Length > 0)
         {
@@ -430,9 +431,9 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
             await sequence.AwaitProcessingAsync(false).ConfigureAwait(false);
         }
 
-        // The cancellation requested by the consumer stop isn't a processing failure: the sequence was rolled back without
-        // applying the error policies. Rely on the abort reason, since the error policies applied by the abort might have
-        // stopped the consumer, canceling the token in the meantime.
+        // The cancellation requested by the consumer stop or by the end of the incarnation isn't a processing failure: the sequence was
+        // rolled back without applying the error policies. Rely on the abort reason, since the error policies applied by the abort might
+        // have stopped the consumer, canceling the token in the meantime.
         bool isStopCancellation = StopCancellationHelper.IsStopCancellation(exception, sequence);
 
         // The processing takes place in the context of the first element, which is disposed with the sequence by the awaiter:
@@ -456,7 +457,7 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
 
         try
         {
-            // The consumer is already being stopped: just roll back, so that the message is consumed again
+            // The consumer (or its channel) is already being stopped: just roll back, so that the message is consumed again
             await context.TransactionManager.RollbackAsync(exception, stopConsuming: false).ConfigureAwait(false);
         }
         finally

@@ -8,15 +8,19 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
+using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
+using Silverback.Messaging.Subscribers.Subscriptions;
+using Silverback.Tests.Integration.E2E.TestTypes.Logging;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
 using Xunit;
 
@@ -137,6 +141,68 @@ public partial class ErrorPoliciesTests
         await consumer.StartAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
         consumer.StatusInfo.Status.ShouldNotBe(ConsumerStatus.Stopped);
+    }
+
+    // The exceptions of the asynchronous handlers and of the subscribers invoked in parallel are wrapped in an AggregateException
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopPolicy_ShouldNotBeApplied_WhenStopCancelsParallelSubscribersOrAsynchronousHandler(bool isHandlerCanceled)
+    {
+        TaskCompletionSource processingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IStopConsumerErrorPolicyCallback callback = Substitute.For<IStopConsumerErrorPolicyCallback>();
+        DelegateSubscriptionOptions parallelSubscriptionOptions = new() { IsExclusive = false };
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .CommitOffsetEach(1)
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .OnError(errorPolicy => errorPolicy.Stop()))))
+            .AddDelegateSubscriber<TestEventOne, ISilverbackContext, CancellationToken>(HandleMessageAsync, parallelSubscriptionOptions)
+            .AddDelegateSubscriber<TestEventOne, ISilverbackContext, CancellationToken>(HandleMessageAsync, parallelSubscriptionOptions)
+            .AddSingletonErrorPolicyCallback(callback));
+
+        async Task HandleMessageAsync(TestEventOne message, ISilverbackContext context, CancellationToken cancellationToken)
+        {
+            if (isHandlerCanceled)
+            {
+                context.GetConsumerPipelineContext().TransactionManager.Committing
+                    .AddHandler(async _ => await WaitUntilCanceledAsync(cancellationToken));
+            }
+            else
+            {
+                await WaitUntilCanceledAsync(cancellationToken);
+            }
+        }
+
+        async Task WaitUntilCanceledAsync(CancellationToken cancellationToken)
+        {
+            processingStarted.TrySetResult();
+
+            // Canceled by the stop
+            await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+        }
+
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "Hello E2E!" });
+        await processingStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // The blocking stop waits for the canceled processing
+        await consumer.StopAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        callback.ReceivedCalls().ShouldBeEmpty();
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(0);
+        consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
     }
 
     [Fact]
@@ -409,6 +475,83 @@ public partial class ErrorPoliciesTests
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(0);
     }
 
+    // The failed batch is rolled back to be retried while the following message is being processed: both are consumed again, whatever the
+    // exception that the message is canceled with
+    [Fact]
+    public async Task ErrorPolicy_ShouldNotBeApplied_WhenProcessingIsCanceledWhilePreviousBatchIsRolledBack()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        LogEventsCollector logEventsCollector = new();
+        CanceledMessageConsumerBehavior canceledMessageBehavior = new();
+        TaskCompletionSource batchReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource batchReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConcurrentQueue<string?> processedMessages = new();
+        int batchesCount = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace))
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .CommitOffsetEach(1)
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .EnableBatchProcessing(10, TimeSpan.FromMilliseconds(200))
+                        .OnError(policy => policy
+                            .Retry(retry => retry
+                                .ApplyTo<InvalidOperationException>()
+                                .WithInterval(TimeSpan.FromMilliseconds(500)))))))
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync)
+            .AddSingletonBrokerBehavior(canceledMessageBehavior));
+
+        async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch)
+        {
+            List<string?> messages = [];
+
+            await foreach (TestEventOne message in batch)
+            {
+                messages.Add(message.ContentEventOne);
+            }
+
+            if (Interlocked.Increment(ref batchesCount) == 1)
+            {
+                batchReceived.TrySetResult();
+                await batchReleased.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+                throw new InvalidOperationException("Retry!");
+            }
+
+            messages.ForEach(processedMessages.Enqueue);
+        }
+
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "Message 1" });
+        await batchReceived.Task.WaitAsync(timeout);
+        await producer.ProduceAsync(
+            new TestEventOne { ContentEventOne = "Message 2" },
+            [new MessageHeader(CanceledMessageConsumerBehavior.HeaderName, "true")]);
+        await canceledMessageBehavior.Received.WaitAsync(timeout);
+
+        // The rollback stops the reading before the delay of the retry, and the reading isn't started again until the message is processed
+        batchReleased.SetResult();
+        await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsRetryProcessing, timeout);
+        logEventsCollector.ContainsRetryProcessing().ShouldBeTrue();
+        canceledMessageBehavior.Cancel();
+
+        await AsyncTestingUtil.WaitAsync(() => processedMessages.Count == 2, timeout);
+        processedMessages.ShouldBe(["Message 1", "Message 2"]);
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
+
+        consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
+        logEventsCollector.Count(IntegrationLogEvents.ProcessingConsumedMessageError.EventId).ShouldBe(0);
+        logEventsCollector.ContainsProcessingFatalError().ShouldBeFalse();
+    }
+
     private static void ConfigureErrorPolicy(IErrorPolicyBuilder errorPolicy, string policy)
     {
         switch (policy)
@@ -439,6 +582,37 @@ public partial class ErrorPoliciesTests
             await context.Consumer.TriggerReconnectAsync();
 
             return true;
+        }
+    }
+
+    // Holds the marked message and then cancels its first processing, before it's added to a sequence
+    private sealed class CanceledMessageConsumerBehavior : IConsumerBehavior
+    {
+        public const string HeaderName = "x-test-cancel";
+
+        private readonly TaskCompletionSource _received = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private readonly TaskCompletionSource _canceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Received => _received.Task;
+
+        public int SortIndex => BrokerBehaviorsSortIndexes.Consumer.RawSequencer - 1;
+
+        public void Cancel() => _canceled.TrySetResult();
+
+        public async ValueTask HandleAsync(
+            ConsumerPipelineContext context,
+            ConsumerBehaviorHandler next,
+            CancellationToken cancellationToken)
+        {
+            if (context.Envelope.Headers.Contains(HeaderName) && _received.TrySetResult())
+            {
+                await _canceled.Task.WaitAsync(TimeSpan.FromSeconds(20), CancellationToken.None);
+
+                throw new TaskCanceledException("Canceled.");
+            }
+
+            await next(context, cancellationToken);
         }
     }
 }

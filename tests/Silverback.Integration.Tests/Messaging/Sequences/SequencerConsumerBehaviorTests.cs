@@ -76,10 +76,14 @@ public class SequencerConsumerBehaviorTests
     }
 
     [Theory]
-    [InlineData(true, SequenceAbortReason.ConsumerAborted)]
-    [InlineData(false, SequenceAbortReason.Error)]
+    [InlineData(true, false, SequenceAbortReason.ConsumerAborted)]
+    [InlineData(false, true, SequenceAbortReason.ConsumerAborted)]
+    [InlineData(false, false, SequenceAbortReason.Error)]
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
-    public async Task HandleAsync_ShouldAbortSequence_WhenProcessingIsCanceled(bool isConsumerStopping, SequenceAbortReason expectedReason)
+    public async Task HandleAsync_ShouldAbortSequence_WhenProcessingIsCanceled(
+        bool isConsumerStopping,
+        bool isIncarnationEnding,
+        SequenceAbortReason expectedReason)
     {
         using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
         using CancellationTokenSource cancellationTokenSource = new();
@@ -109,9 +113,12 @@ public class SequencerConsumerBehaviorTests
             },
             cancellationTokenSource.Token).AsTask().WaitAsync(Timeout);
 
-        // The subscriber throws when the operation is canceled, either by the consumer stop or for another reason
+        // The subscriber throws when the operation is canceled, either by the consumer stop, the revocation or for another reason
         if (isConsumerStopping)
             await cancellationTokenSource.CancelAsync();
+
+        if (isIncarnationEnding)
+            context.Incarnation.NotifyReadingStopped();
 
         processingTaskCompletionSource.SetException(new OperationCanceledException());
 

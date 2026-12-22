@@ -16,10 +16,20 @@ public sealed partial class LogEventsCollector : ILoggerProvider, ILogger
 {
     private readonly ConcurrentQueue<(EventId EventId, string Message, Exception? Exception)> _logEvents = new();
 
+    private readonly Action<LogEventsCollector, string>? _onLogged;
+
+    // The callback is invoked with this collector and each logged message, by the thread writing it and before the code that logged it goes
+    // on: it can block that thread to force an interleaving
+    public LogEventsCollector(Action<LogEventsCollector, string>? onLogged = null)
+    {
+        _onLogged = onLogged;
+    }
+
     public bool Contains(EventId eventId, string text) =>
         _logEvents.Any(logEvent => logEvent.EventId == eventId && logEvent.Message.Contains(text, StringComparison.Ordinal));
 
-    public int Count(EventId eventId) => _logEvents.Count(logEvent => logEvent.EventId == eventId);
+    public int Count(EventId eventId, Func<Exception?, bool>? exceptionPredicate = null) =>
+        _logEvents.Count(logEvent => logEvent.EventId == eventId && (exceptionPredicate == null || exceptionPredicate(logEvent.Exception)));
 
     // Whether a channel started stopping, because of a stop or, with Kafka, of a rollback or a revocation (the MQTT rollback doesn't write
     // this trace): it's written right before the reading of the channel is canceled
@@ -44,6 +54,14 @@ public sealed partial class LogEventsCollector : ILoggerProvider, ILogger
     // before its streams are completed
     public bool ContainsSequenceCompleting(string sequenceType) =>
         Contains(IntegrationLogEvents.Tracing.EventId, $"Completing {sequenceType} ");
+
+    // Whether the retry policy is waiting for its delay to elapse: the trace is written after the rollback, right before the delay starts
+    public bool ContainsRetryDelayWaiting() =>
+        Contains(IntegrationLogEvents.Tracing.EventId, "milliseconds before retrying to process the message(s)");
+
+    // Whether the retry policy finished waiting for its delay, which elapsed or was interrupted (e.g. by a revocation)
+    public bool ContainsRetryProcessing() =>
+        Count(IntegrationLogEvents.RetryMessageProcessing.EventId) > 0;
 
     // Whether a fatal error was logged processing a consumed message (optionally only for the exceptions matching the predicate): the
     // exception reached the FatalExceptionLoggerConsumerBehavior, which disconnects the client
@@ -76,8 +94,12 @@ public sealed partial class LogEventsCollector : ILoggerProvider, ILogger
         EventId eventId,
         TState state,
         Exception? exception,
-        Func<TState, Exception?, string> formatter) =>
-        _logEvents.Enqueue((eventId, formatter(state, exception), exception));
+        Func<TState, Exception?, string> formatter)
+    {
+        string message = formatter(state, exception);
+        _logEvents.Enqueue((eventId, message, exception));
+        _onLogged?.Invoke(this, message);
+    }
 
     public void Dispose()
     {

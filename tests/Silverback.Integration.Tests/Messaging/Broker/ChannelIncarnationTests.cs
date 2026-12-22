@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Sergio Aquilini
+﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
@@ -333,6 +333,47 @@ public class ChannelIncarnationTests
 
         act.ShouldThrow<NotSupportedException>().Message.ShouldContain("Consumer<TIdentifier>");
         incarnation.IsStopRequested.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void NotifyReadingStopped_ShouldSetIsEndingWithoutRequestingStop()
+    {
+        ChannelIncarnation incarnation = new(RequestHandlingConsumer.CreateSubstitute());
+        incarnation.IsEnding.ShouldBeFalse();
+
+        incarnation.NotifyReadingStopped();
+
+        incarnation.IsEnding.ShouldBeTrue();
+        incarnation.IsStopRequested.ShouldBeFalse();
+        incarnation.DelaysCancellationToken.IsCancellationRequested.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task IsEnding_ShouldReturnTrue_WhenReadCancellationTokenIsCanceled()
+    {
+        using CancellationTokenSource readCancellationTokenSource = new();
+        ChannelIncarnation incarnation = new(RequestHandlingConsumer.CreateSubstitute())
+        {
+            ReadCancellationToken = readCancellationTokenSource.Token
+        };
+        incarnation.IsEnding.ShouldBeFalse();
+
+        await readCancellationTokenSource.CancelAsync();
+
+        incarnation.IsEnding.ShouldBeTrue();
+        incarnation.IsStopRequested.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void CancelDelays_ShouldCancelTokenWithoutEnding()
+    {
+        ChannelIncarnation incarnation = new(RequestHandlingConsumer.CreateSubstitute());
+        incarnation.DelaysCancellationToken.IsCancellationRequested.ShouldBeFalse();
+
+        incarnation.CancelDelays();
+
+        incarnation.DelaysCancellationToken.IsCancellationRequested.ShouldBeTrue();
+        incarnation.IsEnding.ShouldBeFalse();
     }
 
     private static IConsumer CreateConsumer()

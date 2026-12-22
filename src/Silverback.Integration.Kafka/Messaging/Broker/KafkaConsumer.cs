@@ -355,7 +355,12 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         // Callbacks execute inside Consume, so polling cannot enqueue records until this callback returns.
         // Never hold the assignment lock while draining a handler or aborting a sequence.
-        Task.WhenAll(channels.Select(_channelsManager.StopChannelAsync)).SafeWait();
+        Task stopTask = Task.WhenAll(channels.Select(_channelsManager.StopChannelAsync));
+
+        // Only after the reading was canceled (synchronously), not to process another message once the delays are interrupted
+        channels.ForEach(channel => channel.Incarnation?.CancelDelays());
+
+        stopTask.SafeWait();
 
         lock (_assignmentLock)
         {

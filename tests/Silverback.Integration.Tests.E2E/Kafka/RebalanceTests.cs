@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,7 +19,10 @@ using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Configuration;
+using Silverback.Messaging.Configuration.Kafka;
+using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
+using Silverback.Messaging.Subscribers.Subscriptions;
 using Silverback.Tests.Integration.E2E.TestHost;
 using Silverback.Tests.Integration.E2E.TestTypes;
 using Silverback.Tests.Integration.E2E.TestTypes.Logging;
@@ -905,6 +909,200 @@ public class RebalanceTests : KafkaTests
         Helper.Spy.InboundEnvelopes.Count.ShouldBe(2);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
         aborted.ShouldBe(1);
+    }
+
+    // The shared channel keeps one of the partitions, whose failed message is consumed again
+    [Fact]
+    public async Task Rebalance_ShouldNotWaitForRetryDelay_WhenRevokingSomePartitionsOfSharedChannel()
+    {
+        LogEventsCollector logEventsCollector = new();
+        ConcurrentDictionary<string, int> tryCounts = new();
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace))
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(2))
+                .ManuallyConnect())
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(ConfigureConsumer)
+                .AddConsumer(ConfigureConsumer))
+            .AddDelegateSubscriber<IInboundEnvelope<BinaryMessage>>(HandleMessage));
+
+        static void ConfigureConsumer(KafkaConsumerConfigurationBuilder consumer) => consumer
+            .WithGroupId(DefaultGroupId)
+            .CommitOffsetEach(1)
+            .ProcessAllPartitionsTogether()
+            .WithCooperativeStickyPartitionAssignmentStrategy()
+            .Consume<BinaryMessage>(endpoint => endpoint
+                .ConsumeFrom(DefaultTopicName)
+                .OnError(policy => policy.Retry(10, retry => retry.WithInterval(TimeSpan.FromMinutes(1)))));
+
+        void HandleMessage(IInboundEnvelope<BinaryMessage> envelope)
+        {
+            if (tryCounts.AddOrUpdate(envelope.GetKafkaKey()!, 1, (_, count) => count + 1) == 1 && tryCounts.Count == 1)
+                throw new InvalidOperationException("Retry!");
+        }
+
+        KafkaConsumer[] consumers = [.. Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>()];
+        await consumers[0].Client.ConnectAsync();
+        await AsyncTestingUtil.WaitAsync(() => consumers[0].Client.Assignment.Count == 2);
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+
+        for (int i = 0; i < 2; i++)
+        {
+            await producer.RawProduceAsync(
+                BytesUtil.GetRandomBytes(),
+                [
+                    .. HeadersHelper.GetHeaders(i.ToString(CultureInfo.InvariantCulture)),
+                    new MessageHeader(KafkaMessageHeaders.DestinationPartition, i)
+                ]);
+        }
+
+        await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsRetryDelayWaiting);
+        logEventsCollector.ContainsRetryDelayWaiting().ShouldBeTrue();
+
+        // This triggers the revocation of one of the two partitions
+        await consumers[1].Client.ConnectAsync();
+        await AsyncTestingUtil.WaitAsync(
+            () => consumers.All(consumer => consumer.Client.Assignment.Count == 1),
+            TimeSpan.FromSeconds(10));
+
+        consumers.ShouldAllBe(consumer => consumer.Client.Assignment.Count == 1);
+
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(TimeSpan.FromSeconds(10));
+
+        tryCounts.Keys.ShouldBe(["0", "1"], ignoreOrder: true);
+        tryCounts.Values.ShouldBe([1, 2], ignoreOrder: true);
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(2);
+    }
+
+    // The revocation doesn't cancel the token passed to the subscriber, unlike the consumer stop. The exceptions of the asynchronous
+    // handlers and of the subscribers invoked in parallel are wrapped in an AggregateException.
+    [Theory]
+    [InlineData(false, "subscriber")]
+    [InlineData(true, "subscriber")]
+    [InlineData(false, "parallel subscribers")]
+    [InlineData(false, "asynchronous Committing handler")]
+    [InlineData(true, "asynchronous Committing handler")]
+    public async Task Rebalance_ShouldConsumeAgainWithoutApplyingErrorPolicies_WhenProcessingIsCanceledDuringRevocation(
+        bool isBatch,
+        string canceledCode)
+    {
+        LogEventsCollector logEventsCollector = new();
+        TaskCompletionSource messageReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource processingCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int tryCount = 0;
+        int parallelTryCount = 0;
+        int failingTryCount = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services =>
+        {
+            SilverbackBuilder builder = services
+                .AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace))
+                .AddSilverback()
+                .WithConnectionToMessageBroker(options => options
+                    .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(2)))
+                .AddKafkaClients(clients => clients
+                    .WithBootstrapServers("PLAINTEXT://e2e")
+                    .AddConsumer(consumer => consumer
+                        .WithGroupId(DefaultGroupId)
+                        .CommitOffsetEach(1)
+                        .Consume<TestEventOne>(endpoint =>
+                        {
+                            endpoint
+                                .ConsumeFrom(DefaultTopicName)
+                                .OnError(policy => policy.Retry(retry => retry
+                                    .ApplyWhen((_, exception) => exception.GetBaseException() is InvalidOperationException)
+                                    .WithInterval(TimeSpan.FromMinutes(1))));
+
+                            if (isBatch)
+                                endpoint.EnableBatchProcessing(1);
+                        })));
+
+            DelegateSubscriptionOptions subscriptionOptions = new() { IsExclusive = canceledCode != "parallel subscribers" };
+
+            if (isBatch)
+                builder.AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>, ISilverbackContext>(HandleBatchAsync);
+            else
+                builder.AddDelegateSubscriber<TestEventOne, ISilverbackContext>(HandleMessageAsync, subscriptionOptions);
+
+            if (canceledCode == "parallel subscribers")
+                builder.AddDelegateSubscriber<TestEventOne>(HandleMessageInParallelAsync, subscriptionOptions);
+        });
+
+        async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch, ISilverbackContext context)
+        {
+            List<TestEventOne> messages = await batch.ToListAsync();
+            await HandleMessageAsync(messages.Single(), context);
+        }
+
+        async Task HandleMessageInParallelAsync(TestEventOne message)
+        {
+            if (message.ContentEventOne == "Cancel" && Interlocked.Increment(ref parallelTryCount) == 1)
+                await CancelProcessingAsync();
+        }
+
+        async Task HandleMessageAsync(TestEventOne message, ISilverbackContext context)
+        {
+            if (message.ContentEventOne == "Fail")
+            {
+                if (Interlocked.Increment(ref failingTryCount) == 1)
+                    throw new InvalidOperationException("Retry!");
+
+                return;
+            }
+
+            if (Interlocked.Increment(ref tryCount) > 1)
+                return;
+
+            if (canceledCode == "asynchronous Committing handler")
+            {
+                context.GetConsumerPipelineContext().TransactionManager.Committing
+                    .AddHandler(async _ => await CancelProcessingAsync());
+            }
+            else
+            {
+                await CancelProcessingAsync();
+            }
+        }
+
+        async Task CancelProcessingAsync()
+        {
+            messageReceived.TrySetResult();
+            await processingCanceled.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+            throw new OperationCanceledException("The partition is being revoked.");
+        }
+
+        KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(
+            new TestEventOne { ContentEventOne = "Cancel" },
+            [new MessageHeader(KafkaMessageHeaders.DestinationPartition, 0)]);
+        await producer.ProduceAsync(
+            new TestEventOne { ContentEventOne = "Fail" },
+            [new MessageHeader(KafkaMessageHeaders.DestinationPartition, 1)]);
+        await messageReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsRetryDelayWaiting);
+        logEventsCollector.ContainsRetryDelayWaiting().ShouldBeTrue();
+
+        // The revocation interrupts the retry delay in the other partition once the reading of both partitions was canceled
+        Task rebalance = Task.Run(DefaultConsumerGroup.Rebalance);
+        await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsRetryProcessing);
+        logEventsCollector.ContainsRetryProcessing().ShouldBeTrue();
+        processingCanceled.SetResult();
+        await rebalance.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(TimeSpan.FromSeconds(10));
+
+        tryCount.ShouldBe(2);
+        failingTryCount.ShouldBe(2);
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(2);
+        consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
+        logEventsCollector.ContainsProcessingFatalError().ShouldBeFalse();
     }
 
     // Stops the first consumer from its first assigned callback, which returns only after the rebalance triggered by the other consumer

@@ -40,7 +40,7 @@ internal static class ErrorPoliciesHelper
             IErrorPolicyImplementation errorPolicyImplementation =
                 context.Envelope.Endpoint.Configuration.ErrorPolicy.Build(context.ServiceProvider);
 
-            handled = !(isStopIfRollbackPrevented && IsRollbackPrevented(context)) &&
+            handled = !(isStopIfRollbackPrevented && context.IsRollbackPrevented) &&
                       errorPolicyImplementation.CanHandle(context, exception) &&
                       await errorPolicyImplementation.HandleErrorAsync(context, exception).ConfigureAwait(false);
         }
@@ -105,9 +105,6 @@ internal static class ErrorPoliciesHelper
         else
             context.Incarnation.RequestStop(context.Envelope.BrokerMessageIdentifier);
     }
-
-    private static bool IsRollbackPrevented(ConsumerPipelineContext context) =>
-        context.TransactionManager is ConsumerTransactionManager { IsRollbackPrevented: true };
 
     private static ValueTask InvokeStopCallbacksAsync(
         ErrorPolicyCallbacksInvoker callbacksInvoker,

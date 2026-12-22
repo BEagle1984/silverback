@@ -248,6 +248,10 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
         }
     }
 
+    /// <inheritdoc cref="IConsumerRequestHandler.ResetFailedAttempts" />
+    void IConsumerRequestHandler.ResetFailedAttempts(IBrokerMessageIdentifier brokerMessageIdentifier) =>
+        _failedAttemptsDictionary.TryRemove(brokerMessageIdentifier, out _);
+
     /// <inheritdoc cref="IConsumer.CommitAsync(IBrokerMessageIdentifier)" />
     public ValueTask CommitAsync(IBrokerMessageIdentifier brokerMessageIdentifier)
     {

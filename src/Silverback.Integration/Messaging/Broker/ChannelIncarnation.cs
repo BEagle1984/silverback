@@ -16,6 +16,7 @@ namespace Silverback.Messaging.Broker;
 ///     by the processing. It also marks the code that these tasks execute (see <see cref="Current" />), for the lifecycle calls of the
 ///     consumer and its client not to make the processing wait for itself.
 /// </summary>
+[SuppressMessage("Design", "CA1001:Types that own disposable fields should be disposable", Justification = "The token source has no timer and its wait handle isn't used: there's nothing to release")]
 internal sealed class ChannelIncarnation
 {
     private static readonly AsyncLocal<ChannelIncarnation?> CurrentIncarnation = new();
@@ -29,6 +30,9 @@ internal sealed class ChannelIncarnation
     private readonly System.Threading.Lock _tasksLock = new();
 
     private readonly HashSet<Task> _pendingTasks = [];
+
+    [SuppressMessage("Blocker Bug", "S2930:\"IDisposables\" should be disposed", Justification = "Can be canceled after the processing completed and holds no resources")]
+    private readonly CancellationTokenSource _delaysCancellationTokenSource = new();
 
     public ChannelIncarnation(IConsumer consumer)
     {
@@ -65,10 +69,34 @@ internal sealed class ChannelIncarnation
     public bool IsStopRequested => _processingToken.IsCancellationRequested;
 
     /// <summary>
+    ///     Gets a value indicating whether the reading was stopped (e.g. by a stop, a rollback or a revocation) or exited on its own. The
+    ///     messages that aren't processed yet are consumed again by the next incarnation. Unlike <see cref="IsStopRequested" />, it isn't
+    ///     set by a request alone and it doesn't imply that the consumer is stopping.
+    /// </summary>
+    /// <remarks>
+    ///     It's the same signal that stops the reader, so that it never processes another message after a cancellation was attributed to
+    ///     the ending and the canceled message rolled back.
+    /// </remarks>
+    public bool IsEnding => ReadCancellationToken.IsCancellationRequested || IsReadingStopped;
+
+    /// <summary>
+    ///     Gets or sets the <see cref="CancellationToken" /> that stops the reader of the channel. Set before the reader is started.
+    /// </summary>
+    public CancellationToken ReadCancellationToken { get; set; }
+
+    /// <summary>
+    ///     Gets the <see cref="CancellationToken" /> that is canceled when the processing must not wait for a delay to elapse anymore (see
+    ///     <see cref="CancelDelays" />).
+    /// </summary>
+    public CancellationToken DelaysCancellationToken => _delaysCancellationTokenSource.Token;
+
+    /// <summary>
     ///     Gets a value indicating whether the processing disconnected or reconnected the client. The state that it uses must then be left
     ///     untouched until all the tracked tasks are completed, since it didn't wait for the disconnection.
     /// </summary>
     public bool IsDisconnectRequested { get; private set; } // Set before the disconnection begins: read later by its handlers
+
+    private bool IsReadingStopped { get; set; }
 
     /// <summary>
     ///     Gets the incarnation that the calling code belongs to (see <see cref="Current" />), if it's one of the consumer that uses the
@@ -146,6 +174,18 @@ internal sealed class ChannelIncarnation
 
         return task;
     }
+
+    /// <summary>
+    ///     Marks the incarnation as ending (see <see cref="IsEnding" />) because the reader exited, even if it wasn't stopped.
+    /// </summary>
+    public void NotifyReadingStopped() => IsReadingStopped = true;
+
+    /// <summary>
+    ///     Interrupts the delays of the processing (e.g. of the retry policy), for the thread revoking the partitions not to wait for them.
+    ///     The delays must be awaited using <see cref="TimeProviderExtensions.DelayAsync" />, which never resumes the processing on the
+    ///     calling thread.
+    /// </summary>
+    public void CancelDelays() => _delaysCancellationTokenSource.Cancel();
 
     /// <summary>
     ///     Requests the consumer to stop and its client to disconnect, without waiting (see

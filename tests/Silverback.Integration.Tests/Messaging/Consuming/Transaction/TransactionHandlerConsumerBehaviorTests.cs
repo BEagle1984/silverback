@@ -326,6 +326,109 @@ public class TransactionHandlerConsumerBehaviorTests
     }
 
     [Fact]
+    public async Task HandleAsync_ShouldRollBackWithoutApplyingErrorPolicies_WhenProcessingIsCanceledWhileIncarnationIsEnding()
+    {
+        TestOffset offset = new("test", "1");
+        using ConsumerPipelineContext context = CreateContext(offset);
+        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
+
+        // The revocation ends the incarnation without canceling the token of the consumer
+        await behavior.HandleAsync(
+            context,
+            (pipelineContext, _) =>
+            {
+                pipelineContext.Incarnation.NotifyReadingStopped();
+                throw new OperationCanceledException();
+            },
+            CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        context.Consumer.DidNotReceive().IncrementFailedAttempts(Arg.Any<IInboundEnvelope>());
+        await context.Consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+        context.Consumer.ShouldNotHaveReceivedStopRequest();
+        await context.Consumer.Received(1).RollbackAsync(
+            Arg.Is<IReadOnlyCollection<IBrokerMessageIdentifier>>(identifiers => identifiers.Single().Equals(offset)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HandleAsync_ShouldAbortSequenceAsConsumerAborted_WhenCanceledWhileIncarnationIsEnding(bool isAddFailing)
+    {
+        using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "1"));
+        TestSequence sequence = new(context, 10);
+        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
+
+        // Either adding the message to the sequence or its subscriber is canceled, without canceling the token of the consumer
+        await behavior.HandleAsync(
+            context,
+            (pipelineContext, _) =>
+            {
+                pipelineContext.SetSequence(sequence, true);
+                pipelineContext.Incarnation.NotifyReadingStopped();
+
+                if (isAddFailing)
+                    throw new OperationCanceledException();
+
+                pipelineContext.ProcessingTask = Task.FromException(new OperationCanceledException());
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        await sequence.DisposedTask.WaitAsync(Timeout);
+
+        sequence.AbortReason.ShouldBe(SequenceAbortReason.ConsumerAborted);
+        context.Consumer.DidNotReceive().IncrementFailedAttempts(Arg.Any<IInboundEnvelope>());
+        context.Consumer.ShouldNotHaveReceivedStopRequest();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HandleAsync_ShouldStopConsumer_WhenCommittedHandlerIsCanceledWhileIncarnationIsEnding(bool isSequence)
+    {
+        IStopConsumerErrorPolicyCallback callback = Substitute.For<IStopConsumerErrorPolicyCallback>();
+        OperationCanceledException exception = new("Commit failed.");
+        using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "1"), callback: callback);
+        TestSequence sequence = new(context, 10);
+        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
+
+        Task handling = behavior.HandleAsync(
+            context,
+            async (pipelineContext, _) =>
+            {
+                pipelineContext.TransactionManager.Committed.AddHandler(_ =>
+                {
+                    pipelineContext.Incarnation.NotifyReadingStopped();
+                    throw exception;
+                });
+
+                if (!isSequence)
+                    return;
+
+                pipelineContext.SetSequence(sequence, true);
+                await sequence.CompleteFromTestAsync();
+                pipelineContext.ProcessingTask = Task.CompletedTask;
+            },
+            CancellationToken.None).AsTask();
+
+        if (isSequence)
+        {
+            await handling.WaitAsync(Timeout);
+            await sequence.DisposedTask.WaitAsync(Timeout);
+            sequence.AbortReason.ShouldBe(SequenceAbortReason.Error);
+        }
+        else
+        {
+            await Should.ThrowAsync<OperationCanceledException>(handling.WaitAsync(Timeout));
+        }
+
+        // The committed messages can't be rolled back anymore, so they don't belong to the ending: the commit failed
+        await callback.Received(1).OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), exception);
+        context.Consumer.ShouldHaveReceivedStopRequest(context.Envelope.BrokerMessageIdentifier);
+        await context.Consumer.DidNotReceive().RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+    }
+
+    [Fact]
     public async Task HandleAsync_ShouldApplyErrorPolicies_WhenOperationIsCanceledWithoutStoppingConsumer()
     {
         TestOffset offset = new("test", "1");

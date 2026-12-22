@@ -11,6 +11,7 @@ using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
+using Silverback.Messaging.Messages;
 using Silverback.Tests.Types;
 using Xunit;
 
@@ -66,6 +67,37 @@ public partial class ConsumerTests
 
         // The reading is stopped again when the client disconnects
         consumer.StopCalls.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task ResetFailedAttempts_ShouldForgetFailedAttemptsOfSpecifiedMessageOnly()
+    {
+        TestBrokerClient client = new();
+        await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
+        using TestConsumer consumer = await CreateStartedConsumerAsync(client);
+        TestOffset handledOffset = new("test", "1");
+        IInboundEnvelope handledEnvelope = CreateEnvelope(handledOffset);
+        IInboundEnvelope otherEnvelope = CreateEnvelope(new TestOffset("test", "2"));
+
+        // Nothing to forget yet
+        consumer.RequestHandler.ResetFailedAttempts(handledOffset);
+        consumer.IncrementFailedAttempts(handledEnvelope).ShouldBe(1);
+        consumer.IncrementFailedAttempts(handledEnvelope).ShouldBe(2);
+        consumer.IncrementFailedAttempts(otherEnvelope).ShouldBe(1);
+
+        consumer.RequestHandler.ResetFailedAttempts(handledOffset);
+
+        consumer.IncrementFailedAttempts(handledEnvelope).ShouldBe(1);
+        consumer.IncrementFailedAttempts(otherEnvelope).ShouldBe(2);
+
+        static IInboundEnvelope CreateEnvelope(TestOffset offset)
+        {
+            IInboundEnvelope envelope = Substitute.For<IInboundEnvelope>();
+            envelope.BrokerMessageIdentifier.Returns(offset);
+            envelope.Headers.Returns([]);
+
+            return envelope;
+        }
     }
 
     [Theory]
