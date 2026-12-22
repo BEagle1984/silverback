@@ -133,8 +133,8 @@ dotnet test --solution Silverback.slnx
   text instead of an `<exception>` tag (e.g. "Must be greater than zero.").
 - Keep the lines within 140 characters where it reads well. It's a guideline, not a rule: wrap a longer line when wrapping makes it
   easier to read, and leave it otherwise.
-- Before considering a change done, run `tools/scripts/inspect.ps1 -Changed`. Fix the findings, or suppress false positives with
-  `[SuppressMessage("ReSharper", "<InspectionId>", Justification = "...")]`, as the surrounding code does.
+- The CI `inspect` job is the check for Rider's inspections: running `inspect.ps1` locally is optional. Fix its findings, or suppress
+  false positives with `[SuppressMessage("ReSharper", "<InspectionId>", Justification = "...")]`, as the surrounding code does.
 
 ## Concurrency
 
@@ -150,8 +150,12 @@ dotnet test --solution Silverback.slnx
   - Synchronous code that changes `Activity.Current` or another `AsyncLocal` value leaks the change to its caller, unlike an async method.
   - A long-running loop or background task started with `Task.Run` or a client library inherits the starter's execution context unless
     it's started inside `ExecutionContext.SuppressFlow()`.
+  - Some existing waits run user code: the consumer stop awaits the callbacks registered on the subscribers' `CancellationToken`
+    (`CancelAsync`) while it holds the start/stop semaphore, and a client disconnect starts its `Disconnecting` handlers on the caller's
+    thread. A feature that relies on these waits is checked against them too, not only against the waits it adds.
 - A review of such code tries to reproduce the suspected interleavings with an experiment, instead of checking only the listed scenarios.
-- Check a lifecycle fix on its sibling paths too: stop and reconnect, Kafka and MQTT, user call and host shutdown.
+- Check a lifecycle fix on its sibling paths too: stop and reconnect, the client calls and the consumer's requests
+  (`TriggerReconnectAsync`, error policies), Kafka and MQTT, user call and host shutdown.
 
 ## Test organization
 
