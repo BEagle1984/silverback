@@ -61,6 +61,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
     private IReadOnlyCollection<TopicPartition> _revokingPartitions = [];
 
+    // The failure of a revocation started by the group, not thrown by the poll yet
     private Exception? _rebalanceException;
 
     private long _rebalanceGeneration;
@@ -479,16 +480,8 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
                 return;
         }
 
-        try
-        {
-            ProcessRevocations(partitionsToRevoke);
-        }
-        catch (Exception ex)
-        {
-            // The group invokes this method from its own thread and ignores the failure: like Confluent.Kafka, the poll throws it
-            Interlocked.Exchange(ref _rebalanceException, ex);
-            throw;
-        }
+        // The group invokes this method from its own thread and ignores the failure: like Confluent.Kafka, the poll throws it
+        ProcessRevocations(partitionsToRevoke, throwFromPoll: true);
     }
 
     internal bool EnsurePartitionsAssigned(CancellationToken cancellationToken)
@@ -497,6 +490,15 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
         lock (_assignmentStateLock)
         {
+            // Checked together with the state that allows a new assignment, or the partitions could be assigned again, and their records
+            // consumed twice, before the failure is thrown
+            if (_rebalanceException != null)
+            {
+                Exception rebalanceException = _rebalanceException;
+                _rebalanceException = null;
+                throw rebalanceException;
+            }
+
             if (_partitionsAssigned)
                 return true;
 
@@ -671,9 +673,6 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         Check.ThrowObjectDisposedIf(IsDisposed, GetType());
 
         cancellationToken.ThrowIfCancellationRequested();
-
-        if (Interlocked.Exchange(ref _rebalanceException, null) is { } rebalanceException)
-            throw rebalanceException;
 
         if (!EnsurePartitionsAssigned(cancellationToken))
         {
@@ -869,7 +868,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Rethrown after the queued revocations")]
-    private void ProcessRevocations(IReadOnlyCollection<TopicPartition> topicPartitions)
+    private void ProcessRevocations(IReadOnlyCollection<TopicPartition> topicPartitions, bool throwFromPoll = false)
     {
         IReadOnlyCollection<TopicPartition>? nextRevocation = topicPartitions;
         ExceptionDispatchInfo? firstException = null;
@@ -890,7 +889,10 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
             {
                 _revocationInProgress = false;
                 _revokingPartitions = [];
-                TryStartRevocation(out nextRevocation);
+
+                // Stored before releasing the lock, or the poll could assign the partitions again before seeing the failure
+                if (!TryStartRevocation(out nextRevocation) && throwFromPoll && firstException != null)
+                    _rebalanceException = firstException.SourceException;
             }
         }
 
