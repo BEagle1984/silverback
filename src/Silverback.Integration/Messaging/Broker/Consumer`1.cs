@@ -190,51 +190,37 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     /// <inheritdoc cref="IConsumer.TriggerReconnectAsync" />
     public ValueTask TriggerReconnectAsync()
     {
-        RequestHandler.RequestReconnect(ProcessingToken);
+        // Ignored, like the other requests of the processing, if the calling processing belongs to an earlier start
+        if (ChannelIncarnation.GetCallingProcessing(Client) is { } callingProcessing)
+            callingProcessing.RequestReconnect();
+        else
+            RequestHandler.RequestReconnect(ProcessingToken);
+
         return default;
     }
 
     /// <inheritdoc cref="IConsumer.StartAsync" />
-    public async ValueTask StartAsync()
+    public ValueTask StartAsync()
     {
-        await _startStopSemaphore.WaitAsync().ConfigureAwait(false);
+        ChannelIncarnation? callingProcessing = ChannelIncarnation.GetCallingProcessing(Client);
 
-        try
-        {
-            if (!TryBeginStart())
-                return;
-
-            _logger.LogConsumerStarting(this);
-
-            await StartCoreAsync().ConfigureAwait(false);
-
-            // Set before resetting IsStarting, as IsStartedAndNotStopping requires
-            IsStarted = true;
-
-            // Still stopped, if the client wasn't connected again since the consumer was stopped
-            _statusInfo.SetStarted();
-        }
-        catch (Exception ex) when (IsStarting)
-        {
-            // The consumer isn't started: neither the token of the failed start nor a reconnection requested with it must stay live
-            DropPendingReconnect();
-            CancelProcessingToken();
-
-            _logger.LogConsumerStartError(this, ex);
-            throw;
-        }
-        finally
-        {
-            IsStarting = false;
-            _startStopSemaphore.Release();
-        }
-
-        _logger.LogConsumerStarted(this);
+        return ChannelIncarnation.CarryOutCallAsync(
+            callingProcessing,
+            () => StartCoreAsync(isCalledByProcessing: callingProcessing != null));
     }
 
     /// <inheritdoc cref="IConsumer.StopAsync(bool)" />
-    public async ValueTask StopAsync(bool waitUntilStopped = true) =>
-        await StopCoreAsync(waitUntilStopped, processingToken: null, isRequestedByUser: true).ConfigureAwait(false);
+    public ValueTask StopAsync(bool waitUntilStopped = true)
+    {
+        ChannelIncarnation? callingProcessing = ChannelIncarnation.GetCallingProcessing(Client);
+
+        // No further message must be processed, even if a start or stop in progress delays this stop
+        callingProcessing?.CancelProcessing();
+
+        return ChannelIncarnation.CarryOutCallAsync(
+            callingProcessing,
+            () => StopCoreAsync(waitUntilStopped, processingToken: null, isRequestedByUser: true).AsTask());
+    }
 
     /// <inheritdoc cref="IConsumerRequestHandler.RequestStop" />
     void IConsumerRequestHandler.RequestStop(IBrokerMessageIdentifier? brokerMessageIdentifier, CancellationToken processingToken)
@@ -250,6 +236,16 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
 
         if (!TryAcceptRequest(isReconnect: true, processingToken))
             _logger.LogConsumerReconnectIgnored(this);
+    }
+
+    /// <inheritdoc cref="IConsumerRequestHandler.CancelProcessing" />
+    void IConsumerRequestHandler.CancelProcessing(CancellationToken processingToken)
+    {
+        lock (_stateLock)
+        {
+            if (processingToken == ProcessingToken)
+                _processingTokenSource.Cancel();
+        }
     }
 
     /// <inheritdoc cref="IConsumer.CommitAsync(IBrokerMessageIdentifier)" />
@@ -477,7 +473,8 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
         if (!disposing || _isDisposed)
             return;
 
-        StopAsync(false).SafeWait();
+        // Waits even if called by the processing: the consumer must be stopped before being disposed
+        StopCoreAsync(waitUntilStopped: false, processingToken: null, isRequestedByUser: true).SafeWait();
         CancelProcessingToken();
 
         Client.Initialized.RemoveHandler(OnClientConnectedAsync);
@@ -594,6 +591,47 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
                 return ExecutePipelineAsync(nextContext, nextCancellationToken);
             },
             cancellationToken);
+    }
+
+    private async Task StartCoreAsync(bool isCalledByProcessing)
+    {
+        await _startStopSemaphore.WaitAsync().ConfigureAwait(false);
+
+        try
+        {
+            if (!TryBeginStart())
+                return;
+
+            _logger.LogConsumerStarting(this);
+
+            await StartCoreAsync().ConfigureAwait(false);
+
+            // Set before resetting IsStarting, as IsStartedAndNotStopping requires
+            IsStarted = true;
+
+            // Still stopped, if the client wasn't connected again since the consumer was stopped
+            _statusInfo.SetStarted();
+        }
+        catch (Exception ex) when (IsStarting || isCalledByProcessing)
+        {
+            // The consumer isn't started: neither the token of the failed start nor a reconnection requested with it must stay live
+            if (IsStarting)
+            {
+                DropPendingReconnect();
+                CancelProcessingToken();
+            }
+
+            // Logged also when the start failed before beginning, if called by the processing, which doesn't wait to see the failure
+            _logger.LogConsumerStartError(this, ex);
+            throw;
+        }
+        finally
+        {
+            IsStarting = false;
+            _startStopSemaphore.Release();
+        }
+
+        _logger.LogConsumerStarted(this);
     }
 
     // A callback registered by a subscriber on its token is user code: its failure doesn't fail the stop
@@ -717,10 +755,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
         // The task outlives the processing: it must not inherit its async context, or its activity and the objects stored in its
         // SilverbackContext would leak into the broker callbacks and into the reconnected client. It isn't tracked by the incarnation
         // either, since it waits for the processing.
-        using (ExecutionContext.SuppressFlow())
-        {
-            Task.Run(() => CarryOutRequestAsync(isReconnect, processingToken), CancellationToken.None).FireAndForget();
-        }
+        DetachedTask.RunAsync(() => CarryOutRequestAsync(isReconnect, processingToken)).FireAndForget();
 
         return isAccepted;
     }

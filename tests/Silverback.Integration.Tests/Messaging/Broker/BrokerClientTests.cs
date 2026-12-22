@@ -16,7 +16,7 @@ using Xunit;
 
 namespace Silverback.Tests.Integration.Messaging.Broker;
 
-public class BrokerClientTests
+public partial class BrokerClientTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
@@ -1364,6 +1364,8 @@ public class BrokerClientTests
 
         public Func<BrokerClient, ValueTask>? ConnectCoreHandler { get; set; }
 
+        public Func<BrokerClient, ValueTask>? DisconnectCoreHandler { get; set; }
+
         protected override ValueTask ConnectCoreAsync()
         {
             Interlocked.Increment(ref _connectCount);
@@ -1373,7 +1375,7 @@ public class BrokerClientTests
         protected override ValueTask DisconnectCoreAsync()
         {
             Interlocked.Increment(ref _disconnectCount);
-            return ValueTask.CompletedTask;
+            return DisconnectCoreHandler?.Invoke(this) ?? ValueTask.CompletedTask;
         }
     }
 

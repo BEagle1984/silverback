@@ -64,6 +64,39 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
     public void ResetAll() => _channels.ForEach(channel => channel.Reset());
 
     /// <summary>
+    ///     Waits until the processing of the channels is completed, if it disconnected or reconnected the client itself. That processing
+    ///     didn't wait for the disconnection, so it could otherwise still be using the channels when they are reset. The reading must be
+    ///     stopped already.
+    /// </summary>
+    /// <remarks>
+    ///     When other code disconnects the client, only the readers are waited for, and not the subscribers of the sequences that they
+    ///     moved past: a subscriber that ignores its cancellation doesn't hold up the disconnection.
+    /// </remarks>
+    /// <returns>
+    ///     A <see cref="Task" /> representing the asynchronous operation.
+    /// </returns>
+    public async Task WaitUntilDisconnectingProcessingEndsAsync()
+    {
+        while (true)
+        {
+            // Read again after waiting, since the pending tasks can start other ones
+            Task[] pendingTasks =
+            [
+                .. _channels
+                    .Select(channel => channel.Incarnation)
+                    .OfType<ChannelIncarnation>()
+                    .Where(incarnation => incarnation.IsDisconnectRequested)
+                    .SelectMany(incarnation => incarnation.GetPendingTasks())
+            ];
+
+            if (pendingTasks.Length == 0)
+                return;
+
+            await Task.WhenAll(pendingTasks).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    /// <summary>
     ///     Restarts the reader of the channel after a rollback (see <see cref="ConsumerChannel.Rollback" />), to replay the rolled back
     ///     messages. Like the seek performed by Kafka, the restart aborts the sequences started in the meantime and stops the reader from
     ///     processing the later messages first.
@@ -83,9 +116,9 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
             stopGeneration = _stopGeneration;
         }
 
-        // The rollback is usually requested by the processing, which the stop awaits: never wait for the restart. Not tracked by the
-        // incarnation of the channel, whose end it waits for.
-        Task.Run(() => RestartReadingCoreAsync(channel, stopGeneration, processingToken)).FireAndForget();
+        // The rollback is usually requested by the processing, which the stop awaits: never wait for the restart. Neither tracked by
+        // the incarnation of the channel, whose end it waits for, nor executed as part of it.
+        DetachedTask.RunAsync(() => RestartReadingCoreAsync(channel, stopGeneration, processingToken)).FireAndForget();
     }
 
     protected override IEnumerable<ConsumerChannel> GetChannels() => _channels;

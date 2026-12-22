@@ -60,8 +60,9 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
         {
             _logger.LogChannelProcessingLoopStartupDeferred(_consumer, channel);
 
-            // If the cancellation is still pending, await it and restart after successful stop
-            StartReadingAfterStopAsync(channel, stopGeneration).FireAndForget();
+            // If the cancellation is still pending, await it and restart after successful stop. Like the loop below, the restart must not
+            // inherit the async context of the caller.
+            DetachedTask.RunAsync(() => StartReadingAfterStopAsync(channel, stopGeneration)).FireAndForget();
 
             return;
         }

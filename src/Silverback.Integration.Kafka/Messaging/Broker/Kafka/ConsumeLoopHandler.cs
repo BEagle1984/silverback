@@ -2,7 +2,6 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Channels;
@@ -81,12 +80,17 @@ internal sealed class ConsumeLoopHandler : IDisposable
             cancellationToken = _cancellationTokenSource.Token;
         }
 
-        Task.Factory.StartNew(
-                () => ConsumeUntilStopped(previousLoop, taskCompletionSource, processingToken, cancellationToken),
-                CancellationToken.None,
-                TaskCreationOptions.LongRunning,
-                TaskScheduler.Default)
-            .FireAndForget();
+        // The loop outlives the caller, which may be processing a message (even of another consumer): it must not inherit its async
+        // context, including the current activity and channel incarnation
+        using (ExecutionContext.SuppressFlow())
+        {
+            Task.Factory.StartNew(
+                    () => ConsumeUntilStopped(previousLoop, taskCompletionSource, processingToken, cancellationToken),
+                    CancellationToken.None,
+                    TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default)
+                .FireAndForget();
+        }
     }
 
     public async Task StopAsync()
@@ -171,8 +175,6 @@ internal sealed class ConsumeLoopHandler : IDisposable
         if (!previousLoop.IsCompleted)
             previousLoop.SafeWait();
 
-        // Clear the current activity to ensure we don't propagate the previous traceId
-        Activity.Current = null;
         _logger.LogConsumeLoopStarting(_consumer, Id, taskCompletionSource.Task.Id);
 
         // Reset the last successful consume time to avoid false stall detection

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using Silverback.Util;
@@ -12,10 +13,15 @@ namespace Silverback.Messaging.Broker;
 /// <summary>
 ///     One life of a channel, from the start of its reading until all its processing has completed, which can be after the reading is
 ///     stopped. It holds the processing token of the consumer, to recognize the outdated requests, and tracks the background tasks started
-///     by the processing.
+///     by the processing. It also marks the code that these tasks execute (see <see cref="Current" />), for the lifecycle calls of the
+///     consumer and its client not to make the processing wait for itself.
 /// </summary>
 internal sealed class ChannelIncarnation
 {
+    private static readonly AsyncLocal<ChannelIncarnation?> CurrentIncarnation = new();
+
+    private readonly IConsumer _consumer;
+
     private readonly IConsumerRequestHandler? _requestHandler;
 
     private readonly CancellationToken _processingToken;
@@ -26,8 +32,29 @@ internal sealed class ChannelIncarnation
 
     public ChannelIncarnation(IConsumer consumer)
     {
-        _requestHandler = Check.NotNull(consumer) as IConsumerRequestHandler;
+        _consumer = Check.NotNull(consumer);
+        _requestHandler = consumer as IConsumerRequestHandler;
         _processingToken = _requestHandler?.ProcessingToken ?? CancellationToken.None;
+    }
+
+    /// <summary>
+    ///     Gets the incarnation that the calling code belongs to: the one whose task (see <see cref="RunAsync" />) executes it or started
+    ///     it, or <c>null</c>. The code can outlive the incarnation (see <see cref="HasPendingTasks" />).
+    /// </summary>
+    public static ChannelIncarnation? Current => CurrentIncarnation.Value;
+
+    /// <summary>
+    ///     Gets a value indicating whether any of the tracked tasks, including the reading, isn't completed yet.
+    /// </summary>
+    public bool HasPendingTasks
+    {
+        get
+        {
+            lock (_tasksLock)
+            {
+                return _pendingTasks.Count > 0;
+            }
+        }
     }
 
     /// <summary>
@@ -36,6 +63,55 @@ internal sealed class ChannelIncarnation
     ///     one, in the meantime.
     /// </summary>
     public bool IsStopRequested => _processingToken.IsCancellationRequested;
+
+    /// <summary>
+    ///     Gets a value indicating whether the processing disconnected or reconnected the client. The state that it uses must then be left
+    ///     untouched until all the tracked tasks are completed, since it didn't wait for the disconnection.
+    /// </summary>
+    public bool IsDisconnectRequested { get; private set; } // Set before the disconnection begins: read later by its handlers
+
+    /// <summary>
+    ///     Gets the incarnation that the calling code belongs to (see <see cref="Current" />), if it's one of the consumer that uses the
+    ///     specified client and it isn't dead yet (see <see cref="HasPendingTasks" />). The stop and the disconnection of the client wait
+    ///     for the processing of this incarnation, which therefore must not wait for its lifecycle calls.
+    /// </summary>
+    /// <param name="client">
+    ///     The client.
+    /// </param>
+    /// <returns>
+    ///     The incarnation, or <c>null</c>.
+    /// </returns>
+    public static ChannelIncarnation? GetCallingProcessing(IBrokerClient client) =>
+        Current is { HasPendingTasks: true } incarnation && incarnation._consumer.Client == client ? incarnation : null;
+
+    /// <summary>
+    ///     Carries out a lifecycle call of a consumer or client, without the current incarnation, which must not reach the code of the call
+    ///     (e.g. the client event handlers). If made by the processing (see <see cref="GetCallingProcessing" />), the call is started on
+    ///     the calling thread but not awaited.
+    /// </summary>
+    /// <param name="callingProcessing">
+    ///     The incarnation whose processing makes the call, or <c>null</c>.
+    /// </param>
+    /// <param name="call">
+    ///     The function carrying out the call.
+    /// </param>
+    /// <returns>
+    ///     A <see cref="ValueTask" /> representing the asynchronous operation.
+    /// </returns>
+    public static async ValueTask CarryOutCallAsync(ChannelIncarnation? callingProcessing, Func<Task> call)
+    {
+        // The processing can't wait for its own call, which waits for the processing
+        if (callingProcessing != null)
+        {
+            ExecuteAsync(null, call).FireAndForget();
+            return;
+        }
+
+        // Restored for the caller when this method returns
+        CurrentIncarnation.Value = null;
+
+        await call.Invoke().ConfigureAwait(false);
+    }
 
     /// <summary>
     ///     Gets the background tasks that aren't completed yet.
@@ -52,7 +128,7 @@ internal sealed class ChannelIncarnation
     }
 
     /// <summary>
-    ///     Tracks a background task and starts it on another thread.
+    ///     Tracks a background task and starts it on another thread, as part of this incarnation (see <see cref="Current" />).
     /// </summary>
     /// <param name="function">
     ///     The function to be executed.
@@ -63,7 +139,7 @@ internal sealed class ChannelIncarnation
     public Task RunAsync(Func<Task> function)
     {
         // Not Task.Run, which could execute the function before the task is tracked
-        Task<Task> functionTask = new(function, CancellationToken.None, TaskCreationOptions.DenyChildAttach);
+        Task<Task> functionTask = new(() => ExecuteAsync(this, function), CancellationToken.None, TaskCreationOptions.DenyChildAttach);
         Task task = functionTask.Unwrap();
         Track(task);
         functionTask.Start(TaskScheduler.Default);
@@ -85,6 +161,30 @@ internal sealed class ChannelIncarnation
     ///     Requests the client to reconnect, without waiting (see <see cref="IConsumerRequestHandler.RequestReconnect" />).
     /// </summary>
     public void RequestReconnect() => GetRequestHandler().RequestReconnect(_processingToken);
+
+    /// <summary>
+    ///     Prevents any further message from being processed, before the processing stops the consumer (see
+    ///     <see cref="IConsumerRequestHandler.CancelProcessing" />).
+    /// </summary>
+    public void CancelProcessing() => _requestHandler?.CancelProcessing(_processingToken);
+
+    /// <summary>
+    ///     Prevents any further message from being processed, before the processing disconnects or reconnects the client (see
+    ///     <see cref="IsDisconnectRequested" />).
+    /// </summary>
+    public void PrepareToDisconnect()
+    {
+        IsDisconnectRequested = true;
+        CancelProcessing();
+    }
+
+    [SuppressMessage("Usage", "VSTHRD202:Return Task directly instead of awaiting", Justification = "The async method restores the current incarnation of the caller")]
+    private static async Task ExecuteAsync(ChannelIncarnation? incarnation, Func<Task> function)
+    {
+        CurrentIncarnation.Value = incarnation;
+
+        await function.Invoke().ConfigureAwait(false);
+    }
 
     private IConsumerRequestHandler GetRequestHandler() =>
         _requestHandler ??

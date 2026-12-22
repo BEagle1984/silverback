@@ -27,6 +27,7 @@ using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
 using Silverback.Tests.Types.Domain;
+using Silverback.Util;
 using Xunit;
 using MqttUserProperty = MQTTnet.Packets.MqttUserProperty;
 
@@ -628,6 +629,104 @@ public class ConsumerChannelsManagerTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The function completes before the harness is disposed")]
+    public async Task RestartReading_ShouldNotFlowCurrentIncarnationIntoRestart()
+    {
+        await using ConsumerHarness harness = new();
+        ChannelIncarnation callerIncarnation = new(harness.Consumer);
+        TaskCompletionSource<ChannelIncarnation?> restart = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Logger.OnLog = record =>
+        {
+            if (record.Message.StartsWith(RestartSkippedMessage, StringComparison.Ordinal))
+                restart.TrySetResult(ChannelIncarnation.Current);
+        };
+
+        await callerIncarnation.RunAsync(() =>
+        {
+            harness.ChannelsManager.RestartReading(harness.Channels.Single());
+
+            return Task.CompletedTask;
+        }).WaitAsync(Timeout);
+
+        (await restart.Task.WaitAsync(Timeout)).ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The function completes before the disposal")]
+    public async Task WaitUntilDisconnectingProcessingEndsAsync_ShouldDelayResetUntilProcessingIsCompleted_WhenProcessingDisconnects(
+        bool isReconnect,
+        bool isFailing)
+    {
+        await using ConsumerHarness harness = new(degreeOfParallelism: 2);
+        await harness.ConnectAsync();
+        ConsumerChannel channel = harness.Channels[1];
+        Guid instanceId = channel.InstanceId;
+        TaskCompletionSource<bool> releaseProcessing = harness.CreateGate();
+        TaskCompletionSource<bool> releaseLateProcessing = harness.CreateGate();
+        TaskCompletionSource<bool> releaseOtherProcessing = harness.CreateGate();
+        Task otherProcessing = harness.Channels[0].Incarnation.ShouldNotBeNull().RunAsync(() => releaseOtherProcessing.Task);
+
+        // Like the subscriber of a sequence, which the reader doesn't wait for
+        Task processing = channel.Incarnation.ShouldNotBeNull().RunAsync(async () =>
+        {
+            if (isReconnect)
+                await harness.Client.ReconnectAsync();
+            else
+                await harness.Client.DisconnectAsync();
+
+            await releaseProcessing.Task;
+
+            // Started while the completion of the processing is being awaited
+            channel.Incarnation.RunAsync(() => releaseLateProcessing.Task).FireAndForget();
+
+            if (isFailing)
+                throw new InvalidOperationException("test");
+        });
+
+        await ShouldNotBeResetAsync();
+        releaseProcessing.SetResult(true);
+        await Task.WhenAny(processing).WaitAsync(Timeout);
+        await ShouldNotBeResetAsync();
+        releaseLateProcessing.SetResult(true);
+
+        ClientStatus expectedStatus = isReconnect ? ClientStatus.Initialized : ClientStatus.Disconnected;
+        await AsyncTestingUtil.WaitAsync(() => channel.InstanceId != instanceId && harness.Client.Status == expectedStatus, Timeout);
+        channel.InstanceId.ShouldNotBe(instanceId);
+        harness.Client.Status.ShouldBe(expectedStatus);
+
+        // The processing of the channels that didn't disconnect the client isn't waited for, as when anyone else does
+        otherProcessing.IsCompleted.ShouldBeFalse();
+
+        async Task ShouldNotBeResetAsync()
+        {
+            await AsyncTestingUtil.WaitAsync(
+                () => harness.Client is { Status: ClientStatus.Disconnecting, IsConnected: false } && channel.ReadTask.IsCompleted,
+                Timeout);
+            await Task.Delay(50);
+
+            harness.Client.Status.ShouldBe(ClientStatus.Disconnecting);
+            channel.InstanceId.ShouldBe(instanceId);
+        }
+    }
+
+    [Fact]
+    public async Task WaitUntilDisconnectingProcessingEndsAsync_ShouldNotWaitForProcessing_WhenOtherCodeDisconnects()
+    {
+        await using ConsumerHarness harness = new();
+        await harness.ConnectAsync();
+        TaskCompletionSource<bool> releaseProcessing = harness.CreateGate();
+        Task processing = harness.Channels.Single().Incarnation.ShouldNotBeNull().RunAsync(() => releaseProcessing.Task);
+
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        processing.IsCompleted.ShouldBeFalse();
+        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    [Fact]
     public async Task RestartReading_ShouldSkipRestartAndKeepReading_WhenNoRestartIsRequested()
     {
         await using ConsumerHarness harness = new();
@@ -784,6 +883,7 @@ public class ConsumerChannelsManagerTests
             // The parent of the pending sequence is aborted when the reading is canceled: its abort fails the restart
             ISequence parentSequence = Substitute.For<ISequence>();
             parentSequence.IsPending.Returns(true);
+            parentSequence.Context.Returns(context);
             parentSequence.AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>())
                 .Returns(Task.FromException(failure), Task.CompletedTask);
             ISequence sequence = CreateSequence(context, Task.CompletedTask);
@@ -827,6 +927,7 @@ public class ConsumerChannelsManagerTests
             // The parent of the pending sequence is aborted when the reading is canceled: its abort fails the restart
             ISequence parentSequence = Substitute.For<ISequence>();
             parentSequence.IsPending.Returns(true);
+            parentSequence.Context.Returns(context);
             parentSequence.AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>())
                 .Returns(
                     async _ =>

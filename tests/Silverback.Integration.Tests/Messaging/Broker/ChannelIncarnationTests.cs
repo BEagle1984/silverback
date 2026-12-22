@@ -72,6 +72,218 @@ public class ChannelIncarnationTests
     }
 
     [Fact]
+    public async Task Current_ShouldReturnIncarnationToExecutedFunctionOnly()
+    {
+        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
+        ChannelIncarnation? currentAtStart = null;
+        ChannelIncarnation? currentAfterAwait = null;
+        ChannelIncarnation? currentInStartedTask = null;
+
+        await incarnation.RunAsync(async () =>
+        {
+            currentAtStart = ChannelIncarnation.Current;
+            await Task.Yield();
+            currentAfterAwait = ChannelIncarnation.Current;
+            await Task.Run(() => currentInStartedTask = ChannelIncarnation.Current);
+        }).WaitAsync(Timeout);
+
+        currentAtStart.ShouldBe(incarnation);
+        currentAfterAwait.ShouldBe(incarnation);
+        currentInStartedTask.ShouldBe(incarnation);
+        ChannelIncarnation.Current.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task Current_ShouldReturnInnermostIncarnation_WhenFunctionsAreNested()
+    {
+        ChannelIncarnation outerIncarnation = new(Substitute.For<IConsumer>());
+        ChannelIncarnation innerIncarnation = new(Substitute.For<IConsumer>());
+        ChannelIncarnation? currentInInner = null;
+        ChannelIncarnation? currentAfterInner = null;
+
+        await outerIncarnation.RunAsync(async () =>
+        {
+            await innerIncarnation.RunAsync(() =>
+            {
+                currentInInner = ChannelIncarnation.Current;
+
+                return Task.CompletedTask;
+            });
+            currentAfterInner = ChannelIncarnation.Current;
+        }).WaitAsync(Timeout);
+
+        currentInInner.ShouldBe(innerIncarnation);
+        currentAfterInner.ShouldBe(outerIncarnation);
+    }
+
+    [Fact]
+    public async Task HasPendingTasks_ShouldReturnFalseOnlyOnceLastTaskIsCompleted()
+    {
+        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
+        TaskCompletionSource releaseLoop = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseTask = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        incarnation.HasPendingTasks.ShouldBeFalse();
+
+        Task loop = incarnation.RunAsync(() => releaseLoop.Task);
+        Task task = incarnation.RunAsync(() => releaseTask.Task);
+        incarnation.HasPendingTasks.ShouldBeTrue();
+
+        releaseLoop.SetResult();
+        await loop.WaitAsync(Timeout);
+        incarnation.HasPendingTasks.ShouldBeTrue();
+
+        releaseTask.SetResult();
+        await task.WaitAsync(Timeout);
+        await AsyncTestingUtil.WaitAsync(() => !incarnation.HasPendingTasks, Timeout);
+        incarnation.HasPendingTasks.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task GetCallingProcessing_ShouldReturnLiveIncarnationOfConsumerUsingClientOnly()
+    {
+        IConsumer consumer = CreateConsumer();
+        IBrokerClient otherClient = Substitute.For<IBrokerClient>();
+        ChannelIncarnation incarnation = new(consumer);
+        TaskCompletionSource releaseWork = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<ChannelIncarnation?> work = Task.FromResult<ChannelIncarnation?>(incarnation);
+
+        await incarnation.RunAsync(() =>
+        {
+            ChannelIncarnation.GetCallingProcessing(consumer.Client).ShouldBe(incarnation);
+            ChannelIncarnation.GetCallingProcessing(otherClient).ShouldBeNull();
+
+            work = Task.Run(async () =>
+            {
+                await releaseWork.Task;
+                return ChannelIncarnation.GetCallingProcessing(consumer.Client);
+            });
+
+            return Task.CompletedTask;
+        }).WaitAsync(Timeout);
+        await AsyncTestingUtil.WaitAsync(() => !incarnation.HasPendingTasks, Timeout);
+        releaseWork.SetResult();
+
+        // The work outlives the incarnation
+        (await work.WaitAsync(Timeout)).ShouldBeNull();
+        ChannelIncarnation.GetCallingProcessing(consumer.Client).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task CarryOutCallAsync_ShouldStartCallWithoutCurrentIncarnationAndNotWait_WhenCalledByProcessing()
+    {
+        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
+        TaskCompletionSource releaseCall = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource callCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ChannelIncarnation? currentAtStart = incarnation;
+        ChannelIncarnation? currentAfterAwait = incarnation;
+        ChannelIncarnation? currentAfterCall = null;
+        int startThreadId = -1;
+        int callerThreadId = -2;
+        bool isReturned = false;
+
+        await incarnation.RunAsync(() =>
+        {
+            callerThreadId = Environment.CurrentManagedThreadId;
+            ValueTask call = ChannelIncarnation.CarryOutCallAsync(
+                incarnation,
+                async () =>
+                {
+                    startThreadId = Environment.CurrentManagedThreadId;
+                    currentAtStart = ChannelIncarnation.Current;
+                    await releaseCall.Task;
+                    currentAfterAwait = ChannelIncarnation.Current;
+                    callCompleted.SetResult();
+                });
+            isReturned = call.IsCompletedSuccessfully;
+            currentAfterCall = ChannelIncarnation.Current;
+
+            return Task.CompletedTask;
+        }).WaitAsync(Timeout);
+
+        isReturned.ShouldBeTrue();
+        callCompleted.Task.IsCompleted.ShouldBeFalse();
+
+        releaseCall.SetResult();
+        await callCompleted.Task.WaitAsync(Timeout);
+
+        startThreadId.ShouldBe(callerThreadId);
+        currentAtStart.ShouldBeNull();
+        currentAfterAwait.ShouldBeNull();
+        currentAfterCall.ShouldBe(incarnation);
+    }
+
+    [Fact]
+    public async Task CarryOutCallAsync_ShouldWaitForCallWithoutCurrentIncarnation_WhenNotCalledByProcessing()
+    {
+        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
+        TaskCompletionSource releaseCall = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ChannelIncarnation? currentInCall = incarnation;
+        ChannelIncarnation? currentAfterCall = null;
+        Task call = Task.CompletedTask;
+
+        await incarnation.RunAsync(() =>
+        {
+            call = ChannelIncarnation.CarryOutCallAsync(
+                null,
+                async () =>
+                {
+                    currentInCall = ChannelIncarnation.Current;
+                    await releaseCall.Task;
+                }).AsTask();
+            currentAfterCall = ChannelIncarnation.Current;
+
+            return Task.CompletedTask;
+        }).WaitAsync(Timeout);
+
+        call.IsCompleted.ShouldBeFalse();
+
+        releaseCall.SetResult();
+        await call.WaitAsync(Timeout);
+
+        currentInCall.ShouldBeNull();
+        currentAfterCall.ShouldBe(incarnation);
+    }
+
+    [Fact]
+    public async Task CarryOutCallAsync_ShouldThrow_WhenNotCalledByProcessingAndCallFails()
+    {
+        Func<Task> act = () => ChannelIncarnation.CarryOutCallAsync(null, () => throw new InvalidOperationException("test")).AsTask();
+
+        await act.ShouldThrowAsync<InvalidOperationException>();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CancelProcessing_ShouldForwardOriginalProcessingToken(bool isDisconnecting)
+    {
+        using CancellationTokenSource processingTokenSource = new();
+        RequestHandlingConsumer consumer = Substitute.For<RequestHandlingConsumer>();
+        consumer.ProcessingToken.Returns(processingTokenSource.Token);
+        ChannelIncarnation incarnation = new(consumer);
+        consumer.ProcessingToken.Returns(CancellationToken.None);
+        incarnation.IsDisconnectRequested.ShouldBeFalse();
+
+        if (isDisconnecting)
+            incarnation.PrepareToDisconnect();
+        else
+            incarnation.CancelProcessing();
+
+        consumer.Received(1).CancelProcessing(Arg.Any<CancellationToken>());
+        consumer.Received(1).CancelProcessing(processingTokenSource.Token);
+        incarnation.IsDisconnectRequested.ShouldBe(isDisconnecting);
+    }
+
+    [Fact]
+    public void CancelProcessing_ShouldNotThrow_WhenConsumerDoesNotHandleRequests()
+    {
+        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
+
+        Should.NotThrow(incarnation.CancelProcessing);
+    }
+
+    [Fact]
     public void RequestStop_ShouldForwardRequestWithOriginalProcessingToken()
     {
         using CancellationTokenSource processingTokenSource = new();
@@ -121,5 +333,14 @@ public class ChannelIncarnationTests
 
         act.ShouldThrow<NotSupportedException>().Message.ShouldContain("Consumer<TIdentifier>");
         incarnation.IsStopRequested.ShouldBeFalse();
+    }
+
+    private static IConsumer CreateConsumer()
+    {
+        IBrokerClient client = Substitute.For<IBrokerClient>();
+        IConsumer consumer = Substitute.For<IConsumer>();
+        consumer.Client.Returns(client);
+
+        return consumer;
     }
 }

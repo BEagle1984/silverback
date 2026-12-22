@@ -113,19 +113,32 @@ public abstract class BrokerClient : IBrokerClient
     }
 
     /// <inheritdoc cref="IBrokerClient.ConnectAsync" />
-    public ValueTask ConnectAsync() => ConnectAsync(false);
+    public ValueTask ConnectAsync() => ChannelIncarnation.CarryOutCallAsync(null, () => ConnectAsync(false).AsTask());
 
     /// <inheritdoc cref="IBrokerClient.DisconnectAsync" />
-    public ValueTask DisconnectAsync() => DisconnectAsync(false);
+    public ValueTask DisconnectAsync()
+    {
+        ChannelIncarnation? callingProcessing = ChannelIncarnation.GetCallingProcessing(this);
+        callingProcessing?.PrepareToDisconnect();
+
+        return ChannelIncarnation.CarryOutCallAsync(callingProcessing, () => DisconnectAsync(false).AsTask());
+    }
 
     /// <inheritdoc cref="IBrokerClient.ReconnectAsync" />
-    public async ValueTask ReconnectAsync()
+    public ValueTask ReconnectAsync()
     {
-        // Clear trace context to avoid the consume loop to be tracked under the current
-        // message traceId
-        Activity.Current = null;
+        ChannelIncarnation? callingProcessing = ChannelIncarnation.GetCallingProcessing(this);
+        callingProcessing?.PrepareToDisconnect();
 
-        await ReconnectCoreFlowAsync(null).ConfigureAwait(false);
+        return ChannelIncarnation.CarryOutCallAsync(
+            callingProcessing,
+            () =>
+            {
+                // Clear trace context to avoid the consume loop to be tracked under the current message traceId
+                Activity.Current = null;
+
+                return ReconnectCoreFlowAsync(null).AsTask();
+            });
     }
 
     /// <summary>

@@ -11,6 +11,7 @@ using Confluent.Kafka;
 using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Sequences;
@@ -463,7 +464,10 @@ public partial class KafkaConsumerTests
         IReadOnlyCollection<IBrokerMessageIdentifier> commitOffsets,
         ISequence? parent = null)
     {
+        // Created first, since it sets up other substitutes
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
         ISequence sequence = Substitute.For<ISequence>();
+        sequence.Context.Returns(context);
         sequence.SequenceId.Returns(Guid.NewGuid().ToString());
         sequence.IsPending.Returns(isPending);
         sequence.ParentSequence.Returns(parent);

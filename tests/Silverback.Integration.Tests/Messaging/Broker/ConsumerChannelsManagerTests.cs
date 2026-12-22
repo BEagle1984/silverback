@@ -162,6 +162,51 @@ public class ConsumerChannelsManagerTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The function completes before the disposal")]
+    public async Task StartReading_ShouldNotFlowCurrentIncarnationIntoDeferredRestart()
+    {
+        using ConsumerChannel<int> innerChannel = new(10, "test", Substitute.For<ISilverbackLogger>());
+        RecordingChannel channel = new(innerChannel);
+        RequestHandlingConsumer consumer = Substitute.For<RequestHandlingConsumer>();
+        using BlockingConsumerChannelsManager manager = new(consumer, channel);
+        ChannelIncarnation callerIncarnation = new(Substitute.For<IConsumer>());
+        ChannelIncarnation? currentInRestart = callerIncarnation;
+
+        try
+        {
+            manager.StartReading();
+            await manager.FirstReadStarted.Task.WaitAsync(Timeout);
+
+            // Read by the restart, to create the new incarnation
+            consumer.ProcessingToken.Returns(_ =>
+            {
+                currentInRestart = ChannelIncarnation.Current;
+
+                return CancellationToken.None;
+            });
+
+            Task stopping = manager.StopReadingAsync();
+            await callerIncarnation.RunAsync(() =>
+            {
+                manager.StartReading();
+
+                return Task.CompletedTask;
+            }).WaitAsync(Timeout);
+            currentInRestart.ShouldBe(callerIncarnation);
+
+            manager.ReleaseFirstRead();
+            await stopping.WaitAsync(Timeout);
+            await manager.ReadRestarted.Task.WaitAsync(Timeout);
+
+            currentInRestart.ShouldBeNull();
+        }
+        finally
+        {
+            manager.ReleaseFirstRead();
+        }
+    }
+
+    [Fact]
     public void Dispose_ShouldNotThrow_WhenAlreadyDisposed()
     {
         using ConsumerChannel<int> innerChannel = new(10, "test", Substitute.For<ISilverbackLogger>());

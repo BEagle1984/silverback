@@ -303,6 +303,7 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
         await StopCoreAsync().ConfigureAwait(false);
         await StopCoreAsync(waitUntilStopped: false, processingToken: null).ConfigureAwait(false);
         await WaitUntilConsumingStoppedCoreAsync().ConfigureAwait(false);
+        await _channelsManager.WaitUntilDisconnectingProcessingEndsAsync().ConfigureAwait(false);
 
         CancellationToken interruptedProcessingToken = ProcessingToken;
 

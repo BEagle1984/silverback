@@ -686,29 +686,37 @@ public class SequenceBaseTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AbortAsync_ShouldRollBackInsteadOfCommitting_WhenEnumerationIsAbortedWhileStopping(bool isStopping)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AbortAsync_ShouldRollBackInsteadOfCommitting_WhenEnumerationIsAbortedWhileStopping(
+        bool isStopRequested,
+        bool isStopping)
     {
+        bool shouldRollBack = isStopRequested || isStopping;
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
             .AddFakeLogger()
             .AddSilverback()
             .WithConnectionToMessageBroker());
         InboundEnvelope envelope = CreateEnvelope();
         IConsumerTransactionManager transactionManager = Substitute.For<IConsumerTransactionManager>();
-        ConsumerPipelineContext context = new(envelope, envelope.Consumer, Substitute.For<ISequenceStore>(), [], serviceProvider)
+
+        // Canceled as soon as the stop is requested, unlike the token of the subscribers
+        RequestHandlingConsumer consumer = Substitute.For<RequestHandlingConsumer>();
+        consumer.ProcessingToken.Returns(new CancellationToken(isStopRequested));
+        ConsumerPipelineContext context = new(envelope, consumer, Substitute.For<ISequenceStore>(), [], serviceProvider)
         {
             TransactionManager = transactionManager,
             StoppingToken = new CancellationToken(isStopping)
         };
         using TestSequence sequence = new(context);
 
-        // The subscriber returned, possibly just because its token was canceled
+        // The subscriber returned, possibly just because its token was canceled or because it stopped the consumer
         await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).WaitAsync(Timeout);
 
-        sequence.AbortReason.ShouldBe(isStopping ? SequenceAbortReason.ConsumerAborted : SequenceAbortReason.EnumerationAborted);
-        await transactionManager.Received(isStopping ? 0 : 1).CommitAsync();
-        await transactionManager.ReceivedWithAnyArgs(isStopping ? 1 : 0).RollbackAsync(null);
+        sequence.AbortReason.ShouldBe(shouldRollBack ? SequenceAbortReason.ConsumerAborted : SequenceAbortReason.EnumerationAborted);
+        await transactionManager.Received(shouldRollBack ? 0 : 1).CommitAsync();
+        await transactionManager.ReceivedWithAnyArgs(shouldRollBack ? 1 : 0).RollbackAsync(null);
     }
 
     [Theory]

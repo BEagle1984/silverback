@@ -1007,11 +1007,13 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
         _isAbortedWithParent = isAbortedWithParent;
 
-        // The subscribers may have returned just because their token was canceled, without processing the messages: roll the sequence back,
-        // as when they throw the cancellation, instead of committing it. The unbounded sequence leaves it to the message being added.
+        // The subscribers may have returned without processing the messages, because their token was canceled or because the consumer is
+        // being stopped or reconnected (e.g. by the subscribers themselves), which cancels their token only later. The sequence is then
+        // rolled back, as when they throw the cancellation, instead of being committed. The unbounded sequence leaves it to the message
+        // being added.
         if (reason == SequenceAbortReason.EnumerationAborted &&
             CompletesTransactionOnAbort &&
-            Context.StoppingToken.IsCancellationRequested)
+            (Context.StoppingToken.IsCancellationRequested || Context.Incarnation.IsStopRequested))
         {
             reason = SequenceAbortReason.ConsumerAborted;
         }

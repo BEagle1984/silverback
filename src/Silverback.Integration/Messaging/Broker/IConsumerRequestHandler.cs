@@ -6,8 +6,8 @@ using System.Threading;
 namespace Silverback.Messaging.Broker;
 
 /// <summary>
-///     Handles the requests to stop or reconnect the consumer that come from the processing of the consumed messages. A request is only
-///     enqueued: the stop waits for the processing, which must therefore never wait for it.
+///     Handles the requests to stop or reconnect the consumer that come from the processing of the consumed messages. A request is carried
+///     out later, since the stop waits for the processing, which must therefore never wait for it.
 /// </summary>
 internal interface IConsumerRequestHandler
 {
@@ -40,4 +40,14 @@ internal interface IConsumerRequestHandler
     ///     The <see cref="ProcessingToken" /> retrieved when the requesting processing started.
     /// </param>
     void RequestReconnect(CancellationToken processingToken);
+
+    /// <summary>
+    ///     Cancels the <see cref="ProcessingToken" /> right away, for no channel to process any further message while the consumer is being
+    ///     stopped by its own processing. The token isn't canceled if it's outdated, so as not to interrupt the processing started since
+    ///     then. The caller must then stop the consumer.
+    /// </summary>
+    /// <param name="processingToken">
+    ///     The <see cref="ProcessingToken" /> retrieved when the calling processing started.
+    /// </param>
+    void CancelProcessing(CancellationToken processingToken);
 }
