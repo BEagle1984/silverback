@@ -315,12 +315,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
                     .OfType<PartitionChannel>().Distinct()
             ];
 
-            // With the eager protocol the native consumer unassigns every partition, including the ones that a callback added to the
-            // assignment, which aren't listed
-            if (IsCooperative)
-                _assignedPartitions.ExceptWith(revoked);
-            else
-                _assignedPartitions.Clear();
+            ForgetRevokedPartitionsCore(revoked);
 
             foreach (TopicPartition partition in revoked)
             {
@@ -1236,6 +1231,17 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     }
 
     private bool IsNotRevoked(TopicPartition topicPartition) => !_revokedPartitions.Contains(topicPartition);
+
+    // Must be called while holding the assignment lock
+    private void ForgetRevokedPartitionsCore(HashSet<TopicPartition> revokedPartitions)
+    {
+        // With the eager protocol the native consumer unassigns every partition, including the ones that a callback added to the
+        // assignment, which aren't listed
+        if (IsCooperative)
+            _assignedPartitions.ExceptWith(revokedPartitions);
+        else
+            _assignedPartitions.Clear();
+    }
 
     // Must be called while holding the assignment lock
     private void StartReadingAssignmentCore()
