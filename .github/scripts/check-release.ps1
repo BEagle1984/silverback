@@ -192,7 +192,7 @@ try {
     Write-Host "GitHub Pages, the environments and the variables are set up."
 
     Write-Step "Checking that the packages don't exist on nuget.org yet"
-    $packageIds = @(& (Join-Path $repositoryPath "nuget" "pack.ps1") -List)
+    $packageIds = @(& (Join-Path $repositoryPath "tools" "scripts" "pack.ps1") -List)
     foreach ($packageId in $packageIds) {
         $response = Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/$($packageId.ToLowerInvariant())/index.json" -SkipHttpErrorCheck
         if ($response.StatusCode -eq 404) {

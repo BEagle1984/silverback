@@ -15,8 +15,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$outputPath = $PSScriptRoot
-$sourcePath = Join-Path $PSScriptRoot ".." "src"
+# The output folder is the local package source of nuget.config
+$outputPath = Join-Path $PSScriptRoot ".." ".." "nuget"
+$sourcePath = Join-Path $PSScriptRoot ".." ".." "src"
 
 function Write-Step {
     param([string] $Message)
@@ -88,7 +89,7 @@ function Get-PackageVersion {
 
 function Clear-Output {
     Get-ChildItem -LiteralPath $outputPath -Force |
-        Where-Object { $_.Name -ne (Split-Path -Leaf $PSCommandPath) } |
+        Where-Object { $_.Name -ne "README.md" } |
         Remove-Item -Recurse -Force
 }
 

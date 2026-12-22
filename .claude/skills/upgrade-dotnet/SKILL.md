@@ -107,7 +107,7 @@ Done when the inventory grep returns only the hits you deliberately kept.
    or suppress them in `.editorconfig` with the user's agreement when a rule doesn't fit the code base. Ask before any change to
    the public API.
 2. The samples and the extended solution reference the `Silverback.*` packages at `$(BaseVersion)`, which the repository's
-   `nuget.config` finds in `nuget/`. Run `pwsh ./nuget/pack.ps1` first, then
+   `nuget.config` finds in `nuget/`. Run `pwsh ./tools/scripts/pack.ps1` first, then
    `dotnet build samples/Silverback.Samples.slnx -c Release` and
    `dotnet build tests/extended/Silverback.Tests.Extended.slnx -c Release -warnaserror`, as `other-projects.yml` does in CI.
 3. From `site/`, run `pwsh ./build.ps1 -NoServe`. CI builds the docs only on release, and docfx loads the retargeted projects

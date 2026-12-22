@@ -1,0 +1,65 @@
+# Architecture
+
+An overview of the packages, for the contributors and the agents working on the code. The packages are layered, and each layer
+extends the one below it through DI registrations and pipeline behaviors.
+
+## Silverback.Core: in-process bus
+
+`IPublisher` runs each message through the sorted `IBehavior` pipeline (`BehaviorsProvider`), then invokes the matching subscribed
+methods. `SubscribedMethodsCache` finds these in the registered subscriber types. Argument resolvers allow a subscriber to take a single
+message, a collection or a stream (`IMessageStreamEnumerable`/`IAsyncEnumerable`). Return-value handlers republish the messages a
+subscriber returns. Core also contains distributed locks, distributed background services and the `ExtensibleFactories` used for
+pluggable serializers, storage and similar components.
+
+## Silverback.Integration: broker-agnostic bridge
+
+`Silverback.Integration` stays broker-agnostic so that more brokers can be added, but never at the cost of a broker's native strengths
+(for Kafka: throughput, partitioning, buffering). The abstractions define the contract and each broker meets it in its own way, not
+through a lowest common denominator. Kafka and MQTT, which differ a lot, are the check that the abstractions are general
+([ADR 0001](adr/0001-broker-agnostic-integration.md)).
+
+- **Producing.** `OutboundRouterBehavior` is a bus behavior with sort index -100. It wraps each published message that matches a producer
+  endpoint in an `IOutboundEnvelope` and hands it to the `IProducer`. `Producer` then runs the `IProducerBehavior` pipeline (activity,
+  headers, enrichers, key, filter, validation, serialization, encryption, chunking, header mapping) and calls the broker-specific
+  `ProduceCore`/`ProduceCoreAsync`. The endpoint's `IProduceStrategy` decides whether the message goes to the broker directly or to the
+  transactional outbox (`OutboxProduceStrategy`). Outbox messages are produced later by `OutboxWorker`.
+- **Consuming.** `Consumer<TIdentifier>` is the base class of the broker consumers. A broker-specific `ConsumerChannelsManager<TChannel>`
+  feeds each message into a `ConsumerPipelineContext`, which passes through the `IConsumerBehavior` pipeline. In order, that is activity,
+  fatal-exception logging, header mapping, the transaction handler (commit, rollback and error policies), raw sequencing, decryption,
+  binary messages, deserialization, validation, headers, then sequencing into batches, chunks and streams. Last comes
+  `PublisherConsumerBehavior` (sort index 2000), which publishes the inbound envelope to the bus and therefore to the subscribers.
+- Pipeline order is defined only by the constants in `BrokerBehaviorsSortIndexes` (`Producer`/`Consumer`). A custom behavior positions
+  itself relative to these constants.
+- **Error policies** (`Consuming/ErrorHandling`): retry, skip, move and stop, which can be chained.
+- **Sequences** (`Messaging/Sequences`): batch, chunking and unbounded streams. They span several consumed messages and are tracked
+  in a `SequenceStore`.
+- `BrokerClientsConnectorService` connects and disconnects all broker clients along with the host lifecycle.
+- Storage abstractions cover the outbox, client-side offsets and locks.
+
+## Broker packages
+
+- **Silverback.Integration.Kafka** hides Confluent.Kafka behind `IConfluentConsumerBuilder`, `IConfluentProducerBuilder` and
+  `IConfluentAdminClientFactory` (in `Messaging/Broker/Kafka`). Confluent's `Consume` is synchronous, so `KafkaConsumer` runs one
+  long-running consume loop (`ConsumeLoopHandler`). The loop writes into per-partition `PartitionChannel`s, which are processed
+  concurrently up to `MaxDegreeOfParallelism`. Rebalance callbacks start and stop these channels, and `OffsetsTracker` tracks the offsets
+  to commit or roll back. Consumer and producer settings are fluent builders, such as `KafkaConsumerConfigurationBuilder`, that produce
+  immutable configuration records validated on build.
+- **Silverback.Integration.MQTT** follows the same structure, with MQTTnet behind `IMqttNetClientFactory`/`IMqttClientWrapper`.
+- **Storage.** `Silverback.Storage.Relational` is the base for `PostgreSql` and `Sqlite`, while `EntityFramework` builds on it through
+  `DbContext`. `Memory` provides in-memory implementations. Together they implement the outbox, the Kafka offset store and the locks.
+
+## Testing packages
+
+These packages ship to users, so a bug in the mocks is a user-facing bug.
+
+- `UseMockedKafka()` replaces the Confluent builders with an in-memory broker: topics and partitions, consumer groups with rebalance
+  strategies (`Mocks/Rebalance`) and transactions.
+- `UseMockedMqtt()` does the same for MQTT.
+- `ITestingHelper` and the broker-specific `IKafkaTestingHelper`/`IMqttTestingHelper` expose helpers such as
+  `WaitUntilAllMessagesAreConsumedAsync`.
+
+The E2E tests in `tests/Silverback.Integration.Tests.E2E` run against these mocks. Only the PostgreSQL storage tests among them, tagged
+`Dependency=Docker`, need Docker. Kafka tests derive from `TestHost/KafkaTests`, which provides `Host`, `Helper`, `DefaultTopic` and
+`DefaultConsumerGroup`. MQTT tests derive from `MqttTests`. `E2ETests` itself has no `Type` trait, so a class that derives directly from it
+must declare `[Trait("Type", "E2E")]` to be selectable with `--filter "Type=E2E"`. No CI filter uses the trait, and `coverage.ps1 -UnitOnly`
+leaves out the E2E tests by namespace.
