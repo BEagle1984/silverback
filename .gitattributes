@@ -1,3 +1,6 @@
+# Text files are stored with LF and checked out with CRLF, whatever core.autocrlf is set to
+* text=auto eol=crlf
+
 # Shell scripts must keep LF line endings to run in bash, regardless of core.autocrlf
 *.sh text eol=lf
 

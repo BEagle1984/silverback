@@ -3,16 +3,13 @@
     <File Path=".editorconfig" />
     <File Path=".gitignore" />
     <File Path="CONTRIBUTING.md" />
-    <File Path="coverage.ps1" />
     <File Path="Directory.Build.props" />
     <File Path="Directory.Packages.props" />
     <File Path="docker-compose.yaml" />
     <File Path="global.json" />
     <File Path="LICENSE" />
     <File Path="nuget.config" />
-    <File Path="nuget/pack.ps1" />
     <File Path="README.md" />
-    <File Path="release.ps1" />
     <File Path="Silverback.slnx.DotSettings" />
     <File Path="stylecop.json" />
   </Folder>
@@ -36,6 +33,18 @@
   </Folder>
   <Folder Name="/Solution Items/tools/">
     <File Path="tools/.editorconfig" />
+  </Folder>
+  <Folder Name="/Solution Items/tools/scripts/">
+    <File Path="tools/scripts/compare-with-base.ps1" />
+    <File Path="tools/scripts/coverage.ps1" />
+    <File Path="tools/scripts/inspect.ps1" />
+    <File Path="tools/scripts/line-length.ps1" />
+    <File Path="tools/scripts/pack.ps1" />
+    <File Path="tools/scripts/README.md" />
+    <File Path="tools/scripts/release.ps1" />
+    <File Path="tools/scripts/Repository.psm1" />
+    <File Path="tools/scripts/stress-compare.ps1" />
+    <File Path="tools/scripts/stress/MessageLossStress.cs" />
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="tests/Silverback.Core.Model.Tests/Silverback.Core.Model.Tests.csproj" />

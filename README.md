@@ -157,10 +157,9 @@ The v4 documentation is still available at [silverback-messaging.net/v4](https:/
 | [Integration tests](tests/extended/README.md#integration-tests)         | xUnit tests against real Kafka and MQTT brokers, including stress workloads and diagnostic controls |
 | [Benchmarks](tests/extended/README.md#benchmarks)                       | General performance benchmarks and current-versus-historical Silverback comparisons                 |
 | [UpdateOlderVersions.ps1](tests/extended/UpdateOlderVersions.ps1)       | Scaffold another historical benchmark project                                                       |
-| [coverage.ps1](coverage.ps1)                                            | Build and test the main solution with coverage, then generate and open an HTML report (`-UnitOnly`) |
+| [Scripts](tools/scripts/README.md)                                      | Coverage, inspections, line length, base comparisons, stress comparison, packing and releasing      |
 | [docker-compose.yaml](docker-compose.yaml)                              | Local Kafka, Schema Registry, MQTT and PostgreSQL infrastructure, with administration UIs           |
-| [nuget/pack.ps1](nuget/pack.ps1)                                        | Build local Silverback packages for package-based development and samples                           |
-| [.NET tool manifest](.config/dotnet-tools.json)                         | Repository-local ReportGenerator installation used by the coverage script                           |
+| [.NET tool manifest](.config/dotnet-tools.json)                         | Repository-local ReSharper CLI, DocFX and ReportGenerator, used by the scripts                      |
 
 ### Code and Documentation Generators
 
@@ -188,9 +187,9 @@ major's line by [the nightly workflow](.github/workflows/nightly.yml), [the rele
 Each major version is a release line: `main`, or a `release/<major>.x` branch (e.g. `release/6.x` while the next major is
 developed alongside the current one on `main`, or `release/5.x` once `main` moved to the next major).
 
-1. Run [release.ps1](release.ps1) on the release line's branch. It reads the version from `BaseVersion` and `BaseVersionSuffix` in
-   [Directory.Build.props](Directory.Build.props), checks that the branch is clean and in sync with `origin` and that the release
-   notes in `site/changelog` contain the version's section, with the heading
+1. Run [tools/scripts/release.ps1](tools/scripts/release.ps1) on the release line's branch. It reads the version from `BaseVersion`
+   and `BaseVersionSuffix` in [Directory.Build.props](Directory.Build.props), checks that the branch is clean and in sync with `origin`
+   and that the release notes in `site/changelog` contain the version's section, with the heading
    `## [1.2.3-beta.1](https://github.com/BEagle1984/silverback/releases/tag/v1.2.3-beta.1)` (a prerelease section is renamed
    for each prerelease, up to the final version, except on the next major's line, which keeps one section per prerelease).
    After confirmation, it tags the commit (e.g. `v1.2.3`) and pushes the tag.

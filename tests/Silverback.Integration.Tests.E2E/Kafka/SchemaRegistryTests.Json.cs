@@ -60,9 +60,11 @@ public partial class SchemaRegistryTests
 
         IConfluentSchemaRegistryClientFactory schemaRegistryClientFactory = Host.ServiceProvider.GetRequiredService<IConfluentSchemaRegistryClientFactory>();
         ISchemaRegistryClient schemaRegistryClient = schemaRegistryClientFactory.GetClient(registry => registry.WithUrl("http://e2e:4242"));
+
+        // The generated schema has the platform's line endings, the raw string literal those of the source file
         await schemaRegistryClient.RegisterSchemaAsync(
             DefaultTopicName + "-value",
-            new Schema(testEventOneSchema, SchemaType.Json));
+            new Schema(testEventOneSchema.ReplaceLineEndings(), SchemaType.Json));
 
         IPublisher publisher = Host.ServiceProvider.GetRequiredService<IPublisher>();
 

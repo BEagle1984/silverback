@@ -90,7 +90,7 @@ jobs:
           dotnet build Silverback.slnx --configuration "$BUILD_CONFIGURATION"
       # The unit and E2E tests run in a single pass, so that a failure doesn't hide the failures of the other tests.
       # The pass includes the tests tagged Dependency=Docker (PostgreSQL), whose fixtures start their own containers.
-      # Keep the coverlet options in sync with coverage.ps1.
+      # Keep the coverlet options in sync with tools/scripts/coverage.ps1
       - name: Run tests
         run: |
           dotnet test --solution Silverback.slnx \
