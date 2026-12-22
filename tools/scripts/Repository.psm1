@@ -233,7 +233,13 @@ function Resolve-TestProject {
         throw "Test project '$Project' not found."
     }
 
-    return [IO.Path]::GetRelativePath($script:RepositoryPath, (Resolve-Path -LiteralPath $path).Path).Replace('\', '/')
+    $relativePath = [IO.Path]::GetRelativePath($script:RepositoryPath, (Resolve-Path -LiteralPath $path).Path).Replace('\', '/')
+    if ($relativePath.StartsWith("../") -or [IO.Path]::IsPathRooted($relativePath)) {
+        # E.g. a path relative to the current folder, when that is another checkout
+        throw "Test project '$Project' is outside the script's repository: $path"
+    }
+
+    return $relativePath
 }
 
 function Read-TestResult {
@@ -264,16 +270,21 @@ function Read-TestResult {
 }
 
 function Invoke-TestRun {
-    # Builds a copy of the sources and runs the tests matching the filter in it, then returns the results. A run is stopped and
-    # reported as a hang when no test finishes within the hang timeout.
+    # Builds the sources and runs the tests matching the filter in them, then returns the results. The tests don't run if the build
+    # fails. A run is stopped and reported as a hang when no test finishes within the hang timeout.
     param(
         [string] $SourcePath,
         [string] $Label,
+        # All the tests if empty
         [string] $Filter,
         # The test project, relative to the sources. The whole solution if empty.
         [string] $Project,
         [string] $HangTimeout,
-        [string] $ResultsPath
+        [string] $ResultsPath,
+        # The default one if empty
+        [string] $Configuration,
+        # Run the binaries of the previous run
+        [switch] $NoBuild
     )
 
     $target = if ($Project) { $Project } else { "Silverback.slnx" }
@@ -281,50 +292,68 @@ function Invoke-TestRun {
     $runResultsPath = Join-Path $ResultsPath $Label
     New-Item -ItemType Directory -Path $runResultsPath -Force | Out-Null
 
-    Write-Host "Building $Label ($target)..."
-    & dotnet build (Join-Path $SourcePath $target) --nologo -v q *> $logPath
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "The $Label build failed, see $logPath" -ForegroundColor Red
-        Select-String -LiteralPath $logPath -Pattern ': error ' |
-            Select-Object -First 10 |
-            ForEach-Object { Write-Host "  $($_.Line)" }
+    $configurationArguments = @()
+    if ($Configuration) {
+        $configurationArguments = @("--configuration", $Configuration)
+    }
+
+    # The SDK and the test runner are the ones of the global.json found from the current folder
+    Push-Location -LiteralPath $SourcePath
+    try {
+        if (-not $NoBuild) {
+            Write-Host "Building $Label ($target)..."
+            & dotnet build $target @configurationArguments --nologo -v q *> $logPath
+
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "The $Label build failed, see $logPath" -ForegroundColor Red
+                Select-String -LiteralPath $logPath -Pattern ': error ' |
+                    Select-Object -First 10 |
+                    ForEach-Object { Write-Host "  $($_.Line)" }
+
+                return [pscustomobject] @{
+                    Label = $Label
+                    ExitCode = $LASTEXITCODE
+                    Hang = $false
+                    BuildFailed = $true
+                    Tests = @()
+                    Log = $logPath
+                }
+            }
+        }
+
+        $testArguments = @(
+            "test",
+            $(if ($Project) { "--project" } else { "--solution" }), $target,
+            "--no-build",
+            "--report-trx",
+            "--results-directory", $runResultsPath,
+            "--hangdump",
+            "--hangdump-timeout", $HangTimeout,
+            "--hangdump-type", "Mini"
+        )
+        if ($Filter) {
+            $testArguments += @("--filter", $Filter)
+        }
+
+        if (-not $Project) {
+            # A project without a test matching the filter returns exit code 8
+            $testArguments += @("--ignore-exit-code", "8")
+        }
+
+        Write-Host "Running $Label..."
+        & dotnet @testArguments @configurationArguments *>> $logPath
 
         return [pscustomobject] @{
             Label = $Label
             ExitCode = $LASTEXITCODE
-            Hang = $false
-            BuildFailed = $true
-            Tests = @()
+            Hang = @(Get-ChildItem -LiteralPath $runResultsPath -Filter "*.dmp" -Recurse -File).Count -gt 0
+            BuildFailed = $false
+            Tests = @(Read-TestResult $runResultsPath)
             Log = $logPath
         }
     }
-
-    $testArguments = @(
-        "test",
-        $(if ($Project) { "--project" } else { "--solution" }), (Join-Path $SourcePath $target),
-        "--no-build",
-        "--filter", $Filter,
-        "--report-trx",
-        "--results-directory", $runResultsPath,
-        "--hangdump",
-        "--hangdump-timeout", $HangTimeout,
-        "--hangdump-type", "Mini"
-    )
-    if (-not $Project) {
-        # A project without a test matching the filter returns exit code 8
-        $testArguments += @("--ignore-exit-code", "8")
-    }
-
-    Write-Host "Running $Label..."
-    & dotnet @testArguments *>> $logPath
-
-    return [pscustomobject] @{
-        Label = $Label
-        ExitCode = $LASTEXITCODE
-        Hang = @(Get-ChildItem -LiteralPath $runResultsPath -Filter "*.dmp" -Recurse -File).Count -gt 0
-        BuildFailed = $false
-        Tests = @(Read-TestResult $runResultsPath)
-        Log = $logPath
+    finally {
+        Pop-Location
     }
 }
 

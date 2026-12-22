@@ -47,6 +47,7 @@
     <File Path="tools/scripts/Repository.psm1" />
     <File Path="tools/scripts/stress-compare.ps1" />
     <File Path="tools/scripts/stress/MessageLossStress.cs" />
+    <File Path="tools/scripts/test.ps1" />
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="tests/Silverback.Core.Model.Tests/Silverback.Core.Model.Tests.csproj" />

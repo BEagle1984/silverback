@@ -6,6 +6,7 @@ repository from their own location. All but `pack.ps1` and `release.ps1` describ
 
 | Script                                         | Purpose                                                                           |
 |------------------------------------------------|-----------------------------------------------------------------------------------|
+| [test.ps1](test.ps1)                           | Build and test the working tree, once or repeatedly, and print only the failures  |
 | [coverage.ps1](coverage.ps1)                   | Test with coverage and open the report, or list the uncovered changed lines       |
 | [inspect.ps1](inspect.ps1)                     | Report Rider's inspection warnings and errors, which the build doesn't report     |
 | [line-length.ps1](line-length.ps1)             | List the C# lines over the 140-character guideline                                |
@@ -25,6 +26,10 @@ from (`origin/main` or `origin/release/<major>.x`), while `-ChangedSince` takes 
 ## Usage
 
 ```powershell
+# Tests: all of them (needs Docker), or some of them repeatedly
+./tools/scripts/test.ps1
+./tools/scripts/test.ps1 -Project Silverback.Integration.Tests.E2E -Filter "FullyQualifiedName~.ChunkingTests." -Repeat 20
+
 # Coverage: unit and E2E tests (needs Docker), the unit tests alone, or the changed src lines the unit tests don't cover
 ./tools/scripts/coverage.ps1
 ./tools/scripts/coverage.ps1 -UnitOnly

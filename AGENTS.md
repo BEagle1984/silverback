@@ -7,13 +7,14 @@ Silverback is a .NET message bus with Kafka and MQTT integration, shipped as a s
 
 ```shell
 dotnet build Silverback.slnx
-dotnet test --solution Silverback.slnx
+./tools/scripts/test.ps1
 ```
 
 - CI builds with `-c Release -warnaserror`. Analyzers run with `AnalysisMode=All`, StyleCop and `EnforceCodeStyleInBuild`, so any analyzer
   or style warning fails CI.
 - The development scripts are in `tools/scripts` (PowerShell 7, catalog in its `README.md`). CI runs `inspect.ps1`, `line-length.ps1`
   and `pack.ps1` from there:
+  - `test.ps1`: builds and tests the working tree, once or repeatedly (`-Repeat`), and stops if the build fails.
   - `inspect.ps1 -Changed`: Rider's inspection warnings in the changed C# files, which the build doesn't report. CI fails a pull request
     on any finding, and the nightly run on any finding in the whole solution.
   - `line-length.ps1 -Changed`: the changed lines over the 140-character guideline. CI only lists them as warnings, and
@@ -35,10 +36,10 @@ dotnet test --solution Silverback.slnx
 
 ## Running tests
 
-- "Run the tests" means the main solution: `dotnet test --solution Silverback.slnx`. CI (the continuous and sonar workflows) runs all the
+- "Run the tests" means the main solution: `tools/scripts/test.ps1` without a filter. CI (the continuous and sonar workflows) runs all the
   unit and E2E tests in a single pass, with no filter, including the tests tagged `Dependency=Docker` (PostgreSQL). Those tests start their
   own PostgreSQL containers, so they need only a running Docker. Without Docker, leave them out locally with
-  `--filter "Dependency!=Docker"`.
+  `-Filter "Dependency!=Docker"`.
 - The tests use xUnit v3 on Microsoft Testing Platform (`global.json` sets the runner), so `dotnet test` takes `--solution` or `--project` and
   the MTP options (e.g. `--report-trx`, `--coverlet`, `--hangdump`). xUnit accepts the usual `--filter` expressions. A project that has no
   test matching the filter fails with exit code 8, so a solution-wide filtered run needs `--ignore-exit-code 8`, as in CI. Example for a
