@@ -113,9 +113,9 @@ jobs:
         run: dotnet build Silverback.slnx --configuration "$BUILD_CONFIGURATION"
       - name: Inspect changed files
         shell: pwsh
-        run: |
-          ./tools/scripts/inspect.ps1 -Changed -Base HEAD^1 -NoBuild -Configuration "$env:BUILD_CONFIGURATION" `
-            -ReportPath "$env:RUNNER_TEMP/inspection.md"
+        run: >-
+          ./tools/scripts/inspect.ps1 -Changed -Base HEAD^1 -NoBuild -Configuration "$env:BUILD_CONFIGURATION"
+          -ReportPath "$env:RUNNER_TEMP/inspection.md"
       # A single comment, updated on each push. It also tells when the inspection didn't complete (e.g. the build failed), so that the
       # result of a previous push doesn't pass for the current one. The token of fork pull requests is read-only, so they get the
       # job summary only.
@@ -127,6 +127,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          ./.github/scripts/comment-inspection.ps1 -PullRequest $env:PR_NUMBER -Commit $env:HEAD_SHA `
-            -InspectionReportPath "$env:RUNNER_TEMP/inspection.md" -LineLengthReportPath "$env:RUNNER_TEMP/line-length.md"
+        run: >-
+          ./.github/scripts/comment-inspection.ps1 -PullRequest $env:PR_NUMBER -Commit $env:HEAD_SHA
+          -InspectionReportPath "$env:RUNNER_TEMP/inspection.md" -LineLengthReportPath "$env:RUNNER_TEMP/line-length.md"
