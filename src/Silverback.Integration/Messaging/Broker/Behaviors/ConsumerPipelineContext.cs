@@ -167,6 +167,12 @@ public sealed class ConsumerPipelineContext : IDisposable
     internal ChannelIncarnation Incarnation { get; private init; }
 
     /// <summary>
+    ///     Gets a value indicating whether the transaction was committed to the consumer, or is being committed, and therefore can't be
+    ///     rolled back anymore (see <see cref="ConsumerTransactionManager.IsRollbackPrevented" />).
+    /// </summary>
+    internal bool IsRollbackPrevented => TransactionManager is ConsumerTransactionManager { IsRollbackPrevented: true };
+
+    /// <summary>
     ///     Gets the identifiers to be used to commit after successful processing.
     /// </summary>
     /// <returns>

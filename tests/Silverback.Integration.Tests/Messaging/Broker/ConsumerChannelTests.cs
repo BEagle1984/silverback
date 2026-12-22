@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Sergio Aquilini
+﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
@@ -65,6 +65,9 @@ public class ConsumerChannelTests
         channel.StartReading(incarnation2).ShouldBeTrue();
         channel.Incarnation.ShouldBeSameAs(incarnation2);
         channel.IsStopRequested.ShouldBeFalse();
+        incarnation1.IsEnding.ShouldBeTrue();
+        incarnation2.IsEnding.ShouldBeFalse();
+        incarnation2.ReadCancellationToken.ShouldBe(channel.ReadCancellationToken);
         sequenceStore.Incarnation.ShouldBeSameAs(incarnation2);
         sequenceStore.IsReadingCanceled.ShouldBeFalse();
 
@@ -737,6 +740,41 @@ public class ConsumerChannelTests
         {
             processing.TrySetResult(true);
         }
+    }
+
+    // The reader never starts the next message once the incarnation is ending, or it could commit the message following a canceled one
+    [Fact]
+    public async Task StopReadingAsync_ShouldEndIncarnationAndCancelReadingAtOnce()
+    {
+        using ConsumerChannel<TestMessage> channel = new(10, "test", Substitute.For<ISilverbackLogger>());
+        ChannelIncarnation incarnation = CreateIncarnation();
+        channel.StartReading(incarnation).ShouldBeTrue();
+        incarnation.IsEnding.ShouldBeFalse();
+        incarnation.ReadCancellationToken.ShouldBe(channel.ReadCancellationToken);
+        TaskCompletionSource<bool> endingWhenCanceled = NewSignal();
+        await using CancellationTokenRegistration registration = channel.ReadCancellationToken.Register(
+            () => endingWhenCanceled.TrySetResult(incarnation.IsEnding));
+
+        Task stop = channel.StopReadingAsync();
+        (await endingWhenCanceled.Task.WaitAsync(Timeout)).ShouldBeTrue();
+
+        await channel.NotifyReadingStoppedAsync(false).WaitAsync(Timeout);
+        await stop.WaitAsync(Timeout);
+    }
+
+    [Fact]
+    public async Task NotifyReadingStoppedAsync_ShouldEndIncarnationBeforeAbortingSequences_WhenReaderExitedOnItsOwn()
+    {
+        using ConsumerChannel<TestMessage> channel = new(10, "test", Substitute.For<ISilverbackLogger>());
+        ChannelIncarnation incarnation = CreateIncarnation();
+        bool? isEndingWhenAborted = null;
+        await channel.SequenceStore.AddAsync(
+            CreatePendingSequence(channel, "pending", Task.CompletedTask, () => isEndingWhenAborted = incarnation.IsEnding));
+        channel.StartReading(incarnation).ShouldBeTrue();
+
+        await channel.NotifyReadingStoppedAsync(true).WaitAsync(Timeout);
+
+        isEndingWhenAborted.ShouldBe(true);
     }
 
     private static TaskCompletionSource<bool> NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);

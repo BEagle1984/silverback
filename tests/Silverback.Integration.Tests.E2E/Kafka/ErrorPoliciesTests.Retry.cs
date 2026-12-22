@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
@@ -19,6 +20,7 @@ using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
+using Silverback.Tests.Integration.E2E.TestTypes.Logging;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
 using Silverback.Tests.Integration.E2E.Util;
 using Silverback.Util;
@@ -1094,6 +1096,65 @@ public partial class ErrorPoliciesTests
         callback.StoppingExceptions.Count.ShouldBe(1);
         callback.StoppingExceptions[0].Message.ShouldBe("Retry!");
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("disconnect")]
+    [InlineData("rebalance")]
+    public async Task RetryPolicy_ShouldNotDelayEnding_WhenWaitingBeforeRetrying(string trigger)
+    {
+        LogEventsCollector logEventsCollector = new();
+        int tryCount = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace))
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddProducer(producer => producer
+                    .Produce<IIntegrationEvent>(endpoint => endpoint.ProduceTo(DefaultTopicName)))
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .CommitOffsetEach(1)
+                    .Consume(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .OnError(policy => policy.Retry(10, retry => retry.WithInterval(TimeSpan.FromMinutes(1)))))))
+            .AddDelegateSubscriber<IIntegrationEvent>(HandleMessage));
+
+        void HandleMessage(IIntegrationEvent message)
+        {
+            if (Interlocked.Increment(ref tryCount) == 1)
+                throw new InvalidOperationException("Retry!");
+        }
+
+        KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "Hello E2E!" });
+
+        await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsRetryDelayWaiting);
+        logEventsCollector.ContainsRetryDelayWaiting().ShouldBeTrue();
+
+        Task ending = trigger switch
+        {
+            "stop" => consumer.StopAsync().AsTask(),
+            "disconnect" => consumer.Client.DisconnectAsync().AsTask(),
+            _ => Task.Run(DefaultConsumerGroup.Rebalance)
+        };
+        await ending.WaitAsync(TimeSpan.FromSeconds(10));
+
+        if (trigger == "stop")
+            await consumer.StartAsync();
+        else if (trigger == "disconnect")
+            await consumer.Client.ConnectAsync();
+
+        // The message is consumed again without waiting for the delay to elapse
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(TimeSpan.FromSeconds(10));
+
+        tryCount.ShouldBe(2);
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(1);
     }
 
     private sealed class RetryAndStopCallback : IRetryErrorPolicyCallback, IStopConsumerErrorPolicyCallback

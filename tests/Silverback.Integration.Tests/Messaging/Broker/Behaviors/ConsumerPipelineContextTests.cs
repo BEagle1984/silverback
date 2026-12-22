@@ -3,9 +3,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Shouldly;
+using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Consuming.Transaction;
@@ -51,6 +53,22 @@ public class ConsumerPipelineContextTests
         clonedContext.ServiceProvider.ShouldBeSameAs(context.ServiceProvider);
         clonedContext.CurrentStepIndex.ShouldBe(context.CurrentStepIndex);
         clonedContext.Incarnation.ShouldBeSameAs(context.Incarnation);
+    }
+
+    [Fact]
+    public async Task IsRollbackPrevented_ShouldReturnTrue_WhenTransactionIsCommitted()
+    {
+        using ConsumerPipelineContext transactionContext = ConsumerPipelineContextHelper.CreateSubstitute();
+        ConsumerTransactionManager transactionManager = new(
+            transactionContext,
+            Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(transactionManager: transactionManager);
+
+        context.IsRollbackPrevented.ShouldBeFalse();
+
+        await transactionManager.CommitAsync();
+
+        context.IsRollbackPrevented.ShouldBeTrue();
     }
 
     [Fact]

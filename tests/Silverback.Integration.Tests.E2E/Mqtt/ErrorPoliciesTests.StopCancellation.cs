@@ -3,19 +3,23 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
+using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Messages;
+using Silverback.Tests.Integration.E2E.TestTypes.Logging;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
 using Xunit;
 
@@ -216,6 +220,83 @@ public partial class ErrorPoliciesTests
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
     }
 
+    // The failed batch is rolled back to be retried while the following message is being processed: both are consumed again, whatever the
+    // exception that the message is canceled with
+    [Fact]
+    public async Task ErrorPolicy_ShouldNotBeApplied_WhenProcessingIsCanceledWhilePreviousBatchIsRolledBack()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        LogEventsCollector logEventsCollector = new();
+        CanceledMessageConsumerBehavior canceledMessageBehavior = new();
+        TaskCompletionSource batchReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource batchReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConcurrentQueue<string?> processedMessages = new();
+        int batchesCount = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace))
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .ConnectViaTcp("e2e-mqtt-broker")
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId)
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .WithAtLeastOnceQoS()
+                        .EnableBatchProcessing(10, TimeSpan.FromMilliseconds(200))
+                        .OnError(policy => policy
+                            .Retry(retry => retry
+                                .ApplyTo<InvalidOperationException>()
+                                .WithInterval(TimeSpan.FromSeconds(2)))))))
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync)
+            .AddSingletonBrokerBehavior(canceledMessageBehavior));
+
+        async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch)
+        {
+            List<string?> messages = [];
+
+            await foreach (TestEventOne message in batch)
+            {
+                messages.Add(message.ContentEventOne);
+            }
+
+            if (Interlocked.Increment(ref batchesCount) == 1)
+            {
+                batchReceived.TrySetResult();
+                await batchReleased.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+                throw new InvalidOperationException("Retry!");
+            }
+
+            messages.ForEach(processedMessages.Enqueue);
+        }
+
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "Message 1" });
+        await batchReceived.Task.WaitAsync(timeout);
+        await producer.ProduceAsync(
+            new TestEventOne { ContentEventOne = "Message 2" },
+            [new MessageHeader(CanceledMessageConsumerBehavior.HeaderName, "true")]);
+        await canceledMessageBehavior.Received.WaitAsync(timeout);
+
+        // The reading is stopped in the background after the rollback, during the delay of the retry, and isn't started again until the
+        // message is processed
+        batchReleased.SetResult();
+        await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsRetryProcessing, timeout);
+        logEventsCollector.ContainsRetryProcessing().ShouldBeTrue();
+        canceledMessageBehavior.Cancel();
+
+        await AsyncTestingUtil.WaitAsync(() => processedMessages.Count == 2, timeout);
+        processedMessages.ShouldBe(["Message 1", "Message 2"]);
+        await Helper.WaitUntilAllMessagesAreConsumedAsync(timeout);
+
+        consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
+        logEventsCollector.Count(IntegrationLogEvents.ProcessingConsumedMessageError.EventId).ShouldBe(0);
+        logEventsCollector.ContainsProcessingFatalError().ShouldBeFalse();
+    }
+
     private static void ConfigureErrorPolicy(IErrorPolicyBuilder errorPolicy, string policy)
     {
         switch (policy)
@@ -246,6 +327,37 @@ public partial class ErrorPoliciesTests
             await context.Consumer.TriggerReconnectAsync();
 
             return true;
+        }
+    }
+
+    // Holds the marked message and then cancels its first processing, before it's added to a sequence
+    private sealed class CanceledMessageConsumerBehavior : IConsumerBehavior
+    {
+        public const string HeaderName = "x-test-cancel";
+
+        private readonly TaskCompletionSource _received = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private readonly TaskCompletionSource _canceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Received => _received.Task;
+
+        public int SortIndex => BrokerBehaviorsSortIndexes.Consumer.RawSequencer - 1;
+
+        public void Cancel() => _canceled.TrySetResult();
+
+        public async ValueTask HandleAsync(
+            ConsumerPipelineContext context,
+            ConsumerBehaviorHandler next,
+            CancellationToken cancellationToken)
+        {
+            if (context.Envelope.Headers.Contains(HeaderName) && _received.TrySetResult())
+            {
+                await _canceled.Task.WaitAsync(TimeSpan.FromSeconds(20), CancellationToken.None);
+
+                throw new TaskCanceledException("Canceled.");
+            }
+
+            await next(context, cancellationToken);
         }
     }
 }

@@ -127,12 +127,17 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
         if (sequence.ParentSequence != null)
             return;
 
-        // The token is only used to recognize the cancellation requested by the consumer stop, the monitor must run until completion
-        incarnation.RunAsync(() => MonitorProcessingTaskAsync(processingTask, sequence, cancellationToken)).FireAndForget();
+        // The token is only used to recognize the cancellation requested by the consumer stop (see StopCancellationHelper), the monitor must
+        // run until completion
+        incarnation.RunAsync(() => MonitorProcessingTaskAsync(processingTask, sequence, incarnation, cancellationToken)).FireAndForget();
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception passed to AbortAsync to be logged and forwarded.")]
-    private static async Task MonitorProcessingTaskAsync(Task processingTask, ISequence sequence, CancellationToken cancellationToken)
+    private static async Task MonitorProcessingTaskAsync(
+        Task processingTask,
+        ISequence sequence,
+        ChannelIncarnation incarnation,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -166,7 +171,9 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
             if (!sequence.IsPending || sequence.ParentSequence != null)
                 return;
 
-            await sequence.AbortAsync(StopCancellationHelper.GetSequenceAbortReason(exception, cancellationToken), exception)
+            await sequence.AbortAsync(
+                    StopCancellationHelper.GetSequenceAbortReason(exception, incarnation, cancellationToken),
+                    exception)
                 .ConfigureAwait(false);
         }
     }

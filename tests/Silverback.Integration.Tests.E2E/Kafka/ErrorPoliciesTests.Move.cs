@@ -4,9 +4,11 @@
 using System;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
@@ -14,6 +16,7 @@ using Silverback.Messaging.Broker.Kafka.Mocks;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Messages;
 using Silverback.Tests.Integration.E2E.TestTypes;
+using Silverback.Tests.Integration.E2E.TestTypes.Logging;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
 using Silverback.Tests.Integration.E2E.Util;
 using Silverback.Util;
@@ -365,5 +368,75 @@ public partial class ErrorPoliciesTests
         movedMessage.Headers.ShouldContain(header => header.Key == KafkaMessageHeaders.SourceOffset && header.GetValueAsString() == "0");
         movedMessage.Headers.ShouldContain(header => header.Key == KafkaMessageHeaders.SourceConsumerGroupId &&
                                                      header.GetValueAsString() == DefaultGroupId);
+    }
+
+    // The moved message isn't committed during the revocation and is therefore consumed again: its failed attempts start over, or the policy
+    // would be exhausted and the consumer stopped
+    [Fact]
+    public async Task MovePolicy_ShouldMoveMessageAgain_WhenMovedDuringRevocationWithMaxRetries()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        LogEventsCollector logEventsCollector = new();
+        TaskCompletionSource messageReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource messageReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int retriedCount = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace))
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(2)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddProducer(producer => producer
+                    .Produce(endpoint => endpoint.ProduceTo("other-topic")))
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .CommitOffsetEach(1)
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .OnError(policy => policy
+                            .Retry(retry => retry.ApplyTo<TimeoutException>().WithInterval(TimeSpan.FromMinutes(1)))
+                            .ThenMoveTo("other-topic", move => move.WithMaxRetries(1))))))
+            .AddDelegateSubscriber<TestEventOne>(HandleMessageAsync));
+
+        async Task HandleMessageAsync(TestEventOne message)
+        {
+            if (message.ContentEventOne == "Retry")
+            {
+                if (Interlocked.Increment(ref retriedCount) == 1)
+                    throw new TimeoutException("Retry!");
+
+                return;
+            }
+
+            messageReceived.TrySetResult();
+            await messageReleased.Task.WaitAsync(TimeSpan.FromSeconds(20));
+
+            throw new InvalidOperationException("Move!");
+        }
+
+        KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne(), [new MessageHeader(KafkaMessageHeaders.DestinationPartition, 0)]);
+        await producer.ProduceAsync(
+            new TestEventOne { ContentEventOne = "Retry" },
+            [new MessageHeader(KafkaMessageHeaders.DestinationPartition, 1)]);
+        await messageReceived.Task.WaitAsync(timeout);
+        await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsRetryDelayWaiting, timeout);
+        logEventsCollector.ContainsRetryDelayWaiting().ShouldBeTrue();
+
+        // The revocation interrupts the retry delay in the other partition once the reading of both partitions was canceled
+        Task rebalance = Task.Run(DefaultConsumerGroup.Rebalance);
+        await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsRetryProcessing, timeout);
+        logEventsCollector.ContainsRetryProcessing().ShouldBeTrue();
+        messageReleased.SetResult();
+        await rebalance.WaitAsync(timeout);
+
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
+
+        Helper.GetTopic("other-topic").MessagesCount.ShouldBe(2);
+        consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(2);
     }
 }

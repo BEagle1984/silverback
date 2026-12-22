@@ -7,12 +7,14 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
+using Silverback.Tests.Integration.E2E.TestTypes.Logging;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
 using Silverback.Tests.Integration.E2E.Util;
 using Silverback.Util;
@@ -257,5 +259,60 @@ public partial class ErrorPoliciesTests
 
         tryCount.ShouldBe(2);
         Helper.Spy.InboundEnvelopes.Count.ShouldBe(2);
+    }
+
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("disconnect")]
+    public async Task RetryPolicy_ShouldNotDelayEnding_WhenWaitingBeforeRetrying(string trigger)
+    {
+        LogEventsCollector logEventsCollector = new();
+        int tryCount = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace))
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .ConnectViaTcp("e2e-mqtt-broker")
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId)
+                    .RequestPersistentSession()
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .WithAtLeastOnceQoS()
+                        .OnError(policy => policy.Retry(10, retry => retry.WithInterval(TimeSpan.FromMinutes(1)))))))
+            .AddDelegateSubscriber<TestEventOne>(HandleMessage));
+
+        void HandleMessage(TestEventOne message)
+        {
+            if (Interlocked.Increment(ref tryCount) == 1)
+                throw new InvalidOperationException("Retry!");
+        }
+
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "Hello E2E!" });
+
+        await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsRetryDelayWaiting);
+        logEventsCollector.ContainsRetryDelayWaiting().ShouldBeTrue();
+
+        Task ending = trigger == "stop" ? consumer.StopAsync().AsTask() : consumer.Client.DisconnectAsync().AsTask();
+        await ending.WaitAsync(TimeSpan.FromSeconds(10));
+
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(1);
+
+        if (trigger == "stop")
+            await consumer.StartAsync();
+        else
+            await consumer.Client.ConnectAsync();
+
+        // The message is consumed again without waiting for the delay to elapse. The client may still be reconnecting, and the helper
+        // ignores the disconnected sessions
+        await AsyncTestingUtil.WaitAsync(() => Volatile.Read(ref tryCount) == 2, TimeSpan.FromSeconds(10));
+        await Helper.WaitUntilAllMessagesAreConsumedAsync(TimeSpan.FromSeconds(10));
+
+        tryCount.ShouldBe(2);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
     }
 }

@@ -113,6 +113,42 @@ public class PublisherConsumerBehaviorTests
     }
 
     [Fact]
+    public async Task HandleAsync_ShouldAbortUnboundedSequenceAsConsumerAborted_WhenStreamSubscriberIsCanceledWhileIncarnationIsEnding()
+    {
+        TaskCompletionSource processingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource processingReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton(Substitute.For<IHostApplicationLifetime>())
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker()
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleStreamAsync));
+
+        async Task HandleStreamAsync(IAsyncEnumerable<TestEventOne> stream)
+        {
+            await foreach (TestEventOne dummy in stream)
+            {
+                processingStarted.TrySetResult();
+                await processingReleased.Task.WaitAsync(Timeout);
+                throw new OperationCanceledException();
+            }
+        }
+
+        using ConsumerPipelineContext context = CreateStreamingContext(serviceProvider);
+        PublisherConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<PublisherConsumerBehavior>>());
+
+        Task handling = behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None).AsTask();
+
+        // The revocation ends the incarnation without canceling the token of the consumer
+        await processingStarted.Task.WaitAsync(Timeout);
+        context.Incarnation.NotifyReadingStopped();
+        processingReleased.TrySetResult();
+
+        await Should.ThrowAsync<OperationCanceledException>(handling.WaitAsync(Timeout));
+        context.UnboundedSequence.ShouldNotBeNull().AbortReason.ShouldBe(SequenceAbortReason.ConsumerAborted);
+    }
+
+    [Fact]
     public async Task HandleAsync_ShouldNotAbortUnboundedSequenceWithError_WhenStreamSubscriberThrowsStopCancellationWhileOtherIsEnumerating()
     {
         TaskCompletionSource processingStartedTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -771,6 +807,42 @@ public class PublisherConsumerBehaviorTests
         await AsyncTestingUtil.WaitAsync(() => sequenceStore.Count == 0, Timeout);
         sequenceStore.Count.ShouldBe(0);
         context.Incarnation.IsStopRequested.ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(true, SequenceAbortReason.ConsumerAborted)]
+    [InlineData(false, SequenceAbortReason.Error)]
+    public async Task HandleAsync_ShouldAbortUnboundedSequenceAsConsumerAborted_WhenInvocationIsCanceledWhileIncarnationIsEnding(
+        bool isEnding,
+        SequenceAbortReason expectedReason)
+    {
+        ISequence? unboundedSequence = null;
+        await using SequenceStore sequenceStore = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton(Substitute.For<IHostApplicationLifetime>())
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker()
+            .AddScopedSubscriber(CreateSubscriber));
+
+        [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked before the disposal")]
+        UnresolvableStreamSubscriber CreateSubscriber(IServiceProvider dummy)
+        {
+            // The aborted sequence is removed from the store
+            unboundedSequence = sequenceStore.Single();
+            throw new OperationCanceledException();
+        }
+
+        using ConsumerPipelineContext context = CreateStreamingContext(serviceProvider, sequenceStore);
+        PublisherConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<PublisherConsumerBehavior>>());
+
+        if (isEnding)
+            context.Incarnation.NotifyReadingStopped();
+
+        Task handling = behavior.HandleAsync(context, (_, _) => default, CancellationToken.None).AsTask();
+
+        await Should.ThrowAsync<OperationCanceledException>(handling.WaitAsync(Timeout));
+        unboundedSequence.ShouldNotBeNull().AbortReason.ShouldBe(expectedReason);
     }
 
     [Fact]

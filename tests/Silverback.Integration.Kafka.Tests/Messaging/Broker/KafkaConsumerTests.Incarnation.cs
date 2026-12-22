@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System.Diagnostics.CodeAnalysis;
+using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using NSubstitute;
@@ -72,5 +73,66 @@ public partial class KafkaConsumerTests
 
         (await caughtUp.Task.WaitAsync(Timeout)).ShouldBeNull();
         currentInCommit.ShouldNotBeNull();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The revocation is awaited before the disposal")]
+    public async Task OnPartitionsRevoked_ShouldCancelDelaysOfRevokedPartitionsBeforeWaitingForProcessing(bool isIndependent)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { ProcessPartitionsIndependently = isIndependent });
+        TaskCompletionSource<ChannelIncarnation> processing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<ChannelIncarnation> retainedPartitionProcessing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> releaseRetainedPartition = NewSignal();
+        bool isEndingOnceDelayIsCanceled = false;
+
+        harness.OnMessage = async (offset, cancellationToken) =>
+        {
+            ChannelIncarnation incarnation = ChannelIncarnation.Current.ShouldNotBeNull();
+
+            if (offset.TopicPartition.Partition.Value == 1)
+            {
+                retainedPartitionProcessing.TrySetResult(incarnation);
+                await releaseRetainedPartition.Task.WaitAsync(Timeout, cancellationToken);
+            }
+            else if (processing.TrySetResult(incarnation))
+            {
+                // Invoked synchronously by the cancellation, before the revocation can proceed
+                await using CancellationTokenRegistration registration = incarnation.DelaysCancellationToken.Register(
+                    () => isEndingOnceDelayIsCanceled = incarnation.IsEnding);
+
+                // Like a retry policy waiting for its delay to elapse
+                await Task.Delay(System.Threading.Timeout.Infinite, incarnation.DelaysCancellationToken)
+                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        };
+
+        await harness.StartAsync(0, 1);
+        await harness.DeliverAsync(isIndependent ? [(1, 0), (0, 0)] : [(0, 0)]);
+        ChannelIncarnation incarnation = await processing.Task.WaitAsync(Timeout);
+        incarnation.DelaysCancellationToken.IsCancellationRequested.ShouldBeFalse();
+
+        // The callback returns only when the processing is completed
+        await harness.PollAsync(() =>
+        {
+            harness.Revoke(0);
+
+            return null;
+        });
+
+        incarnation.DelaysCancellationToken.IsCancellationRequested.ShouldBeTrue();
+
+        // The reading was already canceled, otherwise another message could be processed before the failed one is consumed again
+        isEndingOnceDelayIsCanceled.ShouldBeTrue();
+
+        if (isIndependent)
+        {
+            ChannelIncarnation retainedIncarnation = await retainedPartitionProcessing.Task.WaitAsync(Timeout);
+            retainedIncarnation.DelaysCancellationToken.IsCancellationRequested.ShouldBeFalse();
+            retainedIncarnation.IsEnding.ShouldBeFalse();
+        }
+
+        releaseRetainedPartition.TrySetResult(true);
     }
 }
