@@ -29,10 +29,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # The checked out commit of a pull request merges it into the base branch: its first parent is the base, which the
-          # checks of the changed files compare with
-          fetch-depth: 2
       # Install .NET SDK
       - name: Install SDK 10.0.x
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -40,15 +36,8 @@ jobs:
           dotnet-version: '10.0.x'
       # Build and test
       - name: Build (${{ env.BUILD_CONFIGURATION }})
-        id: build
         run: |
           dotnet build Silverback.slnx --configuration "$BUILD_CONFIGURATION" -warnaserror | tee build.log && grep -q 'Build succeeded' build.log
-      # The line length is a guideline: the long lines changed by the pull request are listed as warnings, never failing the job
-      - name: Check line length
-        if: ${{ github.event_name == 'pull_request' }}
-        continue-on-error: true
-        shell: pwsh
-        run: ./tools/scripts/line-length.ps1 -Changed -Base HEAD^1
       # The unit and E2E tests run in a single pass, so that a failure doesn't hide the failures of the other tests.
       # The pass includes the tests tagged Dependency=Docker (PostgreSQL), whose fixtures start their own containers.
       - name: Run tests
@@ -79,12 +68,6 @@ jobs:
           comment_mode: ${{ github.event.pull_request.head.repo.fork == true && 'off' || 'always' }}
           # Without it, every test of the solution is listed in the check run
           check_run_annotations: none
-      # Rider's inspections, which the build doesn't report, fail the job on any warning or error in the C# files changed by the pull
-      # request. They run after the tests, so that a finding doesn't hide the test results.
-      - name: Inspect changed files
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.build.outcome == 'success' }}
-        shell: pwsh
-        run: ./tools/scripts/inspect.ps1 -Changed -Base HEAD^1 -NoBuild -Configuration "$env:BUILD_CONFIGURATION"
       - name: Collect hang dumps
         if: failure()
         run: |
@@ -100,3 +83,32 @@ jobs:
           name: blame-${{ github.run_attempt }}
           path: ${{ runner.temp }}/blame
           if-no-files-found: ignore
+
+  # Rider's inspections, which the build doesn't report, analyze the whole solution and take minutes: they run alongside the tests,
+  # in their own job, and fail it on any warning or error in the C# files changed by the pull request
+  inspect:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The checked out commit of a pull request merges it into the base branch: its first parent is the base, which the
+          # checks of the changed files compare with
+          fetch-depth: 2
+      # The line length is a guideline: the long lines changed by the pull request are listed as warnings, never failing the job
+      - name: Check line length
+        continue-on-error: true
+        shell: pwsh
+        run: ./tools/scripts/line-length.ps1 -Changed -Base HEAD^1
+      - name: Install SDK 10.0.x
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build (${{ env.BUILD_CONFIGURATION }})
+        run: dotnet build Silverback.slnx --configuration "$BUILD_CONFIGURATION"
+      - name: Inspect changed files
+        shell: pwsh
+        run: ./tools/scripts/inspect.ps1 -Changed -Base HEAD^1 -NoBuild -Configuration "$env:BUILD_CONFIGURATION"
