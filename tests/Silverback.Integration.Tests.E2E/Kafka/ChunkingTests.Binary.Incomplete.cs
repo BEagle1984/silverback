@@ -103,7 +103,7 @@ public partial class ChunkingTests
                     .WithGroupId(DefaultGroupId)
                     .Consume<BinaryMessage>(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
-                        .WithSequenceTimeout(TimeSpan.FromMilliseconds(500)))))
+                        .WithChunkTimeout(TimeSpan.FromMilliseconds(500)))))
             .AddDelegateSubscriber<BinaryMessage>(HandleMessage)
             .AddIntegrationSpy());
 

@@ -263,7 +263,7 @@ Helper.Spy.InboundEnvelopes.Count.ShouldBe(1);
 
 ## Controlling the Time
 
-Silverback reads the clock and waits for its delays and timeouts through the `TimeProvider` registered in the service collection (`TimeProvider.System` by default). Register the `FakeTimeProvider` of the [Microsoft.Extensions.TimeProvider.Testing](https://www.nuget.org/packages/Microsoft.Extensions.TimeProvider.Testing) package to test the time-based behaviors, such as the retry delays, the batch max wait time, the sequence timeout or the interval of the outbox worker, without waiting for the actual time to elapse.
+Silverback reads the clock and waits for its delays and timeouts through the `TimeProvider` registered in the service collection (`TimeProvider.System` by default). Register the `FakeTimeProvider` of the [Microsoft.Extensions.TimeProvider.Testing](https://www.nuget.org/packages/Microsoft.Extensions.TimeProvider.Testing) package to test the time-based behaviors, such as the retry delays, the batch max wait time, the chunk timeout or the interval of the outbox worker, without waiting for the actual time to elapse.
 
 ```csharp
 var timeProvider = new FakeTimeProvider();

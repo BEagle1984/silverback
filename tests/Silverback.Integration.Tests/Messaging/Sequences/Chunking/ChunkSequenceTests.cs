@@ -4,13 +4,16 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Shouldly;
+using Silverback.Configuration;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Chunking;
+using Silverback.Tests.Logging;
 using Silverback.Tests.Types;
 using Xunit;
 
@@ -119,6 +122,46 @@ public class ChunkSequenceTests
 
         await sequence.AbortAsync(SequenceAbortReason.Error, exception).WaitAsync(Timeout);
         await Should.ThrowAsync<OperationCanceledException>(readTask.WaitAsync(Timeout));
+    }
+
+    [Theory]
+    [InlineData(null, 30)]
+    [InlineData(5, 5)]
+    [InlineData(60, 60)]
+    public async Task AddAsync_ShouldEnforceChunkTimeoutOfEndpoint(int? timeoutMinutes, int expectedTimeoutMinutes)
+    {
+        ObservableFakeTimeProvider timeProvider = new();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton<TimeProvider>(timeProvider)
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker());
+        TestConsumerEndpointConfiguration endpointConfiguration = new("test")
+        {
+            Chunk = new ConsumerChunkSettings
+            {
+                Timeout = timeoutMinutes == null ? null : TimeSpan.FromMinutes(timeoutMinutes.Value)
+            }
+        };
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            serviceProvider: serviceProvider,
+            endpoint: endpointConfiguration.GetDefaultEndpoint());
+        using ChunkSequence sequence = new("chunk-123", null, context);
+        Task<byte[]> readTask = ReadAllAsync(sequence);
+        await sequence.AddAsync(CreateEnvelope(0, [1, 2, 3]), null, true).WaitAsync(Timeout);
+        await timeProvider.WaitForStartedTimersAsync(1);
+
+        // The timer waits for the last millisecond only if it found the timeout not elapsed yet
+        timeProvider.Advance(TimeSpan.FromMinutes(expectedTimeoutMinutes) - TimeSpan.FromMilliseconds(1));
+        await timeProvider.WaitForStartedTimersAsync(2);
+        timeProvider.StartedTimers[1].ShouldBe(TimeSpan.FromMilliseconds(1));
+        sequence.IsPending.ShouldBeTrue();
+
+        timeProvider.Advance(TimeSpan.FromMilliseconds(1));
+        await Should.ThrowAsync<OperationCanceledException>(readTask.WaitAsync(Timeout));
+        await AsyncTestingUtil.WaitAsync(() => sequence.IsAborted);
+        sequence.IsAborted.ShouldBeTrue();
+        sequence.AbortReason.ShouldBe(SequenceAbortReason.IncompleteSequence);
     }
 
     private static Task<byte[]> ReadAllAsync(ISequence sequence)

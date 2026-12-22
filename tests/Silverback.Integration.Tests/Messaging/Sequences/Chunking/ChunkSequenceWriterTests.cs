@@ -32,7 +32,7 @@ public class ChunkSequenceWriterTests
             null,
             new TestProducerEndpointConfiguration("test")
             {
-                Chunk = new ChunkSettings
+                Chunk = new ProducerChunkSettings
                 {
                     Size = 3
                 }
@@ -57,7 +57,7 @@ public class ChunkSequenceWriterTests
             null,
             new TestProducerEndpointConfiguration("test")
             {
-                Chunk = new ChunkSettings
+                Chunk = new ProducerChunkSettings
                 {
                     Size = 10,
                     AlwaysAddHeaders = alwaysAddHeaders
@@ -115,7 +115,7 @@ public class ChunkSequenceWriterTests
             },
             new TestProducerEndpointConfiguration("test")
             {
-                Chunk = new ChunkSettings
+                Chunk = new ProducerChunkSettings
                 {
                     Size = 3
                 }
@@ -164,7 +164,7 @@ public class ChunkSequenceWriterTests
             },
             new TestProducerEndpointConfiguration("test")
             {
-                Chunk = new ChunkSettings
+                Chunk = new ProducerChunkSettings
                 {
                     Size = 3
                 }
@@ -242,7 +242,7 @@ public class ChunkSequenceWriterTests
             null,
             new TestProducerEndpointConfiguration("test")
             {
-                Chunk = new ChunkSettings
+                Chunk = new ProducerChunkSettings
                 {
                     Size = 3
                 }
@@ -542,7 +542,7 @@ public class ChunkSequenceWriterTests
             },
             new TestProducerEndpointConfiguration("test")
             {
-                Chunk = new ChunkSettings
+                Chunk = new ProducerChunkSettings
                 {
                     Size = chunkSize,
                     AlwaysAddHeaders = alwaysAddHeaders

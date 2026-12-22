@@ -24,8 +24,8 @@ public abstract class Sequence : SequenceBase<IInboundEnvelope>
     ///     A value indicating whether the timeout has to be enforced.
     /// </param>
     /// <param name="timeout">
-    ///     The timeout to be applied. If not specified the value of <c>Endpoint.Sequence.Timeout</c> will be
-    ///     used.
+    ///     The timeout after which the incomplete sequence is aborted, measured from its latest message. Must be greater than zero and
+    ///     less than or equal to <see cref="int.MaxValue" /> milliseconds. The default is 30 minutes, regardless of the endpoint.
     /// </param>
     /// <param name="trackIdentifiers">
     ///     Specifies whether the message identifiers have to be collected, in order to be used for the commit

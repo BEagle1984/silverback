@@ -813,7 +813,7 @@ public class MqttClientConfigurationTests
             {
                 EndpointResolver = new MqttStaticProducerEndpointResolver("topic1"),
                 Serializer = new JsonMessageSerializer(),
-                Chunk = new ChunkSettings { Size = 42 }
+                Chunk = new ProducerChunkSettings { Size = 42 }
             }
         ]);
 }

@@ -220,7 +220,7 @@ public partial class ChunkingTests
                     .WithGroupId(DefaultGroupId)
                     .Consume(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
-                        .WithSequenceTimeout(TimeSpan.FromMilliseconds(500)))))
+                        .WithChunkTimeout(TimeSpan.FromMilliseconds(500)))))
             .AddIntegrationSpyAndSubscriber());
 
         IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);

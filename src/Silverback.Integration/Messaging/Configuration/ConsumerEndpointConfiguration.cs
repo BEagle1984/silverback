@@ -1,12 +1,14 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Collections.Generic;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Consuming.Filter;
 using Silverback.Messaging.Encryption;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Batch;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Messaging.Serialization;
 
 namespace Silverback.Messaging.Configuration;
@@ -31,10 +33,9 @@ public abstract record ConsumerEndpointConfiguration : EndpointConfiguration
     public BatchSettings? Batch { get; init; }
 
     /// <summary>
-    ///     Gets the sequence settings. A sequence is a set of related messages, like the chunks belonging to the same message or
-    ///     the messages in a dataset.
+    ///     Gets the settings of the chunked messages, which are always reassembled by the consumer.
     /// </summary>
-    public SequenceSettings Sequence { get; init; } = new();
+    public ConsumerChunkSettings Chunk { get; init; } = new();
 
     /// <summary>
     ///     Gets a value indicating whether an exception must be thrown if no subscriber is handling the
@@ -90,6 +91,17 @@ public abstract record ConsumerEndpointConfiguration : EndpointConfiguration
     /// </remarks>
     public IInboundMessageFilter? Filter { get; init; }
 
+    /// <summary>
+    ///     Gets the timeout to be applied to the chunked messages, resolving the default if none is configured.
+    /// </summary>
+    internal TimeSpan EffectiveChunkTimeout => Chunk.Timeout ?? DefaultChunkTimeout;
+
+    /// <summary>
+    ///     Gets the timeout to be applied to the chunked messages when <see cref="ConsumerChunkSettings.Timeout" /> isn't set. Must be
+    ///     greater than zero and less than or equal to <see cref="int.MaxValue" /> milliseconds. The default is 30 minutes.
+    /// </summary>
+    protected virtual TimeSpan DefaultChunkTimeout => TimeSpan.FromMinutes(30);
+
     /// <inheritdoc cref="EndpointConfiguration.ValidateCore" />
     protected override void ValidateCore()
     {
@@ -98,13 +110,13 @@ public abstract record ConsumerEndpointConfiguration : EndpointConfiguration
         if (Deserializer == null)
             throw new BrokerConfigurationException($"{nameof(Deserializer)} is required.");
 
-        if (Sequence == null)
-            throw new BrokerConfigurationException($"{nameof(Sequence)} is required.");
+        if (Chunk == null)
+            throw new BrokerConfigurationException($"{nameof(Chunk)} is required.");
 
         if (ErrorPolicy == null)
             throw new BrokerConfigurationException($"{nameof(ErrorPolicy)} is required.");
 
-        Sequence.Validate();
+        Chunk.Validate();
         Batch?.Validate();
         Encryption?.Validate();
 

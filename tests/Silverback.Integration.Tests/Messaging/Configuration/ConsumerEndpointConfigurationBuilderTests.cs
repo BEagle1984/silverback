@@ -9,6 +9,7 @@ using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Encryption;
 using Silverback.Messaging.Messages;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Messaging.Validation;
 using Silverback.Tests.Types;
 using Xunit;
@@ -113,13 +114,33 @@ public partial class ConsumerEndpointConfigurationBuilderTests
     }
 
     [Fact]
-    public void WithSequenceTimeout_ShouldSetSequenceTimeout()
+    public void WithChunkTimeout_ShouldSetChunkTimeout()
     {
         TestConsumerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
 
-        TestConsumerEndpointConfiguration endpoint = builder.WithSequenceTimeout(TimeSpan.FromMinutes(42)).Build();
+        TestConsumerEndpointConfiguration endpoint = builder.WithChunkTimeout(TimeSpan.FromMinutes(42)).Build();
 
-        endpoint.Sequence.Timeout.ShouldBe(TimeSpan.FromMinutes(42));
+        endpoint.Chunk.Timeout.ShouldBe(TimeSpan.FromMinutes(42));
+    }
+
+    [Fact]
+    public void Build_ShouldNotSetChunkTimeout_WhenNotSpecified()
+    {
+        TestConsumerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
+
+        TestConsumerEndpointConfiguration endpoint = builder.Build();
+
+        endpoint.Chunk.Timeout.ShouldBeNull();
+    }
+
+    [Fact]
+    public void Build_ShouldPreserveChunkSettingsOfCreatedConfiguration_WhenChunkTimeoutIsNotSpecified()
+    {
+        PresetChunkTimeoutEndpointConfigurationBuilder builder = new(Substitute.For<IServiceProvider>());
+
+        TestConsumerEndpointConfiguration endpoint = builder.Build();
+
+        endpoint.Chunk.Timeout.ShouldBe(TimeSpan.FromMinutes(42));
     }
 
     [Fact]
@@ -210,5 +231,18 @@ public partial class ConsumerEndpointConfigurationBuilderTests
         TestConsumerEndpointConfiguration endpoint = builder.AllowStreaming().Build();
 
         endpoint.AllowStreaming.ShouldBeTrue();
+    }
+
+    private sealed class PresetChunkTimeoutEndpointConfigurationBuilder : TestConsumerEndpointConfigurationBuilder<object>
+    {
+        public PresetChunkTimeoutEndpointConfigurationBuilder(IServiceProvider serviceProvider)
+            : base(serviceProvider)
+        {
+        }
+
+        protected override TestConsumerEndpointConfiguration CreateConfiguration() => new("test")
+        {
+            Chunk = new ConsumerChunkSettings { Timeout = TimeSpan.FromMinutes(42) }
+        };
     }
 }

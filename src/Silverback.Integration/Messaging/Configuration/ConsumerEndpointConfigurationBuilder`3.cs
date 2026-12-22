@@ -10,6 +10,7 @@ using Silverback.Messaging.Encryption;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Batch;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Messaging.Serialization;
 using Silverback.Util;
 
@@ -41,7 +42,7 @@ public abstract partial class ConsumerEndpointConfigurationBuilder<TMessage, TCo
 
     private TimeSpan? _batchMaxWaitTime;
 
-    private TimeSpan? _sequenceTimeout;
+    private TimeSpan? _chunkTimeout;
 
     private bool? _throwIfUnhandled;
 
@@ -133,12 +134,13 @@ public abstract partial class ConsumerEndpointConfigurationBuilder<TMessage, TCo
     }
 
     /// <summary>
-    ///     Sets the timeout after which an incomplete sequence that isn't pushed with new messages will be aborted and discarded.
-    ///     The default is a conservative 30 minutes.
+    ///     Sets the timeout after which an incomplete chunked message is discarded, measured from its latest new chunk. The default is
+    ///     the one of the message broker (see <see cref="ConsumerChunkSettings.Timeout" />).
     /// </summary>
     /// <remarks>
-    ///     This setting is ignored for batches (<see cref="BatchSequence" />), use the <c>maxWaitTime</c> parameter of the
-    ///     <see cref="EnableBatchProcessing" /> method instead.
+    ///     This setting applies to the chunked messages only. Use the <c>maxWaitTime</c> parameter of the
+    ///     <see cref="EnableBatchProcessing" /> method for the batches, while the custom sequences set their own timeout in their
+    ///     constructor.
     /// </remarks>
     /// <param name="timeout">
     ///     The timeout. It must be greater than zero and less than or equal to <see cref="int.MaxValue" /> milliseconds.
@@ -146,9 +148,9 @@ public abstract partial class ConsumerEndpointConfigurationBuilder<TMessage, TCo
     /// <returns>
     ///     The endpoint builder so that additional calls can be chained.
     /// </returns>
-    public TBuilder WithSequenceTimeout(TimeSpan timeout)
+    public TBuilder WithChunkTimeout(TimeSpan timeout)
     {
-        _sequenceTimeout = timeout;
+        _chunkTimeout = timeout;
         return This;
     }
 
@@ -215,10 +217,12 @@ public abstract partial class ConsumerEndpointConfigurationBuilder<TMessage, TCo
                     Size = _batchSize.Value,
                     MaxWaitTime = _batchMaxWaitTime
                 },
-            Sequence = configuration.Sequence with
-            {
-                Timeout = _sequenceTimeout ?? configuration.Sequence.Timeout
-            },
+            Chunk = _chunkTimeout == null
+                ? configuration.Chunk
+                : new ConsumerChunkSettings
+                {
+                    Timeout = _chunkTimeout
+                },
             ThrowIfUnhandled = _throwIfUnhandled ?? configuration.ThrowIfUnhandled,
             Encryption = _encryptionSettings ?? configuration.Encryption,
             AllowStreaming = _allowUnboundedSequences ?? configuration.AllowStreaming,
