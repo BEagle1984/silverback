@@ -16,7 +16,8 @@ dotnet test --solution Silverback.slnx
   and `pack.ps1` from there:
   - `inspect.ps1 -Changed`: Rider's inspection warnings in the changed C# files, which the build doesn't report. CI fails a pull request
     on any finding, and the nightly run on any finding in the whole solution.
-  - `line-length.ps1 -Changed`: the changed lines over the 140-character guideline. CI only lists them as warnings.
+  - `line-length.ps1 -Changed`: the changed lines over the 140-character guideline. CI only lists them as warnings, and
+    comments them on the pull request together with the result of `inspect.ps1` (except on the ones from forks).
   - `coverage.ps1`: tests with coverage and opens an HTML report. `-UnitOnly` leaves out the E2E tests, `-ChangedSince <ref>` lists the
     changed src lines and branches the unit tests don't cover.
   - `compare-with-base.ps1 -Base <ref> -Filter <expr>`: runs the same tests on the base and on the working tree, each in its own copy, to
