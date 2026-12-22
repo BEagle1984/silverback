@@ -18,7 +18,9 @@ function Invoke-Git {
     return $output
 }
 
-Push-Location $PSScriptRoot
+$repositoryPath = Join-Path $PSScriptRoot ".." ".."
+
+Push-Location $repositoryPath
 try {
     if (Invoke-Git status --porcelain) {
         throw "The working tree has uncommitted changes."
@@ -52,7 +54,7 @@ try {
     $global:LASTEXITCODE = 0
 
     # Throws if the release notes don't contain the section of the version, with the heading linking to the tag
-    & (Join-Path $PSScriptRoot "site" "set-release-date.ps1") -Version $version -Check
+    & (Join-Path $repositoryPath "site" "set-release-date.ps1") -Version $version -Check
 
     $commit = (Invoke-Git log -1 --format="%h %s" | Out-String).Trim()
 

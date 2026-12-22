@@ -334,7 +334,7 @@ __pycache__/
 
 # Locally built NuGet packages
 nuget/*
-!nuget/pack.ps1
+!nuget/README.md
 
 # Coverage report
 /tests/**/coverage.cobertura.xml
