@@ -174,7 +174,7 @@ public sealed class KafkaMessageKeyInitializerProducerBehaviorTests : IDisposabl
             null,
             new KafkaProducerEndpointConfiguration
             {
-                Chunk = new ChunkSettings { Size = 42 }
+                Chunk = new ProducerChunkSettings { Size = 42 }
             },
             _kafkaProducer);
 

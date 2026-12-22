@@ -45,7 +45,7 @@ public abstract record ProducerEndpointConfiguration : EndpointConfiguration
     ///     Gets the message chunking settings. This option can be used to split large messages into smaller chunks.
     ///     The default is <c>null</c>, which means that chunking is disabled.
     /// </summary>
-    public ChunkSettings? Chunk { get; init; }
+    public ProducerChunkSettings? Chunk { get; init; }
 
     /// <summary>
     ///     Gets the strategy to be used to produce the messages.

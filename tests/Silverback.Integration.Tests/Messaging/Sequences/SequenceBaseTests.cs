@@ -24,6 +24,7 @@ using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
 using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Messaging.Subscribers;
 using Silverback.Tests.Logging;
 using Silverback.Tests.Types;
@@ -1310,6 +1311,22 @@ public class SequenceBaseTests
     }
 
     [Fact]
+    public async Task AddAsync_ShouldPushMessage_WhenEnvelopeIsCustomImplementation()
+    {
+        using TestSequence sequence = new(CreateContext(new HookLogger()));
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
+        IInboundEnvelope envelope = Substitute.For<IInboundEnvelope>();
+        await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
+
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, null, true);
+
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+        enumerator.Current.ShouldBe(envelope);
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeFalse();
+        (await addTask.WaitAsync(Timeout)).PushedStreamsCount.ShouldBe(1);
+    }
+
+    [Fact]
     public async Task AddAsync_ShouldNotThrow_WhenFilteredMessageIsUnhandled()
     {
         using TrackingTestSequence sequence = new(CreateContext(new HookLogger()), 2);
@@ -1527,6 +1544,35 @@ public class SequenceBaseTests
 
         timeProvider.Advance(TimeSpan.FromMilliseconds(999));
         await AssertTimeoutNotElapsedAsync(sequence);
+
+        timeProvider.Advance(TimeSpan.FromMilliseconds(1));
+        await sequence.TimeoutElapsed.WaitAsync(Timeout);
+        sequence.TimeoutElapsedCount.ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(null, 30)]
+    [InlineData(5, 5)]
+    public async Task AddAsync_ShouldIgnoreChunkTimeoutOfEndpoint(int? timeoutMinutes, int expectedTimeoutMinutes)
+    {
+        ObservableFakeTimeProvider timeProvider = new();
+        TestConsumerEndpointConfiguration endpointConfiguration = new("test")
+        {
+            Chunk = new ConsumerChunkSettings { Timeout = TimeSpan.FromMinutes(1) }
+        };
+        using TimeoutTrackingTestSequence sequence = new(
+            CreateContext(new HookLogger(), timeProvider: timeProvider, endpoint: endpointConfiguration.GetDefaultEndpoint()),
+            timeoutMinutes == null ? null : TimeSpan.FromMinutes(timeoutMinutes.Value),
+            true);
+
+        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await timeProvider.WaitForStartedTimersAsync(1);
+
+        // The timer waits for the last millisecond only if it found the timeout not elapsed yet
+        timeProvider.Advance(TimeSpan.FromMinutes(expectedTimeoutMinutes) - TimeSpan.FromMilliseconds(1));
+        await timeProvider.WaitForStartedTimersAsync(2);
+        timeProvider.StartedTimers[1].ShouldBe(TimeSpan.FromMilliseconds(1));
+        sequence.TimeoutElapsedCount.ShouldBe(0);
 
         timeProvider.Advance(TimeSpan.FromMilliseconds(1));
         await sequence.TimeoutElapsed.WaitAsync(Timeout);
@@ -2174,7 +2220,8 @@ public class SequenceBaseTests
     private static ConsumerPipelineContext CreateContext(
         HookLogger logger,
         ISequenceStore? sequenceStore = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        TestConsumerEndpoint? endpoint = null)
     {
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services =>
         {
@@ -2189,7 +2236,8 @@ public class SequenceBaseTests
 
         return ConsumerPipelineContextHelper.CreateSubstitute(
             serviceProvider: serviceProvider,
-            sequenceStore: sequenceStore);
+            sequenceStore: sequenceStore,
+            endpoint: endpoint);
     }
 
     private static InboundEnvelope CreateEnvelope() =>
@@ -2331,7 +2379,7 @@ public class SequenceBaseTests
 
         public TimeoutTrackingTestSequence(
             ConsumerPipelineContext context,
-            TimeSpan timeout,
+            TimeSpan? timeout,
             bool abortsOnTimeout,
             SequenceTimeoutMode timeoutMode = SequenceTimeoutMode.Sliding)
             : base("timeout-tracking-test-sequence", context, enforceTimeout: true, timeout: timeout, trackIdentifiers: false)

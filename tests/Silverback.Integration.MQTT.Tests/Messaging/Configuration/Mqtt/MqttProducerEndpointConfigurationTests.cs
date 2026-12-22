@@ -48,7 +48,7 @@ public class MqttProducerEndpointConfigurationTests
     {
         MqttProducerEndpointConfiguration configuration = GetValidConfiguration() with
         {
-            Chunk = new ChunkSettings { Size = 42 }
+            Chunk = new ProducerChunkSettings { Size = 42 }
         };
 
         Action act = configuration.Validate;

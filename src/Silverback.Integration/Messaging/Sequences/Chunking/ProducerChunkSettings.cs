@@ -7,10 +7,10 @@ using Silverback.Messaging.Configuration;
 namespace Silverback.Messaging.Sequences.Chunking;
 
 /// <summary>
-///     The chunking settings. To enable chunking just set the <c>Size</c> property to the desired (maximum)
+///     The chunking settings of the producer. To enable chunking just set the <c>Size</c> property to the desired (maximum)
 ///     chunk size.
 /// </summary>
-public sealed record ChunkSettings : IValidatableSettings
+public sealed record ProducerChunkSettings : IValidatableSettings
 {
     /// <summary>
     ///     Gets the size in bytes of each chunk. The default is <see cref="int.MaxValue" />, meaning that

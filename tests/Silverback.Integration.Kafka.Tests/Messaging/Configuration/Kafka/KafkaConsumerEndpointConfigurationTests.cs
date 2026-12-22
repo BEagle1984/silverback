@@ -339,15 +339,19 @@ public class KafkaConsumerEndpointConfigurationTests
     }
 
     [Fact]
-    public void Validate_ShouldThrow_WhenSequenceIsNull()
+    public void Validate_ShouldThrow_WhenChunkIsNull()
     {
         KafkaConsumerEndpointConfiguration configuration = GetValidConfiguration() with
         {
-            Sequence = null!
+            Chunk = null!
         };
         Action act = configuration.Validate;
         act.ShouldThrow<BrokerConfigurationException>();
     }
+
+    [Fact]
+    public void EffectiveChunkTimeout_ShouldBe30Minutes_WhenTimeoutIsNull() =>
+        GetValidConfiguration().EffectiveChunkTimeout.ShouldBe(TimeSpan.FromMinutes(30));
 
     private static KafkaConsumerEndpointConfiguration GetValidConfiguration() =>
         new()

@@ -1311,7 +1311,7 @@ public partial class ChunkingTests
                     .CommitOffsetEach(1)
                     .Consume<BinaryMessage>(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
-                        .WithSequenceTimeout(TimeSpan.FromSeconds(1))
+                        .WithChunkTimeout(TimeSpan.FromSeconds(1))
                         .EnableBatchProcessing(3))))
             .AddDelegateSubscriber<IAsyncEnumerable<BinaryMessage>>(HandleBatchAsync));
 
@@ -1323,7 +1323,7 @@ public partial class ChunkingTests
             await foreach (BinaryMessage message in batch)
             {
                 // Skip the second binary message: the push of its next chunk is pending, stalling the batch (which has no max wait time)
-                // until the sequence timeout aborts the chunk sequence on its own
+                // until the chunk timeout aborts the chunk sequence on its own
                 if (list.Count == 1)
                 {
                     list.Add(null);
@@ -1399,7 +1399,7 @@ public partial class ChunkingTests
                     .CommitOffsetEach(1)
                     .Consume<BinaryMessage>(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
-                        .WithSequenceTimeout(TimeSpan.FromSeconds(1))
+                        .WithChunkTimeout(TimeSpan.FromSeconds(1))
                         .EnableBatchProcessing(3))))
             .AddDelegateSubscriber<IAsyncEnumerable<BinaryMessage>>(HandleBatchAsync)
             .AddIntegrationSpy());
@@ -1412,7 +1412,7 @@ public partial class ChunkingTests
             await foreach (BinaryMessage message in batch)
             {
                 // Move on without fully reading the binary message starting the first batch (which has no max wait time): the push of the
-                // chunk being read (the next chunk, if the first one was read to the end) is pending, stalling the batch until the sequence
+                // chunk being read (the next chunk, if the first one was read to the end) is pending, stalling the batch until the chunk
                 // timeout aborts the chunk sequence on its own, while the batch subscriber waits for the next message
                 if (list.Count == 0 && batches.Count == 1)
                 {
@@ -1568,7 +1568,7 @@ public partial class ChunkingTests
                     .CommitOffsetEach(1)
                     .Consume<TestEventOne>(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
-                        .WithSequenceTimeout(TimeSpan.FromSeconds(abortTrigger == "timeout" ? 1 : 600))
+                        .WithChunkTimeout(TimeSpan.FromSeconds(abortTrigger == "timeout" ? 1 : 600))
                         .EnableBatchProcessing(2))))
             .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync));
 

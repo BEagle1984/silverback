@@ -59,11 +59,11 @@ public class MqttConsumerEndpointConfigurationTests
     }
 
     [Fact]
-    public void Validate_ShouldThrow_WhenSequenceIsNull()
+    public void Validate_ShouldThrow_WhenChunkIsNull()
     {
         MqttConsumerEndpointConfiguration configuration = GetValidConfiguration() with
         {
-            Sequence = null!
+            Chunk = null!
         };
 
         Action act = configuration.Validate;
@@ -196,6 +196,10 @@ public class MqttConsumerEndpointConfigurationTests
 
         act.ShouldNotThrow();
     }
+
+    [Fact]
+    public void EffectiveChunkTimeout_ShouldBe30Minutes_WhenTimeoutIsNull() =>
+        GetValidConfiguration().EffectiveChunkTimeout.ShouldBe(TimeSpan.FromMinutes(30));
 
     private static MqttConsumerEndpointConfiguration GetValidConfiguration() =>
         new()

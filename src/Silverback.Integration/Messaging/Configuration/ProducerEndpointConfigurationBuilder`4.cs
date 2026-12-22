@@ -220,7 +220,7 @@ public abstract partial class ProducerEndpointConfigurationBuilder<TMessage, TCo
             Strategy = _strategy ?? configuration.Strategy,
             Chunk = _chunkSize == null
                 ? configuration.Chunk
-                : new ChunkSettings
+                : new ProducerChunkSettings
                 {
                     Size = _chunkSize.Value,
                     AlwaysAddHeaders = _alwaysAddChunkHeaders ?? true

@@ -30,7 +30,7 @@ public class ChunkSequence : RawSequence
     ///     sequence gets published via the message bus.
     /// </param>
     public ChunkSequence(string sequenceId, int? totalLength, ConsumerPipelineContext context)
-        : base(sequenceId, context)
+        : base(sequenceId, context, timeout: Check.NotNull(context).Envelope.Endpoint.Configuration.EffectiveChunkTimeout)
     {
         TotalLength = totalLength;
     }

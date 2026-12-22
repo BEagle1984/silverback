@@ -11,7 +11,7 @@ using Silverback.Util;
 namespace Silverback.Messaging.Sequences.Chunking;
 
 /// <summary>
-///     Creates the chunks sequence according to the <see cref="ChunkSettings" />.
+///     Creates the chunks sequence according to the <see cref="ProducerChunkSettings" />.
 /// </summary>
 public class ChunkSequenceWriter : ISequenceWriter
 {
@@ -47,7 +47,7 @@ public class ChunkSequenceWriter : ISequenceWriter
     {
         Check.NotNull(envelope);
 
-        ChunkSettings? chunkSettings = envelope.EndpointConfiguration.Chunk;
+        ProducerChunkSettings? chunkSettings = envelope.EndpointConfiguration.Chunk;
         if (chunkSettings == null || chunkSettings.Size == int.MaxValue)
             return false;
 
@@ -74,7 +74,7 @@ public class ChunkSequenceWriter : ISequenceWriter
         string messageId = envelope.Headers.GetValue(DefaultMessageHeaders.MessageKey) ?? Guid.NewGuid().ToString("N");
         envelope.AddHeaderIfNotExists(DefaultMessageHeaders.MessageKey, messageId);
 
-        ChunkSettings? settings = envelope.EndpointConfiguration.Chunk;
+        ProducerChunkSettings? settings = envelope.EndpointConfiguration.Chunk;
         int chunkSize = settings?.Size ?? int.MaxValue;
 
         int? chunksCount = envelope.RawMessage.CanSeek

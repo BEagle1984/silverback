@@ -1011,7 +1011,7 @@ public class OffsetStoreInMemoryTests : KafkaTests
                         .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory())
                         .Consume(endpoint => endpoint
                             .ConsumeFrom(DefaultTopicName)
-                            .WithSequenceTimeout(TimeSpan.FromSeconds(abortTrigger == "timeout" ? 1 : 600))
+                            .WithChunkTimeout(TimeSpan.FromSeconds(abortTrigger == "timeout" ? 1 : 600))
                             .EnableBatchProcessing(2));
                 }))
             .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync)

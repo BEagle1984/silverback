@@ -27,6 +27,8 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 {
     private const int MaxTimeoutCheckIntervalMilliseconds = 1000;
 
+    private const int DefaultTimeoutMinutes = 30;
+
     private readonly MessageStreamProvider<TEnvelope> _streamProvider;
 
     private readonly bool _enforceTimeout;
@@ -104,8 +106,8 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     ///     Specifies whether the timeout has to be enforced.
     /// </param>
     /// <param name="timeout">
-    ///     The timeout to be applied. If not specified the value of <c>Endpoint.Sequence.Timeout</c> will be
-    ///     used.
+    ///     The timeout after which the incomplete sequence is aborted, measured from its latest message. Must be greater than zero and
+    ///     less than or equal to <see cref="int.MaxValue" /> milliseconds. The default is 30 minutes, regardless of the endpoint.
     /// </param>
     /// <param name="streamProvider">
     ///     The <see cref="IMessageStreamProvider" /> to be pushed. A new one will be created if not provided.
@@ -134,7 +136,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
         _enforceTimeout = enforceTimeout;
 
-        _timeout = timeout ?? Context.Envelope.Endpoint.Configuration.Sequence.Timeout;
+        _timeout = timeout ?? TimeSpan.FromMinutes(DefaultTimeoutMinutes);
 
         _identifiersTracker = trackIdentifiers
             ? context.ServiceProvider.GetRequiredService<IBrokerMessageIdentifiersTrackerFactory>()

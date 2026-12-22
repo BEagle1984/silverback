@@ -20,6 +20,7 @@ using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Batch;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Tests.Logging;
 using Silverback.Tests.Types;
 using Silverback.Tests.Types.Domain;
@@ -97,6 +98,64 @@ public class BatchSequenceTests
 
         storedBatch = await store.GetAsync<BatchSequence>("batch-1");
         storedBatch.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task AddAsync_ShouldEnforceMaxWaitTime_WhenEndpointHasChunkTimeout()
+    {
+        ObservableFakeTimeProvider timeProvider = new();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton<TimeProvider>(timeProvider)
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker());
+        TestConsumerEndpointConfiguration endpointConfiguration = new("test")
+        {
+            Batch = new BatchSettings
+            {
+                Size = 10,
+                MaxWaitTime = TimeSpan.FromMinutes(5)
+            },
+            Chunk = new ConsumerChunkSettings { Timeout = TimeSpan.FromMinutes(1) }
+        };
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            serviceProvider: serviceProvider,
+            endpoint: endpointConfiguration.GetDefaultEndpoint());
+        using BatchSequence batch = new("batch-1", context);
+        await batch.AddAsync(context.Envelope, null, false).WaitAsync(Timeout);
+        await timeProvider.WaitForStartedTimersAsync(1);
+
+        // The timer waits for the last millisecond only if it found the timeout not elapsed yet
+        timeProvider.Advance(TimeSpan.FromMinutes(5) - TimeSpan.FromMilliseconds(1));
+        await timeProvider.WaitForStartedTimersAsync(2);
+        timeProvider.StartedTimers[1].ShouldBe(TimeSpan.FromMilliseconds(1));
+        batch.IsPending.ShouldBeTrue();
+
+        timeProvider.Advance(TimeSpan.FromMilliseconds(1));
+        await AsyncTestingUtil.WaitAsync(() => batch.IsComplete);
+        batch.IsComplete.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task AddAsync_ShouldNotEnforceAnyTimeout_WhenOnlyChunkTimeoutIsSet()
+    {
+        TestConsumerEndpointConfiguration endpointConfiguration = new("test")
+        {
+            Batch = new BatchSettings
+            {
+                Size = 10
+            },
+            Chunk = new ConsumerChunkSettings { Timeout = TimeSpan.FromMinutes(1) }
+        };
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            endpoint: endpointConfiguration.GetDefaultEndpoint());
+        using BatchSequence batch = new("batch-1", context);
+
+        await batch.AddAsync(context.Envelope, null, false).WaitAsync(Timeout);
+
+        // The timer would be tracked before the add returns
+        context.Incarnation.HasPendingTasks.ShouldBeFalse();
+        batch.IsPending.ShouldBeTrue();
     }
 
     [Fact]

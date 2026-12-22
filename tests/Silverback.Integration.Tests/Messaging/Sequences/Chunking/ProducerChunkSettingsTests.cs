@@ -9,7 +9,7 @@ using Xunit;
 
 namespace Silverback.Tests.Integration.Messaging.Sequences.Chunking;
 
-public class ChunkSettingsTests
+public class ProducerChunkSettingsTests
 {
     [Theory]
     [InlineData(1)]
@@ -17,7 +17,7 @@ public class ChunkSettingsTests
     [InlineData(int.MaxValue)]
     public void Validate_ShouldNotThrow_WhenSizeIsValid(int size)
     {
-        ChunkSettings settings = new()
+        ProducerChunkSettings settings = new()
         {
             Size = size
         };
@@ -30,7 +30,7 @@ public class ChunkSettingsTests
     [Fact]
     public void Validate_ShouldNotThrow_WhenDefault()
     {
-        ChunkSettings settings = new();
+        ProducerChunkSettings settings = new();
 
         Action act = settings.Validate;
 
@@ -43,7 +43,7 @@ public class ChunkSettingsTests
     [InlineData(int.MinValue)]
     public void Validate_ShouldThrow_WhenSizeIsLowerThanOne(int size)
     {
-        ChunkSettings settings = new()
+        ProducerChunkSettings settings = new()
         {
             Size = size
         };
