@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
@@ -120,6 +121,14 @@ internal static class KafkaEventsBinder
 
         topicPartitionOffsets ??= [.. topicPartitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset))];
 
+        // Confluent.Kafka does the same check, but only once the consumer accepted the assignment
+        if (consumerWrapper.Consumer.IsCooperative && !IsSameSet(topicPartitionOffsets, topicPartitions))
+        {
+            throw new InvalidOperationException(
+                $"The {nameof(IKafkaPartitionsAssignedCallback)} must return the same partitions it was provided with, " +
+                "when the partitions are assigned cooperatively.");
+        }
+
         foreach (TopicPartitionOffset topicPartitionOffset in topicPartitionOffsets)
         {
             if (topicPartitionOffset.Offset != Offset.Unset)
@@ -128,6 +137,10 @@ internal static class KafkaEventsBinder
 
         return consumerWrapper.Consumer.OnPartitionsAssigned(topicPartitionOffsets);
     }
+
+    private static bool IsSameSet(List<TopicPartitionOffset> topicPartitionOffsets, List<TopicPartition> topicPartitions) =>
+        topicPartitionOffsets.Count == topicPartitions.Count &&
+        topicPartitions.ToHashSet().SetEquals(topicPartitionOffsets.Select(topicPartitionOffset => topicPartitionOffset.TopicPartition));
 
     private static void OnPartitionsRevoked(
         List<TopicPartitionOffset> topicPartitionOffsets,

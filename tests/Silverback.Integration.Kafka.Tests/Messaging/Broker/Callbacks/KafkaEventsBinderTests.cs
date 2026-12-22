@@ -336,6 +336,60 @@ public class KafkaEventsBinderTests
     }
 
     [Theory]
+    [InlineData(PartitionAssignmentStrategy.CooperativeSticky, null, new[] { 0 })]
+    [InlineData(PartitionAssignmentStrategy.CooperativeSticky, null, new[] { 0, 2 })]
+    [InlineData(PartitionAssignmentStrategy.CooperativeSticky, null, new[] { 0, 0 })]
+    [InlineData(PartitionAssignmentStrategy.CooperativeSticky, null, new[] { 0, 1, 2 })]
+    [InlineData(PartitionAssignmentStrategy.CooperativeSticky, null, new[] { 0, 1, 1 })]
+    [InlineData(null, GroupProtocol.Consumer, new[] { 0 })]
+    public async Task PartitionsAssignedHandler_ShouldThrowWithoutAcceptingAssignment_WhenCallbackReturnsOtherPartitionsWithCooperativeRebalance(
+        PartitionAssignmentStrategy? partitionAssignmentStrategy,
+        GroupProtocol? groupProtocol,
+        int[] returnedPartitions)
+    {
+        IConfluentConsumerWrapper consumerWrapper = GetConsumerWrapper(
+            new KafkaConsumerConfiguration
+            {
+                PartitionAssignmentStrategy = partitionAssignmentStrategy,
+                GroupProtocol = groupProtocol
+            });
+        using KafkaConsumer consumer = consumerWrapper.Consumer;
+
+        await consumer.StartAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Action act = () => InvokeAssignedHandler(consumerWrapper, returnedPartitions);
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldContain(nameof(IKafkaPartitionsAssignedCallback));
+
+        // The started consumer is connected as soon as it accepts some partitions
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
+    }
+
+    [Theory]
+    [InlineData(PartitionAssignmentStrategy.CooperativeSticky, new[] { 1, 0 })]
+    [InlineData(PartitionAssignmentStrategy.Range, new[] { 0 })]
+    [InlineData(null, new[] { 0, 1, 2 })]
+    public async Task PartitionsAssignedHandler_ShouldAssignPartitionsReturnedByCallback(
+        PartitionAssignmentStrategy? partitionAssignmentStrategy,
+        int[] returnedPartitions)
+    {
+        IConfluentConsumerWrapper consumerWrapper = GetConsumerWrapper(
+            new KafkaConsumerConfiguration
+            {
+                PartitionAssignmentStrategy = partitionAssignmentStrategy
+            });
+        using KafkaConsumer consumer = consumerWrapper.Consumer;
+
+        IEnumerable<TopicPartitionOffset> result = InvokeAssignedHandler(consumerWrapper, returnedPartitions);
+
+        result.ShouldBe(returnedPartitions.Select(partition => new TopicPartitionOffset("topic1", partition, 42)));
+
+        await consumer.StartAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task PartitionsRevokedHandler_ShouldForgetWholeAssignmentAndRethrow_WhenCallbackFails(bool fail)
@@ -648,6 +702,21 @@ public class KafkaEventsBinderTests
                     call.Arg<Action<TCallback>>().Invoke(callback);
                 }
             });
+
+    // Assigns the first two partitions
+    private IEnumerable<TopicPartitionOffset> InvokeAssignedHandler(IConfluentConsumerWrapper consumerWrapper, int[] returnedPartitions)
+    {
+        IKafkaPartitionsAssignedCallback callback = Substitute.For<IKafkaPartitionsAssignedCallback>();
+        callback.OnPartitionsAssigned(Arg.Any<IReadOnlyCollection<TopicPartition>>(), Arg.Any<IKafkaConsumer>())
+            .Returns(returnedPartitions.Select(partition => new TopicPartitionOffset("topic1", partition, 42)));
+        SetupCallbacks(callback);
+
+        IConfluentConsumerBuilder builder = GetConsumerBuilder();
+        builder.SetEventsHandlers(consumerWrapper, _callbacksInvoker, _logger);
+
+        return GetRegisteredHandler<Func<IConsumer<byte[]?, byte[]?>, List<TopicPartition>, IEnumerable<TopicPartitionOffset>>>(builder)
+            .Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), [new TopicPartition("topic1", 0), new TopicPartition("topic1", 1)]);
+    }
 
     private void AssertLogged(bool handled, LogEvent logEvent)
     {
