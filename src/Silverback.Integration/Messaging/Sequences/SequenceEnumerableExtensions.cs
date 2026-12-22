@@ -14,7 +14,7 @@ internal static class SequenceEnumerableExtensions
         sequences.ParallelForEachAsync(async sequence =>
         {
             if (sequence.IsPending)
-                await sequence.AbortAsync(abortReason).ConfigureAwait(false);
+                await AbortAsync(sequence, abortReason).ConfigureAwait(false);
 
             await sequence.AwaitProcessingAsync(false).ConfigureAwait(false);
         });
@@ -33,8 +33,13 @@ internal static class SequenceEnumerableExtensions
             .OfType<ISequence>()
             .Where(parentSequence => parentSequence is { IsPending: true, IsCompleting: false })
             .Distinct()
-            .ParallelForEachAsync(async parentSequence => await parentSequence.AbortAsync(abortReason).ConfigureAwait(false));
+            .ParallelForEachAsync(async parentSequence => await AbortAsync(parentSequence, abortReason).ConfigureAwait(false));
 
     public static ValueTask AwaitAllProcessingAsync(this IEnumerable<ISequence> sequences) =>
         sequences.ParallelForEachAsync(async sequence => await sequence.AwaitProcessingAsync(false).ConfigureAwait(false));
+
+    // Executed as part of the incarnation that processes the sequence, whoever aborts it (e.g. the thread stopping the consumer): the
+    // abort invokes the user code handling the rollback, which must be able to stop or disconnect the consumer without waiting for itself
+    private static Task AbortAsync(ISequence sequence, SequenceAbortReason abortReason) =>
+        sequence.Context.Incarnation.RunAsync(() => sequence.AbortAsync(abortReason));
 }

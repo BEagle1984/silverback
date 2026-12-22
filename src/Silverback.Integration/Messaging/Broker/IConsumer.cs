@@ -49,8 +49,8 @@ public interface IConsumer
     /// <remarks>
     ///     This is used to recover when the consumer is stuck in state where it's not able to rollback or commit anymore.
     ///     The request is ignored if the consumer is stopped or being stopped, since reconnecting would restart it.
-    ///     It isn't ignored if the consumer was started again since the message being processed was consumed, unlike the stop or the
-    ///     reconnection that follow a failure of that message.
+    ///     It's also ignored when called by the code processing a message (e.g. a subscriber), if the consumer was stopped since that
+    ///     message was consumed, even if it was started again in the meantime.
     /// </remarks>
     /// <returns>
     ///     A <see cref="ValueTask" /> representing the asynchronous operation. This <see cref="ValueTask" /> completes
@@ -67,13 +67,15 @@ public interface IConsumer
     ///     processing of a message failed. After a stop, the failures of the messages consumed before don't stop the restarted consumer.
     ///     It does nothing either while such a stop or a reconnection is pending (see <see cref="TriggerReconnectAsync" />): once the
     ///     messages consumed before are processed, the client is disconnected, or connected again and the consumer started.
-    ///     The code processing the messages must not wait for it, as for <see cref="StopAsync(bool)" />.
+    ///     When called by the code processing the messages (e.g. a subscriber), the method doesn't wait and a failure is only logged, as
+    ///     for <see cref="StopAsync(bool)" />.
     /// </remarks>
     /// <returns>
     ///     A <see cref="ValueTask" /> representing the asynchronous operation.
     /// </returns>
     /// <exception cref="InvalidOperationException">
-    ///     The underlying client isn't connected yet, or is being disconnected.
+    ///     The underlying client isn't connected yet, or is being disconnected, and the method wasn't called by the code processing the
+    ///     messages.
     /// </exception>
     ValueTask StartAsync();
 
@@ -83,16 +85,25 @@ public interface IConsumer
     /// <remarks>
     ///     If a reconnection is pending (see <see cref="TriggerReconnectAsync" />) it's dropped, unless the client is already reconnecting.
     ///     The method doesn't wait for the processing in this case.
-    ///     The status is <see cref="ConsumerStatus.Stopped" /> once the method completes, even if it didn't wait for the processing.
-    ///     The code processing the messages (e.g. a subscriber) must not wait for it: if the consumer is already being stopped, that stop
-    ///     might be waiting for this very processing to complete.
+    ///     The status is <see cref="ConsumerStatus.Stopped" /> once the method completes, even if it didn't wait for the processing, unless
+    ///     the method is called by the code processing the messages.
+    ///     <para>
+    ///         When called by the code processing the messages (e.g. a subscriber or an error policy callback), the method doesn't wait,
+    ///         since the stop waits for that very processing to complete. No further message is taken up, but the consumer may be stopped
+    ///         only later, and a failure is only logged. The same applies to a <see cref="Task" /> started by a subscriber, even once the
+    ///         subscriber has returned, until the processing of the partition or channel of its message is completed.
+    ///     </para>
+    ///     <para>
+    ///         The subscribers of two consumers must not stop each other's consumer and wait for it, since each stop would wait for the
+    ///         other subscriber to complete.
+    ///     </para>
     /// </remarks>
     /// <param name="waitUntilStopped">
     ///     A value indicating whether the method should wait until the consumer has been effectively stopped.
     /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> representing the stop request. If <paramref name="waitUntilStopped" /> is <c>true</c>,
-    ///     accepted stop requests also wait for message processing to finish.
+    ///     accepted stop requests also wait for message processing to finish, unless requested by that processing.
     /// </returns>
     ValueTask StopAsync(bool waitUntilStopped = true);
 

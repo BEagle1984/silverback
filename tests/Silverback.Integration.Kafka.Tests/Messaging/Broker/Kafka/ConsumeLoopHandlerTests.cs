@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
@@ -61,6 +62,29 @@ public class ConsumeLoopHandlerTests
 
         // The loop of the handler and the one of the consumer
         fixture.Logger.Count(ConsumeLoopStartingEventName).ShouldBe(2);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The function completes before the disposal")]
+    public async Task Start_ShouldNotFlowCurrentIncarnationAndActivityIntoLoop()
+    {
+        using LoopFixture fixture = new();
+        using Activity activity = new Activity("caller").Start();
+        ChannelIncarnation callerIncarnation = new(Substitute.For<IConsumer>());
+        TaskCompletionSource<(ChannelIncarnation? Incarnation, Activity? Activity)> poll =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.EnqueuePoll(() =>
+        {
+            poll.TrySetResult((ChannelIncarnation.Current, Activity.Current));
+
+            return null;
+        });
+
+        await callerIncarnation.RunAsync(() => fixture.Consumer.StartAsync().AsTask()).WaitAsync(Timeout);
+
+        (ChannelIncarnation? currentIncarnation, Activity? currentActivity) = await poll.Task.WaitAsync(Timeout);
+        currentIncarnation.ShouldBeNull();
+        currentActivity.ShouldBeNull();
     }
 
     [Fact]

@@ -300,6 +300,56 @@ public class ConsumerManagementService
 > [!Tip]
 > Assigning unique names to clients helps manage them programmatically.
 
+### Managing the Consumer from a Subscriber
+
+The code that processes the messages (e.g. a subscriber or an [error policy callback](xref:error-policies#callbacks)) can stop, start, disconnect or reconnect its own consumer. The example below subscribes to the <xref:Silverback.Messaging.Messages.IInboundEnvelope`1> to get the consumer of the message, and stops consuming once the warehouse stops accepting orders.
+
+```csharp
+public class OrderSubscriber
+{
+    private readonly IWarehouse _warehouse;
+
+    public OrderSubscriber(IWarehouse warehouse)
+    {
+        _warehouse = warehouse;
+    }
+
+    public async Task HandleAsync(IInboundEnvelope<OrderCreated> envelope)
+    {
+        await _warehouse.ReserveAsync(envelope.Message);
+
+        if (!_warehouse.IsAcceptingOrders)
+            await envelope.Consumer.StopAsync();
+    }
+}
+```
+
+> [!Note]
+> The consumer can also be retrieved from the <xref:Silverback.Messaging.Broker.IConsumerCollection> by its name, which is the name given to `AddConsumer` (Kafka) or `AddClient` (MQTT).
+
+Since the consumer can only be stopped once that very processing has completed, these calls behave differently from the same calls made by other code:
+
+- They don't wait for the consumer to be stopped, or for the client to be disconnected or reconnected, and a failure is only logged. This also applies to a task started by a subscriber, even once the subscriber has returned, until the processing of the partition or channel of its message is completed.
+- After stopping, disconnecting or reconnecting, no further message is taken up until the consumer is started again, although a message that another partition or channel is taking up at that moment may still be processed. An incomplete batch, a stream that the subscriber leaves, or a `BinaryMessage` split into chunks and not read to the end, is consumed again. With MQTT, the message being processed when its client is disconnected or reconnected may be consumed again as well.
+- `ConnectAsync` does nothing while the client is still being disconnected: call `ReconnectAsync` instead of `DisconnectAsync` followed by `ConnectAsync`.
+- Stopping or starting the consumer right after `ReconnectAsync` has no lasting effect: the consumer is started anyway once the client is connected again.
+- The reconnection requested with `TriggerReconnectAsync` takes place once the messages being processed are completed. It's ignored if the consumer was stopped since the message being processed was consumed. A subscriber that triggers a reconnection and leaves an incomplete batch gets the batch again after each reconnection.
+
+> [!Important]
+> Two subscribers can deadlock if each one stops, disconnects or reconnects the consumer of the other and waits for it, since each consumer waits for the other subscriber to complete. Don't wait for the call in at least one of them. This also applies to the methods that stop or disconnect several consumers at once, such as those of <xref:Silverback.Messaging.Broker.IBrokerClientCollection>.
+>
+> The Kafka callbacks invoked while consuming, such as those notifying that the partitions are assigned or revoked, must not wait for these calls either.
+
+> [!Tip]
+> A long-lived worker, such as a background queue, a timer or a lazily created singleton, that is first started by a subscriber counts as a task started by that subscriber, so the calls it makes on behalf of other code don't wait either while that processing is in progress. Start such a worker inside `ExecutionContext.SuppressFlow()` to make its calls behave as those made by any other code:
+>
+> ```csharp
+> using (ExecutionContext.SuppressFlow())
+> {
+>     _workerTask = Task.Run(ProcessQueueAsync);
+> }
+> ```
+
 ## Additional Resources
 
 * <xref:producing>

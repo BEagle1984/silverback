@@ -802,8 +802,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         // Stop the captured instances, never whichever channel now happens to occupy their partition keys
         Task stopping = Task.WhenAll(channels.Select(_channelsManager.StopChannelAsync).Append(pollCompleted));
 
-        // Not tracked by the incarnations of the channels, whose end it waits for
-        Task.Run(() => RestartChannelsAfterRollbackAsync(stopping, partitions, processingToken)).FireAndForget();
+        // Neither tracked by the incarnations of the channels, whose end it waits for, nor executed as part of the calling one
+        DetachedTask.RunAsync(() => RestartChannelsAfterRollbackAsync(stopping, partitions, processingToken)).FireAndForget();
 
         return ValueTask.CompletedTask;
     }
@@ -1063,11 +1063,12 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         _channelsManager.GetChannel(topicPartition) == channel;
 
     // The notification runs in its own task: it's triggered by the polling, the reading or the commit, which the disconnect waits for. It
-    // isn't tracked by their incarnation for the same reason.
+    // isn't tracked by their incarnation for the same reason, nor executed as part of it, for the callbacks to be able to wait for the
+    // consumer to be stopped.
     private void NotifyIfCaughtUp(CatchUpTracker.CaughtUpNotification? notification)
     {
         if (notification != null)
-            Task.Run(() => OnCaughtUpAsync(notification)).FireAndForget();
+            DetachedTask.RunAsync(() => OnCaughtUpAsync(notification)).FireAndForget();
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]

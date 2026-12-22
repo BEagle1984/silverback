@@ -58,6 +58,10 @@ public interface IBrokerClient : IDisposable, IAsyncDisposable
     /// <summary>
     ///     Initializes the connection to the message broker.
     /// </summary>
+    /// <remarks>
+    ///     It does nothing while the client is being disconnected: call <see cref="ReconnectAsync" /> to connect it again right after the
+    ///     disconnection.
+    /// </remarks>
     /// <returns>
     ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
@@ -67,8 +71,13 @@ public interface IBrokerClient : IDisposable, IAsyncDisposable
     ///     Disconnects from the message broker.
     /// </summary>
     /// <remarks>
-    ///     The code processing the messages (e.g. a subscriber) must not wait for it: the client waits for the processing to complete before
-    ///     disconnecting.
+    ///     When called by the code processing the messages of the client (e.g. a subscriber or an error policy callback), the method
+    ///     doesn't wait, since the disconnection waits for that very processing to complete. No further message is taken up, but the
+    ///     client is disconnected only later, and a failure is only logged. See <see cref="IConsumer.StopAsync(bool)" /> for the details.
+    ///     <para>
+    ///         The subscribers of two clients must not disconnect or reconnect each other's client and wait for it, since each
+    ///         disconnection would wait for the other subscriber to complete.
+    ///     </para>
     /// </remarks>
     /// <returns>
     ///     A <see cref="ValueTask" /> representing the asynchronous operation.
@@ -80,8 +89,8 @@ public interface IBrokerClient : IDisposable, IAsyncDisposable
     /// </summary>
     /// <remarks>
     ///     This is used to recover when the consumer is stuck in state where it's not able to rollback or commit anymore.
-    ///     The code processing the messages (e.g. a subscriber) must not wait for it: the client waits for the processing to complete before
-    ///     disconnecting.
+    ///     When called by the code processing the messages of the client (e.g. a subscriber or an error policy callback), the method
+    ///     doesn't wait and a failure is only logged, as for <see cref="DisconnectAsync" />.
     /// </remarks>
     /// <returns>
     ///     A <see cref="ValueTask" /> representing the asynchronous operation.
