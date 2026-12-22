@@ -144,7 +144,7 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
         return true;
     }
 
-    /// <inheritdoc cref="Consumer{TIdentifier}.StartCoreAsync" />
+    /// <inheritdoc cref="Consumer{TIdentifier}.StartCoreAsync()" />
     protected override ValueTask StartCoreAsync()
     {
         // Resuming on a live connection doesn't raise the Connected event, which would otherwise restore the status

@@ -626,7 +626,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             .ConfigureAwait(false);
     }
 
-    /// <inheritdoc cref="Consumer{TIdentifier}.StartCoreAsync" />
+    /// <inheritdoc cref="Consumer{TIdentifier}.StartCoreAsync()" />
     protected override ValueTask StartCoreAsync()
     {
         lock (_assignmentLock)
