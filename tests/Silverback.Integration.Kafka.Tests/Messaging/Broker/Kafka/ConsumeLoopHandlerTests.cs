@@ -292,7 +292,6 @@ public class ConsumeLoopHandlerTests
     {
         using LoopFixture fixture = new();
         using ManualResetEventSlim releasePoll = new();
-        int assignmentReads = 0;
         Task polling = fixture.EnqueueBlockingPoll(releasePoll);
         await fixture.StartConsumerAsync();
 
@@ -300,12 +299,9 @@ public class ConsumeLoopHandlerTests
         {
             await polling.WaitAsync(Timeout);
             await fixture.RestartConsumerAsync();
-            fixture.Client.Assignment.Returns(_ =>
-            {
-                Interlocked.Increment(ref assignmentReads);
 
-                return [];
-            });
+            // Not read by the start, but it would be read when restoring the partitions
+            fixture.Consumer.ResetAssignment([new TopicPartition("topic", 0)]);
 
             // The state of an accepted stop request that isn't carried out yet
             fixture.Consumer.CancelProcessingTokenForTest();
@@ -313,7 +309,7 @@ public class ConsumeLoopHandlerTests
             await AsyncTestingUtil.WaitAsync(() => fixture.Logger.Count(ConsumeLoopStoppedEventName) > 1, Timeout);
 
             fixture.Logger.Count(ConsumeLoopStoppedEventName).ShouldBe(2);
-            assignmentReads.ShouldBe(0);
+            fixture.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
         }
         finally
         {
@@ -434,7 +430,6 @@ public class ConsumeLoopHandlerTests
             Client.Initialized.Returns(new AsyncEvent<BrokerClient>());
             Client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
             Client.Status.Returns(ClientStatus.Initialized);
-            Client.Assignment.Returns([]);
 
             Client.Consume(Arg.Any<TimeSpan>()).Returns(call =>
             {

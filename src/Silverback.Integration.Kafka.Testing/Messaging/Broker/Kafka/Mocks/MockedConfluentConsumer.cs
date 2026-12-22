@@ -61,6 +61,8 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
     private IReadOnlyCollection<TopicPartition> _revokingPartitions = [];
 
+    private Exception? _rebalanceException;
+
     private long _rebalanceGeneration;
 
     private bool _partitionsAssigned;
@@ -477,7 +479,16 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
                 return;
         }
 
-        ProcessRevocations(partitionsToRevoke);
+        try
+        {
+            ProcessRevocations(partitionsToRevoke);
+        }
+        catch (Exception ex)
+        {
+            // The group invokes this method from its own thread and ignores the failure: like Confluent.Kafka, the poll throws it
+            Interlocked.Exchange(ref _rebalanceException, ex);
+            throw;
+        }
     }
 
     internal bool EnsurePartitionsAssigned(CancellationToken cancellationToken)
@@ -528,9 +539,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
             // Never hold the assignment-state lock across callbacks. A concurrent or reentrant revocation is queued
             // until this handler returns, and processed after the returned partitions are assigned or discarded.
-            List<TopicPartitionOffset> partitionOffsets =
-                PartitionsAssignedHandler?.Invoke(this, assignedPartitions.AsList()).ToList() ??
-                [.. assignedPartitions.Select(topicPartition => new TopicPartitionOffset(topicPartition, Offset.Unset))];
+            List<TopicPartitionOffset> partitionOffsets = InvokePartitionsAssignedHandler(assignedPartitions);
 
             bool assignmentCompleted = CompleteAssignment(assignmentGeneration, partitionOffsets);
             assignmentPassCompleted = true;
@@ -576,8 +585,26 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         }
     }
 
+    private List<TopicPartitionOffset> InvokePartitionsAssignedHandler(IReadOnlyCollection<TopicPartition> topicPartitions)
+    {
+        try
+        {
+            return PartitionsAssignedHandler?.Invoke(this, topicPartitions.AsList()).ToList() ??
+                   [.. topicPartitions.Select(topicPartition => new TopicPartitionOffset(topicPartition, Offset.Unset))];
+        }
+        catch
+        {
+            // Like Confluent.Kafka, which drops the whole assignment if the handler fails. Unlike there, the next poll assigns the
+            // partitions again.
+            ReleasePartitions(Assignment);
+            throw;
+        }
+    }
+
     private void RevokePartitions(IReadOnlyCollection<TopicPartition> topicPartitions)
     {
+        bool handlerFailed = true;
+
         try
         {
             List<TopicPartitionOffset> revokedOffsets;
@@ -593,41 +620,47 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
             }
 
             PartitionsRevokedHandler?.Invoke(this, revokedOffsets);
+            handlerFailed = false;
         }
         finally
         {
-            try
+            // Like Confluent.Kafka, which drops the whole assignment if the handler fails, also when revoking only some partitions
+            ReleasePartitions(handlerFailed ? [.. topicPartitions.Union(Assignment)] : topicPartitions);
+        }
+    }
+
+    private void ReleasePartitions(IReadOnlyCollection<TopicPartition> topicPartitions)
+    {
+        try
+        {
+            // Like librdkafka, which commits the released partitions even if the handler fails. The consumer might have been disposed
+            // while a handler was running.
+            if (!IsDisposed && Config.EnableAutoCommit != false && !string.IsNullOrEmpty(Config.GroupId))
+                Commit();
+        }
+        finally
+        {
+            lock (_assignmentStateLock)
             {
-                // Like librdkafka, which commits the revoked partitions even if the handler fails. The consumer might have been disposed
-                // while a handler was running.
-                if (!IsDisposed && Config.EnableAutoCommit != false && !string.IsNullOrEmpty(Config.GroupId))
-                    Commit();
-            }
-            finally
-            {
-                // Like Confluent.Kafka, which unassigns the partitions even if the handler fails
-                lock (_assignmentStateLock)
+                foreach (TopicPartition topicPartition in topicPartitions)
                 {
-                    foreach (TopicPartition topicPartition in topicPartitions)
+                    bool keepAssignment = _manuallyAssignedPartitions.Contains(topicPartition);
+
+                    lock (_offsetsLock)
                     {
-                        bool keepAssignment = _manuallyAssignedPartitions.Contains(topicPartition);
+                        _pendingCommitOffsets.Remove(topicPartition);
 
-                        lock (_offsetsLock)
-                        {
-                            _pendingCommitOffsets.Remove(topicPartition);
-
-                            if (!keepAssignment)
-                                _storedOffsets.Remove(topicPartition);
-                        }
-
-                        _lastEofOffsets.Remove(topicPartition);
-
-                        if (keepAssignment)
-                            continue;
-
-                        _assignment.Remove(topicPartition);
-                        _currentOffsets.Remove(topicPartition);
+                        if (!keepAssignment)
+                            _storedOffsets.Remove(topicPartition);
                     }
+
+                    _lastEofOffsets.Remove(topicPartition);
+
+                    if (keepAssignment)
+                        continue;
+
+                    _assignment.Remove(topicPartition);
+                    _currentOffsets.Remove(topicPartition);
                 }
             }
         }
@@ -638,6 +671,9 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         Check.ThrowObjectDisposedIf(IsDisposed, GetType());
 
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (Interlocked.Exchange(ref _rebalanceException, null) is { } rebalanceException)
+            throw rebalanceException;
 
         if (!EnsurePartitionsAssigned(cancellationToken))
         {

@@ -76,8 +76,6 @@ public partial class KafkaConsumerTests
 
         private readonly ServiceProvider _serviceProvider;
 
-        private IReadOnlyList<TopicPartition> _assignment = [];
-
         [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
         public PipelineHarness(
             CatchUpMode catchUpMode,
@@ -89,7 +87,7 @@ public partial class KafkaConsumerTests
             Client.Initialized.Returns(new AsyncEvent<BrokerClient>());
             Client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
             Client.Status.Returns(ClientStatus.Initialized);
-            Client.Assignment.Returns(_ => _assignment);
+            Client.Assignment.Returns(_ => throw new InvalidOperationException("The native assignment must not be read."));
             Client.Consume(Arg.Any<TimeSpan>()).Returns(call =>
                 _polls.TryTake(out Func<ConsumeResult<byte[]?, byte[]?>?>? poll, call.Arg<TimeSpan>()) ? poll() : null);
 
@@ -254,9 +252,8 @@ public partial class KafkaConsumerTests
             await Consumer.StartAsync().AsTask().WaitAsync(Timeout);
             await PollAsync(() =>
             {
-                _assignment = [.. Consumer.OnPartitionsAssigned(
-                        [.. partitions.Select(partition => new TopicPartitionOffset("topic", partition, StoredOffset(partition)))])
-                    .Select(offset => offset.TopicPartition)];
+                Consumer.OnPartitionsAssigned(
+                    [.. partitions.Select(partition => new TopicPartitionOffset("topic", partition, StoredOffset(partition)))]);
 
                 return null;
             });

@@ -48,15 +48,13 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
-    public void StartReadingAssignment_ShouldNotReadAssignment_WhenConsumerIsNotStarted()
+    public void StartReadingAssignment_ShouldNotReadPartitions_WhenConsumerIsNotStarted()
     {
-        IConfluentConsumerWrapper client = CreateSubstituteClient();
-        client.Assignment.Returns([new TopicPartition("topic", 0)]);
-        using KafkaConsumer consumer = CreateSubstituteConsumer(client);
+        using KafkaConsumer consumer = CreateSubstituteConsumer(CreateSubstituteClient());
+        consumer.ResetAssignment([new TopicPartition("topic", 0)]);
 
         consumer.StartReadingAssignment();
 
-        _ = client.DidNotReceive().Assignment;
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
     }
 

@@ -58,6 +58,43 @@ public partial class ConsumerEndpointTests
     }
 
     [Fact]
+    public async Task ConsumerEndpoint_ShouldConsumeFromStaticPartitionAssignment_WhenRestartedAndReconnected()
+    {
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(3)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .CommitOffsetEach(1)
+                    .Consume(endpoint => endpoint.ConsumeFrom(new TopicPartition(DefaultTopicName, 2)))))
+            .AddIntegrationSpyAndSubscriber());
+
+        KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+        IProducer producer = Helper.GetProducer(producer => producer
+            .WithBootstrapServers("PLAINTEXT://e2e")
+            .Produce<TestEventOne>(endpoint => endpoint.ProduceTo(DefaultTopicName, 2)));
+
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "1" });
+        await Helper.WaitUntilAllMessagesAreCommittedAsync();
+        Helper.Spy.InboundEnvelopes.Count.ShouldBe(1);
+
+        await consumer.StopAsync();
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "2" });
+        await consumer.StartAsync();
+        await Helper.WaitUntilAllMessagesAreCommittedAsync();
+        Helper.Spy.InboundEnvelopes.Count.ShouldBe(2);
+
+        await consumer.Client.ReconnectAsync();
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "3" });
+        await Helper.WaitUntilAllMessagesAreCommittedAsync();
+        Helper.Spy.InboundEnvelopes.Count.ShouldBe(3);
+    }
+
+    [Fact]
     public async Task ConsumerEndpoint_ShouldConsumeFromStaticPartitionAssignment_WhenUsingResolver()
     {
         await Host.ConfigureServicesAndRunAsync(services => services

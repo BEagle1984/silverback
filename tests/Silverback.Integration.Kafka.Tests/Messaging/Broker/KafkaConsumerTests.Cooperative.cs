@@ -48,7 +48,7 @@ public partial class KafkaConsumerTests
 
         harness.GetChannel(1).ShouldBeSameAs(retained);
         harness.GetChannel(0).ShouldBeNull();
-        harness.Client.Assignment.ShouldBe([new TopicPartition("topic", 1)]);
+        harness.NativeAssignment.ShouldBe([new TopicPartition("topic", 1)]);
         retained.ReadCancellationToken.IsCancellationRequested.ShouldBeFalse();
         active.ReaderStopped.Task.IsCompleted.ShouldBeFalse();
         harness.Completed.ShouldBeEmpty();
@@ -122,7 +122,7 @@ public partial class KafkaConsumerTests
 
         replacement.ShouldNotBeSameAs(original);
         originalOffset.BelongsToChannel(replacement.InstanceId).ShouldBeFalse();
-        harness.Client.Assignment.ShouldBe([new TopicPartition("topic", 1)]);
+        harness.NativeAssignment.ShouldBe([new TopicPartition("topic", 1)]);
         harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 1, 1)]);
         harness.StoredOffset(1).ShouldBe(1, "Retiring retained work must replay instead of committing after rollback begins");
 
@@ -172,7 +172,7 @@ public partial class KafkaConsumerTests
         });
 
         harness.GetChannel(1).ShouldNotBeSameAs(original);
-        harness.Client.Assignment.ShouldBe([new TopicPartition("topic", 1)]);
+        harness.NativeAssignment.ShouldBe([new TopicPartition("topic", 1)]);
         harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 1, 10)]);
         harness.StoredOffset(1).ShouldBe(10);
         harness.CommittedOffset(1).ShouldBe(10);

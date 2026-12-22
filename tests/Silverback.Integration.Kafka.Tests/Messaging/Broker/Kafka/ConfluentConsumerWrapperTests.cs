@@ -894,6 +894,69 @@ public class ConfluentConsumerWrapperTests
     }
 
     [Fact]
+    public async Task ConnectAsync_ShouldLetConsumerReadStaticAssignment()
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync(staticAssignment: true);
+
+        consumer.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
+
+        await consumer.ReconnectAsync().AsTask().WaitAsync(Timeout);
+
+        consumer.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
+    }
+
+    [Fact]
+    public async Task ConnectAsync_ShouldNotLetConsumerReadPartitionsOfPreviousClient()
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
+        consumer.Consumer.ResetAssignment([new TopicPartition("topic", 0)]);
+
+        await consumer.ReconnectAsync().AsTask().WaitAsync(Timeout);
+
+        consumer.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
+    }
+
+    [Fact]
+    public async Task DisconnectAsync_ShouldNotLetConsumerReadStaticAssignment_WhenCloseFails()
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync(staticAssignment: true);
+        _confluentConsumer.When(native => native.Close()).Do(Callback.First(_ => throw new KafkaException(new Error(ErrorCode.Local_Fail))));
+
+        await Should.ThrowAsync<KafkaException>(() => consumer.DisconnectAsync().AsTask().WaitAsync(Timeout));
+
+        // The start fails and reconnects, since the native consumer was released: hold the reconnection
+        TaskCompletionSource reconnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.Disconnecting.AddHandler(_ => new ValueTask(reconnect.Task.WaitAsync(Timeout)));
+
+        await consumer.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+        ConsumerStatus[] statuses = [.. consumer.Consumer.StatusInfo.History.Select(change => change.Status)];
+        reconnect.SetResult();
+
+        statuses.SkipWhile(status => status != ConsumerStatus.Stopped).ShouldContain(ConsumerStatus.Started);
+        statuses.SkipWhile(status => status != ConsumerStatus.Stopped).ShouldNotContain(ConsumerStatus.Connected);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The client is closed before being disposed")]
+    public async Task ConnectAsync_ShouldNotLetConsumerReadPartitionsAssignedByPreviousClose_WhenCloseFailed()
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
+        _confluentConsumer.When(native => native.Close()).Do(Callback.First(_ =>
+        {
+            consumer.Consumer.OnPartitionsAssigned([new TopicPartitionOffset("topic", 0, Offset.Unset)]);
+
+            throw new KafkaException(new Error(ErrorCode.Local_Fail));
+        }));
+
+        await Should.ThrowAsync<KafkaException>(() => consumer.DisconnectAsync().AsTask().WaitAsync(Timeout));
+        await consumer.DisconnectAsync().AsTask().WaitAsync(Timeout);
+        await consumer.ConnectAsync().AsTask().WaitAsync(Timeout);
+
+        consumer.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
+    }
+
+    [Fact]
     public async Task ConnectAsync_ShouldCloseAndDisposePreviousConsumer_WhenDisconnectFailedAfterInitializedHandlerFailed()
     {
         IConsumer<byte[]?, byte[]?> confluentConsumer2 = Substitute.For<IConsumer<byte[]?, byte[]?>>();
@@ -923,6 +986,7 @@ public class ConfluentConsumerWrapperTests
             _serviceProvider,
             TimeProvider.System,
             _logger);
+        consumer.Consumer = GetKafkaConsumer(consumer);
         int initializedCount = 0;
         int disconnectingCount = 0;
 

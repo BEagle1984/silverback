@@ -2370,8 +2370,6 @@ public partial class KafkaConsumerTests
 
         private readonly ServiceProvider? _serviceProvider;
 
-        private IReadOnlyList<TopicPartition> _assignment = [];
-
         [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
         public PollHarness(
             bool independent = true,
@@ -2389,7 +2387,7 @@ public partial class KafkaConsumerTests
             Client.Status.Returns(ClientStatus.Initialized);
             Client.DisconnectAsync().Returns(_ => RaiseClientDisconnectingAsync(Disconnected));
             Client.ReconnectAsync().Returns(_ => RaiseClientDisconnectingAsync(Reconnected));
-            Client.Assignment.Returns(_ => _assignment);
+            Client.Assignment.Returns(_ => throw new InvalidOperationException("The native assignment must not be read."));
             Client.Consume(Arg.Any<TimeSpan>()).Returns(call =>
                 _polls.TryTake(out Func<ConsumeResult<byte[]?, byte[]?>?>? poll, call.Arg<TimeSpan>()) ? poll() : null);
 
@@ -2511,6 +2509,9 @@ public partial class KafkaConsumerTests
 
         public IConfluentConsumerWrapper Client { get; }
 
+        // The partitions assigned to the scripted native client, which the consumer must not read
+        public IReadOnlyList<TopicPartition> NativeAssignment { get; private set; } = [];
+
         public ConcurrentQueue<Delivery> Starts { get; } = new();
 
         public ConcurrentQueue<Delivery> Completed { get; } = new();
@@ -2542,6 +2543,9 @@ public partial class KafkaConsumerTests
         public int SortIndex => 0;
 
         public ILogger InnerLogger => this;
+
+        // Invoked with the message by the thread logging it
+        public Action<string>? OnLog { get; set; }
 
         public Action? BeforeChannelStop { get; set; }
 
@@ -2691,8 +2695,8 @@ public partial class KafkaConsumerTests
                 _epochs.AddOrUpdate(offset.Partition.Value, 1, (_, epoch) => epoch + 1);
             }
 
-            _assignment = _cooperative
-                ? [.. _assignment.Concat(accepted.Select(offset => offset.TopicPartition)).Distinct()]
+            NativeAssignment = _cooperative
+                ? [.. NativeAssignment.Concat(accepted.Select(offset => offset.TopicPartition)).Distinct()]
                 : [.. accepted.Select(offset => offset.TopicPartition)];
 
             return accepted.Count;
@@ -2701,7 +2705,11 @@ public partial class KafkaConsumerTests
         public void Revoke(params int[] partitions)
         {
             Consumer.OnPartitionsRevoked([.. partitions.Select(partition => new TopicPartitionOffset("topic", partition, CommittedOffset(partition)))]);
-            _assignment = [.. _assignment.Where(partition => !partitions.Contains(partition.Partition.Value))];
+
+            // Like Confluent.Kafka, which unassigns every partition with the eager protocol
+            NativeAssignment = _cooperative
+                ? [.. NativeAssignment.Where(partition => !partitions.Contains(partition.Partition.Value))]
+                : [];
         }
 
         public ConsumeResult<byte[]?, byte[]?> Record(int partition, long offset) => new()
@@ -2814,6 +2822,8 @@ public partial class KafkaConsumerTests
 
             if (logLevel >= LogLevel.Error)
                 Errors.Enqueue(formatter(state, exception));
+
+            OnLog?.Invoke(text);
         }
 
         // Stops the consumer, like the disconnecting client does
