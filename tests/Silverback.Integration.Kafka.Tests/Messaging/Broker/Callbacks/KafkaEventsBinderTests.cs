@@ -3,7 +3,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Confluent.Kafka;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
@@ -297,6 +300,82 @@ public class KafkaEventsBinderTests
         _loggerSubstitute.Received(LogLevel.Information, null, "Revoked partition topic1[1]@13 | ConsumerName: consumer1");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "The callback must see the change")]
+    public async Task PartitionsAssignedHandler_ShouldForgetWholeAssignmentAndRethrow_WhenCallbackFails(bool fail)
+    {
+        InvalidOperationException exception = new("test");
+        bool isFailing = false;
+        IKafkaPartitionsAssignedCallback callback = Substitute.For<IKafkaPartitionsAssignedCallback>();
+        callback.OnPartitionsAssigned(Arg.Any<IReadOnlyCollection<TopicPartition>>(), Arg.Any<IKafkaConsumer>())
+            .Returns(_ => isFailing ? throw exception : null);
+        SetupCallbacks(callback);
+
+        IConfluentConsumerWrapper consumerWrapper = GetConsumerWrapper();
+        using KafkaConsumer consumer = consumerWrapper.Consumer;
+        IConfluentConsumerBuilder builder = GetConsumerBuilder();
+        builder.SetEventsHandlers(consumerWrapper, _callbacksInvoker, _logger);
+        Func<IConsumer<byte[]?, byte[]?>, List<TopicPartition>, IEnumerable<TopicPartitionOffset>> assignedHandler =
+            GetRegisteredHandler<Func<IConsumer<byte[]?, byte[]?>, List<TopicPartition>, IEnumerable<TopicPartitionOffset>>>(builder);
+
+        assignedHandler.Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), [new TopicPartition("topic1", 0)]);
+        isFailing = fail;
+        Action act = () => assignedHandler.Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), [new TopicPartition("topic1", 1)]);
+
+        if (fail)
+            act.ShouldThrow<InvalidOperationException>().ShouldBeSameAs(exception);
+        else
+            act.ShouldNotThrow();
+
+        // The consumer is connected only if it finds some assigned partitions when starting
+        await consumer.StartAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        consumer.StatusInfo.Status.ShouldBe(fail ? ConsumerStatus.Started : ConsumerStatus.Connected);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PartitionsRevokedHandler_ShouldForgetWholeAssignmentAndRethrow_WhenCallbackFails(bool fail)
+    {
+        InvalidOperationException exception = new("test");
+        IKafkaPartitionsRevokedCallback callback = Substitute.For<IKafkaPartitionsRevokedCallback>();
+        callback
+            .When(substitute => substitute.OnPartitionsRevoked(Arg.Any<IReadOnlyCollection<TopicPartitionOffset>>(), Arg.Any<IKafkaConsumer>()))
+            .Do(_ =>
+            {
+                if (fail)
+                    throw exception;
+            });
+        SetupCallbacks(callback);
+
+        IConfluentConsumerWrapper consumerWrapper = GetConsumerWrapper(
+            new KafkaConsumerConfiguration
+            {
+                PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky
+            });
+        using KafkaConsumer consumer = consumerWrapper.Consumer;
+        consumer.ResetAssignment([new TopicPartition("topic1", 0), new TopicPartition("topic1", 1)]);
+        IConfluentConsumerBuilder builder = GetConsumerBuilder();
+        builder.SetEventsHandlers(consumerWrapper, _callbacksInvoker, _logger);
+        Action<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>> revokedHandler =
+            GetRegisteredHandler<Action<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>>>(builder);
+
+        Action act = () => revokedHandler.Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), [new TopicPartitionOffset("topic1", 0, 42)]);
+
+        if (fail)
+            act.ShouldThrow<InvalidOperationException>().ShouldBeSameAs(exception);
+        else
+            act.ShouldNotThrow();
+
+        // The consumer is connected only if it finds some assigned partitions when starting
+        await consumer.StartAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        consumer.StatusInfo.Status.ShouldBe(fail ? ConsumerStatus.Started : ConsumerStatus.Connected);
+    }
+
     [Fact]
     public void OffsetsCommittedHandler_ShouldLogCommittedOffsetsAndErrorsAndInvokeCallbacks()
     {
@@ -505,6 +584,13 @@ public class KafkaEventsBinderTests
         consumerWrapper.Status.Returns(status);
         consumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
         consumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
+        consumerWrapper.Consume(Arg.Any<TimeSpan>()).Returns(_ =>
+        {
+            // Bounds the polls of a started consumer
+            Thread.Sleep(10);
+
+            return null;
+        });
 
         KafkaConsumer consumer = new(
             "consumer1",

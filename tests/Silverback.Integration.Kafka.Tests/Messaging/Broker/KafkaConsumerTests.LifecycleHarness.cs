@@ -63,8 +63,6 @@ public partial class KafkaConsumerTests
 
         private readonly ConcurrentDictionary<TopicPartition, byte> _paused = new();
 
-        private IReadOnlyList<TopicPartition> _assignment = [];
-
         private IReadOnlyCollection<KafkaOffset> _storedOffsets = [];
 
         private bool _isConsumerDisposed;
@@ -76,7 +74,7 @@ public partial class KafkaConsumerTests
             Client.Initialized.Returns(new AsyncEvent<BrokerClient>());
             Client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
             Client.Status.Returns(_ => Status);
-            Client.Assignment.Returns(_ => _assignment);
+            Client.Assignment.Returns(_ => throw new InvalidOperationException("The native assignment must not be read."));
             Client.Consume(Arg.Any<TimeSpan>()).Returns(call =>
                 _polls.TryTake(out Func<ConsumeResult<byte[]?, byte[]?>?>? poll, call.Arg<TimeSpan>()) ? poll() : null);
 
@@ -231,17 +229,10 @@ public partial class KafkaConsumerTests
             });
         }
 
-        public void AssignOffsets(IReadOnlyCollection<TopicPartitionOffset> offsets)
-        {
-            IReadOnlyCollection<TopicPartitionOffset> accepted = Consumer.OnPartitionsAssigned(offsets);
-            _assignment = [.. accepted.Select(offset => offset.TopicPartition)];
-        }
+        public void AssignOffsets(IReadOnlyCollection<TopicPartitionOffset> offsets) => Consumer.OnPartitionsAssigned(offsets);
 
-        public void Revoke(params int[] partitions)
-        {
+        public void Revoke(params int[] partitions) =>
             Consumer.OnPartitionsRevoked([.. partitions.Select(partition => new TopicPartitionOffset("topic", partition, Offset.Unset))]);
-            _assignment = [.. _assignment.Where(partition => !partitions.Contains(partition.Partition.Value))];
-        }
 
         public Task PollAsync(Func<ConsumeResult<byte[]?, byte[]?>?> poll)
         {

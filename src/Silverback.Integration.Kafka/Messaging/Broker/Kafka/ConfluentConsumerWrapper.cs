@@ -283,6 +283,9 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
                     _disconnectingThreadId = 0;
                 }
 
+                // The assignment ends with the native consumer: a static one isn't revoked, and Close might have failed
+                Consumer.ResetAssignment([]);
+
                 // No other thread can reach the native consumer anymore (it's a no-op unless Close failed)
                 confluentConsumer.Dispose();
             }
@@ -411,6 +414,9 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
         }
 
         _confluentConsumer!.Assign(assignment);
+
+        // A static assignment raises no rebalance callback
+        Consumer.ResetAssignment(assignment.Select(topicPartitionOffset => topicPartitionOffset.TopicPartition));
 
         assignment.ForEach(topicPartitionOffset => _logger.LogPartitionStaticallyAssigned(topicPartitionOffset, Consumer));
     }

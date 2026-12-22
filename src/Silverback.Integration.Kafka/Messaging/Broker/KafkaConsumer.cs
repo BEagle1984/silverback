@@ -48,8 +48,10 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
     private readonly HashSet<TopicPartition> _revokedPartitions = [];
 
-    // The partitions whose revocation callback is running, still listed in the assignment until it returns
-    private readonly HashSet<TopicPartition> _revokingPartitions = [];
+    // The partitions assigned to the native consumer, remembered from the rebalance callbacks (or from the connection, if static) also
+    // while the consumer isn't started. The native assignment isn't read instead, since it only changes after the callback returns: it
+    // misses the partitions being assigned and still lists the ones being revoked.
+    private readonly HashSet<TopicPartition> _assignedPartitions = [];
 
     private readonly Dictionary<TopicPartition, long> _assignmentVersions = [];
 
@@ -158,6 +160,11 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     /// <inheritdoc cref="Consumer{TIdentifier}.EndpointsConfiguration" />
     public new IReadOnlyCollection<KafkaConsumerEndpointConfiguration> EndpointsConfiguration => Configuration.Endpoints;
 
+    // The consumer group protocol (KIP-848) is always cooperative
+    private bool IsCooperative =>
+        Configuration.GroupProtocol == GroupProtocol.Consumer ||
+        Configuration.PartitionAssignmentStrategy == PartitionAssignmentStrategy.CooperativeSticky;
+
     /// <inheritdoc cref="IKafkaConsumer.Pause" />
     public void Pause(IEnumerable<TopicPartition> partitions)
     {
@@ -239,15 +246,25 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     internal IReadOnlyCollection<TopicPartitionOffset> OnPartitionsAssigned(IReadOnlyCollection<TopicPartitionOffset> topicPartitionOffsets)
     {
         // The assignment is never rejected: Confluent.Kafka requires the cooperative one to be returned unchanged, and a rejected
-        // eager one would remain unconsumed until the next rebalance. The disconnect revokes it right away.
+        // eager one would remain unconsumed until the next rebalance. The disconnect revokes it right away, unless it fails and leaves
+        // the client connected: the next start then reads the whole assignment.
         if (Client.Status == ClientStatus.Disconnecting)
+        {
+            lock (_assignmentLock)
+            {
+                _assignedPartitions.UnionWith(topicPartitionOffsets.Select(offset => offset.TopicPartition));
+            }
+
             return topicPartitionOffsets;
+        }
 
         topicPartitionOffsets = new StoredOffsetsLoader(_offsetStoreFactory, Configuration, ServiceProvider)
             .ApplyStoredOffsets(topicPartitionOffsets);
 
         lock (_assignmentLock)
         {
+            _assignedPartitions.UnionWith(topicPartitionOffsets.Select(offset => offset.TopicPartition));
+
             // Accepted without being read: the next start reads the whole assignment
             if (!IsStartedAndNotStopping())
                 return topicPartitionOffsets;
@@ -259,7 +276,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
                 _soughtPartitions.Remove(topicPartitionOffset.TopicPartition);
                 IncrementAssignmentVersion(topicPartitionOffset.TopicPartition);
                 _revokedPartitions.Remove(topicPartitionOffset.TopicPartition);
-                _revokingPartitions.Remove(topicPartitionOffset.TopicPartition);
                 _offsets.TrackOffset(topicPartitionOffset);
                 _channelsManager.StartReading(topicPartitionOffset.TopicPartition);
             }
@@ -299,10 +315,16 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
                     .OfType<PartitionChannel>().Distinct()
             ];
 
+            // With the eager protocol the native consumer unassigns every partition, including the ones that a callback added to the
+            // assignment, which aren't listed
+            if (IsCooperative)
+                _assignedPartitions.ExceptWith(revoked);
+            else
+                _assignedPartitions.Clear();
+
             foreach (TopicPartition partition in revoked)
             {
                 _revokedPartitions.Add(partition);
-                _revokingPartitions.Add(partition);
                 _rollingBackPartitions.Remove(partition);
                 _commitFailedOffsets.Remove(partition);
                 _highestCommittedOffsets.Remove(partition);
@@ -348,7 +370,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             foreach (TopicPartition topicPartition in topicPartitionOffsets.Select(offset => offset.TopicPartition))
             {
                 _offsets.UntrackPartition(topicPartition);
-                _revokingPartitions.Remove(topicPartition);
             }
 
             foreach (TopicPartitionOffset rollbackOffset in retained.Where(IsCurrentRollback).Select(partition => partition.Offset))
@@ -364,13 +385,32 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     }
 
     /// <summary>
-    ///     Starts reading the assigned partitions again, including the ones the start missed.
+    ///     Replaces the remembered assignment with the one of the native consumer, when it changes without a rebalance callback.
+    /// </summary>
+    /// <remarks>
+    ///     Called when a native consumer is statically assigned, when it's released, and when a rebalance callback fails, since
+    ///     Confluent.Kafka then drops the whole assignment. The partitions aren't read until the next start.
+    /// </remarks>
+    /// <param name="partitions">
+    ///     The partitions assigned statically, if any.
+    /// </param>
+    internal void ResetAssignment(IEnumerable<TopicPartition> partitions)
+    {
+        lock (_assignmentLock)
+        {
+            _assignedPartitions.Clear();
+            _assignedPartitions.UnionWith(partitions);
+        }
+    }
+
+    /// <summary>
+    ///     Starts reading the assigned partitions again, including the ones whose reader was stopped since the start.
     /// </summary>
     /// <remarks>
     ///     Called by the consume loop before its first poll, once the previous loop exited, and before
-    ///     <see cref="SeekToUncommittedOffsets" />. An assignment accepted by the last poll of a stopping loop is applied by
-    ///     Confluent.Kafka only after the callback returns, possibly after the start read the assignment. The partitions already
-    ///     being read are unaffected, since no record was polled since the start.
+    ///     <see cref="SeekToUncommittedOffsets" />. The last poll of a stopping loop can revoke some of the partitions sharing a channel
+    ///     while the consumer is started again: the channel is stopped and the start already superseded the replay of the retained
+    ///     partitions. The partitions already being read are unaffected, since no record was polled since the start.
     /// </remarks>
     internal void StartReadingAssignment()
     {
@@ -403,17 +443,12 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             if (replayOffsets.Count == 0)
                 return;
 
-            HashSet<TopicPartition> assignment = [.. Client.Assignment];
-
             foreach (KafkaOffset offset in replayOffsets)
             {
                 // A partition being rolled back is sought by the rollback itself. It's only the case if a concurrent RollbackAsync started
                 // after StartReadingAssignment.
-                if (!assignment.Contains(offset.TopicPartition) || !IsNotRevoked(offset.TopicPartition) ||
-                    _rollingBackPartitions.Contains(offset.TopicPartition))
-                {
+                if (!_assignedPartitions.Contains(offset.TopicPartition) || _rollingBackPartitions.Contains(offset.TopicPartition))
                     continue;
-                }
 
                 TopicPartitionOffset topicPartitionOffset = offset.AsTopicPartitionOffset();
                 Client.Seek(topicPartitionOffset);
@@ -442,11 +477,9 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
                 return;
             }
 
-            HashSet<TopicPartition> assignment = [.. Client.Assignment];
-
             // A partition being rolled back again is resumed by the rollback itself
             bool IsResumable(TopicPartition partition) =>
-                assignment.Contains(partition) && IsNotRevoked(partition) && !_rollingBackPartitions.Contains(partition);
+                _assignedPartitions.Contains(partition) && !_rollingBackPartitions.Contains(partition);
 
             ResumeRollbackPausedPartitionsCore(IsResumable);
 
@@ -873,13 +906,12 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     private ValueTask OnClientConnectedAsync(BrokerClient client)
     {
         // The native consumer was just (re)created: nothing tracked before can be consumed again from it, the new consumer resumes
-        // from the committed offsets and none of its partitions is paused
+        // from the committed offsets and none of its partitions is paused. Its assignment was already set while connecting.
         lock (_assignmentLock)
         {
             _offsets.Clear();
             _rollbackPausedPartitions.Clear();
             _catchUpPausedPartitions.Clear();
-            _revokingPartitions.Clear();
             _commitFailedOffsets.Clear();
             _highestCommittedOffsets.Clear();
             _soughtPartitions.Clear();
@@ -1208,13 +1240,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // Must be called while holding the assignment lock
     private void StartReadingAssignmentCore()
     {
-        IReadOnlyList<TopicPartition> assignment = Client.Assignment;
-
-        // A partition whose revocation is still being handled by the stopping loop (unassigned only once its callback returns) isn't
-        // caught up with: it's added again if it's assigned again
-        TopicPartition[] catchUpPartitions = [.. assignment.Where(partition => !_revokingPartitions.Contains(partition))];
-
-        foreach (TopicPartition partition in assignment)
+        foreach (TopicPartition partition in _assignedPartitions)
         {
             IncrementAssignmentVersion(partition);
             _revokedPartitions.Remove(partition);
@@ -1227,10 +1253,10 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         }
 
         // The dynamic assignment is received by the poll, after the start
-        if (assignment.Count > 0 || Configuration.IsStaticAssignment)
-            NotifyIfCaughtUp(_catchUp.AddPartitions(catchUpPartitions));
+        if (_assignedPartitions.Count > 0 || Configuration.IsStaticAssignment)
+            NotifyIfCaughtUp(_catchUp.AddPartitions(_assignedPartitions));
 
-        if (assignment.Count > 0)
+        if (_assignedPartitions.Count > 0)
             SetConnectedStatus();
     }
 

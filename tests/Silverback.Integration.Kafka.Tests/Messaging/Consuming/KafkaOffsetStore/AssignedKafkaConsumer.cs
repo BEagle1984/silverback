@@ -35,7 +35,6 @@ internal sealed class AssignedKafkaConsumer : IAsyncDisposable
         client.Initialized.Returns(new AsyncEvent<BrokerClient>());
         client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         client.Status.Returns(ClientStatus.Initialized);
-        client.Assignment.Returns(assignment);
         client.Consume(Arg.Any<TimeSpan>()).Returns(call =>
         {
             _pollWaitHandle.Wait(call.Arg<TimeSpan>());
@@ -57,6 +56,7 @@ internal sealed class AssignedKafkaConsumer : IAsyncDisposable
             offsetStoreFactory,
             ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<KafkaConsumer>>());
+        Consumer.ResetAssignment(assignment);
     }
 
     public KafkaConsumer Consumer { get; }

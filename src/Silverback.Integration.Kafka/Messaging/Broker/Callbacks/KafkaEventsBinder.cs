@@ -80,8 +80,27 @@ internal static class KafkaEventsBinder
             invokeDuringShutdown: false);
     }
 
-    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "False positive: topicPartitionOffsets set in handler action")]
     private static IEnumerable<TopicPartitionOffset> OnPartitionsAssigned(
+        List<TopicPartition> topicPartitions,
+        IConfluentConsumerWrapper consumerWrapper,
+        IBrokerClientCallbacksInvoker callbacksInvoker,
+        ISilverbackLogger logger)
+    {
+        try
+        {
+            return OnPartitionsAssignedCore(topicPartitions, consumerWrapper, callbacksInvoker, logger);
+        }
+        catch
+        {
+            // Confluent.Kafka drops the whole assignment when the callback fails, without revoking it
+            consumerWrapper.Consumer.ResetAssignment([]);
+
+            throw;
+        }
+    }
+
+    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "False positive: topicPartitionOffsets set in handler action")]
+    private static IEnumerable<TopicPartitionOffset> OnPartitionsAssignedCore(
         List<TopicPartition> topicPartitions,
         IConfluentConsumerWrapper consumerWrapper,
         IBrokerClientCallbacksInvoker callbacksInvoker,
@@ -111,6 +130,25 @@ internal static class KafkaEventsBinder
     }
 
     private static void OnPartitionsRevoked(
+        List<TopicPartitionOffset> topicPartitionOffsets,
+        IConfluentConsumerWrapper consumerWrapper,
+        IBrokerClientCallbacksInvoker callbacksInvoker,
+        ISilverbackLogger logger)
+    {
+        try
+        {
+            OnPartitionsRevokedCore(topicPartitionOffsets, consumerWrapper, callbacksInvoker, logger);
+        }
+        catch
+        {
+            // Confluent.Kafka drops the whole assignment when the callback fails, including the partitions that aren't revoked
+            consumerWrapper.Consumer.ResetAssignment([]);
+
+            throw;
+        }
+    }
+
+    private static void OnPartitionsRevokedCore(
         List<TopicPartitionOffset> topicPartitionOffsets,
         IConfluentConsumerWrapper consumerWrapper,
         IBrokerClientCallbacksInvoker callbacksInvoker,

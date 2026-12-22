@@ -180,8 +180,8 @@ internal sealed class ConsumeLoopHandler : IDisposable
         // Reset the last successful consume time to avoid false stall detection
         _lastSuccessfulConsume = DateTime.UtcNow;
 
-        // Before polling: read the partitions assigned while the previous loop was stopping, seek back to consume the records discarded
-        // by the stop again, then resume the partitions paused by a rollback that the stop defeated
+        // Before polling: read again the partitions whose reader was stopped by the last poll of the previous loop, seek back to consume the
+        // records discarded by the stop again, then resume the partitions paused by a rollback that the stop defeated
         bool continueConsuming = RestorePartitions(processingToken, cancellationToken);
 
         while (continueConsuming && !IsStopping(processingToken, cancellationToken))

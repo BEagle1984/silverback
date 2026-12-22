@@ -316,7 +316,6 @@ public class ConsumerChannelsManagerTests
         client.Initialized.Returns(new AsyncEvent<BrokerClient>());
         client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         client.Status.Returns(ClientStatus.Initialized);
-        client.Assignment.Returns([]);
         client.Consume(Arg.Any<TimeSpan>()).Returns(_ =>
         {
             Thread.Sleep(10);

@@ -1503,6 +1503,85 @@ public class MockedConfluentConsumerTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Not an issue")]
+    public void EnsurePartitionsAssigned_ShouldReleaseWholeAssignmentAndAssignItAgain_WhenAssignedHandlerFails()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, true);
+        List<IReadOnlyCollection<TopicPartition>> assignedCallbacks = [];
+
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            assignedCallbacks.Add([.. partitions]);
+
+            return assignedCallbacks.Count == 2
+                ? throw new InvalidOperationException("test")
+                : partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 5));
+        consumer.OnRebalancing();
+        consumerGroup.Assignment = [Partition0, Partition1];
+
+        Action act = () => consumer.EnsurePartitionsAssigned(CancellationToken.None);
+
+        act.ShouldThrow<InvalidOperationException>();
+        consumer.Assignment.ShouldBeEmpty();
+        consumerGroup.Commits.ShouldBe([new TopicPartitionOffset(Partition0, 5)]);
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        assignedCallbacks[2].ShouldBe([Partition0, Partition1], true);
+        consumer.Assignment.ShouldBe([Partition0, Partition1], true);
+    }
+
+    [Fact]
+    public void OnPartitionsRevoked_ShouldReleaseWholeAssignment_WhenRevokedHandlerFails()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0, Partition1] };
+        MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+
+        consumer.PartitionsRevokedHandler = (_, _) => throw new InvalidOperationException("test");
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        Action act = () => consumer.OnPartitionsRevoked([Partition0]);
+
+        act.ShouldThrow<InvalidOperationException>();
+        consumer.Assignment.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Consume_ShouldThrowOnceBeforeAssigningPartitionsAgain_WhenRevokedHandlerFailed()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0, Partition1] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        InvalidOperationException exception = new("test");
+        int assignedCallbacksCount = 0;
+
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            assignedCallbacksCount++;
+
+            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+        consumer.PartitionsRevokedHandler = (_, _) => throw exception;
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.OnRebalancing();
+
+        // The group invokes the handler from its own thread and ignores the failure
+        Should.Throw<InvalidOperationException>(() => consumer.OnPartitionsRevoked([Partition0]));
+
+        Should.Throw<InvalidOperationException>(() => consumer.Consume(TimeSpan.FromMilliseconds(50))).ShouldBeSameAs(exception);
+        assignedCallbacksCount.ShouldBe(1);
+
+        consumer.Consume(TimeSpan.FromMilliseconds(50)).ShouldBeNull();
+        assignedCallbacksCount.ShouldBe(2);
+    }
+
+    [Fact]
     public void Unsubscribe_ShouldReleaseAssignment_WhenRevokedHandlerFails()
     {
         FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
