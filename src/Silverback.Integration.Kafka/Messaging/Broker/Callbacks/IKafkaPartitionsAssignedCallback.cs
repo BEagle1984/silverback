@@ -22,12 +22,17 @@ public interface IKafkaPartitionsAssignedCallback : IBrokerClientCallback
     /// </param>
     /// <returns>
     ///     <para>
-    ///         Optionally returns the actual partitions to consume from and start offsets are specified by the
-    ///         return value of the this set of partitions is not required to match the assignment provided by the
-    ///         consumer group, but typically will. Partition offsets may be a specific offset, or special value (
-    ///         <c>Beginning</c>, <c>End</c> or <c>Unset</c>). If <c>Unset</c>, consumption will resume from the last
-    ///         committed offset for each partition, or if there is no committed offset, in accordance with the
-    ///         <c>auto.offset.reset</c> configuration property.
+    ///         Optionally returns the actual partitions to consume from and their start offsets. Partition offsets may
+    ///         be a specific offset, or special value (<c>Beginning</c>, <c>End</c> or <c>Unset</c>). If <c>Unset</c>,
+    ///         consumption will resume from the last committed offset for each partition, or if there is no committed
+    ///         offset, in accordance with the <c>auto.offset.reset</c> configuration property.
+    ///     </para>
+    ///     <para>
+    ///         The returned partitions are not required to match the assignment provided by the consumer group, but
+    ///         typically will, and must not contain duplicates. They must match it when the partitions are assigned cooperatively, that is with the
+    ///         <see cref="PartitionAssignmentStrategy.CooperativeSticky" /> strategy or the
+    ///         <see cref="GroupProtocol.Consumer" /> group protocol: only the offsets can be changed, and returning
+    ///         other partitions is handled as a failure of the callback.
     ///     </para>
     ///     <para>
     ///         When <c>null</c> the partitions assignment from the broker is taken and all offsets will be

@@ -100,6 +100,8 @@ public class OffsetsResetCallbackHandler : IKafkaPartitionsAssignedCallback
 }
 ```
 
+With the cooperative sticky strategy or the consumer group protocol, return all the provided partitions: only their offsets can be changed.
+
 ### Producer Callbacks
 
 Available callbacks for Kafka producers:

@@ -161,7 +161,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     public new IReadOnlyCollection<KafkaConsumerEndpointConfiguration> EndpointsConfiguration => Configuration.Endpoints;
 
     // The consumer group protocol (KIP-848) is always cooperative
-    private bool IsCooperative =>
+    internal bool IsCooperative =>
         Configuration.GroupProtocol == GroupProtocol.Consumer ||
         Configuration.PartitionAssignmentStrategy == PartitionAssignmentStrategy.CooperativeSticky;
 
