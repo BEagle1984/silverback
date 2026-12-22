@@ -137,8 +137,8 @@ try {
     $comparison = New-ComparisonCopy -Base $Base -Name "stress"
 
     foreach ($copy in $comparison.Copies) {
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "stress" "MessageLossStress.cs") `
-            -Destination (Join-Path $copy.Path (Split-Path $projectPath -Parent))
+        $stressTestDestination = Join-Path $copy.Path (Split-Path $projectPath -Parent)
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "stress" "MessageLossStress.cs") -Destination $stressTestDestination
 
         foreach ($brokerName in $brokers) {
             $label = "$($copy.Label)-$brokerName"
