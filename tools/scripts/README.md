@@ -15,7 +15,7 @@ repository from their own location. All but `pack.ps1` and `release.ps1` describ
 | [release.ps1](release.ps1)                     | Tag a release line's commit with its version, which starts the release workflow   |
 
 [Repository.psm1](Repository.psm1) holds the helpers they share. The scripts that serve a single part of the repository stay next to
-it: the documentation site's in `site/`, the release workflow's in `.github/scripts/` and the benchmark scaffolding in
+it: the documentation site's in `site/`, the workflows' own in `.github/scripts/` and the benchmark scaffolding in
 `tests/extended/`.
 
 `-Changed` (`inspect.ps1`, `line-length.ps1`) and `-ChangedSince <ref>` (`coverage.ps1`) look at the working tree's changes

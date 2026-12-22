@@ -25,7 +25,10 @@ param(
     [int] $Limit = 140,
 
     # The overrun ignored, in characters
-    [int] $Tolerance = 5
+    [int] $Tolerance = 5,
+
+    # Write the list as Markdown to this file too, if there are long lines
+    [string] $ReportPath
 )
 
 Set-StrictMode -Version Latest
@@ -107,16 +110,14 @@ foreach ($longLine in $longLines) {
 $total = "$($longLines.Count) lines over $Limit characters (+$Tolerance tolerated)"
 Write-Host "${total}. It's a guideline: wrap them where it reads better." -ForegroundColor Yellow
 
-if ($env:GITHUB_STEP_SUMMARY) {
-    $summary = [Text.StringBuilder]::new()
-    $summary.AppendLine("### Lines over $Limit characters").AppendLine() | Out-Null
-    $summary.AppendLine("The line length is a guideline: wrap these lines where it reads better.").AppendLine() | Out-Null
-    $summary.AppendLine("| File | Line | Length |").AppendLine("|---|---:|---:|") | Out-Null
-    foreach ($longLine in $longLines) {
-        $summary.AppendLine("| ``$($longLine.Path)`` | $($longLine.Line) | $($longLine.Length) |") | Out-Null
-    }
-
-    Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary.ToString()
+$markdown = [Text.StringBuilder]::new()
+$markdown.AppendLine("### Lines over $Limit characters").AppendLine() | Out-Null
+$markdown.AppendLine("The line length is a guideline: wrap these lines where it reads better.").AppendLine() | Out-Null
+$markdown.AppendLine("| File | Line | Length |").AppendLine("|---|---:|---:|") | Out-Null
+foreach ($longLine in $longLines) {
+    $markdown.AppendLine("| $(ConvertTo-MarkdownCode $longLine.Path) | $($longLine.Line) | $($longLine.Length) |") | Out-Null
 }
+
+Write-MarkdownReport -Path $ReportPath -Markdown $markdown.ToString()
 
 exit 0
