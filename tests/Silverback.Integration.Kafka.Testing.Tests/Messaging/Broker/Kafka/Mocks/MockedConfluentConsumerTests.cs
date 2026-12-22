@@ -1537,6 +1537,20 @@ public class MockedConfluentConsumerTests
     }
 
     [Fact]
+    public void OnPartitionsRevoked_ShouldKeepOtherPartitions_WhenRevokedHandlerSucceeds()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0, Partition1] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+
+        consumer.PartitionsRevokedHandler = (_, partitions) => partitions;
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.OnPartitionsRevoked([Partition0]);
+
+        consumer.Assignment.ShouldBe([Partition1]);
+    }
+
+    [Fact]
     public void OnPartitionsRevoked_ShouldReleaseWholeAssignment_WhenRevokedHandlerFails()
     {
         FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0, Partition1] };
@@ -1579,6 +1593,118 @@ public class MockedConfluentConsumerTests
 
         consumer.Consume(TimeSpan.FromMilliseconds(50)).ShouldBeNull();
         assignedCallbacksCount.ShouldBe(2);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handler isn't invoked after disposing")]
+    public void Consume_ShouldThrowOnce_WhenRevokedHandlerInvokedByPollFails()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0, Partition1] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        InvalidOperationException exception = new("test");
+        bool isRevocationQueued = false;
+
+        // The partitions are revoked while they are being assigned: the poll processes the revocation once the handler returned
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            if (!isRevocationQueued)
+            {
+                isRevocationQueued = true;
+                consumer.OnRebalancing();
+                consumer.OnPartitionsRevoked([Partition0]);
+            }
+
+            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+        consumer.PartitionsRevokedHandler = (_, _) => throw exception;
+
+        Should.Throw<InvalidOperationException>(() => consumer.Consume(TimeSpan.FromMilliseconds(50))).ShouldBeSameAs(exception);
+        consumer.Consume(TimeSpan.FromMilliseconds(50)).ShouldBeNull();
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handler isn't invoked after disposing")]
+    public void Consume_ShouldThrowOnce_WhenAnotherRevocationIsQueuedWhileRevokedHandlerFails()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0, Partition1] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        InvalidOperationException exception = new("test");
+        List<TopicPartition> revokedPartitions = [];
+        Exception? exceptionWhileRevoking = null;
+
+        consumer.PartitionsRevokedHandler = (_, partitions) =>
+        {
+            revokedPartitions.AddRange(partitions.Select(partition => partition.TopicPartition));
+
+            if (revokedPartitions.Count == 1)
+            {
+                consumer.OnPartitionsRevoked([Partition1]);
+                throw exception;
+            }
+
+            exceptionWhileRevoking = Record.Exception(() => consumer.Consume(TimeSpan.FromMilliseconds(50)));
+
+            return partitions;
+        };
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.OnRebalancing();
+
+        Should.Throw<InvalidOperationException>(() => consumer.OnPartitionsRevoked([Partition0]));
+
+        revokedPartitions.ShouldBe([Partition0, Partition1]);
+        exceptionWhileRevoking.ShouldBeNull();
+        Should.Throw<InvalidOperationException>(() => consumer.Consume(TimeSpan.FromMilliseconds(50))).ShouldBeSameAs(exception);
+        consumer.Consume(TimeSpan.FromMilliseconds(50)).ShouldBeNull();
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The polling thread is joined before disposing")]
+    public void Consume_ShouldThrowBeforeAssigningPartitionsAgain_WhenRevokedHandlerFailsWhilePolling()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0, Partition1] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        InvalidOperationException exception = new("test");
+        int assignedCallbacksCount = 0;
+        int assignedCallbacksCountWhenThrown = 0;
+        Exception? pollException = null;
+
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            assignedCallbacksCount++;
+
+            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+        consumer.PartitionsRevokedHandler = (_, _) => throw exception;
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.OnRebalancing();
+
+        Thread pollingThread = new(() =>
+        {
+            pollException = Record.Exception(() => consumer.Consume(TimeSpan.FromMilliseconds(50)));
+            assignedCallbacksCountWhenThrown = assignedCallbacksCount;
+        });
+
+        // Invoked while the consumer holds the lock guarding its assignment: the poll that already started waits for it, while the
+        // revocation fails
+        consumerGroup.IsRebalancing = true;
+        consumerGroup.RebalancingCallback = () =>
+        {
+            consumerGroup.RebalancingCallback = null;
+            consumerGroup.IsRebalancing = false;
+            pollingThread.Start();
+            SpinWait.SpinUntil(
+                () => pollingThread.ThreadState == System.Threading.ThreadState.WaitSleepJoin,
+                TimeSpan.FromSeconds(10)).ShouldBeTrue();
+            Should.Throw<InvalidOperationException>(() => consumer.OnPartitionsRevoked([Partition0]));
+        };
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+
+        pollingThread.Join(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+        pollException.ShouldBeSameAs(exception);
+        assignedCallbacksCountWhenThrown.ShouldBe(1);
     }
 
     [Fact]
@@ -1938,19 +2064,27 @@ public class MockedConfluentConsumerTests
 
         public Action? GetAssignmentCallback { get; set; }
 
+        public Action? RebalancingCallback { get; set; }
+
         public TaskCompletionSource RebalancingChecked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public bool IsRebalancing
         {
             get
             {
+                bool isRebalancing;
+
                 lock (_rebalancingLock)
                 {
-                    if (field)
-                        RebalancingChecked.TrySetResult();
-
-                    return field;
+                    isRebalancing = field;
                 }
+
+                if (isRebalancing)
+                    RebalancingChecked.TrySetResult();
+
+                RebalancingCallback?.Invoke();
+
+                return isRebalancing;
             }
 
             set
