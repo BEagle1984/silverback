@@ -91,6 +91,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      # To comment the findings on the pull request
+      pull-requests: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,7 +104,7 @@ jobs:
       - name: Check line length
         continue-on-error: true
         shell: pwsh
-        run: ./tools/scripts/line-length.ps1 -Changed -Base HEAD^1
+        run: ./tools/scripts/line-length.ps1 -Changed -Base HEAD^1 -ReportPath "$env:RUNNER_TEMP/line-length.md"
       - name: Install SDK 10.0.x
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -111,4 +113,20 @@ jobs:
         run: dotnet build Silverback.slnx --configuration "$BUILD_CONFIGURATION"
       - name: Inspect changed files
         shell: pwsh
-        run: ./tools/scripts/inspect.ps1 -Changed -Base HEAD^1 -NoBuild -Configuration "$env:BUILD_CONFIGURATION"
+        run: |
+          ./tools/scripts/inspect.ps1 -Changed -Base HEAD^1 -NoBuild -Configuration "$env:BUILD_CONFIGURATION" `
+            -ReportPath "$env:RUNNER_TEMP/inspection.md"
+      # A single comment, updated on each push. It also tells when the inspection didn't complete (e.g. the build failed), so that the
+      # result of a previous push doesn't pass for the current one. The token of fork pull requests is read-only, so they get the
+      # job summary only.
+      - name: Comment on pull request
+        if: ${{ !cancelled() && !github.event.pull_request.head.repo.fork }}
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          ./.github/scripts/comment-inspection.ps1 -PullRequest $env:PR_NUMBER -Commit $env:HEAD_SHA `
+            -InspectionReportPath "$env:RUNNER_TEMP/inspection.md" -LineLengthReportPath "$env:RUNNER_TEMP/line-length.md"
