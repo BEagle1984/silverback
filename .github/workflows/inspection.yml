@@ -1,0 +1,30 @@
+name: inspection
+
+# Runs Rider's inspections on the whole solution and fails on any warning or error. The pull requests inspect only their changed files,
+# while a change can cause a finding in a file it doesn't touch (e.g. a member it leaves unused, or a changed inspection severity).
+# Started nightly by the nightly workflow on main and on the next major's line, and on demand.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BUILD_CONFIGURATION: Release
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install SDK 10.0.x
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build (${{ env.BUILD_CONFIGURATION }})
+        run: dotnet build Silverback.slnx --configuration "$BUILD_CONFIGURATION"
+      - name: Inspect the solution
+        shell: pwsh
+        run: ./tools/scripts/inspect.ps1 -NoBuild -Configuration "$env:BUILD_CONFIGURATION"
