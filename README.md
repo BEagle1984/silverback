@@ -178,8 +178,9 @@ lives in [Silverback.Tools.Generators.Common](tools/Silverback.Tools.Generators.
 
 Build automation is defined in [the main workflow](.github/workflows/continuous.yml), [the Sonar workflow](.github/workflows/sonar.yml),
 [the samples and extended tests build workflow](.github/workflows/other-projects.yml),
-[the extended integration tests workflow](.github/workflows/extended-integration-tests.yml), started on `main` and on the next
-major's line by [the nightly workflow](.github/workflows/nightly.yml), [the release workflow](.github/workflows/release.yml) and
+[the extended integration tests workflow](.github/workflows/extended-integration-tests.yml) and
+[the inspection workflow](.github/workflows/inspection.yml), started on `main` and on the next major's line by
+[the nightly workflow](.github/workflows/nightly.yml), [the release workflow](.github/workflows/release.yml) and
 [the documentation workflow](.github/workflows/docs.yml).
 
 ### Releasing
