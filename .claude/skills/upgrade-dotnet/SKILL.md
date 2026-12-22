@@ -47,7 +47,7 @@ Expect at least the places below. The table is a reminder, and the grep output i
 | Roslyn bound | the `allowedVersions` of the roslyn rule in `.github/renovate.json5`. It names a Roslyn version, so the grep doesn't find it |
 | Docker images | the `mcr.microsoft.com/dotnet/sdk:OLD.0` and `aspnet:OLD.0` images in the `tests/extended` Dockerfiles, the default in `KafkaFixture.cs`, `tests/extended/README.md` and `AGENTS.md`. Renovate doesn't update Docker images |
 | Docs | `site/guides/quickstart.md` (SDK prerequisite), `site/performance.md`. The migration guides of past majors also name `OLD`, because they describe that major's own target |
-| Agent guidance | `AGENTS.md` (target framework, Renovate holds) and the build output paths (`bin/Release/netOLD.0`) in `.claude/skills`. A `lib\netOLD.0` path points into a third-party package (for example Confluent's XML docs) and changes only if that package ships the `netNEW.0` folder |
+| Agent guidance | `AGENTS.md` (target framework), `docs/release-lines.md` (Renovate holds) and the build output paths (`bin/Release/netOLD.0`) in `.claude/skills`. A `lib\netOLD.0` path points into a third-party package (for example Confluent's XML docs) and changes only if that package ships the `netNEW.0` folder |
 
 Leave `site/performance.md` as is unless the benchmarks are rerun on `NEW`, and ask. Leave the released changelog chapters as they
 are.
