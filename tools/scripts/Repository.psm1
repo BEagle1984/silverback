@@ -178,8 +178,9 @@ function New-ComparisonCopy {
     $snapshot = Get-WorkingTreeSnapshot
     $workPath = Join-Path ([IO.Path]::GetTempPath()) "silverback-$Name-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$(Get-Random -Maximum 10000)"
 
-    Write-Host "Comparing $($baseCommit.Substring(0, 9)) ($Base) with the working tree (snapshot $($snapshot.Substring(0, 9)))"
-    Write-Host "Work folder: $workPath"
+    $message = "Comparing $($baseCommit.Substring(0, 9)) ($Base) with the working tree (snapshot $($snapshot.Substring(0, 9)))"
+    Write-Information $message -InformationAction Continue
+    Write-Information "Work folder: $workPath" -InformationAction Continue
 
     $copies = @(
         foreach ($copy in @(@{ Label = "base"; TreeIsh = $baseCommit }, @{ Label = "change"; TreeIsh = $snapshot })) {
@@ -204,7 +205,7 @@ function Remove-ComparisonCopy {
     }
 
     if ($Keep) {
-        Write-Host "The copies are kept in $($Comparison.WorkPath)"
+        Write-Information "The copies are kept in $($Comparison.WorkPath)" -InformationAction Continue
         return
     }
 
@@ -344,7 +345,8 @@ function Write-GitHubAnnotation {
 
     $escapedMessage = $Message.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
     $escapedTitle = $Title.Replace("%", "%25").Replace(",", "%2C").Replace("::", "%3A%3A")
-    Write-Host "::$Level file=$Path,line=$Line,title=${escapedTitle}::$escapedMessage"
+    # Workflow commands are read from the standard output
+    Write-Output "::$Level file=$Path,line=$Line,title=${escapedTitle}::$escapedMessage"
 }
 
 Export-ModuleMember -Function Get-RepositoryPath, Invoke-Native, Invoke-Git, Get-DefaultBase, Get-MergeBase, Get-ChangedFile,
