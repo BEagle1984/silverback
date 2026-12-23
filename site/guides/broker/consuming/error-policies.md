@@ -401,51 +401,16 @@ MQTT can't re-read messages from the broker: the retry policy reprocesses the me
 
 ## Custom Policies
 
-You can implement your own policy by implementing <xref:Silverback.Messaging.Consuming.ErrorHandling.IErrorPolicy>, which builds the actual <xref:Silverback.Messaging.Consuming.ErrorHandling.IErrorPolicyImplementation>, and passing an instance to `OnError`.
+The [built-in policies](#built-in-policies), combined in a [chain](#chaining-policies) and restricted with the [apply rules](#apply-rules), are meant to cover all needs. To run your own code when an error occurs (e.g. to store the failed message, raise an alert or publish an event), use the [callbacks](#callbacks) instead of writing a policy.
 
-```csharp
-public class MyErrorPolicy : IErrorPolicy
-{
-    public IErrorPolicyImplementation Build(IServiceProvider serviceProvider) =>
-        new MyErrorPolicyImplementation(serviceProvider.GetRequiredService<IMyAuditService>());
+If that's really not enough, `OnError` also accepts your own implementation of <xref:Silverback.Messaging.Consuming.ErrorHandling.IErrorPolicy>:
 
-    private sealed class MyErrorPolicyImplementation : IErrorPolicyImplementation
-    {
-        private readonly IMyAuditService _auditService;
+- It replaces the whole chain for that endpoint, and can't be added to the chain configured with the builder.
+- When it handles the error (returns `true`), it must have completed the consumer transaction via the <xref:Silverback.Messaging.Consuming.Transaction.IConsumerTransactionManager>, for single messages, batches and chunked messages alike, also when the consumer is stopping. If it returns `false` or throws, Silverback rolls the transaction back without committing and stops the consumer.
+- The skip, retry and move callbacks aren't invoked. The <xref:Silverback.Messaging.Consuming.ErrorHandling.IStopConsumerErrorPolicyCallback> still is, when the error isn't handled or the policy throws.
 
-        public MyErrorPolicyImplementation(IMyAuditService auditService)
-        {
-            _auditService = auditService;
-        }
-
-        public bool CanHandle(ConsumerPipelineContext context, Exception exception) =>
-            exception is MyRecoverableException;
-
-        public async Task<bool> HandleErrorAsync(ConsumerPipelineContext context, Exception exception)
-        {
-            await _auditService.TrackFailureAsync(context.Envelope, exception);
-
-            // Roll back the transaction and commit the consumer, to skip the message
-            await context.TransactionManager.RollbackAsync(exception, commitConsumer: true);
-
-            return true;
-        }
-    }
-}
-```
-
-```csharp
-.Consume<MyMessage>("endpoint1", endpoint => endpoint
-    .ConsumeFrom("my-topic")
-    .OnError(new MyErrorPolicy()))
-```
-
-`HandleErrorAsync` returns `true` if the error was handled, or `false` to rethrow the exception and stop the consumer. The implementation is responsible for completing the consumer transaction via the <xref:Silverback.Messaging.Consuming.Transaction.IConsumerTransactionManager>. If `HandleErrorAsync` throws before completing it, Silverback rolls the transaction back without committing the consumer and stops the consumer.
-
-Alternatively, derive from <xref:Silverback.Messaging.Consuming.ErrorHandling.ErrorPolicyBase> and <xref:Silverback.Messaging.Consuming.ErrorHandling.ErrorPolicyImplementation> to benefit from the built-in support for the apply rules and the maximum attempts.
-
-> [!Tip]
-> Look at the built-in policies (for example <xref:Silverback.Messaging.Consuming.ErrorHandling.SkipMessageErrorPolicy> and <xref:Silverback.Messaging.Consuming.ErrorHandling.RetryErrorPolicy>) for a reference on how to interact with the transaction manager.
+> [!Warning]
+> Writing a policy that behaves correctly in all these cases requires a good knowledge of the Silverback internals. The types involved are public but considered an advanced extension point: they aren't as stable as the rest of the public API and might change in any release, minor ones included. Test your policy again after each update.
 
 ## Additional Resources
 
