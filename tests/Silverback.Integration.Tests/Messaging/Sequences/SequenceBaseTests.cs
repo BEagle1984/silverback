@@ -26,6 +26,7 @@ using Silverback.Messaging.Publishing;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Messaging.Subscribers;
+using Silverback.Tests.Integration.TestTypes;
 using Silverback.Tests.Logging;
 using Silverback.Tests.Types;
 using Silverback.Tests.Types.Domain;
@@ -587,6 +588,50 @@ public class SequenceBaseTests
         sequence.IsComplete.ShouldBeTrue();
         enumeratedCount.ShouldBe(1);
         sequence.Dispose();
+    }
+
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public async Task AddAsync_ShouldTrackMessageBeingProcessedWhenAborted_WhenPulledAndCommitIsCumulative(
+        bool isCommitCumulative,
+        bool isPulled,
+        bool expectedIsTracked)
+    {
+        IConsumer consumer = isCommitCumulative ? Substitute.For<CumulativeCommitConsumer>() : Substitute.For<IConsumer>();
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer);
+        using AbortTestSequence sequence = new(context, true);
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
+        await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
+        InboundEnvelope envelope = CreateEnvelope();
+
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, null, true);
+
+        if (isPulled)
+            (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+
+        await sequence.AbortAsync(SequenceAbortReason.ConsumerAborted).WaitAsync(Timeout);
+        await addTask.WaitAsync(Timeout);
+
+        sequence.GetCommitIdentifiers().ShouldBe(expectedIsTracked ? [envelope.BrokerMessageIdentifier] : []);
+    }
+
+    [Fact]
+    public async Task AddAsync_ShouldNotTrackMessageBeingProcessedWhenAborted_WhenIdentifiersAreNotTracked()
+    {
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: Substitute.For<CumulativeCommitConsumer>());
+        using AbortTestSequence sequence = new(context);
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
+        await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
+
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), null, true);
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+        await sequence.AbortAsync(SequenceAbortReason.ConsumerAborted).WaitAsync(Timeout);
+        AddToSequenceResult result = await addTask.WaitAsync(Timeout);
+
+        result.IsAborted.ShouldBeTrue();
+        sequence.GetCommitIdentifiers().ShouldBeEmpty();
     }
 
     [Fact]

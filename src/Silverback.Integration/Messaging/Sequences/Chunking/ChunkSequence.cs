@@ -14,8 +14,6 @@ namespace Silverback.Messaging.Sequences.Chunking;
 /// </summary>
 public class ChunkSequence : RawSequence
 {
-    private int? _lastIndex;
-
     /// <summary>
     ///     Initializes a new instance of the <see cref="ChunkSequence" /> class.
     /// </summary>
@@ -34,6 +32,11 @@ public class ChunkSequence : RawSequence
     {
         TotalLength = totalLength;
     }
+
+    /// <summary>
+    ///     Gets the index of the last chunk that was added, or <c>null</c> if none was added yet.
+    /// </summary>
+    internal int? LastIndex { get; private set; }
 
     /// <inheritdoc cref="SequenceBase{TEnvelope}.AddCoreAsync" />
     protected override Task<AddToSequenceResult> AddCoreAsync(IInboundEnvelope envelope, ISequence? sequence, bool throwIfUnhandled)
@@ -59,24 +62,24 @@ public class ChunkSequence : RawSequence
 
     private bool EnsureOrdering(int index)
     {
-        if (_lastIndex == null && index != 0)
+        if (LastIndex == null && index != 0)
         {
             throw new SequenceException(
                 $"Sequence error. Received chunk with index {index} as first " +
                 $"chunk for the sequence {SequenceId}, expected index 0. ");
         }
 
-        if (_lastIndex != null && index == _lastIndex)
+        if (LastIndex != null && index == LastIndex)
             return false;
 
-        if (_lastIndex is { } lastIndex && index != lastIndex + 1)
+        if (LastIndex is { } lastIndex && index != lastIndex + 1)
         {
             throw new SequenceException(
                 $"Sequence error. Received chunk with index {index} after index " +
                 $"{lastIndex}.");
         }
 
-        _lastIndex = index;
+        LastIndex = index;
 
         return true;
     }

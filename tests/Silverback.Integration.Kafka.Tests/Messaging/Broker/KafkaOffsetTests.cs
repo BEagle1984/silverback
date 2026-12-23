@@ -102,6 +102,27 @@ public class KafkaOffsetTests
     }
 
     [Fact]
+    public void GetCommitOffset_ShouldReturnSameOffset_WhenNotChunked()
+    {
+        KafkaOffset offset = new("topic1", 3, 42);
+
+        offset.GetCommitOffset().ShouldBeSameAs(offset);
+    }
+
+    [Fact]
+    public void GetCommitOffset_ShouldReturnOffsetOfLastChunk_WhenChunked()
+    {
+        Guid channelInstanceId = Guid.NewGuid();
+        KafkaOffset offset = new(new TopicPartitionOffset("topic1", 3, 42), channelInstanceId) { LastChunkOffset = 45 };
+
+        KafkaOffset commitOffset = offset.GetCommitOffset();
+
+        commitOffset.ShouldBe(new KafkaOffset("topic1", 3, 45));
+        commitOffset.BelongsToChannel(channelInstanceId).ShouldBeTrue();
+        offset.ShouldBe(new KafkaOffset("topic1", 3, 42));
+    }
+
+    [Fact]
     public void Constructor_ShouldInitWithTopicPartitionOffset()
     {
         KafkaOffset offset = new(new TopicPartitionOffset("test-topic", 2, 42));

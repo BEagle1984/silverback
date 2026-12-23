@@ -193,17 +193,19 @@ public partial class ChunkingTests
             "{ invalid"u8.ToArray(),
             [new MessageHeader(DefaultMessageHeaders.MessageType, typeof(TestEventOne).AssemblyQualifiedName)]);
 
+        // The failed message breaks the chunked one, whose last chunk is then skipped as well
         await AsyncTestingUtil.WaitAsync(() => skipsCount > 0);
         await producer.RawProduceAsync(chunks[1], HeadersHelper.GetChunkHeaders("A", 1, chunks.Length, typeof(TestEventOne)));
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "2" });
         await AsyncTestingUtil.WaitAsync(() => successfulBatches.Count > 0);
         await Helper.WaitUntilAllMessagesAreConsumedAsync();
 
         // The retries roll back to the pending batch, instead of reconnecting
         retriesCount.ShouldBe(2);
         skipsCount.ShouldBe(1);
-        successfulBatches.ShouldHaveSingleItem().ShouldBe(["1", "Long message"]);
+        successfulBatches.ShouldHaveSingleItem().ShouldBe(["1", "2"]);
         Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.History.ShouldNotContain(change => change.Status == ConsumerStatus.Stopped);
-        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(4);
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(5);
     }
 
     [Fact]

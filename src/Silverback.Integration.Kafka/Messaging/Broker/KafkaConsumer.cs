@@ -18,13 +18,14 @@ using Silverback.Messaging.Consuming.KafkaOffsetStore;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Batch;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Messaging.Sequences.Unbounded;
 using Silverback.Util;
 
 namespace Silverback.Messaging.Broker;
 
 /// <inheritdoc cref="Consumer{TIdentifier}" />
-public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeCommitConsumer
+public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeCommitConsumer, IChunkAssemblingConsumer
 {
     private readonly IKafkaOffsetStoreFactory _offsetStoreFactory;
 
@@ -74,8 +75,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     private readonly Dictionary<TopicPartition, Offset> _commitFailedOffsets = [];
 
     // The highest offset committed in each partition since it was assigned. A lower offset isn't committed anymore, since moving the
-    // committed offset back would consume the later messages again after a restart, e.g. when an incomplete chunked message is aborted by
-    // its timeout after the next messages were committed in a batch.
+    // committed offset back would consume the later messages again after a restart, e.g. when the next message is committed while an
+    // incomplete chunked message is still being aborted by its timeout.
     private readonly Dictionary<TopicPartition, Offset> _highestCommittedOffsets = [];
 
     // The partitions sought via Seek since they were assigned, whose highest committed offset isn't tracked anymore: the records polled
@@ -160,10 +161,35 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     /// <inheritdoc cref="Consumer{TIdentifier}.EndpointsConfiguration" />
     public new IReadOnlyCollection<KafkaConsumerEndpointConfiguration> EndpointsConfiguration => Configuration.Endpoints;
 
+    /// <inheritdoc cref="IChunkAssemblingConsumer.AlwaysBuffersChunks" />
+    bool IChunkAssemblingConsumer.AlwaysBuffersChunks => !Configuration.ProcessPartitionsIndependently;
+
     // The consumer group protocol (KIP-848) is always cooperative
     internal bool IsCooperative =>
         Configuration.GroupProtocol == GroupProtocol.Consumer ||
         Configuration.PartitionAssignmentStrategy == PartitionAssignmentStrategy.CooperativeSticky;
+
+    /// <inheritdoc cref="IChunkAssemblingConsumer.GetChunkedMessageKey" />
+    ChunkedMessageKey? IChunkAssemblingConsumer.GetChunkedMessageKey(IInboundEnvelope envelope)
+    {
+        TopicPartition topicPartition = ((KafkaOffset)envelope.BrokerMessageIdentifier).TopicPartition;
+
+        return new ChunkedMessageKey(
+            $"{topicPartition.Topic}[{topicPartition.Partition.Value}]",
+            envelope.Headers.GetValue(DefaultMessageHeaders.MessageKey));
+    }
+
+    /// <inheritdoc cref="IChunkAssemblingConsumer.GroupChunks" />
+    IReadOnlyCollection<IBrokerMessageIdentifier> IChunkAssemblingConsumer.GroupChunks(
+        IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers)
+    {
+        KafkaOffset lastOffset = (KafkaOffset)brokerMessageIdentifiers.Last();
+
+        // The first one identifies the message, also when it's added to a sequence
+        ((KafkaOffset)brokerMessageIdentifiers.First()).LastChunkOffset = lastOffset.Offset;
+
+        return [lastOffset];
+    }
 
     /// <inheritdoc cref="IKafkaConsumer.Pause" />
     public void Pause(IEnumerable<TopicPartition> partitions)
@@ -581,7 +607,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // store (being processed, or pending because they don't complete at the end) or never committed at all (e.g. filtered out or
     // unhandled in a batch, which commits them only with the next batch). The end is therefore moved to the last record that will be
     // committed, but before any sequence that doesn't complete: the partition is caught up once a stream is read, or once the records
-    // before an incomplete chunked message (and before the batch containing it, which waits for its missing chunks) are committed.
+    // before an incomplete chunked message are committed.
     // The reader of a channel replaced by a restart (or reset by a rollback) may still be running: it's ignored, since the records are
     // consumed again by the current channel.
     internal async ValueTask OnRecordReadAsync(PartitionChannel channel, TopicPartition topicPartition, Offset? offset)
@@ -875,9 +901,10 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
                 !offset.IsSpecial && (lowest.IsSpecial || offset < lowest) ? offset : lowest));
 
     // Returns the last offset of the partition that will be committed: the highest one held by the sequences in the store (being
-    // processed) or already committed, but before the first sequence that doesn't complete (an incomplete chunked message, or the
-    // batch containing it, which waits for its missing chunks). The offsets held from there on don't count, or a record before the
-    // incomplete sequence that is never committed (e.g. filtered out in a batch) would be waited for.
+    // processed) or already committed, but before the first sequence that doesn't complete (e.g. an incomplete chunked message). The
+    // offsets held from there on don't count, or a record before the incomplete sequence that is never committed (e.g. filtered out in
+    // a batch) would be waited for. The incomplete chunked messages collected in memory aren't sequences, but nothing is committed past
+    // them.
     private long? GetLastCommittableOffset(
         TopicPartition topicPartition,
         ISequenceStore sequenceStore,

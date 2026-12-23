@@ -290,6 +290,39 @@ public partial class TransactionHandlerConsumerBehaviorTests
         asyncLocal.Value.ShouldBe("last chunk");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HandleAsync_ShouldSkipIncompleteMessageOnlyIfNextOneIsSkipped_WhenCommitIsCumulative(bool isSkipped)
+    {
+        IConsumer consumer = RequestHandlingConsumer.CreateSubstitute<CumulativeChunkAssemblingConsumer>();
+        ConsumerPipelineContext firstContext = CreateContext(new TestOffset("topic", "1"), consumer: consumer);
+        firstContext.TransactionManager = new ConsumerTransactionManager(
+            firstContext,
+            Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+        BufferedChunkedMessage message = new(
+            new ChunkedMessageKey(firstContext.Envelope.Endpoint.RawName, "key"),
+            3,
+            firstContext,
+            Substitute.For<ISilverbackLogger>());
+        message.Add(new BufferedChunk(message, 0, [1]), firstContext.Envelope.BrokerMessageIdentifier);
+        ConsumerPipelineContext context = CreateContext(
+            new TestOffset("topic", "2"),
+            errorPolicy: isSkipped ? new SkipMessageErrorPolicy() : new RetryErrorPolicy(),
+            consumer: consumer);
+        context.Incarnation.ChunkedMessages.Add(message);
+
+        await HandleChunkAsync(context, _ => throw new InvalidOperationException("Failed."));
+
+        // The received chunks aren't committed before being skipped
+        context.Incarnation.ChunkedMessages.IsEmpty.ShouldBe(isSkipped);
+        await consumer.Received(isSkipped ? 1 : 0).CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+        await consumer.Received(isSkipped ? 1 : 0).CommitAsync(
+            Arg.Is<IReadOnlyCollection<IBrokerMessageIdentifier>>(identifiers => identifiers.Single().Equals(new TestOffset("topic", "2"))));
+        await consumer.Received(isSkipped ? 0 : 1).RollbackAsync(
+            Arg.Is<IReadOnlyCollection<IBrokerMessageIdentifier>>(identifiers => identifiers.Count == 2));
+    }
+
     private static BufferedChunkedMessage CreateChunkedMessage(ConsumerPipelineContext context) =>
         new(new ChunkedMessageKey("topic", "key"), 2, context, Substitute.For<ISilverbackLogger>());
 

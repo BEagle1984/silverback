@@ -981,10 +981,10 @@ public class OffsetStoreInMemoryTests : KafkaTests
     [Theory]
     [InlineData("timeout", false)]
     [InlineData("timeout", true)]
-    [InlineData("next chunked message", false)]
-    [InlineData("next chunked message", true)]
-    public async Task OffsetStore_ShouldNotMoveStoredOffsetBack_WhenIncompleteChunkedMessageIsAbortedAfterBatchIsCommitted(
-        string abortTrigger,
+    [InlineData("next message", false)]
+    [InlineData("next message", true)]
+    public async Task OffsetStore_ShouldNotConsumeAgain_WhenIncompleteChunkedMessageIsSkippedBeforeOrAfterBatch(
+        string skipTrigger,
         bool commitOffsets)
     {
         byte[] rawMessage = DefaultSerializers.Json.SerializeToBytes(new TestEventOne { ContentEventOne = "chunked" });
@@ -1011,7 +1011,7 @@ public class OffsetStoreInMemoryTests : KafkaTests
                         .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory())
                         .Consume(endpoint => endpoint
                             .ConsumeFrom(DefaultTopicName)
-                            .WithChunkTimeout(TimeSpan.FromSeconds(abortTrigger == "timeout" ? 1 : 600))
+                            .WithChunkTimeout(TimeSpan.FromSeconds(skipTrigger == "timeout" ? 1 : 600))
                             .EnableBatchProcessing(2));
                 }))
             .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync)
@@ -1032,23 +1032,21 @@ public class OffsetStoreInMemoryTests : KafkaTests
         KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().First();
         IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
 
-        // The first chunk of a message that is never completed, followed by a batch that is stored while the chunked message is pending
-        // (the batch doesn't wait for the chunk sequence, which is aborted only by its timeout or by the next chunked message)
-        await producer.RawProduceAsync([.. rawMessage.Take(10)], HeadersHelper.GetChunkHeaders("1", 0, 3, typeof(TestEventOne)));
+        // The first chunk of a message that is never completed is skipped because of the next message, or once its timeout elapses if no other
+        // message follows
+        if (skipTrigger == "next message")
+            await ProduceFirstChunkAsync();
+
         await producer.ProduceAsync(new TestEventOne { ContentEventOne = "1" });
         await producer.ProduceAsync(new TestEventOne { ContentEventOne = "2" });
-        await AsyncTestingUtil.WaitAsync(() => batches.Count == 1 && GetStoredOffsets(consumer).Count == 1);
+
+        if (skipTrigger == "timeout")
+            await ProduceFirstChunkAsync();
+
+        await AsyncTestingUtil.WaitAsync(() => batches.Count == 1 && GetStoredOffsets(consumer).Count == 1 && GetStoredOffset(consumer) == 2);
 
         batches.ShouldBe([["1", "2"]]);
-        GetStoredOffset(consumer).ShouldBe(2);
-
-        if (abortTrigger != "timeout")
-            await producer.RawProduceAsync([.. rawMessage.Take(10)], HeadersHelper.GetChunkHeaders("2", 0, 3, typeof(TestEventOne)));
-
-        await AsyncTestingUtil.WaitAsync(() => logEventsCollector.Count(IntegrationLogEvents.IncompleteSequenceAborted.EventId) > 0);
-
-        // The aborted chunked message is skipped without moving the stored offset (nor the committed one) back before the batch
-        logEventsCollector.Count(IntegrationLogEvents.IncompleteSequenceAborted.EventId).ShouldBe(1);
+        logEventsCollector.Count(IntegrationLogEvents.IncompleteChunkedMessageSkipped.EventId).ShouldBe(1);
         GetStoredOffset(consumer).ShouldBe(2);
 
         if (commitOffsets)
@@ -1061,17 +1059,22 @@ public class OffsetStoreInMemoryTests : KafkaTests
         await producer.ProduceAsync(new TestEventOne { ContentEventOne = "3" });
         await producer.ProduceAsync(new TestEventOne { ContentEventOne = "4" });
         await AsyncTestingUtil.WaitAsync(() => batches.Count >= 2);
-        await AsyncTestingUtil.WaitAsync(() => GetStoredOffset(consumer) >= (abortTrigger == "timeout" ? 4 : 5));
+        await AsyncTestingUtil.WaitAsync(() => GetStoredOffset(consumer) >= 4);
 
-        // The batch isn't consumed again after reconnecting
+        // Neither the skipped chunk nor the batch are consumed again after reconnecting
         batches.ShouldBe([["1", "2"], ["3", "4"]]);
-        GetStoredOffset(consumer).ShouldBe(abortTrigger == "timeout" ? 4 : 5);
+        logEventsCollector.Count(IntegrationLogEvents.IncompleteChunkedMessageSkipped.EventId).ShouldBe(1);
+        GetStoredOffset(consumer).ShouldBe(4);
 
         if (commitOffsets)
         {
             DefaultConsumerGroup.GetCommittedOffset(new TopicPartition(DefaultTopicName, 0))!.Offset.Value
                 .ShouldBe(GetStoredOffset(consumer) + 1);
         }
+
+        Task ProduceFirstChunkAsync() => producer.RawProduceAsync(
+            [.. rawMessage.Take(10)],
+            HeadersHelper.GetChunkHeaders("1", 0, 3, typeof(TestEventOne))).AsTask();
     }
 
     [Fact]

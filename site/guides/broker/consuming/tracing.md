@@ -21,7 +21,7 @@ In other words, if your producers propagate tracing context (which Silverback al
 
 ## Chunked Messages
 
-With MQTT, a [chunked message](xref:consuming-chunking) is processed in its own `Activity`, started when its last chunk is received as a child of the consume activity of its first chunk. The consume activities of the other chunks have no further work attached.
+A chunked message that is [buffered](xref:consuming-chunking#buffered-or-incremental-processing) is processed in its own `Activity`, started when its last chunk is received as a child of the consume activity of its first chunk. The consume activities of the other chunks have no further work attached.
 
 ## Batch Processing
 

@@ -22,6 +22,7 @@ using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Diagnostics;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Sequences.Batch;
 using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Tests.Integration.TestTypes;
 using Silverback.Tests.Logging;
@@ -428,6 +429,328 @@ public partial class RawSequencerConsumerBehaviorTests
         harness.Incarnation.ChunkedMessages.IsEmpty.ShouldBeTrue();
     }
 
+    [Theory]
+    [InlineData("message")]
+    [InlineData("single chunk")]
+    [InlineData("first chunk of other message")]
+    [InlineData("orphan chunk")]
+    [InlineData("orphan chunk without key")]
+    [InlineData("orphan chunk while message has no key")]
+    public async Task HandleAsync_ShouldSkipOpenMessageFirst_WhenOtherMessageOfSameSourceIsReceivedAndCommitIsCumulative(string scenario)
+    {
+        using ChunkingHarness harness = new(CreateCumulativeConsumer());
+        BufferedChunkedMessage message = harness.OpenMessage(0, 3, scenario == "orphan chunk while message has no key" ? null : Key);
+        ConsumerPipelineContext context = scenario switch
+        {
+            "message" => harness.CreateContext(null, null, [1], "other"),
+            "single chunk" => harness.CreateContext(0, 1, [1], "other"),
+            "first chunk of other message" => harness.CreateContext(0, 2, [1], "other"),
+            "orphan chunk" => harness.CreateContext(1, 2, [1], "other"),
+            "orphan chunk while message has no key" => harness.CreateContext(1, 3, [1]),
+            _ => harness.CreateContext(1, 3, [1], null)
+        };
+        int skippedBeforeProcessing = 0;
+        harness.OnProcessing = _ =>
+        {
+            skippedBeforeProcessing = message.Context.TransactionManager.ReceivedCalls().Count();
+            return Task.CompletedTask;
+        };
+
+        await harness.HandleAsync(context);
+
+        await message.Context.TransactionManager.Received(1).RollbackAsync(null, true);
+        harness.Incarnation.ChunkedMessages.IsEmpty.ShouldBeTrue();
+        harness.Logger.Received(LogLevel.Warning, null, null, 1083, expectedCount: 1);
+        harness.ProcessedContexts.Count.ShouldBe(scenario is "message" or "single chunk" ? 1 : 0);
+        skippedBeforeProcessing.ShouldBe(harness.ProcessedContexts.Count);
+        (context.BufferedChunk != null).ShouldBe(scenario == "first chunk of other message");
+    }
+
+    [Theory]
+    [InlineData(1, Key, false)]
+    [InlineData(-1, Key, false)]
+    [InlineData(-1, Key, true)]
+    [InlineData(-1, "other", false)]
+    [InlineData(-1, "other", true)]
+    [InlineData(-1, null, true)]
+    public async Task HandleAsync_ShouldDiscardOnlyStrayChunk_WhenCommitIsCumulative(int index, string? key, bool isLast)
+    {
+        using ChunkingHarness harness = new(CreateCumulativeConsumer());
+        BufferedChunkedMessage message = harness.OpenMessage(2, 5);
+        ConsumerPipelineContext context = harness.CreateContext(index, 5, new FailingStream(), key, isLast);
+
+        await harness.HandleAsync(context);
+
+        harness.ProcessedContexts.ShouldBeEmpty();
+        context.BufferedChunk.ShouldBeNull();
+        harness.Incarnation.ChunkedMessages.Find(message.Key).ShouldBeSameAs(message);
+        harness.Logger.Received(LogLevel.Warning, null, null, 1084, expectedCount: 1);
+        harness.Logger.DidNotReceive(LogLevel.Warning, null, null, 1083);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task HandleAsync_ShouldDiscardChunkWithNegativeIndex_WhenNoMessageIsBeingReceived(bool isBuffered, bool isLast)
+    {
+        using ChunkingHarness harness = new(CreateCumulativeConsumer(isBuffered));
+        ConsumerPipelineContext context = harness.CreateContext(-1, null, [1], isLast: isLast);
+
+        await harness.HandleAsync(context);
+
+        harness.ProcessedContexts.ShouldBeEmpty();
+        context.BufferedChunk.ShouldBeNull();
+        harness.SequenceStore.ShouldBeEmpty();
+        harness.Logger.Received(LogLevel.Warning, null, null, 1084, expectedCount: 1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked while the message is handled, which is awaited")]
+    public async Task HandleAsync_ShouldLeaveMessageToNextReader_WhenReadingIsStoppingWhileOpenMessageIsBroken(bool isStoppingWhenSkipping)
+    {
+        using ChunkingHarness harness = new(CreateCumulativeConsumer());
+        BufferedChunkedMessage message = harness.OpenMessage(0, 3);
+        ConsumerPipelineContext context = harness.CreateContext(null, null, [1], "other");
+        harness.IsReadingStopping = !isStoppingWhenSkipping;
+        message.Context.TransactionManager.RollbackAsync(null, true).Returns(_ =>
+        {
+            harness.IsReadingStopping = true;
+            return Task.FromResult(true);
+        });
+
+        await harness.HandleAsync(context);
+
+        harness.ProcessedContexts.ShouldBeEmpty();
+        context.BufferedChunk.ShouldBe(new BufferedChunk());
+        harness.Incarnation.ChunkedMessages.IsEmpty.ShouldBe(isStoppingWhenSkipping);
+    }
+
+    [Theory]
+    [InlineData("batch", true)]
+    [InlineData("stream", true)]
+    [InlineData("custom sequence", true)]
+    [InlineData("partitions processed together", true)]
+    [InlineData("custom raw sequence", false)]
+    [InlineData("independent partitions", false)]
+    public async Task HandleAsync_ShouldBufferChunksOnlyWhereMessageMustBeComplete(string scenario, bool isBuffered)
+    {
+        ISequenceReader customReader = Substitute.For<ISequenceReader>();
+        customReader.HandlesRawMessages.Returns(scenario == "custom raw sequence");
+        CumulativeChunkAssemblingConsumer consumer = CreateCumulativeConsumer(scenario == "partitions processed together");
+        using ChunkingHarness harness = new(consumer, scenario.StartsWith("custom", StringComparison.Ordinal) ? [customReader] : []);
+        TestConsumerEndpointConfiguration configuration = new("test")
+        {
+            Batch = scenario == "batch" ? new BatchSettings { Size = 2 } : null,
+            AllowStreaming = scenario == "stream"
+        };
+        ConsumerPipelineContext context = harness.CreateContext(0, 3, new MemoryStream([1]), endpointConfiguration: configuration);
+        harness.OnProcessing = static processedContext => processedContext.Envelope.RawMessage.ReadAllAsync().AsTask();
+
+        await harness.HandleAsync(context);
+
+        (context.BufferedChunk != null).ShouldBe(isBuffered);
+        harness.SequenceStore.OfType<ChunkSequence>().Count().ShouldBe(isBuffered ? 0 : 1);
+    }
+
+    [Theory]
+    [InlineData("message", 1)]
+    [InlineData("single chunk", 1)]
+    [InlineData("first chunk", 0)]
+    [InlineData("first chunk of other message", 0)]
+    [InlineData("orphan chunk", 0)]
+    [InlineData("gap", 0)]
+    public async Task HandleAsync_ShouldAbortPendingSequenceAsIncomplete_WhenChunksAreNotConsecutive(string scenario, int expectedProcessedCount)
+    {
+        using ChunkingHarness harness = new(CreateCumulativeConsumer(false));
+        ChunkSequence sequence = await StartSequenceAsync(harness, 2);
+        ConsumerPipelineContext context = scenario switch
+        {
+            "message" => harness.CreateContext(null, null, [1], "other"),
+            "single chunk" => harness.CreateContext(0, 1, [1], "other"),
+            "first chunk" => harness.CreateContext(0, 5, [1]),
+            "first chunk of other message" => harness.CreateContext(0, 5, [1], "other"),
+            "orphan chunk" => harness.CreateContext(1, 5, [1], "other"),
+            _ => harness.CreateContext(3, 5, [1])
+        };
+
+        await harness.HandleAsync(context);
+
+        sequence.IsAborted.ShouldBeTrue();
+        sequence.AbortReason.ShouldBe(SequenceAbortReason.IncompleteSequence);
+        sequence.Length.ShouldBe(2);
+        harness.ProcessedContexts.Count(processedContext => processedContext == context && processedContext.Sequence == null)
+            .ShouldBe(expectedProcessedCount);
+        harness.SequenceStore.OfType<ChunkSequence>().Any(pendingSequence => pendingSequence == sequence).ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(1, Key, false)]
+    [InlineData(-1, Key, false)]
+    [InlineData(-1, Key, true)]
+    [InlineData(-1, "other", false)]
+    [InlineData(-1, "other", true)]
+    public async Task HandleAsync_ShouldDiscardOnlyStrayChunk_WhenSequenceIsPending(int index, string key, bool isLast)
+    {
+        using ChunkingHarness harness = new(CreateCumulativeConsumer(false));
+        ChunkSequence sequence = await StartSequenceAsync(harness, 3);
+        ConsumerPipelineContext context = harness.CreateContext(index, 5, [1], key, isLast);
+
+        await harness.HandleAsync(context);
+
+        sequence.IsPending.ShouldBeTrue();
+        sequence.Length.ShouldBe(3);
+        context.Sequence.ShouldBeNull();
+        harness.ProcessedContexts.ShouldNotContain(context);
+        harness.Logger.Received(LogLevel.Warning, null, null, 1084, expectedCount: 1);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task HandleAsync_ShouldLogAndDiscardStrayChunk_WhenSequenceIsComplete(int index)
+    {
+        using ChunkingHarness harness = new(CreateCumulativeConsumer(false));
+        ChunkSequence sequence = await StartSequenceAsync(harness, 4);
+
+        // Done by the behaviors that aren't in the pipeline, once the message is processed
+        ((ISequenceImplementation)sequence).CompleteSequencerBehaviorsTask();
+        ((ISequenceImplementation)sequence).NotifyProcessingCompleted();
+
+        await harness.HandleAsync(harness.CreateContext(4, 5, [4]));
+        sequence.IsComplete.ShouldBeTrue();
+        ConsumerPipelineContext context = harness.CreateContext(index, 5, [1]);
+
+        await harness.HandleAsync(context);
+
+        sequence.Length.ShouldBe(5);
+        context.Sequence.ShouldBeNull();
+        harness.ProcessedContexts.ShouldNotContain(context);
+        harness.Logger.Received(LogLevel.Warning, null, null, 1084, expectedCount: 1);
+    }
+
+    [Fact]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task HandleAsync_ShouldDiscardMessage_WhenCustomRawSequenceIsComplete()
+    {
+        ISequence sequence = CreateSequence();
+        sequence.IsComplete.Returns(true);
+        ISequenceReader customReader = Substitute.For<ISequenceReader>();
+        customReader.HandlesRawMessages.Returns(true);
+        customReader.CanHandleAsync(Arg.Any<ConsumerPipelineContext>()).Returns(true);
+        customReader.GetSequenceAsync(Arg.Any<ConsumerPipelineContext>()).Returns(sequence);
+        using ChunkingHarness harness = new(CreateCumulativeConsumer(false), customReader);
+        ConsumerPipelineContext context = harness.CreateContext(null, null, [1]);
+
+        await harness.HandleAsync(context);
+
+        context.Sequence.ShouldBeNull();
+        harness.ProcessedContexts.ShouldBeEmpty();
+        harness.Logger.DidNotReceive(LogLevel.Warning, null);
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldIgnoreRepeatedChunk_WhenSequenceIsPending()
+    {
+        using ChunkingHarness harness = new(CreateCumulativeConsumer(false));
+        ChunkSequence sequence = await StartSequenceAsync(harness, 2);
+
+        await harness.HandleAsync(harness.CreateContext(1, 5, [1]));
+
+        sequence.IsPending.ShouldBeTrue();
+        sequence.LastIndex.ShouldBe(1);
+        harness.Logger.DidNotReceive(LogLevel.Warning, null, null, 1084);
+    }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(1, 3)]
+    public async Task HandleAsync_ShouldNotAbortPendingSequence_WhenConsumerDoesNotAssembleChunks(int? index, int? count)
+    {
+        using ChunkingHarness harness = new(CreateCumulativeConsumer(false));
+        ChunkSequence sequence = await StartSequenceAsync(harness, 1);
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            harness.CreateContext(index, count, [1], "other").Envelope,
+            sequenceStore: harness.SequenceStore,
+            pipeline: [Substitute.For<IConsumerBehavior>()]);
+
+        await harness.HandleAsync(context);
+
+        sequence.IsPending.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task BreakIncompleteMessageAsync_ShouldSkipOpenMessageAndCommitFailedOneWithIt()
+    {
+        using ChunkingHarness harness = new(CreateCumulativeConsumer());
+        BufferedChunkedMessage message = harness.OpenMessage(1, 3);
+        ConsumerPipelineContext context = harness.CreateContext(2, 3, [1]);
+
+        await RawSequencerConsumerBehavior.BreakIncompleteMessageAsync(context).WaitAsync(Timeout, CancellationToken.None);
+
+        await message.Context.TransactionManager.Received(1).RollbackAsync(null, true);
+        message.BrokerMessageIdentifiers.Last().ShouldBe(context.Envelope.BrokerMessageIdentifier);
+        harness.Incarnation.ChunkedMessages.IsEmpty.ShouldBeTrue();
+        harness.Logger.Received(LogLevel.Warning, null, null, 1083, expectedCount: 1);
+    }
+
+    [Fact]
+    public async Task BreakIncompleteMessageAsync_ShouldAbortPendingSequence()
+    {
+        using ChunkingHarness harness = new(CreateCumulativeConsumer(false));
+        ChunkSequence sequence = await StartSequenceAsync(harness, 2);
+
+        await RawSequencerConsumerBehavior.BreakIncompleteMessageAsync(harness.CreateContext(2, 5, [1]))
+            .WaitAsync(Timeout, CancellationToken.None);
+
+        sequence.AbortReason.ShouldBe(SequenceAbortReason.IncompleteSequence);
+    }
+
+    [Theory]
+    [InlineData("nothing to break")]
+    [InlineData("not cumulative commit")]
+    [InlineData("message in sequence")]
+    [InlineData("reading stopping")]
+    public async Task BreakIncompleteMessageAsync_ShouldDoNothing_WhenNoMessageIsBroken(string scenario)
+    {
+        using ChunkingHarness harness = new(scenario == "not cumulative commit" ? null : CreateCumulativeConsumer());
+        BufferedChunkedMessage? message = scenario == "nothing to break" ? null : harness.OpenMessage(1, 3);
+        ConsumerPipelineContext context = harness.CreateContext(2, 3, [1]);
+        harness.IsReadingStopping = scenario == "reading stopping";
+
+        if (scenario == "message in sequence")
+            context.SetSequence(CreateSequence(), false);
+
+        await RawSequencerConsumerBehavior.BreakIncompleteMessageAsync(context).WaitAsync(Timeout, CancellationToken.None);
+
+        harness.Incarnation.ChunkedMessages.IsEmpty.ShouldBe(message == null);
+        message?.Context.TransactionManager.ReceivedCalls().ShouldBeEmpty();
+        harness.Logger.DidNotReceive(LogLevel.Warning, null);
+    }
+
+    // The chunks are read by a subscriber while they are received
+    private static async Task<ChunkSequence> StartSequenceAsync(ChunkingHarness harness, int receivedChunksCount)
+    {
+        harness.OnProcessing = static context => context.Envelope.RawMessage.ReadAllAsync().AsTask();
+
+        for (int i = 0; i < receivedChunksCount; i++)
+        {
+            await harness.HandleAsync(harness.CreateContext(i, 5, [(byte)i]));
+        }
+
+        return harness.SequenceStore.OfType<ChunkSequence>().Single();
+    }
+
+    private static CumulativeChunkAssemblingConsumer CreateCumulativeConsumer(bool alwaysBuffersChunks = true)
+    {
+        CumulativeChunkAssemblingConsumer consumer = RequestHandlingConsumer.CreateSubstitute<CumulativeChunkAssemblingConsumer>();
+        consumer.AlwaysBuffersChunks = alwaysBuffersChunks;
+        return consumer;
+    }
+
     private sealed class FailingStream : MemoryStream
     {
         public override bool CanRead => true;
@@ -444,8 +767,6 @@ public partial class RawSequencerConsumerBehaviorTests
     {
         private readonly RawSequencerConsumerBehavior _behavior;
 
-        private readonly SequenceStore _sequenceStore;
-
         private readonly IServiceProvider _serviceProvider;
 
         private readonly List<ConsumerPipelineContext> _processedContexts = [];
@@ -454,8 +775,10 @@ public partial class RawSequencerConsumerBehaviorTests
 
         private int _nextOffset;
 
-        public ChunkingHarness()
+        public ChunkingHarness(ChunkAssemblingConsumer? consumer = null, params ISequenceReader[] customReaders)
         {
+            Consumer = consumer ?? RequestHandlingConsumer.CreateSubstitute<ChunkAssemblingConsumer>();
+
             IActivityEnricherFactory enricherFactory = Substitute.For<IActivityEnricherFactory>();
             enricherFactory.GetEnricher(Arg.Any<EndpointConfiguration>(), Arg.Any<IServiceProvider>()).Returns(ActivityEnricher);
             _serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services =>
@@ -465,18 +788,20 @@ public partial class RawSequencerConsumerBehaviorTests
                     .WithConnectionToMessageBroker()
                     .Services.AddSingleton(enricherFactory));
             Incarnation = new ChannelIncarnation(Consumer);
-            _sequenceStore = new SequenceStore(Substitute.For<ISilverbackLogger>(), () => IsReadingStopping)
+            SequenceStore = new SequenceStore(Substitute.For<ISilverbackLogger>(), () => IsReadingStopping)
             {
                 Incarnation = Incarnation
             };
             _behavior = new RawSequencerConsumerBehavior(
-                [new ChunkSequenceReader()],
+                [new ChunkSequenceReader(), new BatchSequenceReader(), .. customReaders],
                 new SilverbackLogger<RawSequencerConsumerBehavior>(new MappedLevelsLogger<RawSequencerConsumerBehavior>([], Logger)));
         }
 
         public IBrokerActivityEnricher ActivityEnricher { get; } = Substitute.For<IBrokerActivityEnricher>();
 
-        public ChunkAssemblingConsumer Consumer { get; } = RequestHandlingConsumer.CreateSubstitute<ChunkAssemblingConsumer>();
+        public ChunkAssemblingConsumer Consumer { get; }
+
+        public SequenceStore SequenceStore { get; }
 
         public LoggerSubstitute<RawSequencerConsumerBehavior> Logger { get; } = new(LogLevel.Trace);
 
@@ -495,7 +820,13 @@ public partial class RawSequencerConsumerBehaviorTests
         public ConsumerPipelineContext CreateContext(int? index, int? count, byte[] payload, string? key = Key, bool isLast = false) =>
             CreateContext(index, count, new MemoryStream(payload), key, isLast);
 
-        public ConsumerPipelineContext CreateContext(int? index, int? count, Stream payload, string? key = Key, bool isLast = false)
+        public ConsumerPipelineContext CreateContext(
+            int? index,
+            int? count,
+            Stream payload,
+            string? key = Key,
+            bool isLast = false,
+            TestConsumerEndpointConfiguration? endpointConfiguration = null)
         {
             MessageHeaderCollection headers = [];
 
@@ -509,12 +840,18 @@ public partial class RawSequencerConsumerBehaviorTests
                 headers.Add(DefaultMessageHeaders.IsLastChunk, true);
 
             if (key != null)
+            {
                 headers.Add(ChunkAssemblingConsumer.KeyHeaderName, key);
+                headers.Add(DefaultMessageHeaders.MessageKey, key);
+            }
 
+            TestConsumerEndpoint endpoint = endpointConfiguration == null
+                ? TestConsumerEndpoint.GetDefault()
+                : new TestConsumerEndpoint("test", endpointConfiguration);
             InboundEnvelope envelope = new(
                 payload,
                 headers,
-                TestConsumerEndpoint.GetDefault(),
+                endpoint,
                 Consumer,
                 new TestOffset("test", $"{_nextOffset++}"));
 
@@ -522,17 +859,17 @@ public partial class RawSequencerConsumerBehaviorTests
                 envelope,
                 _serviceProvider,
                 consumer: Consumer,
-                sequenceStore: _sequenceStore,
+                sequenceStore: SequenceStore,
                 pipeline: [_behavior, Substitute.For<IConsumerBehavior>()],
                 stoppingToken: StoppingToken);
         }
 
         // The payload of each chunk is its index
-        public BufferedChunkedMessage OpenMessage(int lastIndex, int? count)
+        public BufferedChunkedMessage OpenMessage(int lastIndex, int? count, string? key = Key)
         {
-            ConsumerPipelineContext context = CreateContext(0, count, [0]);
+            ConsumerPipelineContext context = CreateContext(0, count, [0], key);
             BufferedChunkedMessage message = new(
-                new ChunkedMessageKey("test", Key),
+                new ChunkedMessageKey("test", key),
                 count,
                 context,
                 new SilverbackLogger<RawSequencerConsumerBehavior>(new MappedLevelsLogger<RawSequencerConsumerBehavior>([], Logger)));
@@ -561,6 +898,6 @@ public partial class RawSequencerConsumerBehaviorTests
                 .AsTask()
                 .WaitAsync(Timeout, CancellationToken.None);
 
-        public void Dispose() => _sequenceStore.Dispose();
+        public void Dispose() => SequenceStore.Dispose();
     }
 }

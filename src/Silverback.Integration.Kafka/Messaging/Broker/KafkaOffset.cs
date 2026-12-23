@@ -92,6 +92,12 @@ public sealed record KafkaOffset : IBrokerMessageIdentifier, IComparable<KafkaOf
     public bool IsSpecial => Offset.IsSpecial;
 
     /// <summary>
+    ///     Gets or sets the offset of the last received chunk, if this is the offset of the first chunk of a chunked message processed as a
+    ///     single one. Committing the message commits all its chunks.
+    /// </summary>
+    internal Offset? LastChunkOffset { get; set; }
+
+    /// <summary>
     ///     Gets a value indicating whether the offset has a source channel.
     /// </summary>
     internal bool HasSourceChannel => _sourceChannelInstanceId.HasValue;
@@ -181,6 +187,10 @@ public sealed record KafkaOffset : IBrokerMessageIdentifier, IComparable<KafkaOf
 
     // Keep the originating channel when a tracker advances the position after committing a message
     internal KafkaOffset GetNextOffset() => new(TopicPartition, Offset + 1, _sourceChannelInstanceId);
+
+    // The offset to be committed once the message is processed, which isn't its own if it's a chunked message
+    internal KafkaOffset GetCommitOffset() =>
+        LastChunkOffset is { } lastChunkOffset ? new KafkaOffset(TopicPartition, lastChunkOffset, _sourceChannelInstanceId) : this;
 
     internal TopicPartitionOffset AsTopicPartitionOffset() => new(TopicPartition, Offset);
 }

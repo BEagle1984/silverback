@@ -18,8 +18,9 @@ public sealed record ConsumerChunkSettings : IValidatableSettings
     ///     that the default of the message broker is used (30 minutes for both Kafka and MQTT).
     /// </summary>
     /// <remarks>
-    ///     With MQTT, the timeout elapses only while the client is waiting for the next message, not while it's processing the other ones.
-    ///     When the messages are processed in parallel, this applies to each parallel execution on its own.
+    ///     If the chunks are collected in memory to process the message once it's complete (always with MQTT, depending on the
+    ///     configuration with Kafka), the timeout elapses only while the consumer is waiting for the next message, not while it's
+    ///     processing the other ones. When the messages are processed in parallel, this applies to each parallel execution on its own.
     ///     This setting applies to the chunked messages only. The batches are completed according to the
     ///     <see cref="Batch.BatchSettings.MaxWaitTime" />, while the custom sequences set their own timeout in their constructor.
     /// </remarks>

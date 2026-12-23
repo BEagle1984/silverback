@@ -1027,7 +1027,8 @@ internal static partial class IntegrationLoggerExtensions
 
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when a chunked message is skipped because one of its chunks
-    ///     is missing: another chunk was received instead or the timeout elapsed. The identifier is the one of the first chunk.
+    ///     is missing: another chunk (or, with Kafka, any other message of the partition) was received instead or the timeout elapsed. The
+    ///     identifier is the one of the first chunk.
     /// </summary>
     [LoggerMessage(
         1083,
@@ -1042,7 +1043,8 @@ internal static partial class IntegrationLoggerExtensions
 
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when a single chunk is skipped because it can't be added to
-    ///     any message: it has no key or a negative index, its message isn't being received (anymore) or a later chunk was received already.
+    ///     any message: it has a negative index or (with MQTT) no key, its message isn't being received (anymore) or a later chunk was received
+    ///     already.
     /// </summary>
     [LoggerMessage(
         1084,

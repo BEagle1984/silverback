@@ -56,9 +56,15 @@ public interface IKafkaConsumer : IConsumer
     ///     Seeks the specified partition to the specified offset.
     /// </summary>
     /// <remarks>
-    ///     The new position also becomes the position from which the partition is consumed again when the consumer is restarted and,
-    ///     if the partitions are processed together (see <see cref="KafkaConsumerConfiguration.ProcessPartitionsIndependently" />), when
-    ///     the processing is rolled back. The records already fetched before the seek may still be processed.
+    ///     <para>
+    ///         The new position also becomes the position from which the partition is consumed again when the consumer is restarted and,
+    ///         if the partitions are processed together (see <see cref="KafkaConsumerConfiguration.ProcessPartitionsIndependently" />), when
+    ///         the processing is rolled back. The records already fetched before the seek may still be processed.
+    ///     </para>
+    ///     <para>
+    ///         Seeking back while a chunked message is being received commits the chunks already received once the message starts again from
+    ///         its first chunk. If the consumer is restarted before the message is complete, that message is lost.
+    ///     </para>
     /// </remarks>
     /// <param name="topicPartitionOffset">
     ///     The offset.

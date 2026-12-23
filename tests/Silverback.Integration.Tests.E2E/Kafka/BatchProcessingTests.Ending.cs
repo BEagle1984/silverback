@@ -26,13 +26,11 @@ public partial class BatchProcessingTests
 {
     private static readonly byte[] Chunk = "chunk"u8.ToArray();
 
-    // The processing of the batch, either closed or waiting for the missing chunks of a message, is canceled while its channel is ending, so
+    // The processing of the closed batch is canceled while its channel is ending, so
     // that the batch is consumed again: the message skipped by the error policies in the meantime must not commit it. The channels are told
     // to stop one after the other, and the token passed to the subscribers is canceled only once they all were
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Batch_ShouldNotCommitCanceledBatch_WhenFollowingMessageIsSkippedWhileChannelsAreStopping(bool isBatchClosed)
+    [Fact]
+    public async Task Batch_ShouldNotCommitCanceledBatch_WhenFollowingMessageIsSkippedWhileChannelsAreStopping()
     {
         TimeSpan timeout = TimeSpan.FromSeconds(10);
         TaskCompletionSource[] processingCanceled =
@@ -73,7 +71,7 @@ public partial class BatchProcessingTests
                 .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(2)))
             .AddKafkaClients(clients => clients
                 .WithBootstrapServers("PLAINTEXT://e2e")
-                .AddConsumer(consumer => ConfigureCanceledBatchConsumer(consumer.CommitOffsetEach(1), isBatchClosed)))
+                .AddConsumer(consumer => ConfigureCanceledBatchConsumer(consumer.CommitOffsetEach(1))))
             .AddDelegateSubscriber<IAsyncEnumerable<IInboundEnvelope<BinaryMessage>>, CancellationToken>(HandleBatchAsync)
             .AddSingletonBrokerBehavior(holdingBehavior)
             .AddSingletonBrokerBehavior<FailingMessageConsumerBehavior>());
@@ -85,12 +83,6 @@ public partial class BatchProcessingTests
             await foreach (IInboundEnvelope<BinaryMessage> envelope in batch)
             {
                 partition = envelope.GetKafkaOffset().TopicPartition.Partition.Value;
-                await ReadChunkAsync(envelope.Message!);
-
-                if (isBatchClosed)
-                    continue;
-
-                Interlocked.Increment(ref readyBatchesCount);
                 await ReadChunkAsync(envelope.Message!);
             }
 
@@ -105,7 +97,7 @@ public partial class BatchProcessingTests
 
         foreach (IProducer producer in producers)
         {
-            await producer.RawProduceAsync(Chunk, HeadersHelper.GetChunkHeaders("1", 0, isBatchClosed ? 1 : 3));
+            await producer.RawProduceAsync(Chunk, HeadersHelper.GetChunkHeaders("1", 0, 1));
         }
 
         await AsyncTestingUtil.WaitAsync(() => readyBatchesCount == 2, timeout);
@@ -133,10 +125,8 @@ public partial class BatchProcessingTests
 
     // The offset of a revoked partition can't be committed anymore, but the commit of the discarded message (e.g. a chunk received without the
     // previous ones) could still write it to the client side offset store
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Batch_ShouldNotStoreOffsetOfCanceledBatchClientSide_WhenFollowingChunkIsDiscardedDuringRevocation(bool isBatchClosed)
+    [Fact]
+    public async Task Batch_ShouldNotStoreOffsetOfCanceledBatchClientSide_WhenFollowingChunkIsDiscardedDuringRevocation()
     {
         TimeSpan timeout = TimeSpan.FromSeconds(10);
         LogEventsCollector logEventsCollector = new();
@@ -156,8 +146,7 @@ public partial class BatchProcessingTests
                 .AddConsumer(consumer => ConfigureCanceledBatchConsumer(
                     consumer
                         .DisableOffsetsCommit()
-                        .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory()),
-                    isBatchClosed)))
+                        .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory()))))
             .AddDelegateSubscriber<IAsyncEnumerable<IInboundEnvelope<BinaryMessage>>>(HandleBatchAsync)
             .AddSingletonBrokerBehavior(holdingBehavior));
 
@@ -169,12 +158,6 @@ public partial class BatchProcessingTests
                     throw new TimeoutException("Retry!");
 
                 await ReadChunkAsync(envelope.Message!);
-
-                if (isBatchClosed)
-                    continue;
-
-                batchReady.TrySetResult();
-                await ReadChunkAsync(envelope.Message!);
             }
 
             batchReady.TrySetResult();
@@ -185,7 +168,7 @@ public partial class BatchProcessingTests
 
         KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
         IProducer producer = GetPartitionProducer(0);
-        await producer.RawProduceAsync(Chunk, HeadersHelper.GetChunkHeaders("1", 0, isBatchClosed ? 1 : 3));
+        await producer.RawProduceAsync(Chunk, HeadersHelper.GetChunkHeaders("1", 0, 1));
         await GetPartitionProducer(1).RawProduceAsync(Chunk, HeadersHelper.GetChunkHeaders("1", 0, 1));
         await batchReady.Task.WaitAsync(timeout);
         await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsRetryDelayWaiting, timeout);
@@ -220,11 +203,11 @@ public partial class BatchProcessingTests
         await rebalance.WaitAsync(timeout);
     }
 
-    private static void ConfigureCanceledBatchConsumer(KafkaConsumerConfigurationBuilder consumer, bool isBatchClosed) => consumer
+    private static void ConfigureCanceledBatchConsumer(KafkaConsumerConfigurationBuilder consumer) => consumer
         .WithGroupId(DefaultGroupId)
         .Consume<BinaryMessage>(endpoint => endpoint
             .ConsumeFrom(DefaultTopicName)
-            .EnableBatchProcessing(10, isBatchClosed ? TimeSpan.FromMilliseconds(300) : TimeSpan.FromMinutes(10))
+            .EnableBatchProcessing(10, TimeSpan.FromMilliseconds(300))
             .OnError(policy => policy
                 .Retry(retry => retry.ApplyTo<TimeoutException>().WithInterval(TimeSpan.FromMinutes(1)))
                 .ThenSkip(skip => skip.ApplyTo<InvalidOperationException>())));

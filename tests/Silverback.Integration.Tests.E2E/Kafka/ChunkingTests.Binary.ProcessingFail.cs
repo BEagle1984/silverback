@@ -225,12 +225,11 @@ public partial class ChunkingTests
             () => logEventsCollector.Count(IntegrationLogEvents.SequenceProcessingError.EventId) >= 1,
             TimeSpan.FromSeconds(10));
 
-        // The commit exception is logged once and rethrown to the last chunk of the chunked message, which logs it as fatal, instead of the
-        // failure of the rollback. The batch is instead committed after its last chunked message was added, so no chunk rethrows it.
+        // The commit exception is logged once and rethrown to the last chunk, which logs it as fatal, instead of the failure of the rollback
         logEventsCollector.Count(IntegrationLogEvents.SequenceProcessingError.EventId).ShouldBe(1);
         logEventsCollector.Count(IntegrationLogEvents.RollbackToRetryFailed.EventId).ShouldBe(0);
         logEventsCollector.Count(IntegrationLogEvents.RollbackToSkipFailed.EventId).ShouldBe(0);
-        logEventsCollector.Count(IntegrationLogEvents.ProcessingConsumedMessageFatalError.EventId).ShouldBe(isConsumedInBatch ? 0 : 1);
+        logEventsCollector.Count(IntegrationLogEvents.ProcessingConsumedMessageFatalError.EventId).ShouldBe(1);
         logEventsCollector.ContainsProcessingFatalError(exception =>
                 exception?.GetBaseException() is not InvalidOperationException { Message: "Commit failed." })
             .ShouldBeFalse();

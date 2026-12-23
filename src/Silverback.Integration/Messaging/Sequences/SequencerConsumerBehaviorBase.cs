@@ -65,6 +65,7 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
 
         if (sequenceReader == null)
         {
+            await BreakPendingSequencesAsync(context).ConfigureAwait(false);
             await next(context, cancellationToken).ConfigureAwait(false);
             return;
         }
@@ -120,6 +121,32 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
 
     private protected static bool IsStoppingOrReadingCanceled(ConsumerPipelineContext context, CancellationToken cancellationToken) =>
         cancellationToken.IsCancellationRequested || context.SequenceStore is SequenceStore { IsReadingCanceled: true };
+
+    /// <summary>
+    ///     Aborts the pending sequences that the message breaks, not being part of any sequence.
+    /// </summary>
+    /// <param name="context">
+    ///     The context of the message.
+    /// </param>
+    /// <returns>
+    ///     A <see cref="ValueTask" /> representing the asynchronous operation.
+    /// </returns>
+    private protected virtual ValueTask BreakPendingSequencesAsync(ConsumerPipelineContext context) => default;
+
+    /// <summary>
+    ///     Checks whether the message can be added to its sequence, aborting the sequence that the message breaks.
+    /// </summary>
+    /// <param name="context">
+    ///     The context of the message.
+    /// </param>
+    /// <param name="sequence">
+    ///     The sequence that the message belongs to, or an <see cref="IncompleteSequence" /> if its beginning is missing.
+    /// </param>
+    /// <returns>
+    ///     <c>true</c> if the message can be handled, or <c>false</c> if it must be skipped.
+    /// </returns>
+    private protected virtual ValueTask<bool> TryContinueSequenceAsync(ConsumerPipelineContext context, ISequence sequence) =>
+        ValueTask.FromResult(true);
 
     private static void MonitorProcessingTaskPrematureCompletion(
         ChannelIncarnation incarnation,
@@ -337,6 +364,9 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
     private async Task<ISequence?> GetSequenceAsync(ConsumerPipelineContext context, ISequenceReader sequenceReader)
     {
         ISequence sequence = await sequenceReader.GetSequenceAsync(context).ConfigureAwait(false);
+
+        if (!await TryContinueSequenceAsync(context, sequence).ConfigureAwait(false))
+            return null;
 
         // The message belongs to a complete sequence (e.g. a duplicated chunk): skip it. A batch is instead complete only if it was
         // completed (e.g. by its max wait time) after the reader returned it: the message is refused and added to the next batch.

@@ -15,6 +15,9 @@ internal sealed class KafkaMovePolicyMessageEnricher : IMovePolicyMessageEnriche
         KafkaConsumerEndpoint consumerEndpoint = (KafkaConsumerEndpoint)inboundEnvelope.Endpoint;
         KafkaOffset offset = (KafkaOffset)inboundEnvelope.BrokerMessageIdentifier;
 
+        // The offset in the source topic, which is meaningless in the target one
+        outboundEnvelope.Headers.Remove(KafkaMessageHeaders.FirstChunkOffset);
+
         outboundEnvelope.Headers.AddOrReplace(KafkaMessageHeaders.SourceTopic, consumerEndpoint.TopicPartition.Topic);
         outboundEnvelope.Headers.AddOrReplace(KafkaMessageHeaders.SourceConsumerGroupId, consumer.Configuration.GroupId);
 

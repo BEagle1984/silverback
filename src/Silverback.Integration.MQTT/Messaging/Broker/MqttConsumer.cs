@@ -102,6 +102,9 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>, IChunkAssemblingCon
     /// <inheritdoc cref="Consumer{TIdentifier}.EndpointsConfiguration" />
     public new IReadOnlyCollection<MqttConsumerEndpointConfiguration> EndpointsConfiguration => Configuration.ConsumerEndpoints;
 
+    /// <inheritdoc cref="IChunkAssemblingConsumer.AlwaysBuffersChunks" />
+    bool IChunkAssemblingConsumer.AlwaysBuffersChunks => true;
+
     internal bool IsRunning => IsStartedAndNotStopping();
 
     /// <inheritdoc cref="IChunkAssemblingConsumer.GetChunkedMessageKey" />
@@ -117,7 +120,8 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>, IChunkAssemblingCon
     }
 
     /// <inheritdoc cref="IChunkAssemblingConsumer.GroupChunks" />
-    void IChunkAssemblingConsumer.GroupChunks(IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers)
+    IReadOnlyCollection<IBrokerMessageIdentifier> IChunkAssemblingConsumer.GroupChunks(
+        IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers)
     {
         List<ConsumedApplicationMessage> chunks = [];
 
@@ -129,6 +133,8 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>, IChunkAssemblingCon
 
         if (chunks.Count > 0)
             chunks[0].Channel.SetChunks(chunks);
+
+        return brokerMessageIdentifiers;
     }
 
     internal async Task<ConsumerPipelineContext> HandleMessageAsync(ConsumedApplicationMessage message, ISequenceStore sequenceStore)

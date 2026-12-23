@@ -51,6 +51,22 @@ public class BufferedChunkedMessagesTests
     }
 
     [Fact]
+    public void FindBySource_ShouldReturnMessageWithSameSource()
+    {
+        BufferedChunkedMessages messages = new();
+        messages.FindBySource("topic1").ShouldBeNull();
+        BufferedChunkedMessage message1 = CreateMessage("topic1", "key");
+        BufferedChunkedMessage message2 = CreateMessage("topic2", "key");
+
+        messages.Add(message1);
+        messages.Add(message2);
+
+        messages.FindBySource("topic1").ShouldBeSameAs(message1);
+        messages.FindBySource("topic2").ShouldBeSameAs(message2);
+        messages.FindBySource("topic3").ShouldBeNull();
+    }
+
+    [Fact]
     public async Task WaitAsync_ShouldReduceRemainingTimeOfAllMessagesByWaitedTime_WhenTaskCompletes()
     {
         BufferedChunkedMessages messages = new();

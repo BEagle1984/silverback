@@ -8,11 +8,18 @@ using Silverback.Messaging.Messages;
 namespace Silverback.Messaging.Sequences.Chunking;
 
 /// <summary>
-///     Implemented by the consumers whose chunked messages are collected in memory and processed once complete (see
-///     <see cref="BufferedChunkedMessage" />), instead of being streamed as a <see cref="ChunkSequence" />.
+///     Implemented by the consumers whose chunked messages can be collected in memory and processed once complete (see
+///     <see cref="BufferedChunkedMessage" />), instead of being processed while their chunks are received (see
+///     <see cref="ChunkSequence" />).
 /// </summary>
 internal interface IChunkAssemblingConsumer
 {
+    /// <summary>
+    ///     Gets a value indicating whether all the chunked messages are collected in memory, regardless of the endpoint that they are
+    ///     consumed from.
+    /// </summary>
+    bool AlwaysBuffersChunks { get; }
+
     /// <summary>
     ///     Gets the key matching the chunks of the same message.
     /// </summary>
@@ -30,5 +37,8 @@ internal interface IChunkAssemblingConsumer
     /// <param name="brokerMessageIdentifiers">
     ///     The identifiers of all the received chunks of the message, in the order they were received.
     /// </param>
-    void GroupChunks(IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers);
+    /// <returns>
+    ///     The identifiers to be used to commit the message.
+    /// </returns>
+    IReadOnlyCollection<IBrokerMessageIdentifier> GroupChunks(IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers);
 }

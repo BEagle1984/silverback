@@ -108,6 +108,18 @@ public sealed class KafkaMovePolicyMessageEnricherTests : IDisposable
     }
 
     [Fact]
+    public void Enrich_ShouldRemoveOffsetOfFirstChunk()
+    {
+        InboundEnvelope inboundEnvelope = new(Stream.Null, null, _consumerEndpoint, _consumer, new KafkaOffset("source-topic", 3, 42));
+        OutboundEnvelope outboundEnvelope = CreateOutboundEnvelope();
+        outboundEnvelope.Headers.Add(KafkaMessageHeaders.FirstChunkOffset, 40);
+
+        new KafkaMovePolicyMessageEnricher().Enrich(inboundEnvelope, outboundEnvelope, new InvalidOperationException("test"));
+
+        outboundEnvelope.Headers.Contains(KafkaMessageHeaders.FirstChunkOffset).ShouldBeFalse();
+    }
+
+    [Fact]
     public void Enrich_ShouldReplaceExistingHeaders()
     {
         InboundEnvelope inboundEnvelope = new(
