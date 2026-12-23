@@ -44,7 +44,7 @@ public class FatalExceptionLoggerConsumerBehavior : IConsumerBehavior
         }
         catch (Exception ex)
         {
-            _logger.LogProcessingFatalError(context.Envelope, ex);
+            _logger.LogProcessingFatalError(context.MessageContext.Envelope, ex);
 
             throw new ConsumerPipelineFatalException("Fatal error occurred processing the consumed message.", ex);
         }

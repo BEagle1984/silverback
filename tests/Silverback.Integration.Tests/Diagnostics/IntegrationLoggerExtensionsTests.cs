@@ -73,7 +73,13 @@ public class IntegrationLoggerExtensionsTests
         [nameof(IntegrationLoggerExtensions.LogRollbackAfterFailureFailed)] =
             (logger, arguments) => logger.LogRollbackAfterFailureFailed(arguments.InboundEnvelope, new InvalidOperationException()),
         [nameof(IntegrationLoggerExtensions.LogInvalidMessageConsumed)] =
-            (logger, arguments) => logger.LogInvalidMessageConsumed(arguments.InboundEnvelope, "[error messages]")
+            (logger, arguments) => logger.LogInvalidMessageConsumed(arguments.InboundEnvelope, "[error messages]"),
+        [nameof(IntegrationLoggerExtensions.LogIncompleteChunkedMessageSkipped)] =
+            (logger, arguments) => logger.LogIncompleteChunkedMessageSkipped(arguments.InboundEnvelope, 1),
+        [nameof(IntegrationLoggerExtensions.LogStrayChunkSkipped)] =
+            (logger, arguments) => logger.LogStrayChunkSkipped(arguments.InboundEnvelope, 1),
+        [nameof(IntegrationLoggerExtensions.LogIncompleteChunkedMessageDiscardError)] =
+            (logger, arguments) => logger.LogIncompleteChunkedMessageDiscardError(arguments.InboundEnvelope, new InvalidOperationException())
     };
 
     private readonly LoggerSubstitute<IntegrationLoggerExtensionsTests> _loggerSubstitute;
@@ -766,6 +772,63 @@ public class IntegrationLoggerExtensionsTests
             null,
             "Invalid message consumed: [error messages] | EndpointName: test, BrokerMessageId: 42",
             1082);
+    }
+
+    [Fact]
+    public void LogIncompleteChunkedMessageSkipped_ShouldLog()
+    {
+        InboundEnvelope envelope = new(
+            Stream.Null,
+            null,
+            TestConsumerEndpoint.GetDefault(),
+            Substitute.For<IConsumer>(),
+            new TestOffset("a", "42"));
+
+        _silverbackLogger.LogIncompleteChunkedMessageSkipped(envelope, 3);
+
+        _loggerSubstitute.Received(
+            LogLevel.Warning,
+            null,
+            "Skipped incomplete chunked message | LastChunkIndex: 3, EndpointName: test, BrokerMessageId: 42",
+            1083);
+    }
+
+    [Fact]
+    public void LogStrayChunkSkipped_ShouldLog()
+    {
+        InboundEnvelope envelope = new(
+            Stream.Null,
+            null,
+            TestConsumerEndpoint.GetDefault(),
+            Substitute.For<IConsumer>(),
+            new TestOffset("a", "42"));
+
+        _silverbackLogger.LogStrayChunkSkipped(envelope, 3);
+
+        _loggerSubstitute.Received(
+            LogLevel.Warning,
+            null,
+            "Skipped chunk not belonging to any message being received | ChunkIndex: 3, EndpointName: test, BrokerMessageId: 42",
+            1084);
+    }
+
+    [Fact]
+    public void LogIncompleteChunkedMessageDiscardError_ShouldLog()
+    {
+        InboundEnvelope envelope = new(
+            Stream.Null,
+            null,
+            TestConsumerEndpoint.GetDefault(),
+            Substitute.For<IConsumer>(),
+            new TestOffset("a", "42"));
+
+        _silverbackLogger.LogIncompleteChunkedMessageDiscardError(envelope, new InvalidOperationException());
+
+        _loggerSubstitute.Received(
+            LogLevel.Error,
+            typeof(InvalidOperationException),
+            "Error occurred discarding incomplete chunked message | EndpointName: test, BrokerMessageId: 42",
+            1085);
     }
 
     [Fact]

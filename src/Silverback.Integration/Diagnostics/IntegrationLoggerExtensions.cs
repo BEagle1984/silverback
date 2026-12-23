@@ -360,6 +360,45 @@ internal static partial class IntegrationLoggerExtensions
             exception);
     }
 
+    public static void LogIncompleteChunkedMessageSkipped(this ISilverbackLogger logger, IInboundEnvelope envelope, int lastChunkIndex)
+    {
+        if (!logger.IsEnabled(IntegrationLogEvents.IncompleteChunkedMessageSkipped))
+            return;
+
+        IncompleteChunkedMessageSkipped(
+            logger.InnerLogger,
+            lastChunkIndex,
+            envelope.Endpoint.DisplayName,
+            envelope.BrokerMessageIdentifier.ToLogString());
+    }
+
+    public static void LogStrayChunkSkipped(this ISilverbackLogger logger, IInboundEnvelope envelope, int chunkIndex)
+    {
+        if (!logger.IsEnabled(IntegrationLogEvents.StrayChunkSkipped))
+            return;
+
+        StrayChunkSkipped(
+            logger.InnerLogger,
+            chunkIndex,
+            envelope.Endpoint.DisplayName,
+            envelope.BrokerMessageIdentifier.ToLogString());
+    }
+
+    public static void LogIncompleteChunkedMessageDiscardError(
+        this ISilverbackLogger logger,
+        IInboundEnvelope envelope,
+        Exception exception)
+    {
+        if (!logger.IsEnabled(IntegrationLogEvents.IncompleteChunkedMessageDiscardError))
+            return;
+
+        IncompleteChunkedMessageDiscardError(
+            logger.InnerLogger,
+            envelope.Endpoint.DisplayName,
+            envelope.BrokerMessageIdentifier.ToLogString(),
+            exception);
+    }
+
     public static void LogStoringIntoOutbox(this ISilverbackLogger logger, IOutboundEnvelope envelope) =>
         StoringIntoOutbox(
             logger.InnerLogger,
@@ -985,6 +1024,47 @@ internal static partial class IntegrationLoggerExtensions
         string validationErrors,
         string endpointName,
         string brokerMessageId);
+
+    /// <summary>
+    ///     Gets the <see cref="LogEvent" /> representing the log that is written when a chunked message is skipped because one of its chunks
+    ///     is missing: another chunk was received instead or the timeout elapsed. The identifier is the one of the first chunk.
+    /// </summary>
+    [LoggerMessage(
+        1083,
+        LogLevel.Warning,
+        "Skipped incomplete chunked message | LastChunkIndex: {LastChunkIndex}, EndpointName: {EndpointName}, BrokerMessageId: {BrokerMessageId}",
+        EventName = "Silverback.Integration_IncompleteChunkedMessageSkipped")]
+    private static partial void IncompleteChunkedMessageSkipped(
+        ILogger logger,
+        int lastChunkIndex,
+        string endpointName,
+        string brokerMessageId);
+
+    /// <summary>
+    ///     Gets the <see cref="LogEvent" /> representing the log that is written when a single chunk is skipped because it can't be added to
+    ///     any message: it has no key or a negative index, its message isn't being received (anymore) or a later chunk was received already.
+    /// </summary>
+    [LoggerMessage(
+        1084,
+        LogLevel.Warning,
+        "Skipped chunk not belonging to any message being received | ChunkIndex: {ChunkIndex}, EndpointName: {EndpointName}, BrokerMessageId: {BrokerMessageId}",
+        EventName = "Silverback.Integration_StrayChunkSkipped")]
+    private static partial void StrayChunkSkipped(ILogger logger, int chunkIndex, string endpointName, string brokerMessageId);
+
+    /// <summary>
+    ///     Gets the <see cref="LogEvent" /> representing the log that is written when an error occurs skipping or rolling back an incomplete
+    ///     chunked message. The identifier is the one of the first chunk.
+    /// </summary>
+    [LoggerMessage(
+        1085,
+        LogLevel.Error,
+        "Error occurred discarding incomplete chunked message | EndpointName: {EndpointName}, BrokerMessageId: {BrokerMessageId}",
+        EventName = "Silverback.Integration_IncompleteChunkedMessageDiscardError")]
+    private static partial void IncompleteChunkedMessageDiscardError(
+        ILogger logger,
+        string endpointName,
+        string brokerMessageId,
+        Exception exception);
 
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when trying to connect an endpoint

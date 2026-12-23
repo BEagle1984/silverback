@@ -16,6 +16,7 @@ using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Diagnostics;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Tests.Logging;
 using Silverback.Tests.Types;
 using Xunit;
@@ -69,6 +70,25 @@ public class FatalExceptionLoggerConsumerBehaviorTests
         }
 
         _loggerSubstitute.Received(LogLevel.Critical, typeof(InvalidCastException));
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldLogEnvelopeOfFirstChunk_WhenProcessingAssembledMessage()
+    {
+        ConsumerPipelineContext firstContext = ConsumerPipelineContextHelper.CreateSubstitute(identifier: new TestOffset("test", "1"));
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(identifier: new TestOffset("test", "2"));
+        context.ChunkedMessage = new BufferedChunkedMessage(new ChunkedMessageKey("test", "key"), 2, firstContext, _logger);
+
+        await Should.ThrowAsync<ConsumerPipelineFatalException>(async () =>
+            await new FatalExceptionLoggerConsumerBehavior(_logger).HandleAsync(
+                context,
+                (_, _) => throw new InvalidCastException(),
+                CancellationToken.None));
+
+        const string expectedMessage =
+            "Fatal error occurred processing consumed message; the client will be disconnected, unless the consumer was already stopped | " +
+            "EndpointName: test, BrokerMessageId: 1";
+        _loggerSubstitute.Received(LogLevel.Critical, typeof(InvalidCastException), expectedMessage);
     }
 
     [Fact]

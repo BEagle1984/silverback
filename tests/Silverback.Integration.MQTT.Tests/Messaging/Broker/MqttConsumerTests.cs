@@ -24,6 +24,7 @@ using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Messaging.Messages;
+using Silverback.Tests.Integration.Mqtt.TestTypes;
 using Silverback.Tests.Logging;
 using Silverback.Tests.Types.Domain;
 using Xunit;
@@ -249,7 +250,7 @@ public partial class MqttConsumerTests
             client,
             configuration,
             behaviors,
-            ServiceProviderHelper.GetSubstitute(),
+            MqttServiceProviderHelper.GetSubstitute(),
             new SilverbackLogger<MqttConsumer>(new MappedLevelsLogger<MqttConsumer>([], loggerSubstitute)));
 
         await client.ConnectAsync();
@@ -989,7 +990,7 @@ public partial class MqttConsumerTests
             client,
             configuration,
             behaviors,
-            ServiceProviderHelper.GetSubstitute(),
+            MqttServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<MqttConsumer>>());
 
         // The native client connects in the background and can notify it before the client is initialized
@@ -1028,7 +1029,7 @@ public partial class MqttConsumerTests
             client,
             configuration,
             behaviors,
-            ServiceProviderHelper.GetSubstitute(),
+            MqttServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<MqttConsumer>>());
 
         consumer.DisposeFromFinalizer();
@@ -1134,7 +1135,7 @@ public partial class MqttConsumerTests
                 Client,
                 configuration,
                 behaviors,
-                ServiceProviderHelper.GetSubstitute(),
+                MqttServiceProviderHelper.GetSubstitute(),
                 Substitute.For<ISilverbackLogger<MqttConsumer>>());
         }
 
@@ -1342,7 +1343,7 @@ public partial class MqttConsumerTests
                 Client,
                 configuration,
                 behaviors,
-                ServiceProviderHelper.GetSubstitute(),
+                MqttServiceProviderHelper.GetSubstitute(),
                 Substitute.For<ISilverbackLogger<MqttConsumer>>());
 
             // Added after the consumer, which updates its status in its own handler
@@ -1600,7 +1601,7 @@ public partial class MqttConsumerTests
                 Client,
                 configuration,
                 behaviors,
-                ServiceProviderHelper.GetSubstitute(),
+                MqttServiceProviderHelper.GetSubstitute(),
                 Substitute.For<ISilverbackLogger<MqttConsumer>>());
         }
 

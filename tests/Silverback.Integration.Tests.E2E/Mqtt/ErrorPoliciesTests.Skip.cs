@@ -229,7 +229,7 @@ public partial class ErrorPoliciesTests
         await chunkedProducer.RawProduceAsync(chunks[0], GetRawChunkHeaders("chunked", 0, chunks.Length));
         await AsyncTestingUtil.WaitAsync(() => DefaultClientSession.GetPendingMessagesCount("e2e/chunked") == 1);
 
-        // Not deserializable: skipped before reaching the sequencer, which would abort the incomplete chunked message
+        // Not deserializable: skipped
         await skipProducer.RawProduceAsync("not json"u8.ToArray());
 
         // The skipped message is acknowledged right away, while the chunked message is incomplete

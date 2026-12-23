@@ -19,6 +19,7 @@ using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Messaging.Sequences;
+using Silverback.Tests.Integration.Mqtt.TestTypes;
 using Silverback.Tests.Types;
 using Xunit;
 
@@ -144,7 +145,7 @@ public class MqttMessageIdentifiersTrackerTests
             client,
             client.Configuration,
             behaviors,
-            ServiceProviderHelper.GetSubstitute(),
+            MqttServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<MqttConsumer>>());
     }
 

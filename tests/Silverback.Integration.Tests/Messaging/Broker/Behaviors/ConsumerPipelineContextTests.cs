@@ -13,6 +13,7 @@ using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Tests.Types;
 using Xunit;
 
@@ -275,6 +276,53 @@ public class ConsumerPipelineContextTests
 
         identifiers.ShouldBe([envelopeIdentifier, sequenceIdentifier, pendingSequenceIdentifier], ignoreOrder: true);
         sequence.Received(1).GetRollbackIdentifiers();
+    }
+
+    [Fact]
+    public void MessageContext_ShouldReturnContextOfFirstChunk_WhenMessageWasAssembled()
+    {
+        ConsumerPipelineContext firstContext = ConsumerPipelineContextHelper.CreateSubstitute();
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
+        context.MessageContext.ShouldBeSameAs(context);
+
+        context.ChunkedMessage = new BufferedChunkedMessage(
+            new ChunkedMessageKey("topic", "key"),
+            2,
+            firstContext,
+            Substitute.For<ISilverbackLogger>());
+
+        context.MessageContext.ShouldBeSameAs(firstContext);
+    }
+
+    [Fact]
+    public void GetIdentifiers_ShouldReturnAllChunks_WhenMessageWasAssembled()
+    {
+        TestOffset[] identifiers = [new("topic", "1"), new("topic", "3")];
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(identifier: identifiers[0]);
+        BufferedChunkedMessage message = new(new ChunkedMessageKey("topic", "key"), 2, context, Substitute.For<ISilverbackLogger>());
+        message.Add(new BufferedChunk(message, 0, []), identifiers[0]);
+        message.Add(new BufferedChunk(message, 1, []), identifiers[1]);
+
+        context.ChunkedMessage = message;
+
+        context.GetCommitIdentifiers().ShouldBe(identifiers);
+        context.GetRollbackIdentifiers().ShouldBe(identifiers, ignoreOrder: true);
+    }
+
+    [Fact]
+    public void GetCommitIdentifiers_ShouldReturnWholeSequence_WhenStartedByAssembledMessage()
+    {
+        TestOffset[] identifiers = [new("topic", "1"), new("topic", "2"), new("topic", "3")];
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(identifier: identifiers[0]);
+        BufferedChunkedMessage message = new(new ChunkedMessageKey("topic", "key"), 2, context, Substitute.For<ISilverbackLogger>());
+        message.Add(new BufferedChunk(message, 0, []), identifiers[0]);
+        message.Add(new BufferedChunk(message, 1, []), identifiers[1]);
+        context.ChunkedMessage = message;
+        ISequence sequence = Substitute.For<ISequence>();
+        sequence.GetCommitIdentifiers().Returns(identifiers);
+        context.SetSequence(sequence, true);
+
+        context.GetCommitIdentifiers().ShouldBe(identifiers);
     }
 
     private static ConsumerPipelineContext CreateContext() => new(

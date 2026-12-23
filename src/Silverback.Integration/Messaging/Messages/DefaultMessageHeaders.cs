@@ -97,6 +97,11 @@ public static class DefaultMessageHeaders
     internal const string MessageKey = InternalHeadersPrefix + "message-key";
 
     /// <summary>
+    ///     The identifier of the chunked message, set by MQTT only.
+    /// </summary>
+    internal const string ChunkMessageId = "x-chunk-message-id";
+
+    /// <summary>
     ///     The header containing the serialized endpoint stored in the outbox.
     /// </summary>
     internal const string SerializedEndpoint = InternalHeadersPrefix + "serialized-endpoint";

@@ -17,6 +17,7 @@ using Silverback.Messaging.Diagnostics;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Batch;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Tests.Integration.TestTypes;
 using Silverback.Tests.Types;
 using Xunit;
@@ -381,15 +382,26 @@ public class SequencerConsumerBehaviorTests
         behavior.SortIndex.ShouldBe(BrokerBehaviorsSortIndexes.Consumer.Sequencer);
     }
 
-    [Fact]
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
-    public async Task HandleAsync_ShouldCallNextAndAbortPendingSequences_WhenNoReaderCanHandleMessage()
+    public async Task HandleAsync_ShouldCallNextAndAbortPendingSequencesUnlessChunked_WhenNoReaderCanHandleMessage(bool isChunked)
     {
         ISequenceStore sequenceStore = Substitute.For<ISequenceStore>();
         ISequence pendingSequence1 = CreateSequence("pending-1", AddToSequenceResult.Success(1));
         ISequence pendingSequence2 = CreateSequence("pending-2", AddToSequenceResult.Success(1));
         sequenceStore.GetPendingSequences().Returns([pendingSequence1, pendingSequence2]);
         using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(sequenceStore: sequenceStore);
+
+        if (isChunked)
+        {
+            context.ChunkedMessage = new BufferedChunkedMessage(
+                new ChunkedMessageKey("topic", "key"),
+                2,
+                context,
+                Substitute.For<ISilverbackLogger>());
+        }
 
         ISequenceReader sequenceReader = Substitute.For<ISequenceReader>();
         sequenceReader.CanHandleAsync(context).Returns(false);
@@ -406,11 +418,11 @@ public class SequencerConsumerBehaviorTests
             },
             CancellationToken.None).AsTask().WaitAsync(Timeout);
 
-        // A message that doesn't belong to a sequence interrupts the pending sequences, which can't be completed anymore
+        // A message that doesn't belong to a sequence interrupts the pending sequences, which can't be completed anymore, unless it's chunked
         nextContext.ShouldBeSameAs(context);
         await sequenceReader.DidNotReceive().GetSequenceAsync(Arg.Any<ConsumerPipelineContext>());
-        await pendingSequence1.Received(1).AbortAsync(SequenceAbortReason.IncompleteSequence);
-        await pendingSequence2.Received(1).AbortAsync(SequenceAbortReason.IncompleteSequence);
+        await pendingSequence1.Received(isChunked ? 0 : 1).AbortAsync(SequenceAbortReason.IncompleteSequence);
+        await pendingSequence2.Received(isChunked ? 0 : 1).AbortAsync(SequenceAbortReason.IncompleteSequence);
     }
 
     [Fact]

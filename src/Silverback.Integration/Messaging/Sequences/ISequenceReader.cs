@@ -24,6 +24,11 @@ public interface ISequenceReader
     ///     Gets a value indicating whether this reader handles the raw messages, before they are being
     ///     deserialized, decrypted, etc.
     /// </summary>
+    /// <remarks>
+    ///     The custom readers handling the raw messages aren't supported with MQTT. The readers are shared by all the consumers: if an
+    ///     application consumes from MQTT as well, its startup fails with a <see cref="BrokerConfigurationException" />, even if the
+    ///     reader handles only the messages of another broker.
+    /// </remarks>
     bool HandlesRawMessages { get; }
 
     /// <summary>

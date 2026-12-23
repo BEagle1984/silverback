@@ -13,6 +13,7 @@ using MQTTnet;
 using MQTTnet.Packets;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker.Behaviors;
+using Silverback.Messaging.Headers;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
 using Silverback.Util;
@@ -28,6 +29,11 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
 
     private readonly ConsumerChannel[] _channels;
 
+    // The user properties are read before the custom header names are mapped back to the default ones
+    private readonly string _customChunkIndexHeaderName;
+
+    private readonly string _customMessageKeyHeaderName;
+
     private readonly System.Threading.Lock _restartLock = new();
 
     private int _nextChannelIndex;
@@ -36,7 +42,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
 
     private int _stopGeneration; // Incremented by every stop, to skip the restarts after a rollback that were overtaken by a stop
 
-    public ConsumerChannelsManager(MqttConsumer consumer, ISilverbackLogger logger)
+    public ConsumerChannelsManager(MqttConsumer consumer, ICustomHeadersMappings customHeadersMappings, ISilverbackLogger logger)
         : base(consumer, logger)
     {
         _consumer = Check.NotNull(consumer);
@@ -47,6 +53,16 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
             .. Enumerable.Range(0, consumer.Configuration.MaxDegreeOfParallelism)
                 .Select(index => new ConsumerChannel(consumer.Configuration.BackpressureLimit, index, logger))
         ];
+
+        MessageHeaderCollection chunkHeaders =
+        [
+            new MessageHeader(DefaultMessageHeaders.ChunkIndex, ""),
+            new MessageHeader(DefaultMessageHeaders.MessageKey, "")
+        ];
+
+        Check.NotNull(customHeadersMappings).Apply(chunkHeaders);
+        _customChunkIndexHeaderName = chunkHeaders[0].Name;
+        _customMessageKeyHeaderName = chunkHeaders[1].Name;
 
         consumer.Client.MessageReceived.AddHandler(OnMessageReceivedAsync);
     }
@@ -174,6 +190,15 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
             context = await RethrowAcknowledgmentFailureAsync(consumedMessage.TaskCompletionSource.Task).ConfigureAwait(false);
         }
 
+        if (context.BufferedChunk != null)
+        {
+            channel.DeferBuffered(consumedMessage);
+            return;
+        }
+
+        // The last chunk shares the outcome of the message it completed
+        context = context.MessageContext;
+
         ConsumerChannel.PendingState state = channel.Defer(consumedMessage, out int replayCount);
 
         // The message wasn't added to the sequence because it was aborted (or it was added right before the abort): await the
@@ -218,6 +243,9 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
                 return;
         }
     }
+
+    private static string? GetUserProperty(MqttApplicationMessage applicationMessage, string name) =>
+        applicationMessage.UserProperties?.FirstOrDefault(property => property.Name == name)?.ReadValueAsString();
 
     private static void ThrowAndPutBackIfStopping(ConsumerChannel channel, ConsumedApplicationMessage consumedMessage)
     {
@@ -332,19 +360,38 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
         return true;
     }
 
+    private string? GetChunkedMessageKey(MqttApplicationMessage applicationMessage)
+    {
+        if (!_consumer.Configuration.AreHeadersSupported)
+            return null;
+
+        string? chunkMessageId = GetUserProperty(applicationMessage, MqttMessageHeaders.ChunkMessageId);
+
+        if (chunkMessageId != null)
+            return chunkMessageId;
+
+        // The message key is set for the messages that aren't chunked as well, which can be processed in parallel
+        bool isChunk = GetUserProperty(applicationMessage, DefaultMessageHeaders.ChunkIndex) != null ||
+                       GetUserProperty(applicationMessage, _customChunkIndexHeaderName) != null;
+
+        if (!isChunk)
+            return null;
+
+        return GetUserProperty(applicationMessage, DefaultMessageHeaders.MessageKey) ??
+               GetUserProperty(applicationMessage, _customMessageKeyHeaderName);
+    }
+
     private ConsumerChannel GetChannel(MqttApplicationMessage applicationMessage)
     {
         if (_channels.Length == 1)
             return _channels[0];
 
         // All the chunks of a message must be processed in order by the same channel
-        MqttUserProperty? chunkMessageIdProperty = _consumer.Configuration.AreHeadersSupported
-            ? applicationMessage.UserProperties?.FirstOrDefault(property => property.Name == MqttMessageHeaders.ChunkMessageId)
-            : null;
+        string? chunkedMessageKey = GetChunkedMessageKey(applicationMessage);
 
-        if (chunkMessageIdProperty != null)
+        if (chunkedMessageKey != null)
         {
-            uint hash = (uint)StringComparer.Ordinal.GetHashCode(chunkMessageIdProperty.ReadValueAsString());
+            uint hash = (uint)StringComparer.Ordinal.GetHashCode(chunkedMessageKey);
             return _channels[hash % (uint)_channels.Length];
         }
 

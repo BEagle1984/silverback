@@ -19,6 +19,10 @@ In other words, if your producers propagate tracing context (which Silverback al
 > [!Important]
 > This works out of the box with Kafka and MQTT 5 (leveraging user properties), while previous MQTT versions don't support custom headers and therefore can't propagate the trace context.
 
+## Chunked Messages
+
+With MQTT, a [chunked message](xref:consuming-chunking) is processed in its own `Activity`, started when its last chunk is received as a child of the consume activity of its first chunk. The consume activities of the other chunks have no further work attached.
+
 ## Batch Processing
 
 When consuming a batch (see <xref:batch-processing>), each message carries its own trace context. While the subscriber enumerates the batch, Silverback updates the current `Activity` to continue the trace of the message being enumerated, so that any work performed while handling that message becomes part of its trace.

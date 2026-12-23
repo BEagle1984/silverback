@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Sergio Aquilini
+// This code is licensed under MIT license (see LICENSE file for details)
+
+using System.Collections.Generic;
+using Silverback.Messaging.Broker;
+using Silverback.Messaging.Messages;
+
+namespace Silverback.Messaging.Sequences.Chunking;
+
+/// <summary>
+///     Implemented by the consumers whose chunked messages are collected in memory and processed once complete (see
+///     <see cref="BufferedChunkedMessage" />), instead of being streamed as a <see cref="ChunkSequence" />.
+/// </summary>
+internal interface IChunkAssemblingConsumer
+{
+    /// <summary>
+    ///     Gets the key matching the chunks of the same message.
+    /// </summary>
+    /// <param name="envelope">
+    ///     The envelope containing the chunk.
+    /// </param>
+    /// <returns>
+    ///     The key, or <c>null</c> if the chunk was received without any.
+    /// </returns>
+    ChunkedMessageKey? GetChunkedMessageKey(IInboundEnvelope envelope);
+
+    /// <summary>
+    ///     Makes the chunks share their outcome from now on: committing or rolling back any of them applies to all.
+    /// </summary>
+    /// <param name="brokerMessageIdentifiers">
+    ///     The identifiers of all the received chunks of the message, in the order they were received.
+    /// </param>
+    void GroupChunks(IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers);
+}

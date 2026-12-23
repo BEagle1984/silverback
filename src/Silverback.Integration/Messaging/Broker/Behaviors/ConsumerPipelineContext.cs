@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Util;
 
 namespace Silverback.Messaging.Broker.Behaviors;
@@ -156,6 +157,22 @@ public sealed class ConsumerPipelineContext : IDisposable
     internal ISequence? UnboundedSequence { get; set; }
 
     /// <summary>
+    ///     Gets or sets the chunk that leaves the pipeline without an outcome, or <c>null</c> if the message has one.
+    /// </summary>
+    internal BufferedChunk? BufferedChunk { get; set; }
+
+    /// <summary>
+    ///     Gets or sets the chunked message collected in memory whose outcome is decided by this pipeline, because it was completed by this
+    ///     chunk or it's being discarded, or <c>null</c>. It's set for its first chunk as well, whose context is the one of the message.
+    /// </summary>
+    internal BufferedChunkedMessage? ChunkedMessage { get; set; }
+
+    /// <summary>
+    ///     Gets the context of the message being processed, which is another one if this chunk completed a <see cref="ChunkedMessage" />.
+    /// </summary>
+    internal ConsumerPipelineContext MessageContext => ChunkedMessage?.Context ?? this;
+
+    /// <summary>
     ///     Gets the <see cref="CancellationToken" /> that is canceled when the consumer is stopped. The one passed along the pipeline can be
     ///     replaced by the behaviors (e.g. to apply a timeout).
     /// </summary>
@@ -179,7 +196,7 @@ public sealed class ConsumerPipelineContext : IDisposable
     ///     The identifiers to be used to commit.
     /// </returns>
     public IReadOnlyCollection<IBrokerMessageIdentifier> GetCommitIdentifiers() =>
-        Sequence?.GetCommitIdentifiers() ?? [Envelope.BrokerMessageIdentifier];
+        Sequence?.GetCommitIdentifiers() ?? ChunkedMessage?.BrokerMessageIdentifiers ?? [Envelope.BrokerMessageIdentifier];
 
     /// <summary>
     ///     Gets the identifiers to be used to roll back in case of error.
@@ -197,6 +214,9 @@ public sealed class ConsumerPipelineContext : IDisposable
 
         if (Sequence != null)
             identifiers.UnionWith(Sequence.GetRollbackIdentifiers());
+
+        if (ChunkedMessage != null)
+            identifiers.UnionWith(ChunkedMessage.BrokerMessageIdentifiers);
 
         foreach (ISequence pendingSequence in SequenceStore.GetPendingSequences().Where(sequence => sequence != Sequence))
             identifiers.UnionWith(pendingSequence.GetRollbackIdentifiers());
@@ -245,6 +265,10 @@ public sealed class ConsumerPipelineContext : IDisposable
     /// <summary>
     ///     Clones the current context, optionally replacing the envelope.
     /// </summary>
+    /// <remarks>
+    ///     The behaviors sorted before the <see cref="RawSequencerConsumerBehavior" /> must not pass a clone to the next behavior, since the
+    ///     chunked messages would be lost: replace the <see cref="Envelope" /> of the current context instead.
+    /// </remarks>
     /// <param name="newEnvelope">
     ///     The new envelope to be used in the cloned context.
     /// </param>

@@ -86,6 +86,16 @@ internal static class ActivitySources
         return activity;
     }
 
+    // Starts the activity of a message assembled from its chunks, as a child of the current one, which carries the tracing information
+    // from the headers (including the baggage)
+    public static Activity StartAssembledMessageConsumeActivity(IInboundEnvelope envelope)
+    {
+        Activity activity = ConsumeActivitySource.ForceStartActivity(ConsumeActivityName, ActivityKind.Consumer, null, null);
+        activity.SetEndpointName(envelope.Endpoint.RawName);
+
+        return activity;
+    }
+
     public static void UpdateConsumeActivity(IInboundEnvelope envelope)
     {
         Activity? currentActivity = Activity.Current;

@@ -405,6 +405,57 @@ public class ChunkSequenceWriterTests
     }
 
     [Fact]
+    public async Task ProcessMessage_ShouldFillChunks_WhenSeekableStreamReturnsLessThanRequested()
+    {
+        byte[] rawMessage = BytesUtil.GetRandomBytes(10);
+        OutboundEnvelope sourceEnvelope = CreateEnvelope(new ShortReadStream(rawMessage), 4);
+
+        List<IOutboundEnvelope> envelopes = await ProcessMessageAsync(sourceEnvelope);
+
+        // As many as stated by the header, or the consumer would drop the ones in excess
+        envelopes.Count.ShouldBe(3);
+        envelopes.ShouldAllBe(envelope => envelope.Headers.GetValue(DefaultMessageHeaders.ChunksCount) == "3");
+        envelopes[0].RawMessage.ReadAll().ShouldBe(rawMessage[..4]);
+        envelopes[1].RawMessage.ReadAll().ShouldBe(rawMessage[4..8]);
+        envelopes[2].RawMessage.ReadAll().ShouldBe(rawMessage[8..]);
+        envelopes[2].Headers.GetValue(DefaultMessageHeaders.IsLastChunk).ShouldBe("True");
+    }
+
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(10, false)]
+    [InlineData(2, true)]
+    [InlineData(10, true)]
+    public async Task ProcessMessage_ShouldProduceInitialContentOnly_WhenSeekableStreamGrows(int initialLength, bool isGrowingBeforeRead)
+    {
+        byte[] rawMessage = BytesUtil.GetRandomBytes(initialLength);
+        OutboundEnvelope sourceEnvelope = CreateEnvelope(new GrowingStream(rawMessage, isGrowingBeforeRead), 4, true);
+
+        List<IOutboundEnvelope> envelopes = await ProcessMessageAsync(sourceEnvelope);
+
+        // As many as stated by the header, or the consumer would drop the ones in excess
+        envelopes.ShouldAllBe(envelope => envelope.Headers.GetValue<int>(DefaultMessageHeaders.ChunksCount) == envelopes.Count);
+        envelopes.SelectMany(envelope => envelope.RawMessage.ReadAll()!).ToArray().ShouldBe(rawMessage);
+        envelopes[^1].Headers.GetValue(DefaultMessageHeaders.IsLastChunk).ShouldBe("True");
+    }
+
+    [Fact]
+    public async Task ProcessMessage_ShouldNotWaitToFillChunks_WhenStreamIsNotSeekable()
+    {
+        byte[] rawMessage = BytesUtil.GetRandomBytes(5);
+        OutboundEnvelope sourceEnvelope = CreateEnvelope(new ShortReadStream(rawMessage, canSeek: false), 4);
+
+        List<IOutboundEnvelope> envelopes = await ProcessMessageAsync(sourceEnvelope);
+
+        envelopes.Count.ShouldBe(3);
+        envelopes.ShouldAllBe(envelope => !envelope.Headers.Contains(DefaultMessageHeaders.ChunksCount));
+        envelopes[0].RawMessage.ReadAll().ShouldBe(rawMessage[..2]);
+        envelopes[1].RawMessage.ReadAll().ShouldBe(rawMessage[2..4]);
+        envelopes[2].RawMessage.ReadAll().ShouldBe(rawMessage[4..]);
+        envelopes[2].Headers.GetValue(DefaultMessageHeaders.IsLastChunk).ShouldBe("True");
+    }
+
+    [Fact]
     public async Task ProcessMessage_ShouldReturnBufferOnlyAfterLastChunkIsCreated()
     {
         TrackingArrayPool arrayPool = new();
@@ -586,6 +637,61 @@ public class ChunkSequenceWriterTests
                 throw new OperationCanceledException();
 
             return base.ReadAsync(buffer, cancellationToken);
+        }
+    }
+
+    private sealed class ShortReadStream : MemoryStream
+    {
+        public ShortReadStream(byte[] buffer, bool canSeek = true)
+            : base(buffer)
+        {
+            CanSeek = canSeek;
+        }
+
+        public override bool CanSeek { get; }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            base.ReadAsync(buffer[..Math.Min(2, buffer.Length)], cancellationToken);
+    }
+
+    private sealed class GrowingStream : MemoryStream
+    {
+        private readonly bool _isGrowingBeforeRead;
+
+        // The base class reads the length when it increases the capacity
+        public GrowingStream(byte[] initialContent, bool isGrowingBeforeRead)
+            : base(200)
+        {
+            _isGrowingBeforeRead = isGrowingBeforeRead;
+
+            Write(initialContent);
+            Position = 0;
+        }
+
+        // Each call can return a different length, as when the stream is written by another thread
+        public override long Length
+        {
+            get
+            {
+                long length = base.Length;
+
+                if (_isGrowingBeforeRead)
+                    Grow();
+
+                return length;
+            }
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Grow();
+            return base.ReadAsync(buffer, cancellationToken);
+        }
+
+        private void Grow()
+        {
+            if (base.Length < 100)
+                SetLength(base.Length + 7);
         }
     }
 

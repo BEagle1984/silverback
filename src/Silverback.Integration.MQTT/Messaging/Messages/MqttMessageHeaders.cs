@@ -27,5 +27,5 @@ public static class MqttMessageHeaders
     ///     The header containing the identifier of the chunked message, which correlates its chunks. It is set when chunking only and
     ///     it can't be renamed.
     /// </summary>
-    public const string ChunkMessageId = "x-chunk-message-id";
+    public const string ChunkMessageId = DefaultMessageHeaders.ChunkMessageId;
 }

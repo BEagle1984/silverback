@@ -3,6 +3,7 @@
 
 using System.Threading;
 using System.Threading.Tasks;
+using Silverback.Messaging.Sequences;
 
 namespace Silverback.Messaging.Broker.Behaviors;
 
@@ -15,6 +16,10 @@ public interface IConsumerBehavior : IBrokerBehavior, ISorted
     /// <summary>
     ///     Process, handles or transforms the message being consumed.
     /// </summary>
+    /// <remarks>
+    ///     The behaviors sorted before the <see cref="RawSequencerConsumerBehavior" /> must await the next behavior, call it at most once per
+    ///     message and pass the same context they received, otherwise the chunked messages can be lost or processed incomplete.
+    /// </remarks>
     /// <param name="context">
     ///     The context that is passed along the behaviors pipeline.
     /// </param>

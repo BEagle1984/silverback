@@ -2,7 +2,9 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using NSubstitute;
@@ -28,7 +30,9 @@ public static class ConsumerPipelineContextHelper
         ISequenceStore? sequenceStore = null,
         ConsumerEndpoint? endpoint = null,
         IBrokerMessageIdentifier? identifier = null,
-        ISequence? sequence = null)
+        ISequence? sequence = null,
+        IReadOnlyList<IConsumerBehavior>? pipeline = null,
+        CancellationToken stoppingToken = default)
     {
         consumer ??= RequestHandlingConsumer.CreateSubstitute();
 
@@ -41,10 +45,11 @@ public static class ConsumerPipelineContextHelper
                 identifier ?? new TestOffset()),
             consumer,
             sequenceStore ?? Substitute.For<ISequenceStore>(),
-            [],
+            pipeline ?? [],
             serviceProvider ?? GetServiceProvider())
         {
-            TransactionManager = transactionManager ?? Substitute.For<IConsumerTransactionManager>()
+            TransactionManager = transactionManager ?? Substitute.For<IConsumerTransactionManager>(),
+            StoppingToken = stoppingToken
         };
 
         if (sequence != null)

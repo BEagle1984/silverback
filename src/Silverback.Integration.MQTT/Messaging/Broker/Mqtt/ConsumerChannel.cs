@@ -70,7 +70,7 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
     // start a new one in the meantime, which would process it before it's replayed
     public override bool IsReadingStopping => base.IsReadingStopping || IsRestartPending;
 
-    // The replayed messages start their sequences again in the restarted reader, with the same ids (e.g., the chunk sequences)
+    // The replayed messages start their sequences again in the restarted reader, with the same ids (e.g., the custom sequences)
     protected override bool IsSequenceStoreReplacedOnRestart => true;
 
     /// <summary>
@@ -146,6 +146,60 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
     }
 
     /// <summary>
+    ///     Called by the reader to move on from a chunk whose message isn't complete yet, unless it was rolled back in the meantime. The
+    ///     chunk stays pending until its message is committed or rolled back (see <see cref="SetChunks" />), or until the reading ends.
+    /// </summary>
+    /// <param name="message">
+    ///     The chunk.
+    /// </param>
+    public void DeferBuffered(ConsumedApplicationMessage message)
+    {
+        lock (_messagesLock)
+        {
+            if (message.IsReplayPending)
+                return;
+
+            message.IsDeferred = true;
+            message.IsBuffered = true;
+        }
+    }
+
+    /// <summary>
+    ///     Groups the chunks of a message, which are committed or rolled back together from now on.
+    /// </summary>
+    /// <param name="chunks">
+    ///     The chunks, in the order they were received.
+    /// </param>
+    public void SetChunks(IReadOnlyList<ConsumedApplicationMessage> chunks)
+    {
+        lock (_messagesLock)
+        {
+            foreach (ConsumedApplicationMessage chunk in chunks)
+            {
+                chunk.Chunks = chunks;
+                chunk.IsBuffered = false;
+            }
+        }
+    }
+
+    /// <summary>
+    ///     Gets the chunks that are committed or rolled back together with the specified message.
+    /// </summary>
+    /// <param name="message">
+    ///     The message.
+    /// </param>
+    /// <returns>
+    ///     The chunks, or only the message itself if it isn't grouped with others.
+    /// </returns>
+    public IReadOnlyList<ConsumedApplicationMessage> GetChunks(ConsumedApplicationMessage message)
+    {
+        lock (_messagesLock)
+        {
+            return message.Chunks;
+        }
+    }
+
+    /// <summary>
     ///     Returns a value indicating whether the message is still pending and untracked in the specified processing attempt, meaning
     ///     that it was neither committed, rolled back nor read again to be replayed.
     /// </summary>
@@ -177,7 +231,7 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
     {
         lock (_messagesLock)
         {
-            message.IsTracked = true;
+            message.Chunks.ForEach(chunk => chunk.IsTracked = true);
         }
     }
 
@@ -193,7 +247,7 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
         lock (_messagesLock)
         {
             if (IsPendingCore(message))
-                PutBackCore(message);
+                message.Chunks.ForEach(PutBackCore);
         }
     }
 
@@ -209,16 +263,21 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
     ///     The message to be acknowledged.
     /// </param>
     /// <returns>
-    ///     <c>true</c> if the message must be acknowledged, or <c>false</c> if it's scheduled for replay.
+    ///     <c>true</c> if the message must be acknowledged, or <c>false</c> if it (or another chunk of the same message) is scheduled for
+    ///     replay.
     /// </returns>
     public bool BeginAcknowledgment(ConsumedApplicationMessage message)
     {
         lock (_messagesLock)
         {
-            if (message.IsReplayPending)
+            // Marked already with another chunk of the same message
+            if (message.IsAcknowledging)
+                return true;
+
+            if (message.Chunks.Any(chunk => chunk.IsReplayPending))
                 return false;
 
-            message.IsAcknowledging = true;
+            message.Chunks.ForEach(chunk => chunk.IsAcknowledging = true);
             return true;
         }
     }
@@ -280,7 +339,8 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
 
     /// <summary>
     ///     Rolls back the specified messages, scheduling them to be replayed. Like a seek, the later messages are replayed as well, to
-    ///     preserve the order.
+    ///     preserve the order. The incomplete chunked messages are always replayed from their first chunk, since the restarted reader
+    ///     collects their chunks again.
     /// </summary>
     /// <param name="messages">
     ///     The messages to be rolled back.
@@ -300,6 +360,9 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
             if (currentMessages.Length == 0)
                 return false;
 
+            // The chunks of the incomplete messages are always replayed, since the restarted reader collects them again
+            currentMessages = [.. currentMessages, .. _pendingMessages.Where(message => message.IsBuffered)];
+
             // The reader observes the rollback of the message it's processing and reads it again, as long as no later message was read.
             // A message tracked by a sequence is rolled back with its sequence (even before the reader moves on), which requires the
             // restart to abort the sequence and replay its other messages.
@@ -316,6 +379,9 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
                 // Committed with its sequence already: it's still pending only until acknowledged
                 if (node.Value.IsAcknowledging)
                     continue;
+
+                // A message is replayed from its first chunk
+                fromPosition = Math.Min(fromPosition, node.Value.Chunks[0].Position);
 
                 SetReplayPendingCore(node.Value);
                 node.Value.TaskCompletionSource.TrySetResult(false);
@@ -395,6 +461,15 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
             _pendingMessages.Clear();
             _currentMessage = null;
             _replayPendingCount = 0;
+        }
+    }
+
+    /// <inheritdoc cref="ConsumerChannel{T}.OnReadingEnded" />
+    protected override void OnReadingEnded()
+    {
+        lock (_messagesLock)
+        {
+            _pendingMessages.Where(message => message.IsBuffered).ForEach(PutBackCore);
         }
     }
 

@@ -19,7 +19,7 @@ namespace Silverback.Messaging.Consuming;
 /// </summary>
 /// <remarks>
 ///     The behavior runs after the <see cref="TransactionHandlerConsumerBehavior" />, so that the error policies apply, and before the
-///     <see cref="RawSequencerConsumerBehavior" />, so that the chunk sequence isn't started.
+///     <see cref="RawSequencerConsumerBehavior" />, so that the chunks aren't collected.
 /// </remarks>
 [SuppressMessage("ReSharper", "ClassNeverInstantiated.Global", Justification = "Class used via DI")]
 public class MqttBatchChunkingGuardConsumerBehavior : IConsumerBehavior

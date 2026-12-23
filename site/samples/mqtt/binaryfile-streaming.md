@@ -12,7 +12,7 @@ This sample demonstrates how to deal with raw binary contents and large messages
 - Producing a file as a `BinaryMessage` that wraps the `FileStream`.
 - Extending `BinaryMessage` with a custom property mapped to a header (`x-filename`) via the `[Header]` attribute.
 - Producing to the `samples/binary-files` topic with at-least-once QoS and the retain flag.
-- Streaming the consumed content straight to a file and retrying up to 5 times in case of error.
+- Writing the consumed content to a file and retrying up to 5 times in case of error.
 
 ## How to Run
 
@@ -48,7 +48,7 @@ _Full source code: https://github.com/BEagle1984/silverback/tree/main/samples/MQ
 
 ## Consumer
 
-The consumer simply streams the file to a temporary folder in the local file system.
+The consumer writes the file to a temporary folder in the local file system.
 
 # [Startup](#tab/consumer-startup)
 [!code-csharp[Consumer.Startup](../../../samples/MQTT/BinaryFileStreaming.Consumer/Startup.cs)]

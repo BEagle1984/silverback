@@ -19,14 +19,14 @@ The following table lists the default behaviors that are executed when consuming
 | <xref:Silverback.Messaging.Consuming.Transaction.TransactionHandlerConsumerBehavior> |   400 | Manages the transaction scope for the message processing, using the configured <xref:Silverback.Messaging.Consuming.Transaction.IConsumerTransactionManager> implementations. |
 | <xref:Silverback.Messaging.Consuming.KafkaOffsetStore.KafkaOffsetStoreConsumerBehavior> |   401 | Stores the consumed Kafka offsets to the client side offset store, when one is configured, including the offsets of the messages skipped or moved by the error policies. |
 | <xref:Silverback.Messaging.Consuming.MqttBatchChunkingGuardConsumerBehavior> |   490 | Rejects the chunked messages consumed by an MQTT client with batch processing enabled, since chunking can't be combined with batch processing with MQTT. |
-| <xref:Silverback.Messaging.Sequences.RawSequencerConsumerBehavior> |   500 | Handles raw sequence-related headers (for messages published as sequences) and prepares the message for sequencing logic.                                        |
+| <xref:Silverback.Messaging.Sequences.RawSequencerConsumerBehavior> |   500 | Collects the chunks of the [chunked messages](xref:consuming-chunking). With MQTT, the next behaviors are invoked once for the whole message, when its last chunk is received. |
 | <xref:Silverback.Messaging.Encryption.DecryptorConsumerBehavior>   |   700 | Decrypts the message payload when encryption is enabled on the endpoint.                                                                                       |
 | <xref:Silverback.Messaging.BinaryMessages.BinaryMessageHandlerConsumerBehavior> |   800 | Switches to the <xref:Silverback.Messaging.BinaryMessages.BinaryMessageSerializer> when the consumed message implements <xref:Silverback.Messaging.Messages.IBinaryMessage> and handles binary payloads. |
 | <xref:Silverback.Messaging.Serialization.DeserializerConsumerBehavior> |   900 | Deserializes the message payload into the target CLR type using the configured <xref:Silverback.Messaging.Serialization.IMessageDeserializer>.                   |
 | <xref:Silverback.Messaging.Validation.ValidatorConsumerBehavior>    |   950 | Validates the deserialized message using the configured validation rules and validators.                                                                          |
 | <xref:Silverback.Messaging.Headers.HeadersReaderConsumerBehavior>   |  1000 | Reads headers and maps them to message properties decorated with the <xref:Silverback.Messaging.Messages.HeaderAttribute>.                                      |
 | <xref:Silverback.Messaging.Consuming.Filter.FilterConsumerBehavior> |  1050 | Applies the filter configured for the endpoint, marking the messages to be skipped (see [Filtering](xref:consuming#filtering)). |
-| <xref:Silverback.Messaging.Sequences.SequencerConsumerBehavior>    | 1100 | Uses the available implementations of <xref:Silverback.Messaging.Sequences.ISequenceReader> to reassemble sequences (e.g., chunked messages) and pass the resulting message(s) down the pipeline. |
+| <xref:Silverback.Messaging.Sequences.SequencerConsumerBehavior>    | 1100 | Uses the available implementations of <xref:Silverback.Messaging.Sequences.ISequenceReader> to assign the messages to a sequence (e.g., a batch or a custom sequence) and pass the resulting message(s) down the pipeline. |
 | <xref:Silverback.Messaging.Consuming.PublisherConsumerBehavior>    | 2000 | Publishes the message to the configured message handlers, in-memory subscribers or any other final destinations.                                                  |
 
 ## Custom Behaviors
@@ -58,6 +58,9 @@ services
     ...
     .AddSingletonBrokerBehavior<CustomConsumerBehavior>();
 ```
+
+> [!Important]
+> A behavior sorted before the <xref:Silverback.Messaging.Sequences.RawSequencerConsumerBehavior> (500) is executed for each single chunk of a [chunked message](xref:consuming-chunking). It must await the next behavior, call it at most once per message, and pass the same context it received, not a `Clone()` of it. Otherwise the chunked messages can be lost or processed incomplete. To retry a failed message, use the [error policies](xref:error-policies) instead.
 
 Additional services can be injected into the behavior constructor or resolved from the `ServiceProvider` available on the <xref:Silverback.Messaging.Broker.Behaviors.ConsumerPipelineContext> when a scoped instance is required.
 

@@ -118,6 +118,9 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
     /// </returns>
     protected virtual ValueTask AwaitOtherBehaviorIfNeededAsync(ISequence sequence) => default;
 
+    private protected static bool IsStoppingOrReadingCanceled(ConsumerPipelineContext context, CancellationToken cancellationToken) =>
+        cancellationToken.IsCancellationRequested || context.SequenceStore is SequenceStore { IsReadingCanceled: true };
+
     private static void MonitorProcessingTaskPrematureCompletion(
         ChannelIncarnation incarnation,
         Task processingTask,
@@ -177,9 +180,6 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
                 .ConfigureAwait(false);
         }
     }
-
-    private static bool IsStoppingOrReadingCanceled(ConsumerPipelineContext context, CancellationToken cancellationToken) =>
-        cancellationToken.IsCancellationRequested || context.SequenceStore is SequenceStore { IsReadingCanceled: true };
 
     // The previous sequence (e.g. the chunk sequence of a chunked message) is completed with the sequence it's added to (e.g. the batch).
     // When the message is left out (by the stop or by the aborted sequence that refused it), abort it like the stop aborts the pending

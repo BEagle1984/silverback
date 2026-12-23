@@ -7,12 +7,20 @@ using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using Shouldly;
+using Silverback.Configuration;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
+using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Sequences.Chunking;
+using Silverback.Tests.Integration.TestTypes;
+using Silverback.Tests.Logging;
 using Silverback.Tests.Types;
 using Silverback.Util;
 using Xunit;
@@ -777,6 +785,152 @@ public class ConsumerChannelTests
         isEndingWhenAborted.ShouldBe(true);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadAsync_ShouldReturnMessage_WhenReceivedWhileChunkedMessageIsIncomplete(bool isOverflow)
+    {
+        using ConsumerChannel<TestMessage> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
+        ChannelIncarnation incarnation = CreateIncarnation();
+        channel.StartReading(incarnation).ShouldBeTrue();
+        FakeTimeProvider timeProvider = new();
+        BufferedChunkedMessage message = AddChunkedMessage(incarnation, timeProvider);
+        Task<TestMessage> readTask = channel.ReadAsync().AsTask();
+        timeProvider.Advance(TimeSpan.FromMinutes(20));
+        TestMessage writtenMessage = new();
+
+        if (isOverflow)
+            channel.WriteOverflow(writtenMessage);
+        else
+            await channel.WriteAsync(writtenMessage, CancellationToken.None);
+
+        (await readTask.WaitAsync(Timeout)).ShouldBeSameAs(writtenMessage);
+        message.RemainingTime.ShouldBe(TimeSpan.FromMinutes(10));
+        incarnation.ChunkedMessages.IsEmpty.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task ReadAsync_ShouldSkipChunkedMessageAndKeepReading_WhenTimeoutElapsesWhileWaiting()
+    {
+        using ConsumerChannel<TestMessage> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
+        ChannelIncarnation incarnation = CreateIncarnation();
+        channel.StartReading(incarnation).ShouldBeTrue();
+        FakeTimeProvider timeProvider = new();
+        BufferedChunkedMessage message = AddChunkedMessage(incarnation, timeProvider);
+        TaskCompletionSource<bool> skippedSignal = NewSignal();
+        message.Context.TransactionManager.RollbackAsync(null, true).Returns(_ =>
+        {
+            skippedSignal.SetResult(true);
+            return Task.FromResult(true);
+        });
+
+        Task<TestMessage> readTask = channel.ReadAsync().AsTask();
+        timeProvider.Advance(TimeSpan.FromMinutes(30));
+
+        await skippedSignal.Task.WaitAsync(Timeout);
+        readTask.IsCompleted.ShouldBeFalse();
+        TestMessage writtenMessage = new();
+        await channel.WriteAsync(writtenMessage, CancellationToken.None);
+        (await readTask.WaitAsync(Timeout)).ShouldBeSameAs(writtenMessage);
+        incarnation.ChunkedMessages.IsEmpty.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task ReadAsync_ShouldReturnWaitingMessage_BeforeSkippingTimedOutChunkedMessage()
+    {
+        using ConsumerChannel<TestMessage> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
+        ChannelIncarnation incarnation = CreateIncarnation();
+        channel.StartReading(incarnation).ShouldBeTrue();
+        BufferedChunkedMessage message = AddChunkedMessage(incarnation, new FakeTimeProvider());
+        message.ReduceRemainingTime(message.RemainingTime);
+        TestMessage writtenMessage = new();
+        await channel.WriteAsync(writtenMessage, CancellationToken.None);
+
+        TestMessage readMessage = await channel.ReadAsync().AsTask().WaitAsync(Timeout);
+
+        // It could be the awaited chunk
+        readMessage.ShouldBeSameAs(writtenMessage);
+        incarnation.ChunkedMessages.IsEmpty.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task ReadAsync_ShouldThrowWithoutSkippingChunkedMessage_WhenStopIsRequested()
+    {
+        using ConsumerChannel<TestMessage> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
+        ChannelIncarnation incarnation = CreateIncarnation();
+        channel.StartReading(incarnation).ShouldBeTrue();
+        BufferedChunkedMessage message = AddChunkedMessage(incarnation, new FakeTimeProvider());
+        message.ReduceRemainingTime(message.RemainingTime);
+        incarnation.RequestStop();
+
+        await Should.ThrowAsync<OperationCanceledException>(() => channel.ReadAsync().AsTask().WaitAsync(Timeout));
+
+        message.Context.TransactionManager.ReceivedCalls().ShouldBeEmpty();
+        incarnation.ChunkedMessages.IsEmpty.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task ReadAsync_ShouldCancel_WhenStoppedWhileChunkedMessageIsIncomplete()
+    {
+        using ConsumerChannel<TestMessage> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
+        ChannelIncarnation incarnation = CreateIncarnation();
+        channel.StartReading(incarnation).ShouldBeTrue();
+        BufferedChunkedMessage message = AddChunkedMessage(incarnation, new FakeTimeProvider());
+        Task<TestMessage> readTask = channel.ReadAsync().AsTask();
+
+        Task stop = channel.StopReadingAsync();
+
+        await Should.ThrowAsync<OperationCanceledException>(() => readTask.WaitAsync(Timeout));
+        message.Context.TransactionManager.ReceivedCalls().ShouldBeEmpty();
+        await channel.NotifyReadingStoppedAsync(false).WaitAsync(Timeout);
+        await stop.WaitAsync(Timeout);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked before the channel is disposed")]
+    public async Task NotifyReadingStoppedAsync_ShouldAbortChunkedMessagesBeforeReadingCanStartAgain(bool hasThrown)
+    {
+        using NotifiedConsumerChannel channel = new();
+        ChannelIncarnation incarnation = CreateIncarnation();
+        channel.StartReading(incarnation).ShouldBeTrue();
+        BufferedChunkedMessage message = AddChunkedMessage(incarnation, new FakeTimeProvider());
+        List<string> calls = [];
+        message.Context.TransactionManager.RollbackAsync(null, false, false, false).Returns(_ =>
+        {
+            calls.Add($"aborted, reading: {!channel.StartReading(CreateIncarnation())}");
+            return Task.FromResult(true);
+        });
+        channel.OnReadingEndedCallback = () => calls.Add($"ended, reading: {!channel.StartReading(CreateIncarnation())}");
+
+        await channel.NotifyReadingStoppedAsync(hasThrown).WaitAsync(Timeout);
+
+        calls.ShouldBe(["aborted, reading: True", "ended, reading: True"]);
+        incarnation.ChunkedMessages.IsEmpty.ShouldBeTrue();
+    }
+
+    private static BufferedChunkedMessage AddChunkedMessage(ChannelIncarnation incarnation, TimeProvider timeProvider)
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services =>
+            services
+                .AddSingleton(Substitute.For<IHostApplicationLifetime>())
+                .AddSingleton(timeProvider)
+                .AddFakeLogger()
+                .AddSilverback()
+                .WithConnectionToMessageBroker());
+
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            serviceProvider: serviceProvider,
+            transactionManager: Substitute.For<IConsumerTransactionManager>(),
+            consumer: RequestHandlingConsumer.CreateSubstitute<ChunkAssemblingConsumer>());
+
+        BufferedChunkedMessage message = new(new ChunkedMessageKey("topic", "key"), 2, context, Substitute.For<ISilverbackLogger>());
+        incarnation.ChunkedMessages.Add(message);
+
+        return message;
+    }
+
     private static TaskCompletionSource<bool> NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private static ISequence CreatePendingSequence(
@@ -838,6 +992,10 @@ public class ConsumerChannelTests
         }
 
         public Action? OnReadingInterruptedCallback { get; set; }
+
+        public Action? OnReadingEndedCallback { get; set; }
+
+        protected override void OnReadingEnded() => OnReadingEndedCallback?.Invoke();
 
         protected override void OnReadingInterrupted() => OnReadingInterruptedCallback?.Invoke();
     }

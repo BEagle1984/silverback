@@ -6,11 +6,13 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Configuration.Mqtt;
+using Silverback.Messaging.Sequences;
 using Silverback.Tests.Logging;
 using Silverback.Tests.Types.Domain;
 using Xunit;
@@ -64,6 +66,46 @@ public class MqttClientsInitializerTests
         serviceProvider.GetRequiredService<ConsumerCollection>().ShouldBeEmpty();
     }
 
+    [Fact]
+    public async Task Initialize_ShouldThrow_WhenCustomSequenceReaderHandlesRawMessages()
+    {
+        IServiceProvider serviceProvider = GetServiceProvider(
+            clients => clients
+                .ConnectViaTcp("test")
+                .AddClient("client1", client => client.Consume(endpoint => endpoint.ConsumeFrom("topic1"))),
+            CreateSequenceReader(true));
+
+        BrokerConfigurationException exception = await Should.ThrowAsync<BrokerConfigurationException>(async () =>
+            await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InitializeAllAsync());
+
+        exception.Message.ShouldContain(
+            "handles the raw messages, which isn't supported by the MQTT consumers, even if it ignores their messages.");
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Initialize_ShouldNotThrow_WhenCustomSequenceReaderIsNotUsedForRawMessages(bool isConsuming, bool handlesRawMessages)
+    {
+        IServiceProvider serviceProvider = GetServiceProvider(
+            clients => clients
+                .ConnectViaTcp("test")
+                .AddClient(
+                    "client1",
+                    client =>
+                    {
+                        if (isConsuming)
+                            client.Consume(endpoint => endpoint.ConsumeFrom("topic1"));
+                        else
+                            client.Produce<TestEventOne>(endpoint => endpoint.ProduceTo("topic1"));
+                    }),
+            CreateSequenceReader(handlesRawMessages));
+
+        await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InitializeAllAsync();
+
+        serviceProvider.GetRequiredService<ConsumerCollection>().Count.ShouldBe(isConsuming ? 1 : 0);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -90,10 +132,25 @@ public class MqttClientsInitializerTests
         serviceProvider.GetRequiredService<ConsumerCollection>().ShouldBeEmpty();
     }
 
-    private static IServiceProvider GetServiceProvider(Action<MqttClientsConfigurationBuilder> configureClients) =>
-        ServiceProviderHelper.GetScopedServiceProvider(services => services
-            .AddFakeLogger()
-            .AddSilverback()
-            .WithConnectionToMessageBroker(broker => broker.AddMqtt())
-            .AddMqttClients(configureClients));
+    private static ISequenceReader CreateSequenceReader(bool handlesRawMessages)
+    {
+        ISequenceReader sequenceReader = Substitute.For<ISequenceReader>();
+        sequenceReader.HandlesRawMessages.Returns(handlesRawMessages);
+        return sequenceReader;
+    }
+
+    private static IServiceProvider GetServiceProvider(
+        Action<MqttClientsConfigurationBuilder> configureClients,
+        ISequenceReader? sequenceReader = null) =>
+        ServiceProviderHelper.GetScopedServiceProvider(services =>
+        {
+            services
+                .AddFakeLogger()
+                .AddSilverback()
+                .WithConnectionToMessageBroker(broker => broker.AddMqtt())
+                .AddMqttClients(configureClients);
+
+            if (sequenceReader != null)
+                services.AddSingleton(sequenceReader);
+        });
 }

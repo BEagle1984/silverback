@@ -33,8 +33,7 @@ public class ProducerController : ControllerBase
             binaryMessage.ContentType = contentType;
 
         // Publish the BinaryMessage that will be routed to the outbound
-        // endpoint. The FileStream will be read and produced chunk by chunk,
-        // without the entire file being loaded into memory.
+        // endpoint
         await _publisher.PublishAsync(binaryMessage);
 
         return NoContent();
@@ -61,8 +60,7 @@ public class ProducerController : ControllerBase
             binaryMessage.ContentType = contentType;
 
         // Publish the BinaryMessage that will be routed to the outbound
-        // endpoint. The FileStream will be read and produced chunk by chunk,
-        // without the entire file being loaded into memory.
+        // endpoint
         await _publisher.PublishAsync(binaryMessage);
 
         return NoContent();

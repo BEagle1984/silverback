@@ -31,7 +31,7 @@ using Xunit;
 
 namespace Silverback.Tests.Integration.Messaging.Consuming.Transaction;
 
-public class TransactionHandlerConsumerBehaviorTests
+public partial class TransactionHandlerConsumerBehaviorTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
