@@ -32,8 +32,8 @@ public class BinaryFileSubscriber
         if (binaryMessage.Content != null)
         {
             // Asynchronously copy the message content to the FileStream.
-            // The message chunks are streamed directly and the entire file is
-            // never loaded into memory.
+            // With MQTT the entire file is loaded into memory, even if it's
+            // split into chunks.
             await binaryMessage.Content.CopyToAsync(fileStream);
         }
 

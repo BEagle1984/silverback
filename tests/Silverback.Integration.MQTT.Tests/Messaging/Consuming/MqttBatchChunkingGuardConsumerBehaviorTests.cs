@@ -20,6 +20,7 @@ using Silverback.Messaging.Consuming;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Batch;
+using Silverback.Tests.Integration.Mqtt.TestTypes;
 using Silverback.Tests.Types;
 using Xunit;
 
@@ -150,6 +151,6 @@ public class MqttBatchChunkingGuardConsumerBehaviorTests
                 ])
             },
             Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
-            ServiceProviderHelper.GetSubstitute(),
+            MqttServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<MqttConsumer>>());
 }

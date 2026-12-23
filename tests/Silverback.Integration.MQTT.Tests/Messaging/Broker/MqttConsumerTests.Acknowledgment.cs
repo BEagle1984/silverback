@@ -4,7 +4,9 @@
 using System;
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -20,6 +22,8 @@ using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration.Mqtt;
+using Silverback.Messaging.Sequences.Chunking;
+using Silverback.Tests.Integration.Mqtt.TestTypes;
 using Silverback.Tests.Logging;
 using Xunit;
 
@@ -204,6 +208,36 @@ public partial class MqttConsumerTests
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task CommitAsync_ShouldDisconnectWithoutAcknowledgingFollowingChunks_WhenQoS2AcknowledgmentOfChunkFails(int failingChunk)
+    {
+        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.ExactlyOnce);
+        ConcurrentQueue<int> attempts = new();
+        harness.BeforeAcknowledge = (number, _) =>
+        {
+            attempts.Enqueue(number);
+
+            return number == failingChunk ? throw new InvalidOperationException("Acknowledgment failed.") : Task.CompletedTask;
+        };
+        harness.Behavior.ChunksCount = 3;
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await harness.DeliverAsync(1);
+        await harness.DeliverAsync(2);
+        Exception? commitFailure = await harness.Behavior.GetCommitResultAsync(2);
+        await AsyncTestingUtil.WaitAsync(() => harness.Client.Status == ClientStatus.Disconnected, AcknowledgmentTestTimeout);
+
+        // The other chunks are left to be delivered again by the broker
+        commitFailure.ShouldBeOfType<InvalidOperationException>().Message.ShouldBe("Acknowledgment failed.");
+        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+        attempts.ShouldBe(Enumerable.Range(0, failingChunk + 1));
+        harness.Acknowledged.ShouldBe(Enumerable.Range(0, failingChunk));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the commit, before the harness is disposed")]
@@ -317,7 +351,7 @@ public partial class MqttConsumerTests
                 Client,
                 configuration,
                 behaviors,
-                ServiceProviderHelper.GetSubstitute(),
+                MqttServiceProviderHelper.GetSubstitute(),
                 new SilverbackLogger<MqttConsumer>(new MappedLevelsLogger<MqttConsumer>([], Logger)));
 
             // Added after the consumer, which updates its status in its own handler
@@ -388,7 +422,12 @@ public partial class MqttConsumerTests
 
         private readonly ConcurrentDictionary<int, string> _messageIds = new();
 
+        private readonly List<IBrokerMessageIdentifier> _identifiers = [];
+
         public int SortIndex => 0;
+
+        // Greater than 1 to buffer the messages up to that number and commit them together
+        public int ChunksCount { get; set; } = 1;
 
         public Action? BeforeCommit { get; set; }
 
@@ -407,11 +446,25 @@ public partial class MqttConsumerTests
                 int number = context.Envelope.RawMessage.ShouldNotBeNull().ReadByte();
                 _messageIds[number] = ((MqttMessageIdentifier)context.Envelope.BrokerMessageIdentifier).MessageId;
 
+                _identifiers.Add(context.Envelope.BrokerMessageIdentifier);
+
+                if (_identifiers.Count < ChunksCount)
+                {
+                    context.BufferedChunk = new BufferedChunk();
+                    return;
+                }
+
+                IBrokerMessageIdentifier[] identifiers = [.. _identifiers];
+                _identifiers.Clear();
+
+                if (identifiers.Length > 1)
+                    ((IChunkAssemblingConsumer)context.Consumer).GroupChunks(identifiers);
+
                 BeforeCommit?.Invoke();
 
                 try
                 {
-                    await context.Consumer.CommitAsync(context.Envelope.BrokerMessageIdentifier);
+                    await context.Consumer.CommitAsync(identifiers);
                 }
                 catch (Exception ex)
                 {

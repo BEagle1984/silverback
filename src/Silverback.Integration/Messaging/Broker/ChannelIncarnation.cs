@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Util;
 
 namespace Silverback.Messaging.Broker;
@@ -95,6 +96,11 @@ internal sealed class ChannelIncarnation
     ///     untouched until all the tracked tasks are completed, since it didn't wait for the disconnection.
     /// </summary>
     public bool IsDisconnectRequested { get; private set; } // Set before the disconnection begins: read later by its handlers
+
+    /// <summary>
+    ///     Gets the chunked messages that are being collected in memory. Used only by the reading loop.
+    /// </summary>
+    public BufferedChunkedMessages ChunkedMessages { get; } = new();
 
     private bool IsReadingStopped { get; set; }
 

@@ -26,6 +26,7 @@ using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Batch;
+using Silverback.Tests.Integration.Mqtt.TestTypes;
 using Silverback.Tests.Logging;
 using Xunit;
 
@@ -321,7 +322,7 @@ public partial class MqttConsumerTests
         MqttQualityOfServiceLevel qualityOfServiceLevel,
         BatchSettings? batch)
     {
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetSubstitute();
+        IServiceProvider serviceProvider = MqttServiceProviderHelper.GetSubstitute();
         serviceProvider.GetService(typeof(ISequenceStore)).Returns(Substitute.For<ISequenceStore>());
 
         return new MqttConsumer(
@@ -406,7 +407,7 @@ public partial class MqttConsumerTests
                 Client,
                 configuration,
                 behaviors,
-                ServiceProviderHelper.GetSubstitute(),
+                MqttServiceProviderHelper.GetSubstitute(),
                 Substitute.For<ISilverbackLogger<MqttConsumer>>());
             Behavior.Consumers = new ConsumerCollection { Consumer };
 

@@ -65,7 +65,7 @@ public partial class ErrorPoliciesTests
         Helper.Spy.InboundEnvelopes.Count.ShouldBe(1);
     }
 
-    // The move policy isn't covered, since it doesn't handle sequences (chunked messages included)
+    // The failing move policy is covered by the ChunkingTests
     [Theory]
     [InlineData("error policy callback failed")]
     [InlineData("stop callback failed")]
@@ -104,7 +104,7 @@ public partial class ErrorPoliciesTests
         int chunksCount = Helper.GetMessages(DefaultTopicName).Count;
         chunksCount.ShouldBeGreaterThan(1);
 
-        // The chunk sequence transaction is rolled back, raising the Aborting and Aborted events, as when the error policies don't
+        // The transaction of the chunked message is rolled back, raising the Aborting and Aborted events, as when the error policies don't
         // handle the error
         IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
         await AsyncTestingUtil.WaitAsync(() =>

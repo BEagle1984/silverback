@@ -3,12 +3,14 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
+using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Consuming.ErrorHandling;
@@ -356,6 +358,90 @@ public class MoveMessageErrorPolicyTests
             Arg.Is<IOutboundEnvelope>(outboundEnvelope =>
                 outboundEnvelope.Headers.GetValue("key1", true) == "value1" &&
                 outboundEnvelope.Headers.GetValue("key2", true) == "value2"));
+    }
+
+    [Theory]
+    [InlineData(true, 0, 3, false)]
+    [InlineData(false, 0, 1, false)]
+    [InlineData(false, 1, 3, true)]
+    public async Task HandleErrorAsync_ShouldRemoveChunkHeaders_WhenMessageIsComplete(
+        bool isAssembled,
+        int chunkIndex,
+        int chunksCount,
+        bool areChunkHeadersKept)
+    {
+        IProducer producer = Substitute.For<IProducer>();
+        producer.EndpointConfiguration.Returns(new TestProducerEndpointConfiguration("topic2"));
+        ((ProducerCollection)_serviceProvider.GetRequiredService<IProducerCollection>()).Add(producer);
+        IErrorPolicyImplementation policy = new MoveMessageErrorPolicy("topic2").Build(_serviceProvider);
+
+        MessageHeaderCollection headers = new()
+        {
+            { "key1", "value1" },
+            { DefaultMessageHeaders.ChunkIndex, chunkIndex },
+            { DefaultMessageHeaders.ChunksCount, chunksCount },
+            { "x-chunk-message-id", "message" },
+            { "x-chunk-custom", "value2" }
+        };
+        InboundEnvelope inboundEnvelope = new(
+            new MemoryStream(BytesUtil.GetRandomBytes()),
+            headers,
+            TestConsumerEndpoint.GetDefault(),
+            Substitute.For<IConsumer>(),
+            new TestOffset());
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(inboundEnvelope, _serviceProvider);
+
+        if (isAssembled)
+        {
+            context.ChunkedMessage = new BufferedChunkedMessage(
+                new ChunkedMessageKey("topic1", "message"),
+                chunksCount,
+                context,
+                Substitute.For<ISilverbackLogger>());
+        }
+
+        await policy.HandleErrorAsync(context, new InvalidOperationException("test"));
+
+        IOutboundEnvelope outboundEnvelope = producer.ReceivedCalls()
+            .SelectMany(call => call.GetArguments())
+            .OfType<IOutboundEnvelope>()
+            .Single();
+        outboundEnvelope.Headers.GetValue("key1").ShouldBe("value1");
+        outboundEnvelope.Headers.GetValue("x-chunk-custom").ShouldBe("value2");
+        outboundEnvelope.Headers.Contains(DefaultMessageHeaders.ChunkIndex).ShouldBe(areChunkHeadersKept);
+        outboundEnvelope.Headers.Contains(DefaultMessageHeaders.ChunksCount).ShouldBe(areChunkHeadersKept);
+        outboundEnvelope.Headers.Contains("x-chunk-message-id").ShouldBe(areChunkHeadersKept);
+        inboundEnvelope.Headers.Contains(DefaultMessageHeaders.ChunkIndex).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task HandleErrorAsync_ShouldKeepAllHeaders_WhenMessageIsNotChunked()
+    {
+        IProducer producer = Substitute.For<IProducer>();
+        producer.EndpointConfiguration.Returns(new TestProducerEndpointConfiguration("topic2"));
+        ((ProducerCollection)_serviceProvider.GetRequiredService<IProducerCollection>()).Add(producer);
+        IErrorPolicyImplementation policy = new MoveMessageErrorPolicy("topic2").Build(_serviceProvider);
+
+        MessageHeaderCollection headers = new()
+        {
+            { "x-chunk-message-id", "custom" }
+        };
+        InboundEnvelope inboundEnvelope = new(
+            new MemoryStream(BytesUtil.GetRandomBytes()),
+            headers,
+            TestConsumerEndpoint.GetDefault(),
+            Substitute.For<IConsumer>(),
+            new TestOffset());
+
+        await policy.HandleErrorAsync(
+            ConsumerPipelineContextHelper.CreateSubstitute(inboundEnvelope, _serviceProvider),
+            new InvalidOperationException("test"));
+
+        IOutboundEnvelope outboundEnvelope = producer.ReceivedCalls()
+            .SelectMany(call => call.GetArguments())
+            .OfType<IOutboundEnvelope>()
+            .Single();
+        outboundEnvelope.Headers.GetValue("x-chunk-message-id").ShouldBe("custom");
     }
 
     [Fact]

@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,6 +12,7 @@ using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Messaging.Sequences.Unbounded;
 using Silverback.Util;
 
@@ -38,13 +40,14 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
     public int SortIndex => BrokerBehaviorsSortIndexes.Consumer.TransactionHandler;
 
     /// <inheritdoc cref="IConsumerBehavior.HandleAsync" />
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Handled according to the error policies or rethrown")]
     [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "Exception rethrown by the Subscribe method")]
     public async ValueTask HandleAsync(ConsumerPipelineContext context, ConsumerBehaviorHandler next, CancellationToken cancellationToken)
     {
         Check.NotNull(context);
         Check.NotNull(next);
 
-        bool isSequenceProcessingAwaiterStarted = false;
+        Exception? pipelineException = null;
 
         try
         {
@@ -60,52 +63,47 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
 
             await next(context, cancellationToken).ConfigureAwait(false);
 
-            if (context.Sequence == null)
+            if (context.BufferedChunk != null)
             {
-                await CommitAndDisposeAsync(context).ConfigureAwait(false);
-            }
-            else
-            {
-                if (context.IsSequenceStart)
-                {
-                    StartSequenceProcessingAwaiter(context, cancellationToken);
-                    isSequenceProcessingAwaiterStarted = true;
-                }
-
-                await AwaitProcessedIfNecessaryAsync(context).ConfigureAwait(false);
+                BufferChunk(context, context.BufferedChunk);
+                return;
             }
         }
         catch (Exception exception)
         {
-            // Sequence errors are handled in AwaitSequenceProcessingAsync, just await the rollback and rethrow
-            // (-> if the exception bubbled up till this point, it's because it failed to be handled, and it's safer to stop the consumer)
-            if (context.Sequence != null)
-            {
-                bool isSequenceExceptionHandled = await HandleSequenceExceptionAsync(
-                        context,
-                        context.Sequence,
-                        exception,
-                        isSequenceProcessingAwaiterStarted,
-                        cancellationToken)
-                    .ConfigureAwait(false);
-
-                if (!isSequenceExceptionHandled)
-                    throw;
-
-                return;
-            }
-
-            // The cancellation requested by the consumer stop or by the end of the incarnation isn't a processing failure: roll back without
-            // applying the error policies
-            if (IsStopCancellation(context, exception, cancellationToken))
-            {
-                await RollbackStopCancellationAsync(context, exception).ConfigureAwait(false);
-                return;
-            }
-
-            if (!await HandleExceptionAsync(context, exception).ConfigureAwait(false))
-                throw;
+            // Not added to its message: the failed chunk is handled alone
+            context.BufferedChunk = null;
+            pipelineException = exception;
         }
+
+        if (context.ChunkedMessage is not { } chunkedMessage)
+        {
+            await HandleOutcomeAsync(context, pipelineException, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        // The last chunk completed the message, which is processed in the context of its first chunk
+        using (context)
+        {
+            await chunkedMessage.RunAsync(() => HandleOutcomeAsync(chunkedMessage.Context, pipelineException, cancellationToken))
+                .ConfigureAwait(false);
+        }
+    }
+
+    // The chunk is neither committed nor rolled back until its message is complete or skipped. The context is disposed before adding the
+    // chunk, which must be left out if that fails.
+    private static void BufferChunk(ConsumerPipelineContext context, BufferedChunk chunk)
+    {
+        if (context != chunk.Message?.Context)
+            context.Dispose();
+
+        if (chunk.Message == null)
+            return;
+
+        if (context == chunk.Message.Context)
+            context.Incarnation.ChunkedMessages.Add(chunk.Message);
+
+        chunk.Message.Add(chunk, context.Envelope.BrokerMessageIdentifier);
     }
 
     private static async Task CommitAndDisposeAsync(ConsumerPipelineContext context)
@@ -226,6 +224,76 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
     {
         if (sequence.Context.ProcessingTask is { } processingTask)
             await processingTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
+
+    // The exception is the one thrown by the pipeline, if any. The context is the one of the message, which isn't necessarily the one that the
+    // pipeline was called with (see BufferedChunkedMessage).
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Handled according to the error policies or rethrown")]
+    private async Task HandleOutcomeAsync(ConsumerPipelineContext context, Exception? pipelineException, CancellationToken cancellationToken)
+    {
+        bool isSequenceProcessingAwaiterStarted = false;
+        Exception? exception = pipelineException;
+
+        if (exception == null)
+        {
+            try
+            {
+                if (context.Sequence == null)
+                {
+                    await CommitAndDisposeAsync(context).ConfigureAwait(false);
+                }
+                else
+                {
+                    if (context.IsSequenceStart)
+                    {
+                        StartSequenceProcessingAwaiter(context, cancellationToken);
+                        isSequenceProcessingAwaiterStarted = true;
+                    }
+
+                    await AwaitProcessedIfNecessaryAsync(context).ConfigureAwait(false);
+                }
+
+                return;
+            }
+            catch (Exception commitException)
+            {
+                exception = commitException;
+            }
+        }
+
+        if (!await HandleFailureAsync(context, exception, isSequenceProcessingAwaiterStarted, cancellationToken).ConfigureAwait(false))
+            ExceptionDispatchInfo.Throw(exception);
+    }
+
+    // Returns false if the failure couldn't be handled and must be rethrown
+    private async Task<bool> HandleFailureAsync(
+        ConsumerPipelineContext context,
+        Exception exception,
+        bool isSequenceProcessingAwaiterStarted,
+        CancellationToken cancellationToken)
+    {
+        // Sequence errors are handled in AwaitSequenceProcessingAsync, just await the rollback and rethrow
+        // (-> if the exception bubbled up till this point, it's because it failed to be handled, and it's safer to stop the consumer)
+        if (context.Sequence != null)
+        {
+            return await HandleSequenceExceptionAsync(
+                    context,
+                    context.Sequence,
+                    exception,
+                    isSequenceProcessingAwaiterStarted,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        // The cancellation requested by the consumer stop or by the end of the incarnation isn't a processing failure: roll back without
+        // applying the error policies
+        if (IsStopCancellation(context, exception, cancellationToken))
+        {
+            await RollbackStopCancellationAsync(context, exception).ConfigureAwait(false);
+            return true;
+        }
+
+        return await HandleExceptionAsync(context, exception).ConfigureAwait(false);
     }
 
     private async Task AwaitProcessedIfNecessaryAsync(ConsumerPipelineContext context)

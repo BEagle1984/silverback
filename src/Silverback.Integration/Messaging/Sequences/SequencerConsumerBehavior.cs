@@ -42,8 +42,9 @@ public class SequencerConsumerBehavior : SequencerConsumerBehaviorBase
         {
             await base.HandleAsync(context, next, cancellationToken).ConfigureAwait(false);
 
-            // Abort all pending sequences if the current message doesn't belong to a sequence
-            if (context.Sequence == null)
+            // Abort all pending sequences if the current message doesn't belong to a sequence. A chunked message leaves them pending, whether
+            // its chunks are read as a sequence or collected in memory.
+            if (context is { Sequence: null, ChunkedMessage: null })
             {
                 await context.SequenceStore
                     .GetPendingSequences()

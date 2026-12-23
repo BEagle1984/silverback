@@ -8,20 +8,23 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
 using MQTTnet.Exceptions;
 using MQTTnet.Protocol;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration.Mqtt;
+using Silverback.Messaging.Headers;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Util;
 
 namespace Silverback.Messaging.Broker;
 
 /// <inheritdoc cref="Consumer{TIdentifier}" />
-public class MqttConsumer : Consumer<MqttMessageIdentifier>
+public class MqttConsumer : Consumer<MqttMessageIdentifier>, IChunkAssemblingConsumer
 {
     private readonly ISilverbackLogger<MqttConsumer> _logger;
 
@@ -75,7 +78,7 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
         Configuration = Check.NotNull(configuration);
         _logger = Check.NotNull(logger);
 
-        _channelsManager = new ConsumerChannelsManager(this, logger);
+        _channelsManager = new ConsumerChannelsManager(this, serviceProvider.GetRequiredService<ICustomHeadersMappings>(), logger);
         _endpointsCache = new MqttConsumerEndpointsCache(client.Configuration);
 
         Client.Initialized.AddHandler(OnClientInitializedAsync);
@@ -101,6 +104,33 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
 
     internal bool IsRunning => IsStartedAndNotStopping();
 
+    /// <inheritdoc cref="IChunkAssemblingConsumer.GetChunkedMessageKey" />
+    ChunkedMessageKey? IChunkAssemblingConsumer.GetChunkedMessageKey(IInboundEnvelope envelope)
+    {
+        string? key = envelope.Headers.GetValue(MqttMessageHeaders.ChunkMessageId) ??
+                      envelope.Headers.GetValue(DefaultMessageHeaders.MessageKey);
+
+        // Without any key, the message key is set to the identifier of the message (see HandleMessageAsync)
+        return key == null || key == ((MqttMessageIdentifier)envelope.BrokerMessageIdentifier).MessageId
+            ? null
+            : new ChunkedMessageKey(((MqttConsumerEndpoint)envelope.Endpoint).Topic, key);
+    }
+
+    /// <inheritdoc cref="IChunkAssemblingConsumer.GroupChunks" />
+    void IChunkAssemblingConsumer.GroupChunks(IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers)
+    {
+        List<ConsumedApplicationMessage> chunks = [];
+
+        foreach (MqttMessageIdentifier identifier in brokerMessageIdentifiers.Cast<MqttMessageIdentifier>())
+        {
+            if (_inProcessingMessages.TryGetValue(identifier.MessageId, out ConsumedApplicationMessage? chunk))
+                chunks.Add(chunk);
+        }
+
+        if (chunks.Count > 0)
+            chunks[0].Channel.SetChunks(chunks);
+    }
+
     internal async Task<ConsumerPipelineContext> HandleMessageAsync(ConsumedApplicationMessage message, ISequenceStore sequenceStore)
     {
         // Reserve room for the message key, response topic and correlation data headers
@@ -110,7 +140,8 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
 
         MqttConsumerEndpoint endpoint = _endpointsCache.GetEndpoint(message.ApplicationMessage.Topic);
 
-        // The chunks of the same message are correlated by the message key
+        // The message key is also used to produce the message again, e.g. by the move policy (see GetChunkedMessageKey for how the received
+        // chunks are matched)
         headers.AddIfNotExists(DefaultMessageHeaders.MessageKey, headers.GetValue(MqttMessageHeaders.ChunkMessageId) ?? message.Id);
 
         if (message.ApplicationMessage.ResponseTopic != null)
@@ -333,8 +364,20 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>
 
         foreach (MqttMessageIdentifier identifier in brokerMessageIdentifiers)
         {
-            if (_inProcessingMessages.TryRemove(identifier.MessageId, out ConsumedApplicationMessage? message))
-                messages.Add(message);
+            if (!_inProcessingMessages.TryGetValue(identifier.MessageId, out ConsumedApplicationMessage? message))
+                continue;
+
+            IReadOnlyList<ConsumedApplicationMessage> chunks = message.Channel.GetChunks(message);
+
+            // All the chunks are pulled by whoever pulls the first one
+            if (!_inProcessingMessages.TryRemove(chunks[0].Id, out _))
+                continue;
+
+            foreach (ConsumedApplicationMessage chunk in chunks)
+            {
+                _inProcessingMessages.TryRemove(chunk.Id, out _);
+                messages.Add(chunk);
+            }
         }
 
         messages.Sort((x, y) => x.Position.CompareTo(y.Position));

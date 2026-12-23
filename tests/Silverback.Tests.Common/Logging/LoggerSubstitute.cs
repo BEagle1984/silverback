@@ -28,16 +28,21 @@ public class LoggerSubstitute : ILogger
         Type? exceptionType,
         string? message = null,
         int? eventId = null,
-        string? exceptionMessage = null)
+        string? exceptionMessage = null,
+        int? expectedCount = null)
     {
-        if (ContainsMatchingCall(logLevel, exceptionType, message, eventId, exceptionMessage))
+        int count = CountMatchingCalls(logLevel, exceptionType, message, eventId, exceptionMessage);
+
+        if (expectedCount == null ? count > 0 : count == expectedCount)
             return;
 
         string receivedCallsDump = string.Join(
             ", ",
             _receivedCalls.Select(call =>
                 $"\r\n* {call.LogLevel}, \"{call.Message}\", {call.Exception?.GetType().Name ?? "no exception"}, {call.EventId}"));
-        throw new LoggerSubstituteException($"No matching call received. Received calls: {receivedCallsDump}");
+        string expectedCountDescription = expectedCount == null ? "any" : $"{expectedCount}";
+        throw new LoggerSubstituteException(
+            $"{count} matching calls received (expected: {expectedCountDescription}). Received calls: {receivedCallsDump}");
     }
 
     [AssertionMethod]
@@ -48,7 +53,7 @@ public class LoggerSubstitute : ILogger
         int? eventId = null,
         string? exceptionMessage = null)
     {
-        if (!ContainsMatchingCall(logLevel, exceptionType, message, eventId, exceptionMessage))
+        if (CountMatchingCalls(logLevel, exceptionType, message, eventId, exceptionMessage) == 0)
             return;
 
         string receivedCallDump = $"{logLevel}, \"{message}\", {exceptionType?.Name ?? "no exception"}, {eventId}";
@@ -63,13 +68,13 @@ public class LoggerSubstitute : ILogger
     public IDisposable? BeginScope<TState>(TState state)
         where TState : notnull => null;
 
-    private bool ContainsMatchingCall(
+    private int CountMatchingCalls(
         LogLevel logLevel,
         Type? exceptionType,
         string? message,
         int? eventId,
         string? exceptionMessage) =>
-        _receivedCalls.Any(call =>
+        _receivedCalls.Count(call =>
             call.LogLevel == logLevel &&
             call.Exception?.GetType() == exceptionType
             && (message == null || call.Message == message)

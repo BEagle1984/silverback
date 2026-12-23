@@ -7,6 +7,7 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Sequences.Chunking;
 
 namespace Silverback.Messaging.Broker;
 
@@ -140,6 +141,19 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
                     return overflowMessage;
             }
 
+            // Checked only when there is no message to be read, which could be the awaited chunk
+            BufferedChunkedMessages? chunkedMessages = Incarnation?.ChunkedMessages;
+
+            if (chunkedMessages is { HasTimedOut: true })
+            {
+                // The incomplete messages are consumed again
+                if (IsReadingStopping)
+                    throw new OperationCanceledException(ReadCancellationToken);
+
+                await chunkedMessages.SkipTimedOutAsync().ConfigureAwait(false);
+                continue;
+            }
+
             // Either queue can receive a message after the empty checks
             // Wait without consuming so the next iteration can select the oldest record under the lock
             using CancellationTokenSource waitCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(ReadCancellationToken);
@@ -148,6 +162,16 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
             {
                 Task<bool> messageAvailable = channel.Reader.WaitToReadAsync(waitCancellationTokenSource.Token).AsTask();
                 Task<bool> overflowAvailable = overflowChannel.Reader.WaitToReadAsync(waitCancellationTokenSource.Token).AsTask();
+
+                if (chunkedMessages is { IsEmpty: false } &&
+                    !await chunkedMessages.WaitAsync(
+                            Task.WhenAny(messageAvailable, overflowAvailable),
+                            waitCancellationTokenSource.Token)
+                        .ConfigureAwait(false))
+                {
+                    continue;
+                }
+
                 Task<bool> available = await Task.WhenAny(messageAvailable, overflowAvailable).ConfigureAwait(false);
 
                 if (!await available.ConfigureAwait(false))
@@ -242,6 +266,10 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
         }
         finally
         {
+            await Incarnation.ChunkedMessages.AbortAllAsync().ConfigureAwait(false);
+
+            OnReadingEnded();
+
             if (hasThrown || IsStopRequested)
                 OnReadingInterrupted();
 
@@ -255,6 +283,14 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
     {
         Dispose(true);
         GC.SuppressFinalize(this);
+    }
+
+    /// <summary>
+    ///     Called when the reading ended for any reason, after the pending sequences and the incomplete chunked messages are aborted and
+    ///     before the reading can be started again.
+    /// </summary>
+    protected virtual void OnReadingEnded()
+    {
     }
 
     /// <summary>

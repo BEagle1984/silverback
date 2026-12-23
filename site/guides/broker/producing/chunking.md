@@ -43,7 +43,9 @@ services.AddSilverback()
 ***
 
 > [!Important]
-> The chunks belonging to the same message must be contiguous. It is therefore recommended to have a single producer per endpoint or partition. If using Kafka see also <xref:kafka-partitioning>.
+> With Kafka, the chunks belonging to the same message must be contiguous. It is therefore recommended to have a single producer per partition. See also <xref:kafka-partitioning>.
+>
+> With MQTT, several clients can publish chunked messages to the same topic at the same time, as long as each message has its own `x-chunk-message-id` header, which Silverback sets automatically unless the message key header is [renamed](xref:default-headers#customizing-default-header-names) (see <xref:consuming-chunking>, also for the messages moved with the same key).
 
 > [!Important]
 > With MQTT, chunking requires MQTT 5 and can't be enabled for retained messages (see `Retain`), since the broker retains only the last message of each topic: a client subscribing later would receive the last chunk alone.

@@ -17,7 +17,8 @@ public interface IConsumerTransactionManager
     ///     Gets the <see cref="AsyncEvent{TArg}" /> that is fired before the consumer is committed.
     /// </summary>
     /// <remarks>
-    ///     It isn't fired when the consumer is committed by the rollback, without processing the message (see <see cref="Skipping" />).
+    ///     It isn't fired when the consumer is committed by the rollback, without processing the message (see <see cref="Skipping" />). It's
+    ///     fired instead for a chunk that is discarded on its own, e.g. one received without the first one or in place of a missing one.
     /// </remarks>
     AsyncEvent<ConsumerPipelineContext> Committing { get; }
 
@@ -45,8 +46,9 @@ public interface IConsumerTransactionManager
     ///         It's fired right before the consumer is committed (after <see cref="Aborting" /> and before <see cref="Aborted" />) and
     ///         only if the commit actually happens. The commit is deferred, and the event isn't fired, when other sequences are pending
     ///         or still being processed, or when the consumer is stopping or, with Kafka, the partition is being revoked or its messages
-    ///         are being rolled back. With MQTT, the commit of a sequence (e.g. a batch) is never deferred. <see cref="Committing" /> and
-    ///         <see cref="Committed" /> aren't fired in this case.
+    ///         are being rolled back. With MQTT, the commit of a sequence (e.g. a batch) or of an incomplete chunked
+    ///         message is never deferred, and the one of a complete chunked message only when the consumer is stopping.
+    ///         <see cref="Committing" /> and <see cref="Committed" /> aren't fired in this case.
     ///     </para>
     ///     <para>
     ///         The transaction failed: the handlers must not rely on the storage transaction enlisted by the subscribers, which is

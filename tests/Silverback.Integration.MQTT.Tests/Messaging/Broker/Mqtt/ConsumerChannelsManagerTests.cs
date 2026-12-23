@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
@@ -24,8 +25,11 @@ using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration.Mqtt;
+using Silverback.Messaging.Headers;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Sequences.Chunking;
+using Silverback.Tests.Integration.Mqtt.TestTypes;
 using Silverback.Tests.Types.Domain;
 using Silverback.Util;
 using Xunit;
@@ -84,6 +88,239 @@ public class ConsumerChannelsManagerTests
         await harness.WaitUntilAcknowledgedAsync(4);
 
         harness.Behavior.ChannelIds.OrderBy(pair => pair.Key).Select(pair => pair.Value).ShouldBe(["0", "1", "2", "0"]);
+    }
+
+    [Theory]
+    [InlineData(false, DefaultMessageHeaders.ChunkIndex, DefaultMessageHeaders.MessageKey)]
+    [InlineData(true, "custom-index", "custom-key")]
+    [InlineData(true, DefaultMessageHeaders.ChunkIndex, DefaultMessageHeaders.MessageKey)]
+    public async Task OnMessageReceived_ShouldWriteAllChunksToSameChannel_WhenOnlyMessageKeyIsSet(
+        bool areHeadersRenamed,
+        string indexHeaderName,
+        string keyHeaderName)
+    {
+        CustomHeadersMappings mappings = new();
+
+        if (areHeadersRenamed)
+        {
+            mappings.Add(DefaultMessageHeaders.ChunkIndex, "custom-index");
+            mappings.Add(DefaultMessageHeaders.MessageKey, "custom-key");
+        }
+
+        await using ConsumerHarness harness = new(degreeOfParallelism: 3, customHeadersMappings: mappings);
+        await harness.ConnectAsync();
+
+        for (byte number = 0; number < 4; number++)
+        {
+            await harness.DeliverAsync(
+                number,
+                new Dictionary<string, string>
+                {
+                    [indexHeaderName] = $"{number}",
+                    [keyHeaderName] = "message"
+                });
+        }
+
+        await harness.WaitUntilAcknowledgedAsync(4);
+
+        harness.Behavior.ChannelIds.Values.Distinct().Count().ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(DefaultMessageHeaders.MessageKey)]
+    [InlineData(DefaultMessageHeaders.ChunkIndex)]
+    public async Task OnMessageReceived_ShouldWriteToChannelsInTurn_WhenNotChunkedOrWithoutKey(string headerName)
+    {
+        await using ConsumerHarness harness = new(degreeOfParallelism: 3);
+        await harness.ConnectAsync();
+
+        for (byte number = 0; number < 4; number++)
+        {
+            await harness.DeliverAsync(number, new Dictionary<string, string> { [headerName] = "1" });
+        }
+
+        await harness.WaitUntilAcknowledgedAsync(4);
+
+        harness.Behavior.ChannelIds.OrderBy(pair => pair.Key).Select(pair => pair.Value).ShouldBe(["0", "1", "2", "0"]);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
+    public async Task Read_ShouldAcknowledgeAllChunksOnce_WhenAnyChunkIsCommitted(int committedChunk)
+    {
+        await using ConsumerHarness harness = new();
+        List<IBrokerMessageIdentifier> identifiers = [];
+        harness.Behavior.OnProcessing = async (context, number, _) =>
+        {
+            identifiers.Add(context.Envelope.BrokerMessageIdentifier);
+
+            if (number < 2)
+            {
+                context.BufferedChunk = new BufferedChunk();
+                return false;
+            }
+
+            harness.Acknowledged.ShouldBeEmpty();
+            ((IChunkAssemblingConsumer)harness.Consumer).GroupChunks(identifiers);
+            await context.Consumer.CommitAsync(identifiers[committedChunk]);
+            await context.Consumer.CommitAsync(identifiers[1]);
+            await context.Consumer.RollbackAsync(identifiers[2]);
+
+            return false;
+        };
+        await harness.ConnectAsync();
+
+        for (byte number = 0; number < 3; number++)
+        {
+            await harness.DeliverAsync(number);
+        }
+
+        await harness.WaitUntilAcknowledgedAsync(3);
+
+        harness.Acknowledged.ShouldBe([0, 1, 2]);
+        harness.Behavior.Processed.ShouldBe([0, 1, 2]);
+        harness.InProcessingMessages.ShouldBeEmpty();
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
+    public async Task Read_ShouldReplayAllChunksOnce_WhenLastChunkIsRolledBack()
+    {
+        await using ConsumerHarness harness = new();
+        List<IBrokerMessageIdentifier> identifiers = [];
+        harness.Behavior.OnProcessing = async (context, number, attempt) =>
+        {
+            identifiers.Add(context.Envelope.BrokerMessageIdentifier);
+
+            if (number == 0)
+            {
+                context.BufferedChunk = new BufferedChunk();
+                return false;
+            }
+
+            ((IChunkAssemblingConsumer)harness.Consumer).GroupChunks(identifiers);
+            identifiers.Clear();
+
+            if (attempt > 0)
+                return true;
+
+            await context.Consumer.RollbackAsync(context.Envelope.BrokerMessageIdentifier);
+            return false;
+        };
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await harness.DeliverAsync(1);
+
+        await harness.WaitUntilAcknowledgedAsync(2);
+
+        harness.Acknowledged.ShouldBe([0, 1]);
+        harness.Behavior.Processed.ShouldBe([0, 1, 0, 1]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
+    public async Task Commit_ShouldAcknowledgeAllChunksOnce_WhenOtherChunkIsResolvedMeanwhile(bool isRolledBack)
+    {
+        await using ConsumerHarness harness = new();
+        List<IBrokerMessageIdentifier> identifiers = [];
+        IReadOnlyList<int>? acknowledgedMeanwhile = null;
+        harness.Behavior.OnProcessing = async (context, number, attempt) =>
+        {
+            // Only if the rollback wrongly replayed the chunks being committed
+            if (attempt > 0)
+                return true;
+
+            identifiers.Add(context.Envelope.BrokerMessageIdentifier);
+
+            if (number == 0)
+            {
+                context.BufferedChunk = new BufferedChunk();
+                return false;
+            }
+
+            if (number == 2)
+                return true;
+
+            using GatedChunks chunks = new([.. identifiers.Select(harness.GetConsumedMessage)]);
+            harness.Channels.Single().SetChunks(chunks);
+            chunks.BlockNextEnumeration();
+
+            // Blocked after pulling the first chunk and before pulling the other one
+            Task commit = Task.Run(async () => await context.Consumer.CommitAsync(identifiers[0]));
+            await chunks.Blocked.WaitAsync(Timeout);
+
+            await Task.Run(async () =>
+            {
+                if (isRolledBack)
+                    await context.Consumer.RollbackAsync(identifiers[1]);
+                else
+                    await context.Consumer.CommitAsync(identifiers[1]);
+            }).WaitAsync(Timeout);
+            acknowledgedMeanwhile = [.. harness.Acknowledged];
+
+            chunks.Release();
+            await commit.WaitAsync(Timeout);
+
+            return false;
+        };
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await harness.DeliverAsync(1);
+        await harness.WaitUntilAcknowledgedAsync(2);
+
+        // Processed after any chunk wrongly replayed
+        await harness.DeliverAsync(2);
+        await harness.WaitUntilAcknowledgedAsync(3);
+
+        acknowledgedMeanwhile.ShouldNotBeNull().ShouldBeEmpty();
+        harness.Acknowledged.ShouldBe([0, 1, 2]);
+        harness.Behavior.Processed.ShouldBe([0, 1, 2]);
+    }
+
+    [Fact]
+    public async Task Read_ShouldShareOutcomeOfMessageContext_WhenLastChunkCompletesMessage()
+    {
+        await using ConsumerHarness harness = new();
+        TaskCompletionSource<bool> processing = harness.CreateGate();
+        TaskCompletionSource<bool> awaited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConsumerPipelineContext? firstContext = null;
+        harness.Behavior.OnProcessing = (context, number, _) =>
+        {
+            if (number == 0)
+            {
+                firstContext = context;
+                context.BufferedChunk = new BufferedChunk();
+                return Task.FromResult(false);
+            }
+
+            // The assembled message was discarded because of an aborted sequence, whose processing must be awaited before acknowledging it
+            context.ChunkedMessage = new BufferedChunkedMessage(
+                new ChunkedMessageKey("topic", "message"),
+                2,
+                firstContext.ShouldNotBeNull(),
+                Substitute.For<ISilverbackLogger>());
+            ISequence sequence = CreateSequence(firstContext, processing.Task, awaited, false);
+            sequence.IsAborted.Returns(true);
+            firstContext.SetSequence(sequence, false);
+
+            return Task.FromResult(false);
+        };
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await harness.DeliverAsync(1);
+
+        await awaited.Task.WaitAsync(Timeout);
+        harness.Acknowledged.ShouldBeEmpty();
+        processing.SetResult(true);
+        await harness.WaitUntilAcknowledgedAsync(1);
+        harness.Acknowledged.ShouldBe([1]);
     }
 
     [Fact]
@@ -1013,7 +1250,8 @@ public class ConsumerChannelsManagerTests
         public ConsumerHarness(
             int degreeOfParallelism = 1,
             MqttProtocolVersion protocolVersion = MqttProtocolVersion.V500,
-            MqttQualityOfServiceLevel qualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce)
+            MqttQualityOfServiceLevel qualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce,
+            ICustomHeadersMappings? customHeadersMappings = null)
         {
             _qualityOfServiceLevel = qualityOfServiceLevel;
 
@@ -1060,7 +1298,7 @@ public class ConsumerChannelsManagerTests
                 Client,
                 configuration,
                 behaviors,
-                ServiceProviderHelper.GetSubstitute(),
+                MqttServiceProviderHelper.GetSubstitute(customHeadersMappings),
                 new SilverbackLogger<MqttConsumer>(new MappedLevelsLogger<MqttConsumer>([], Logger)));
 
             // Added after the consumer, which updates its status in its own handler
@@ -1088,6 +1326,9 @@ public class ConsumerChannelsManagerTests
         public IReadOnlyList<ConsumerChannel> Channels { get; }
 
         public System.Threading.Lock RestartLock { get; }
+
+        public ConcurrentDictionary<string, ConsumedApplicationMessage> InProcessingMessages =>
+            GetFieldValue<ConcurrentDictionary<string, ConsumedApplicationMessage>>(Consumer, typeof(MqttConsumer), "_inProcessingMessages");
 
         public RecordingLogger Logger { get; } = new();
 
@@ -1120,13 +1361,8 @@ public class ConsumerChannelsManagerTests
             return gate;
         }
 
-        public ConsumedApplicationMessage GetConsumedMessage(IBrokerMessageIdentifier identifier)
-        {
-            ConcurrentDictionary<string, ConsumedApplicationMessage> messages =
-                GetFieldValue<ConcurrentDictionary<string, ConsumedApplicationMessage>>(Consumer, typeof(MqttConsumer), "_inProcessingMessages");
-
-            return messages[identifier.ShouldBeOfType<MqttMessageIdentifier>().MessageId];
-        }
+        public ConsumedApplicationMessage GetConsumedMessage(IBrokerMessageIdentifier identifier) =>
+            InProcessingMessages[identifier.ShouldBeOfType<MqttMessageIdentifier>().MessageId];
 
         public async Task ConnectAsync()
         {
@@ -1137,13 +1373,21 @@ public class ConsumerChannelsManagerTests
 
         public Task DeliverAsync(byte number, string? chunkMessageId = null, bool otherUserProperty = false)
         {
-            List<MqttUserProperty> userProperties = [];
+            Dictionary<string, string> userProperties = [];
 
             if (chunkMessageId != null)
-                userProperties.Add(new MqttUserProperty(MqttMessageHeaders.ChunkMessageId, Encoding.UTF8.GetBytes(chunkMessageId)));
+                userProperties[MqttMessageHeaders.ChunkMessageId] = chunkMessageId;
 
             if (otherUserProperty)
-                userProperties.Add(new MqttUserProperty("some-header", Encoding.UTF8.GetBytes("some-value")));
+                userProperties["some-header"] = "some-value";
+
+            return DeliverAsync(number, userProperties);
+        }
+
+        public Task DeliverAsync(byte number, IReadOnlyDictionary<string, string> headers)
+        {
+            List<MqttUserProperty> userProperties =
+                [.. headers.Select(header => new MqttUserProperty(header.Key, Encoding.UTF8.GetBytes(header.Value)))];
 
             MqttApplicationMessageReceivedEventArgs eventArgs = new(
                 "channels-test",
@@ -1190,6 +1434,48 @@ public class ConsumerChannelsManagerTests
             await Client.DisposeAsync();
             _nativeClient.Dispose();
         }
+    }
+
+    // Blocks the thread that enumerates the chunks, to run another one in the meantime
+    private sealed class GatedChunks : IReadOnlyList<ConsumedApplicationMessage>, IDisposable
+    {
+        private readonly IReadOnlyList<ConsumedApplicationMessage> _chunks;
+
+        private readonly TaskCompletionSource _blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private readonly ManualResetEventSlim _released = new();
+
+        private int _isNextEnumerationBlocked;
+
+        public GatedChunks(IReadOnlyList<ConsumedApplicationMessage> chunks)
+        {
+            _chunks = chunks;
+        }
+
+        public Task Blocked => _blocked.Task;
+
+        public int Count => _chunks.Count;
+
+        public ConsumedApplicationMessage this[int index] => _chunks[index];
+
+        public void BlockNextEnumeration() => Interlocked.Exchange(ref _isNextEnumerationBlocked, 1);
+
+        public void Release() => _released.Set();
+
+        public IEnumerator<ConsumedApplicationMessage> GetEnumerator()
+        {
+            if (Interlocked.Exchange(ref _isNextEnumerationBlocked, 0) == 1)
+            {
+                _blocked.TrySetResult();
+                _released.Wait(Timeout).ShouldBeTrue();
+            }
+
+            return _chunks.GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        public void Dispose() => _released.Dispose();
     }
 
     private sealed class TestBehavior : IConsumerBehavior

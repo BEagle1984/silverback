@@ -84,6 +84,9 @@ namespace Sample
 > [!Important]
 > Only the message type will be scanned, therefore the properties decorated with the <xref:Silverback.Messaging.Messages.HeaderAttribute> must be in the root of the message object.
 
+> [!Important]
+> Don't map a property to the [headers of the chunks](xref:default-headers), such as `x-chunk-index` or `x-chunk-count`: a message produced with these headers is taken for a chunk and can be lost.
+
 ## Additional Resources
 
 - [API Reference](xref:Silverback)

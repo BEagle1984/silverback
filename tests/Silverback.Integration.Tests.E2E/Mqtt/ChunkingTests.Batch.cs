@@ -73,7 +73,7 @@ public partial class ChunkingTests
 
         await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "1" });
 
-        // A message fitting in a single chunk doesn't start a chunk sequence and is added to the batch
+        // A message fitting in a single chunk isn't rejected and is added to the batch
         await producer.RawProduceAsync(ChunksHelper.SerializeAndSplitIntoChunks("2", 1).Single(), GetRawChunkHeaders("single", 0, 1));
 
         for (int i = 0; i < chunks.Length; i++)

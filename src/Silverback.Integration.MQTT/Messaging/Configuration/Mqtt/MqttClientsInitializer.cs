@@ -4,11 +4,15 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
+using Microsoft.Extensions.DependencyInjection;
 using Silverback.Collections;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Mqtt;
+using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Util;
 
 namespace Silverback.Messaging.Configuration.Mqtt;
@@ -80,6 +84,8 @@ internal class MqttClientsInitializer : BrokerClientsInitializer
         if (configuration.ConsumerEndpoints.Count < 1)
             return;
 
+        CheckSequenceReaders();
+
         MqttClientConfiguration consumerConfiguration = configuration with
         {
             ProducerEndpoints = ValueReadOnlyCollection.Empty<MqttProducerEndpointConfiguration>()
@@ -94,6 +100,21 @@ internal class MqttClientsInitializer : BrokerClientsInitializer
             _consumerLogger);
 
         AddConsumer(consumer);
+    }
+
+    // The raw messages are read only by the built-in chunk handling (see RawSequencerConsumerBehavior), which would ignore the custom reader
+    private void CheckSequenceReaders()
+    {
+        ISequenceReader? customReader = ServiceProvider.GetServices<ISequenceReader>()
+            .FirstOrDefault(reader => reader.HandlesRawMessages && reader.GetType() != typeof(ChunkSequenceReader));
+
+        if (customReader == null)
+            return;
+
+        throw new BrokerConfigurationException(
+            $"The sequence reader {customReader.GetType().FullName} handles the raw messages, " +
+            "which isn't supported by the MQTT consumers, even if it ignores their messages. " +
+            $"Set {nameof(ISequenceReader.HandlesRawMessages)} to false to read the deserialized messages instead.");
     }
 
     private List<MqttProducer> InitializeProducers(

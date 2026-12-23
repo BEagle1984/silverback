@@ -310,7 +310,7 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
             // Not while the consumer is stopping or, if the commit is cumulative, the incarnation is ending either: the sequences aborted
             // by it are removed from the store without being committed (Kafka consumes them again from the first uncommitted offset), so
             // the commit could commit their messages. The skipped message is consumed (and skipped) again as well.
-            if (_context.Sequence != null ? CanCommitSequence() : CanCommitUnprocessedMessage())
+            if (CanCommitSkipped())
             {
                 await Skipping.InvokeAsync(_context).ConfigureAwait(false);
 
@@ -338,6 +338,20 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
         return true;
     }
 
+    private bool CanCommitSkipped()
+    {
+        if (_context.Sequence != null)
+            return CanCommitSequence();
+
+        // The chunked message skipped while the consumer is stopping is consumed again, like any other message, unlike the incomplete one,
+        // which will never be processed. The other sequences don't matter, since the chunks are assembled only by consumers that
+        // acknowledge each message on its own (MQTT)
+        if (_context.ChunkedMessage != null)
+            return !_context.ChunkedMessage.IsComplete || !IsStoppingOrEnding();
+
+        return CanCommitUnprocessedMessage();
+    }
+
     // The skipped (or incomplete) sequence, e.g. a batch or a chunked message, is committed right away, unless the commit is cumulative
     // (Kafka) and would implicitly commit the messages of another sequence that isn't resolved yet (e.g. a pending batch, when a chunked
     // message fails before being added to it) or that was aborted by the consumer stop or by the end of the incarnation. With MQTT, the
@@ -353,8 +367,13 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
     // acknowledged on its own, and not acknowledging the skipped one would only let it be consumed and skipped again. A requested stop
     // cancels the token passed to the subscribers only later, once the channels stopped reading.
     private bool IsStoppingOrEnding() =>
-        _context.Incarnation.IsStopRequested || _stoppingToken.IsCancellationRequested ||
+        _context.Incarnation.IsStopRequested || IsStoppingTokenCanceled() ||
         _context.Consumer is ICumulativeCommitConsumer && _context.Incarnation.IsEnding;
+
+    // The pipeline of the first chunk already returned when its chunked message is handled, and the behavior that replaced its token (e.g. to
+    // apply a timeout) might have canceled it
+    private bool IsStoppingTokenCanceled() =>
+        (_context.ChunkedMessage == null ? _stoppingToken : _context.StoppingToken).IsCancellationRequested;
 
     private bool IsOtherUnresolvedSequence(ISequence sequence) =>
         sequence != _context.Sequence && sequence.ParentSequence != _context.Sequence && sequence is not UnboundedSequence &&

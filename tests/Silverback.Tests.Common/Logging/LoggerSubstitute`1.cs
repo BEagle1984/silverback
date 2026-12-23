@@ -27,8 +27,9 @@ public class LoggerSubstitute<T> : ILogger<T>
         Type? exceptionType,
         string? message = null,
         int? eventId = null,
-        string? exceptionMessage = null) =>
-        _logger.Received(logLevel, exceptionType, message, eventId, exceptionMessage);
+        string? exceptionMessage = null,
+        int? expectedCount = null) =>
+        _logger.Received(logLevel, exceptionType, message, eventId, exceptionMessage, expectedCount);
 
     [AssertionMethod]
     public void DidNotReceive(

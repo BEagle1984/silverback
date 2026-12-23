@@ -33,8 +33,7 @@ public class BrokerClientsConfigurator : IBrokerClientsConfigurator
                                     .ConsumeFrom("samples/binary-files")
                                     .WithAtLeastOnceQoS()
 
-                                    // Retry each chunks sequence 5 times in case of an
-                                    // exception
+                                    // Retry each file 5 times in case of an exception
                                     .OnError(policy => policy.Retry(5)))));
     }
 }

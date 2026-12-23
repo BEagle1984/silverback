@@ -12,6 +12,7 @@ using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Producing.Enrichers;
 using Silverback.Messaging.Producing.Routing;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Util;
 
 namespace Silverback.Messaging.Consuming.ErrorHandling;
@@ -22,6 +23,8 @@ namespace Silverback.Messaging.Consuming.ErrorHandling;
 /// <remarks>
 ///     This policy can be used also to move the message at the end of the current topic to retry it later on.
 ///     The number of retries can be limited using <see cref="ErrorPolicyBase.MaxFailedAttempts" />.
+///     A chunked message delivered complete (MQTT) is moved as a single message, chunked again according to the settings of the target
+///     endpoint. The other chunked messages (Kafka) and the batches can't be moved.
 /// </remarks>
 public record MoveMessageErrorPolicy : ErrorPolicyBase
 {
@@ -129,7 +132,7 @@ public record MoveMessageErrorPolicy : ErrorPolicyBase
             Check.NotNull(context);
             Check.NotNull(exception);
 
-            await PublishToNewEndpointAsync(context.Envelope, exception).ConfigureAwait(false);
+            await PublishToNewEndpointAsync(context, exception).ConfigureAwait(false);
 
             await context.TransactionManager.RollbackAsync(exception, true).ConfigureAwait(false);
 
@@ -142,8 +145,10 @@ public record MoveMessageErrorPolicy : ErrorPolicyBase
                 stream.Position = 0;
         }
 
-        private async ValueTask PublishToNewEndpointAsync(IInboundEnvelope envelope, Exception exception)
+        private async ValueTask PublishToNewEndpointAsync(ConsumerPipelineContext context, Exception exception)
         {
+            IInboundEnvelope envelope = context.Envelope;
+
             _producer ??= _producers.GetProducerForEndpoint(_endpointName);
 
             // Move the message as it was received, even if its stream was read by the deserializer or by the subscriber
@@ -158,6 +163,10 @@ public record MoveMessageErrorPolicy : ErrorPolicyBase
                 envelope.Headers,
                 _producer.EndpointConfiguration,
                 _producer);
+
+            // The target endpoint chunks the message again according to its own settings, unless it's moving a single chunk of the message
+            if (context.ChunkedMessage != null || ChunkHeaders.Read(outboundEnvelope.Headers) is { Index: not null, IsPartOfMessage: false })
+                ChunkHeaders.Remove(outboundEnvelope.Headers);
 
             IMovePolicyMessageEnricher enricher = _enricherFactory.GetMovePolicyEnricher(envelope.Endpoint);
             enricher.Enrich(envelope, outboundEnvelope, exception);

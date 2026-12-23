@@ -144,6 +144,23 @@ public class ActivitySourcesTests
     }
 
     [Fact]
+    public void StartAssembledMessageConsumeActivity_ShouldStartChildOfCurrentActivity()
+    {
+        IInboundEnvelope envelope = CreateInboundEnvelope([]);
+        using Activity chunkActivity = ActivitySources.StartConsumeActivity(envelope);
+        chunkActivity.AddBaggage("key1", "value1");
+
+        using Activity activity = ActivitySources.StartAssembledMessageConsumeActivity(envelope);
+
+        activity.ShouldNotBeSameAs(chunkActivity);
+        Activity.Current.ShouldBeSameAs(activity);
+        activity.ParentSpanId.ShouldBe(chunkActivity.SpanId);
+        activity.OperationName.ShouldBe(chunkActivity.OperationName);
+        activity.GetBaggageItem("key1").ShouldBe("value1");
+        activity.Tags.ShouldContain(new KeyValuePair<string, string?>(ActivityTagNames.MessageDestination, "Endpoint"));
+    }
+
+    [Fact]
     public void StartConsumeActivity_ShouldStartsActivityThroughSource_WhenListenerIsSetup()
     {
         using TestActivityListener listener = new();
@@ -154,6 +171,17 @@ public class ActivitySourcesTests
         listener.Activities.ShouldContain(activity);
         Activity.Current.ShouldNotBeNull();
         Activity.Current.ShouldBeSameAs(activity);
+    }
+
+    [Fact]
+    public void StartAssembledMessageConsumeActivity_ShouldStartConsumerActivityThroughSource_WhenListenerIsSetup()
+    {
+        using TestActivityListener listener = new();
+
+        using Activity activity = ActivitySources.StartAssembledMessageConsumeActivity(CreateInboundEnvelope([]));
+
+        listener.Activities.ShouldContain(activity);
+        activity.Kind.ShouldBe(ActivityKind.Consumer);
     }
 
     [Fact]

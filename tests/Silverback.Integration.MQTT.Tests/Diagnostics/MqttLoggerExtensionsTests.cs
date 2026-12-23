@@ -20,6 +20,7 @@ using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Messaging.Producing.EndpointResolvers;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Batch;
+using Silverback.Tests.Integration.Mqtt.TestTypes;
 using Silverback.Tests.Logging;
 using Xunit;
 
@@ -43,7 +44,7 @@ public sealed class MqttLoggerExtensionsTests : IDisposable
         MappedLevelsLogger<MqttLoggerExtensionsTests> mappedLevelsLogger = new([], _loggerSubstitute);
         _silverbackLogger = new SilverbackLogger<MqttLoggerExtensionsTests>(mappedLevelsLogger);
 
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetSubstitute();
+        IServiceProvider serviceProvider = MqttServiceProviderHelper.GetSubstitute();
         serviceProvider.GetService(typeof(ISequenceStore)).Returns(Substitute.For<ISequenceStore>());
 
         _mqttClientWrapper = new MqttClientWrapper(
@@ -150,7 +151,7 @@ public sealed class MqttLoggerExtensionsTests : IDisposable
     [Fact]
     public void LogBatchProcessingEnabled_ShouldLog()
     {
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetSubstitute();
+        IServiceProvider serviceProvider = MqttServiceProviderHelper.GetSubstitute();
         serviceProvider.GetService(typeof(ISequenceStore)).Returns(Substitute.For<ISequenceStore>());
         using MqttConsumer consumer = new(
             "consumer2",

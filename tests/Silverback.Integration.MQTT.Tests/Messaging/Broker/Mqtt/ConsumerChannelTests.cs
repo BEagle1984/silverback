@@ -5,14 +5,22 @@ using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 using MQTTnet;
 using MQTTnet.Packets;
 using NSubstitute;
 using Shouldly;
+using Silverback.Configuration;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Mqtt;
+using Silverback.Messaging.Configuration;
+using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Sequences.Chunking;
+using Silverback.Tests.Logging;
 using Silverback.Tests.Types;
 using Xunit;
 
@@ -1171,6 +1179,222 @@ public class ConsumerChannelTests
         initialSequenceStore.IsDisposed.ShouldBeFalse();
 
         await channel.NotifyReadingStoppedAsync(false);
+    }
+
+    [Fact]
+    public async Task DeferBuffered_ShouldKeepChunkPendingUntilReadingEnds()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        channel.StartReading(new ChannelIncarnation(Substitute.For<IConsumer>())).ShouldBeTrue();
+        ConsumedApplicationMessage[] messages = await WriteMessagesAsync(channel, 3);
+        await ReadMessagesAsync(channel, 3);
+        channel.DeferBuffered(messages[0]);
+        channel.Defer(messages[1], out _).ShouldBe(ConsumerChannel.PendingState.Untracked);
+        channel.DeferBuffered(messages[2]);
+
+        channel.IsPending(messages[0]).ShouldBeTrue();
+        messages[0].IsDeferred.ShouldBeTrue();
+        messages[0].IsBuffered.ShouldBeTrue();
+
+        await channel.NotifyReadingStoppedAsync(false).WaitAsync(Timeout);
+
+        // Only the chunks collected by the reader that ended are consumed again
+        messages.Select(message => message.IsReplayPending).ShouldBe([true, false, true]);
+        channel.StartReading(new ChannelIncarnation(Substitute.For<IConsumer>())).ShouldBeTrue();
+        ConsumedApplicationMessage[] replayedMessages = await ReadMessagesAsync(channel, 2);
+        replayedMessages.ShouldBe([messages[0], messages[2]]);
+        messages[0].IsBuffered.ShouldBeFalse();
+        messages[0].ReplayCount.ShouldBe(1);
+
+        await channel.NotifyReadingStoppedAsync(false).WaitAsync(Timeout);
+    }
+
+    [Fact]
+    public async Task ReadNextAsync_ShouldNotSkipIncompleteMessage_WhenTimeoutElapsesWhileRestartIsPending()
+    {
+        FakeTimeProvider timeProvider = new();
+        using ConsumerChannel channel = CreateChannel();
+        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
+        channel.StartReading(incarnation).ShouldBeTrue();
+        ConsumedApplicationMessage[] messages = await WriteMessagesAsync(channel, 2);
+        await ReadMessagesAsync(channel, 2);
+        channel.DeferBuffered(messages[0]);
+        channel.Defer(messages[1], out _).ShouldBe(ConsumerChannel.PendingState.Untracked);
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            serviceProvider: ServiceProviderHelper.GetScopedServiceProvider(services => services
+                .AddSingleton<TimeProvider>(timeProvider)
+                .AddFakeLogger()
+                .AddSilverback()
+                .WithConnectionToMessageBroker(options => options.AddMqtt())),
+            transactionManager: Substitute.For<IConsumerTransactionManager>());
+        BufferedChunkedMessage chunkedMessage = new(
+            new ChunkedMessageKey("some-topic", "key"),
+            2,
+            context,
+            Substitute.For<ISilverbackLogger>());
+        incarnation.ChunkedMessages.Add(chunkedMessage);
+
+        Task<ConsumedApplicationMessage> readTask = channel.ReadNextAsync().AsTask();
+
+        // The other message is rolled back by another thread, which didn't restart the reading yet
+        channel.Rollback([messages[1]]).ShouldBeTrue();
+        timeProvider.Advance(TimeSpan.FromHours(1));
+
+        // The incomplete message is left to the next reader
+        await Should.ThrowAsync<OperationCanceledException>(() => readTask.WaitAsync(Timeout));
+        context.TransactionManager.ReceivedCalls().ShouldBeEmpty();
+        incarnation.ChunkedMessages.Find(chunkedMessage.Key).ShouldBeSameAs(chunkedMessage);
+    }
+
+    [Fact]
+    public async Task DeferBuffered_ShouldIgnoreChunk_WhenRolledBackInTheMeantime()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        ConsumedApplicationMessage[] messages = await WriteMessagesAsync(channel, 2);
+        await ReadMessagesAsync(channel, 2);
+
+        // E.g. an earlier message fails while the chunk is being read
+        channel.Rollback([messages[0]]).ShouldBeTrue();
+        channel.DeferBuffered(messages[1]);
+
+        messages[1].IsReplayPending.ShouldBeTrue();
+        messages[1].IsBuffered.ShouldBeFalse();
+        messages[1].IsDeferred.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task SetChunks_ShouldGroupChunksUntilReplayed()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        ConsumedApplicationMessage[] messages = await WriteMessagesAsync(channel, 3);
+        await ReadMessagesAsync(channel, 3);
+        channel.DeferBuffered(messages[0]);
+        channel.GetChunks(messages[0]).ShouldBe([messages[0]]);
+
+        channel.SetChunks([messages[0], messages[2]]);
+
+        channel.GetChunks(messages[0]).ShouldBe([messages[0], messages[2]]);
+        channel.GetChunks(messages[1]).ShouldBe([messages[1]]);
+        channel.GetChunks(messages[2]).ShouldBe([messages[0], messages[2]]);
+        messages[0].IsBuffered.ShouldBeFalse();
+
+        channel.Rollback([messages[0]]).ShouldBeTrue();
+        channel.RemoveRestartRequests(1).ShouldBeFalse();
+        await ReadMessagesAsync(channel, 3);
+
+        channel.GetChunks(messages[0]).ShouldBe([messages[0]]);
+        channel.GetChunks(messages[2]).ShouldBe([messages[2]]);
+    }
+
+    [Fact]
+    public async Task MarkTracked_ShouldMarkAllChunks()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        ConsumedApplicationMessage[] messages = await WriteMessagesAsync(channel, 3);
+        await ReadMessagesAsync(channel, 3);
+        channel.SetChunks([messages[0], messages[2]]);
+
+        channel.MarkTracked(messages[0]);
+
+        messages.Select(message => message.IsTracked).ShouldBe([true, false, true]);
+    }
+
+    [Fact]
+    public async Task PutBack_ShouldPutBackAllChunks()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        ConsumedApplicationMessage[] messages = await WriteMessagesAsync(channel, 3);
+        await ReadMessagesAsync(channel, 3);
+        channel.Defer(messages[1], out _).ShouldBe(ConsumerChannel.PendingState.Untracked);
+        channel.SetChunks([messages[0], messages[2]]);
+
+        channel.PutBack(messages[2]);
+
+        ConsumedApplicationMessage[] replayedMessages = await ReadMessagesAsync(channel, 2);
+        replayedMessages.ShouldBe([messages[0], messages[2]]);
+        messages[1].IsReplayPending.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task BeginAcknowledgment_ShouldMarkAllChunks()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        ConsumedApplicationMessage[] messages = await WriteMessagesAsync(channel, 3);
+        await ReadMessagesAsync(channel, 3);
+        channel.SetChunks([messages[0], messages[2]]);
+
+        channel.BeginAcknowledgment(messages[0]).ShouldBeTrue();
+
+        messages.Select(message => message.IsAcknowledging).ShouldBe([true, false, true]);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task BeginAcknowledgment_ShouldReturnFalseForAllChunks_WhenAnotherMessageWasRolledBack(int chunkIndex)
+    {
+        using ConsumerChannel channel = CreateChannel();
+        ConsumedApplicationMessage[] messages = await WriteMessagesAsync(channel, 3);
+        await ReadMessagesAsync(channel, 3);
+        channel.SetChunks([messages[0], messages[2]]);
+
+        // The later messages are replayed as well, hence the last chunk
+        channel.Rollback([messages[1]]).ShouldBeTrue();
+
+        channel.BeginAcknowledgment(messages[chunkIndex]).ShouldBeFalse();
+        messages.ShouldAllBe(message => !message.IsAcknowledging && message.IsReplayPending);
+    }
+
+    [Fact]
+    public async Task Rollback_ShouldReplayFromFirstBufferedChunk()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        ConsumedApplicationMessage[] messages = await WriteMessagesAsync(channel, 5);
+        await ReadMessagesAsync(channel, 5);
+        channel.Defer(messages[0], out _).ShouldBe(ConsumerChannel.PendingState.Untracked);
+        channel.DeferBuffered(messages[1]);
+        channel.Defer(messages[2], out _).ShouldBe(ConsumerChannel.PendingState.Untracked);
+        channel.DeferBuffered(messages[3]);
+
+        // The reader is processing it, but the chunks it collected must be discarded with it
+        channel.Rollback([messages[4]]).ShouldBeTrue();
+        channel.RemoveRestartRequests(1).ShouldBeFalse();
+
+        messages[0].IsReplayPending.ShouldBeFalse();
+        ConsumedApplicationMessage[] replayedMessages = await ReadMessagesAsync(channel, 4);
+        replayedMessages.ShouldBe([messages[1], messages[2], messages[3], messages[4]]);
+    }
+
+    [Fact]
+    public async Task Rollback_ShouldReplayMessagesFromTheirFirstChunk()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        ConsumedApplicationMessage[] messages = await WriteMessagesAsync(channel, 7);
+        await ReadMessagesAsync(channel, 7);
+        channel.SetChunks([messages[1], messages[3]]);
+        channel.SetChunks([messages[2], messages[5]]);
+
+        channel.Rollback([messages[4]]).ShouldBeTrue();
+        channel.RemoveRestartRequests(1).ShouldBeFalse();
+
+        // The last chunk of the second message is replayed, therefore also its first one and then the first message
+        messages[0].IsReplayPending.ShouldBeFalse();
+        ConsumedApplicationMessage[] replayedMessages = await ReadMessagesAsync(channel, 6);
+        replayedMessages.ShouldBe(messages[1..]);
+    }
+
+    [Fact]
+    public async Task Rollback_ShouldNotReplayChunksBeingAcknowledged()
+    {
+        using ConsumerChannel channel = CreateChannel();
+        ConsumedApplicationMessage[] messages = await WriteMessagesAsync(channel, 3);
+        await ReadMessagesAsync(channel, 3);
+        channel.SetChunks([messages[0], messages[2]]);
+        channel.BeginAcknowledgment(messages[0]).ShouldBeTrue();
+
+        channel.Rollback([messages[1]]).ShouldBeTrue();
+
+        messages.Select(message => message.IsReplayPending).ShouldBe([false, true, false]);
     }
 
     private static ConsumerChannel CreateChannel() => new(10, 0, Substitute.For<ISilverbackLogger>());

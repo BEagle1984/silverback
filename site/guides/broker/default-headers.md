@@ -36,3 +36,6 @@ services.AddSilverback()
 
 > [!Note]
 > The MQTT `x-chunk-message-id` header (<xref:Silverback.Messaging.Messages.MqttMessageHeaders>.`ChunkMessageId`) can't be renamed.
+
+> [!Important]
+> Configure the same names in the producing and in the consuming applications. If the message key header is renamed, the chunks produced to MQTT carry it instead of `x-chunk-message-id`: a consumer that doesn't know the custom name can't match them, and the chunked messages are lost.

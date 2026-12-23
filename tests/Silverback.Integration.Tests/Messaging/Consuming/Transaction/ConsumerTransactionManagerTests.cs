@@ -685,6 +685,92 @@ public class ConsumerTransactionManagerTests
     }
 
     [Fact]
+    public async Task RollbackAsync_ShouldCommitChunkedMessage_WhenCommittingConsumerAndOtherSequenceIsPending()
+    {
+        await using SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        IConsumer consumer = RequestHandlingConsumer.CreateSubstitute();
+        using ConsumerPipelineContext otherSequenceContext = ConsumerPipelineContextHelper.CreateSubstitute(sequenceStore: store);
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer, sequenceStore: store);
+        ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+        context.ChunkedMessage = new BufferedChunkedMessage(
+            new ChunkedMessageKey("topic", "key"),
+            2,
+            context,
+            Substitute.For<ISilverbackLogger>());
+        await store.AddAsync(new ChunkSequence("other", 5, otherSequenceContext));
+
+        await transaction.RollbackAsync(null, commitConsumer: true);
+
+        await consumer.Received(1).CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+    }
+
+    [Theory]
+    [InlineData("consuming", true, true)]
+    [InlineData("consuming", false, true)]
+    [InlineData("token of first chunk canceled", true, true)]
+    [InlineData("token of first chunk canceled", false, true)]
+    [InlineData("stopping", true, false)]
+    [InlineData("stopping", false, true)]
+    [InlineData("stop requested", true, false)]
+    [InlineData("stop requested", false, true)]
+    public async Task RollbackAsync_ShouldNotCommitChunkedMessage_WhenCompleteAndConsumerIsStopping(
+        string scenario,
+        bool isComplete,
+        bool expectedIsCommitted)
+    {
+        ChunkAssemblingConsumer consumer = RequestHandlingConsumer.CreateSubstitute<ChunkAssemblingConsumer>();
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: consumer,
+            stoppingToken: new CancellationToken(scenario == "stopping"));
+
+        // The token that a behavior passed on for the first chunk only, and canceled once the pipeline of that chunk returned
+        ConsumerTransactionManager transaction = new(
+            context,
+            Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>(),
+            new CancellationToken(scenario == "token of first chunk canceled"));
+        EventsCounter counter = new(transaction);
+        BufferedChunkedMessage message = new(new ChunkedMessageKey("topic", "key"), 2, context, Substitute.For<ISilverbackLogger>());
+        context.ChunkedMessage = message;
+
+        if (isComplete)
+            message.Assemble();
+
+        if (scenario == "stop requested")
+            context.Incarnation.RequestStop(context.Envelope.BrokerMessageIdentifier);
+
+        // The exception doesn't matter: a custom error policy might not pass it
+        await transaction.RollbackAsync(
+            scenario == "token of first chunk canceled" ? new InvalidOperationException("Failed.") : null,
+            commitConsumer: true);
+
+        // The complete message is consumed again after the stop, like a message that isn't chunked, unlike the incomplete one
+        await consumer.Received(expectedIsCommitted ? 1 : 0).CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+        counter.SkippingCount.ShouldBe(expectedIsCommitted ? 1 : 0);
+        consumer.ReceivedCalls()
+            .Count(call => call.GetMethodInfo().Name == nameof(IConsumerRequestHandler.ResetFailedAttempts))
+            .ShouldBe(expectedIsCommitted ? 0 : 1);
+    }
+
+    [Fact]
+    public async Task RollbackAsync_ShouldCommitSequenceStartedByChunkedMessage_WhenCommittingConsumerAndConsumerIsStopping()
+    {
+        ChunkAssemblingConsumer consumer = RequestHandlingConsumer.CreateSubstitute<ChunkAssemblingConsumer>();
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: consumer,
+            stoppingToken: new CancellationToken(true));
+        ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+        BufferedChunkedMessage message = new(new ChunkedMessageKey("topic", "key"), 2, context, Substitute.For<ISilverbackLogger>());
+        context.ChunkedMessage = message;
+        message.Assemble();
+        context.SetSequence(Substitute.For<ISequence>(), true);
+
+        await transaction.RollbackAsync(null, commitConsumer: true);
+
+        // Like any other sequence, unlike the chunked message alone
+        await consumer.Received(1).CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+    }
+
+    [Fact]
     public async Task RollbackAsync_ShouldNotCommit_WhenCommittingConsumerAndSequenceIsPending()
     {
         await using SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());

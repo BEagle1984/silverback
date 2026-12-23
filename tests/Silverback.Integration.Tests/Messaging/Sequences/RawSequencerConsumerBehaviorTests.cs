@@ -16,7 +16,7 @@ using Xunit;
 
 namespace Silverback.Tests.Integration.Messaging.Sequences;
 
-public class RawSequencerConsumerBehaviorTests
+public partial class RawSequencerConsumerBehaviorTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 

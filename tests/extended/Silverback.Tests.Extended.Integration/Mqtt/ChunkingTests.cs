@@ -57,8 +57,7 @@ public class ChunkingTests : BrokerHarnessTests<MqttTestHarness>
         // Created before the host, so that it records the deliveries before Silverback handles them
         MqttClientRecorder recorder = new(Harness.NativeClient);
 
-        // The consumer is registered first, to get the native client of the harness that the recorder observes. A dedicated client
-        // consumes the chunked messages, so that the chunks of each message are contiguous.
+        // The consumer is registered first, to get the native client of the harness that the recorder observes
         Harness.AddClient(client => client
             .RequestPersistentSession(TimeSpan.FromMinutes(5))
             .EnableParallelProcessing(maxDegreeOfParallelism)

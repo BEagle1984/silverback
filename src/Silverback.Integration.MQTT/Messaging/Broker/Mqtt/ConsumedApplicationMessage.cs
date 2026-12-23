@@ -19,6 +19,7 @@ internal sealed class ConsumedApplicationMessage
         Channel = channel;
         Position = position;
         Id = Guid.NewGuid().ToString("N");
+        Chunks = [this];
     }
 
     public string Id { get; }
@@ -66,6 +67,19 @@ internal sealed class ConsumedApplicationMessage
     public bool IsAcknowledging { get; set; }
 
     /// <summary>
+    ///     Gets or sets a value indicating whether the message is a chunk that was read but whose message isn't complete yet. It must be
+    ///     consumed again if the reading ends. Guarded by the channel lock.
+    /// </summary>
+    public bool IsBuffered { get; set; }
+
+    /// <summary>
+    ///     Gets or sets the chunks of the same message, in the order they were received, which are committed or rolled back together. It
+    ///     contains only this message until its chunks are grouped (see <see cref="ConsumerChannel.SetChunks" />). Guarded by the channel
+    ///     lock.
+    /// </summary>
+    public IReadOnlyList<ConsumedApplicationMessage> Chunks { get; set; }
+
+    /// <summary>
     ///     Gets or sets the incarnation of the channel that is processing the message, or <c>null</c> if it wasn't read yet. Set by the
     ///     reader each time it takes the message.
     /// </summary>
@@ -93,6 +107,8 @@ internal sealed class ConsumedApplicationMessage
         IsDeferred = false;
         IsTracked = false;
         ReplayCount++;
+        IsBuffered = false;
+        Chunks = [this];
         TaskCompletionSource = CreateTaskCompletionSource();
     }
 

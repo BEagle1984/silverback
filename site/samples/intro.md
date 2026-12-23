@@ -100,6 +100,6 @@ Then observe the console output while the messages are produced and consumed. Ea
   <a class="sb-card" href="mqtt/binaryfile-streaming.md">
     <span class="sb-card-icon"><i class="bi bi-file-earmark-arrow-up"></i></span>
     <span class="sb-card-title">MQTT – File Streaming</span>
-    <p>Stream binary files through MQTT, with a custom header carrying the file name.</p>
+    <p>Transfer binary files through MQTT, with a custom header carrying the file name.</p>
   </a>
 </div>

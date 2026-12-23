@@ -32,7 +32,8 @@ through a lowest common denominator. Kafka and MQTT, which differ a lot, are the
   itself relative to these constants.
 - **Error policies** (`Consuming/ErrorHandling`): retry, skip, move and stop, which can be chained.
 - **Sequences** (`Messaging/Sequences`): batch, chunking and unbounded streams. They span several consumed messages and are tracked
-  in a `SequenceStore`.
+  in a `SequenceStore`. The chunked messages consumed from MQTT aren't sequences: their chunks are collected in memory
+  (`BufferedChunkedMessages`) and the rest of the pipeline runs once, for the whole message.
 - `BrokerClientsConnectorService` connects and disconnects all broker clients along with the host lifecycle.
 - Storage abstractions cover the outbox, client-side offsets and locks.
 

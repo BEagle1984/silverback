@@ -5,6 +5,8 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
+using System.Threading.Tasks;
 using Silverback.Messaging.Messages;
 using Silverback.Util;
 
@@ -77,15 +79,15 @@ public class ChunkSequenceWriter : ISequenceWriter
         ProducerChunkSettings? settings = envelope.EndpointConfiguration.Chunk;
         int chunkSize = settings?.Size ?? int.MaxValue;
 
-        int? chunksCount = envelope.RawMessage.CanSeek
-            ? (int?)Math.Ceiling(Math.Max(0, envelope.RawMessage.Length - envelope.RawMessage.Position) / (double)chunkSize)
-            : null;
+        // The length is read only once, since the stream can grow in the meantime
+        long? endPosition = envelope.RawMessage.CanSeek ? envelope.RawMessage.Length : null;
+        long? remainingLength = endPosition == null ? null : Math.Max(0, endPosition.Value - envelope.RawMessage.Position);
+
+        int? chunksCount = remainingLength == null ? null : (int)Math.Ceiling(remainingLength.Value / (double)chunkSize);
 
         // Don't rent more than the message length, to avoid keeping chunk-sized arrays in the pool for small messages (at least 1 byte,
         // since reading into an empty buffer would be taken as the end of the stream)
-        int bufferSize = envelope.RawMessage.CanSeek
-            ? (int)Math.Max(1, Math.Min(chunkSize, envelope.RawMessage.Length - envelope.RawMessage.Position))
-            : chunkSize;
+        int bufferSize = (int)Math.Max(1, Math.Min(chunkSize, remainingLength ?? chunkSize));
 
         // The buffer never escapes: each chunk envelope gets a copy of the read bytes. Non-seekable streams (e.g. encrypted messages)
         // always rent the full chunk size, so with large chunk sizes the shared pool retains up to one such array per concurrent producer
@@ -100,7 +102,7 @@ public class ChunkSequenceWriter : ISequenceWriter
 
             int chunkIndex = 0;
 
-            int readBytesCount = await envelope.RawMessage.ReadAsync(bufferMemory).ConfigureAwait(false);
+            int readBytesCount = await ReadChunkAsync(envelope.RawMessage, bufferMemory, endPosition).ConfigureAwait(false);
 
             // Produce a single empty chunk when there is nothing to read, to avoid silently dropping the message (its chunks count is 1,
             // whereas the computed chunksCount is 0 or unknown)
@@ -125,7 +127,7 @@ public class ChunkSequenceWriter : ISequenceWriter
                     chunkEnvelope.Headers.Add(firstChunkMessageHeader);
 
                 // Read the next chunk and check if we were at the end of the stream (to not rely on Length property)
-                readBytesCount = await envelope.RawMessage.ReadAsync(bufferMemory).ConfigureAwait(false);
+                readBytesCount = await ReadChunkAsync(envelope.RawMessage, bufferMemory, endPosition).ConfigureAwait(false);
 
                 if (readBytesCount == 0)
                     chunkEnvelope.Headers.AddOrReplace(DefaultMessageHeaders.IsLastChunk, true.ToString());
@@ -147,6 +149,19 @@ public class ChunkSequenceWriter : ISequenceWriter
         {
             _arrayPool.Return(bufferArray);
         }
+    }
+
+    // A stream can return less than requested, or grow while it's read, but the chunks count computed from the length is right only if all the
+    // chunks but the last one are full and nothing is read beyond that length. Without the length no count is sent, and the message can be
+    // produced while its stream is still being written.
+    private static ValueTask<int> ReadChunkAsync(Stream stream, Memory<byte> buffer, long? endPosition)
+    {
+        if (endPosition == null)
+            return stream.ReadAsync(buffer);
+
+        int length = (int)Math.Clamp(endPosition.Value - stream.Position, 0, buffer.Length);
+
+        return stream.ReadAtLeastAsync(buffer[..length], length, throwOnEndOfStream: false);
     }
 
     [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "Stream ownership is transferred to the envelope")]
