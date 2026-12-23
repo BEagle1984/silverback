@@ -196,7 +196,7 @@ public sealed class ConsumerPipelineContext : IDisposable
     ///     The identifiers to be used to commit.
     /// </returns>
     public IReadOnlyCollection<IBrokerMessageIdentifier> GetCommitIdentifiers() =>
-        Sequence?.GetCommitIdentifiers() ?? ChunkedMessage?.BrokerMessageIdentifiers ?? [Envelope.BrokerMessageIdentifier];
+        Sequence?.GetCommitIdentifiers() ?? ChunkedMessage?.CommitIdentifiers ?? [Envelope.BrokerMessageIdentifier];
 
     /// <summary>
     ///     Gets the identifiers to be used to roll back in case of error.
@@ -217,6 +217,9 @@ public sealed class ConsumerPipelineContext : IDisposable
 
         if (ChunkedMessage != null)
             identifiers.UnionWith(ChunkedMessage.BrokerMessageIdentifiers);
+
+        if (GetOpenChunkedMessage() is { } openChunkedMessage)
+            identifiers.UnionWith(openChunkedMessage.BrokerMessageIdentifiers);
 
         foreach (ISequence pendingSequence in SequenceStore.GetPendingSequences().Where(sequence => sequence != Sequence))
             identifiers.UnionWith(pendingSequence.GetRollbackIdentifiers());
@@ -313,6 +316,29 @@ public sealed class ConsumerPipelineContext : IDisposable
     /// </returns>
     internal ISequence GetRequiredSequence() =>
         Sequence ?? throw new InvalidOperationException("The message doesn't belong to a sequence.");
+
+    /// <summary>
+    ///     Gets the chunked message collected in memory that precedes this message in its source and still waits for its chunks, if the
+    ///     commit is cumulative (Kafka): committing this message would commit its chunks as well.
+    /// </summary>
+    /// <returns>
+    ///     The chunked message, or <c>null</c>.
+    /// </returns>
+    /// <remarks>
+    ///     The incomplete messages can be accessed only by the reading loop. The messages that belong to a sequence or to a stream might be
+    ///     handled by other threads, but they passed the <see cref="RawSequencerConsumerBehavior" />, which leaves no incomplete message
+    ///     before them.
+    /// </remarks>
+    internal BufferedChunkedMessage? GetOpenChunkedMessage()
+    {
+        if (Sequence != null || UnboundedSequence != null || Incarnation.ChunkedMessages.IsEmpty ||
+            Consumer is not (ICumulativeCommitConsumer and IChunkAssemblingConsumer consumer))
+        {
+            return null;
+        }
+
+        return consumer.GetChunkedMessageKey(Envelope) is { } key ? Incarnation.ChunkedMessages.FindBySource(key.Source) : null;
+    }
 
     /// <summary>
     ///     Keeps the current service scope alive until the returned lease is disposed, even if the context is disposed in the

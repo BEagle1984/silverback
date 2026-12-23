@@ -29,6 +29,18 @@ internal sealed class BufferedChunkedMessages
 
     public BufferedChunkedMessage? Find(ChunkedMessageKey key) => _messages.GetValueOrDefault(key);
 
+    /// <summary>
+    ///     Gets the incomplete message of the specified source, assuming that the source can have only one (see
+    ///     <see cref="RawSequencerConsumerBehavior" />).
+    /// </summary>
+    /// <param name="source">
+    ///     The source that the chunks were received from.
+    /// </param>
+    /// <returns>
+    ///     The message, or <c>null</c> if the source doesn't have any.
+    /// </returns>
+    public BufferedChunkedMessage? FindBySource(string source) => _messages.Values.FirstOrDefault(message => message.Key.Source == source);
+
     public void Add(BufferedChunkedMessage message) => _messages.Add(message.Key, message);
 
     public void Remove(BufferedChunkedMessage message) => _messages.Remove(message.Key);

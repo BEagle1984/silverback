@@ -17,14 +17,10 @@ When messages are split into smaller parts (chunks) by the producer, the consume
 No special configuration is required on the consumer to support chunked messages.
 
 > [!Note]
-> All chunks belonging to the same message are acknowledged/committed at once, when the full message has been reassembled and processed by the subscriber. Similarly, when an exception is thrown, the error policy is applied to all chunks.
->
-> With Kafka, if the subscriber of a <xref:Silverback.Messaging.Messages.BinaryMessage> returns without reading its `Content` to the end while the consumer is stopping, the message isn't committed and is consumed again. With MQTT it's acknowledged, like a message that isn't chunked.
-
-With MQTT, the chunks are collected in memory and the message is processed once the last one is received, exactly like a message that isn't chunked: plan the memory for the whole content of the messages, also when consuming a <xref:Silverback.Messaging.Messages.BinaryMessage>. A message takes at least twice its size while it's being received, and can't exceed 2 GB. With Kafka, the `Content` of a <xref:Silverback.Messaging.Messages.BinaryMessage> is instead streamed to the subscriber while its chunks are received.
+> All chunks belonging to the same message are acknowledged/committed at once, when the full message has been reassembled and processed by the subscriber. Similarly, when an exception is thrown, the error policy is applied to all chunks. If the consumer stops before the last chunk is received, the message is consumed again from its first chunk.
 
 > [!Important]
-> The chunks belonging to the same message are expected in strict order. When using Kafka, they must also be in the same partition, with no other message in between, and the partitions must be processed independently (the default): chunking isn't supported with `ProcessAllPartitionsTogether`, since the chunks would be interleaved with the messages of the other partitions (see [Interleaved or Missing Chunks](#interleaved-or-missing-chunks)).
+> The chunks belonging to the same message are expected in strict order. When using Kafka, they must also be in the same partition, with the same message key and no other message of that partition in between (see [Interleaved or Missing Chunks](#interleaved-or-missing-chunks)).
 
 > [!Important]
 > **MQTT Notes**
@@ -40,6 +36,32 @@ With MQTT, the chunks are collected in memory and the message is processed once 
 > - <xref:Silverback.Testing.ITestingHelper.WaitUntilAllMessagesAreConsumedAsync(System.String[])> (see <xref:testing>) doesn't complete and times out while a message is incomplete, since its chunks aren't acknowledged.
 > - The [custom behaviors](xref:consumer-behaviors#custom-behaviors) sorted before the raw sequencer are executed for each chunk and must follow some rules.
 
+## Buffered or Incremental Processing
+
+A chunked message is either collected in memory and processed once its last chunk is received (buffered), or processed while its chunks are still being received (incremental). The configuration of the consumer decides which one:
+
+| Consumer | Processing |
+| :--- | :--- |
+| Kafka, with the partitions processed independently (the default) | Incremental |
+| Kafka, on an endpoint with [batch processing](xref:batch-processing) or [`AllowStreaming`](xref:batch-processing#streaming) | Buffered |
+| Kafka, with `ProcessAllPartitionsTogether` | Buffered |
+| Kafka, when a custom <xref:Silverback.Messaging.Sequences.ISequenceReader> that handles the deserialized messages is registered, whatever the endpoint | Buffered |
+| MQTT | Buffered |
+
+A buffered message is processed exactly like a message that isn't chunked, also when consuming a <xref:Silverback.Messaging.Messages.BinaryMessage>, whose `Content` is complete when it reaches the subscriber. If a subscriber handling the single message returns without failing, the message is committed, even if the `Content` wasn't read to the end because the consumer is stopping.
+
+When the processing is incremental, the `Content` of a <xref:Silverback.Messaging.Messages.BinaryMessage> is streamed to the subscriber while its chunks are received, without ever loading the whole message in memory: use it for the large files, on a consumer without any of the settings above. The other messages, such as the JSON ones, still reach the subscriber once they are complete. If the subscriber returns without reading the `Content` to the end while the consumer is stopping, the message isn't committed and is consumed again.
+
+### Memory
+
+Plan the memory for the whole content of the buffered messages. There is no size limit to protect the application, except that a message can't exceed 2 GB: the chunk that exceeds it fails and is handled by the [error policies](xref:error-policies).
+
+- While it's being received, a message can take up to three times its size for a moment, since the buffer that collects its chunks is replaced by a larger one as it grows. Once complete, it can take up to twice its size, because the buffer isn't cut to the size of the message.
+- At most one incomplete message is kept per Kafka partition. With MQTT there can be many (see the notes above).
+- All the messages of a batch are kept in memory until the batch is processed, and each partition builds its own batch.
+
+For example, a batch of 100 files of 200 MB takes from 20 GB up to 40 GB for each partition assigned to the consumer, depending on how much larger than the files their buffers are. Use a smaller batch size, or consume the large files from their own topic, with a consumer that streams them.
+
 ## Timeout
 
 An incomplete message is discarded, logging a warning, when its next chunk isn't received within 30 minutes. Use `WithChunkTimeout` to change the timeout of an endpoint:
@@ -54,27 +76,20 @@ The timeout is measured from the latest new chunk. Set it longer than the longes
 
 With MQTT, it runs only while the client is waiting for the next message: neither the time spent processing the other messages nor a chunk already received and waiting to be read makes it elapse. An incomplete message is therefore discarded later if the client is busy, and holds back its chunks until then. With [parallel processing](xref:mqtt-subscription#parallel-processing-and-backpressure), each parallel execution measures the timeout on its own, whatever the others are doing. The timeout starts again when the messages are replayed, for example by the [retry policy](xref:error-policies) or after a reconnection.
 
-With Kafka, the timeout of a <xref:Silverback.Messaging.Messages.BinaryMessage> keeps running until the subscriber has read the `Content` to the end, even if all the chunks were received. Set it also longer than the time the subscriber needs to process a chunk, including the last one. If the subscriber is reading the `Content` when the timeout elapses, the read throws an `OperationCanceledException`. With batch processing, let it propagate: the error policy is then applied to the whole batch.
+With Kafka, the timeout of a [buffered](#buffered-or-incremental-processing) message also runs only while the consumer is waiting for the next message of the partition (or of any partition, with `ProcessAllPartitionsTogether`). It can however elapse while the chunk is still to be polled, for example because the consumer is held back by the messages of another partition: set it longer than the time needed to process them. Until the timeout elapses, the offsets of the partition aren't committed past the incomplete message, whose chunks stay in memory. With `ProcessAllPartitionsTogether` this lasts as long as the other partitions keep the consumer busy, unless another message of the same partition is received.
+
+The timeout of an incremental <xref:Silverback.Messaging.Messages.BinaryMessage> keeps instead running until the subscriber has read the `Content` to the end, even if all the chunks were received. Set it also longer than the time the subscriber needs to process a chunk, including the last one. If the subscriber is reading the `Content` when the timeout elapses, the read throws an `OperationCanceledException`.
 
 It applies to the chunked messages only: the batches are completed according to their max wait time (see <xref:batch-processing>), while a custom sequence sets its own timeout in its constructor (30 minutes by default).
 
 ## Chunked Messages in Batches
 
-With Kafka, the chunked messages can be consumed with batch processing (see <xref:batch-processing>): the chunks are reassembled and the message is added to the batch. A <xref:Silverback.Messaging.Messages.BinaryMessage> is added to the batch with its first chunk, and its `Content` stream receives the next chunks while the subscriber reads it. If the subscriber moves on without reading the `Content` to the end, the binary message counts as processed once the batch completes: the batch is committed and the remaining chunks are skipped as an incomplete message, logging a warning.
+With Kafka, the chunked messages can be consumed with batch processing (see <xref:batch-processing>): each one is added to the batch once complete, and counts as a single message. The subscriber can move on to the next message without reading the `Content` of a <xref:Silverback.Messaging.Messages.BinaryMessage> to the end. See [Memory](#memory) for the memory needed.
 
-> [!Warning]
-> Without a max wait time, a batch whose subscriber doesn't read a chunked binary message to the end stalls, unless the message is the last of the batch: the next chunk waits to be read, so the next messages of the partition can't be added to the batch. The stall lasts until the [chunk timeout](#timeout) of the binary message elapses, which discards its remaining chunks as an incomplete message and lets the batch move on (the binary message is then committed with the batch), or until the consumer is stopped or the partition is revoked, which rolls the batch back, so that it's consumed again afterwards. Set a max wait time or always read the `Content` to the end.
+An incomplete message never joins the batch and doesn't make it fail. If a chunked message fails before being added to the batch, for example because it can't be decrypted or deserialized, and is skipped or moved by the error policies, the messages already in the batch aren't affected either. If it's retried or stops the consumer, the batch is consumed again with it.
 
 > [!Note]
-> A chunk discarded without being processed (e.g., the remaining chunks of a binary message that the subscriber didn't read to the end, a duplicated chunk or a chunk of an incomplete message) isn't committed while a batch (or another chunked message) of the same partition is pending or still being processed or committed, or while the consumer is stopping or the partition is being revoked or rolled back, since the Kafka commit is cumulative and would implicitly commit the messages of the batch before they're processed. It's committed by the next commit instead, or consumed and discarded again if the partition is read again. This is usually the case for the remaining chunks of the binary message, which are discarded while the completed batch is being committed, and the chunk being read when the batch completed might be left out of the batch commit as well.
->
-> No message is lost and nothing is committed out of order, but until the next message of the partition is committed:
->
-> - the consumer lag stays at those few offsets, if the partition is idle;
-> - <xref:Silverback.Testing.ITestingHelper.WaitUntilAllMessagesAreConsumedAsync(System.String[])> and <xref:Silverback.Testing.IKafkaTestingHelper.WaitUntilAllMessagesAreCommittedAsync(System.String[])> (see <xref:testing>) don't complete and time out, since those offsets are neither stored nor committed;
-> - those chunks are consumed and discarded again after a restart or a rebalance.
->
-> MQTT isn't affected: the clients with batch processing reject the chunks (see above), and the discarded chunks are acknowledged right away.
+> The Kafka commit is cumulative. The chunks discarded while a batch (or another chunked message) of the same partition is pending aren't committed on their own, not to commit the messages of the batch before they're processed. They're committed by the next commit instead, or consumed and discarded again if the partition is read again. Until then, <xref:Silverback.Testing.ITestingHelper.WaitUntilAllMessagesAreConsumedAsync(System.String[])> and <xref:Silverback.Testing.IKafkaTestingHelper.WaitUntilAllMessagesAreCommittedAsync(System.String[])> (see <xref:testing>) don't complete.
 
 ## Interleaved or Missing Chunks
 
@@ -91,12 +106,19 @@ A chunk that doesn't belong to any message being received is acknowledged and lo
 
 ### Kafka
 
-Silverback doesn't verify that the chunks of a message are contiguous. When they aren't (e.g., two producers writing chunked messages to the same Kafka partition), the outcome depends on the configuration:
+The chunks are matched by partition and message key, as received. Any other message of the same partition received before the last chunk discards the incomplete message, for example when two producers write chunked messages to the same partition. The messages of the other partitions don't affect it, not even with `ProcessAllPartitionsTogether`.
 
-- Without batch processing, any other message consumed before the last chunk discards the incomplete message, which is committed and lost.
-- With batch processing, the other messages are added to the batch and the incomplete message is discarded only by the first chunk of the next chunked message or when its [chunk timeout](#timeout) elapses. Meanwhile, the chunks discarded without being processed aren't committed (see [Chunked Messages in Batches](#chunked-messages-in-batches)).
-- A missing chunk fails the reading of the `Content` of a <xref:Silverback.Messaging.Messages.BinaryMessage> with a <xref:Silverback.Messaging.Sequences.SequenceException>. Let it propagate, so that the error policies are applied: if the binary message started a batch without max wait time and the subscriber swallows the exception, the consumer stalls and can't be stopped.
-- With `ProcessAllPartitionsTogether`, the chunks are interleaved with the messages of the other partitions, so the chunked messages are discarded and lost as described above. Chunking isn't supported with this setting.
+The [error policies](xref:error-policies) aren't applied to an incomplete message. It's discarded and committed, logging a warning, when:
+
+- another message of the partition is received, with a different key, not chunked or made of a single chunk;
+- a chunk is missing: a later one is received instead;
+- its first chunk is received again: the message starts again from it;
+- a chunk or another message of the partition fails before it's recognized (e.g., in a [custom behavior](xref:consumer-behaviors#custom-behaviors)) and is skipped or moved by the error policies;
+- the [chunk timeout](#timeout) elapses.
+
+If the chunks were already being read by the subscriber of a <xref:Silverback.Messaging.Messages.BinaryMessage> (see [Buffered or Incremental Processing](#buffered-or-incremental-processing)), the read throws an `OperationCanceledException`.
+
+A chunk that doesn't belong to the message being received, because it's received before the first one or has a negative index, is skipped and logged on its own. The same goes for a chunk older than the last one received, or received again after its message was completed, except for the first chunk, which starts a new message. If the last one received is repeated while the message is still incomplete, the duplicate is ignored.
 
 ## Additional Resources
 

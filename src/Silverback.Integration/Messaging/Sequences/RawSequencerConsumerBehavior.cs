@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Silverback.Diagnostics;
+using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Diagnostics;
 using Silverback.Messaging.Sequences.Chunking;
@@ -18,13 +19,16 @@ using ActivitySources = Silverback.Messaging.Diagnostics.ActivitySources;
 namespace Silverback.Messaging.Sequences;
 
 /// <summary>
-///     Collects the chunks of the chunked messages. With MQTT they are collected in memory and the rest of the pipeline is executed once,
-///     for the whole message. With Kafka each one is added to its sequence, using the available implementations of
-///     <see cref="ISequenceReader" />.
+///     Collects the chunks of the chunked messages. Where the message must be complete to be processed (with MQTT, and with Kafka when it's
+///     consumed in a batch, a custom sequence or a stream, or when the partitions are processed together), they are collected in memory and
+///     the rest of the pipeline is executed once, for the whole message. Otherwise each one is added to its sequence, using the available
+///     implementations of <see cref="ISequenceReader" />.
 /// </summary>
 public class RawSequencerConsumerBehavior : SequencerConsumerBehaviorBase
 {
     private readonly ISilverbackLogger<RawSequencerConsumerBehavior> _logger;
+
+    private readonly bool _hasCustomSequenceReader;
 
     /// <summary>
     ///     Initializes a new instance of the <see cref="RawSequencerConsumerBehavior" /> class.
@@ -35,12 +39,14 @@ public class RawSequencerConsumerBehavior : SequencerConsumerBehaviorBase
     /// <param name="logger">
     ///     The <see cref="ISilverbackLogger" />.
     /// </param>
+    [SuppressMessage("ReSharper", "PossibleMultipleEnumeration", Justification = "The service provider resolves the readers as an array")]
     public RawSequencerConsumerBehavior(
         IEnumerable<ISequenceReader> sequenceReaders,
         ISilverbackLogger<RawSequencerConsumerBehavior> logger)
         : base(sequenceReaders.Where(reader => reader.HandlesRawMessages), logger)
     {
         _logger = logger;
+        _hasCustomSequenceReader = sequenceReaders.Any(reader => !reader.HandlesRawMessages && reader.IsCustom());
     }
 
     /// <inheritdoc cref="ISorted.SortIndex" />
@@ -52,9 +58,53 @@ public class RawSequencerConsumerBehavior : SequencerConsumerBehaviorBase
         Check.NotNull(context);
         Check.NotNull(next);
 
-        return context.Consumer is IChunkAssemblingConsumer consumer
-            ? HandleCoreAsync(context, consumer, next, cancellationToken)
+        if (context.Consumer is not IChunkAssemblingConsumer consumer)
+            return base.HandleAsync(context, next, cancellationToken);
+
+        ChunkHeaders headers = ChunkHeaders.Read(context.Envelope.Headers);
+
+        // It doesn't belong to any message, but it isn't another message that would break the incomplete one either
+        if (headers.Index is { } index and < 0)
+        {
+            if (!TryLeaveToNextReader(context))
+                _logger.LogStrayChunkSkipped(context.Envelope, index);
+
+            return default;
+        }
+
+        return MustBufferChunks(context, consumer)
+            ? HandleCoreAsync(context, consumer, headers, next, cancellationToken)
             : base.HandleAsync(context, next, cancellationToken);
+    }
+
+    /// <summary>
+    ///     Skips the incomplete chunked message that precedes the specified message in its partition, after the error policies skipped or
+    ///     moved that message without it being passed to this behavior (or before this behavior recognized it). With a cumulative commit
+    ///     only, as for any other message that breaks the chunked one.
+    /// </summary>
+    /// <param name="context">
+    ///     The context of the skipped message.
+    /// </param>
+    /// <returns>
+    ///     A <see cref="Task" /> representing the asynchronous operation.
+    /// </returns>
+    internal static async Task BreakIncompleteMessageAsync(ConsumerPipelineContext context)
+    {
+        if (context.Consumer is not (ICumulativeCommitConsumer and IChunkAssemblingConsumer) ||
+            context.Sequence != null || IsStoppingOrReadingCanceled(context, context.StoppingToken))
+        {
+            return;
+        }
+
+        if (context.GetOpenChunkedMessage() is { } openMessage)
+        {
+            // Not committed on its own, since it would have committed the received chunks too
+            openMessage.ShareOutcomeWith(context.Envelope.BrokerMessageIdentifier);
+            await TrySkipAsync(openMessage, context).ConfigureAwait(false);
+        }
+
+        if (GetPendingChunkSequence(context) is { } sequence)
+            await sequence.AbortIfIncompleteAsync().ConfigureAwait(false);
     }
 
     /// <inheritdoc cref="SequencerConsumerBehaviorBase.PublishSequenceAsync" />
@@ -85,6 +135,58 @@ public class RawSequencerConsumerBehavior : SequencerConsumerBehaviorBase
         }
     }
 
+    /// <inheritdoc cref="SequencerConsumerBehaviorBase.BreakPendingSequencesAsync" />
+    private protected override async ValueTask BreakPendingSequencesAsync(ConsumerPipelineContext context)
+    {
+        if (context.Consumer is IChunkAssemblingConsumer && GetPendingChunkSequence(context) is { } sequence)
+            await sequence.AbortIfIncompleteAsync().ConfigureAwait(false);
+    }
+
+    /// <inheritdoc cref="SequencerConsumerBehaviorBase.TryContinueSequenceAsync" />
+    private protected override async ValueTask<bool> TryContinueSequenceAsync(ConsumerPipelineContext context, ISequence sequence)
+    {
+        if (context.Consumer is not IChunkAssemblingConsumer)
+            return true;
+
+        // The last chunk is repeated, or the first one of another message with the same key is missing
+        if (sequence is ChunkSequence { IsComplete: true })
+        {
+            _logger.LogStrayChunkSkipped(context.Envelope, GetChunkIndex(context));
+            return false;
+        }
+
+        if (GetPendingChunkSequence(context) is not { LastIndex: { } lastIndex } chunkSequence)
+            return true;
+
+        // Another message (e.g. a chunk whose first one is missing)
+        if (sequence != chunkSequence)
+        {
+            await chunkSequence.AbortIfIncompleteAsync().ConfigureAwait(false);
+            return true;
+        }
+
+        int index = GetChunkIndex(context);
+
+        if (index < lastIndex)
+        {
+            _logger.LogStrayChunkSkipped(context.Envelope, index);
+            return false;
+        }
+
+        if (index <= lastIndex + 1)
+            return true;
+
+        // A chunk is missing
+        await chunkSequence.AbortIfIncompleteAsync().ConfigureAwait(false);
+        return false;
+    }
+
+    private static int GetChunkIndex(ConsumerPipelineContext context) => ChunkHeaders.Read(context.Envelope.Headers).Index!.Value;
+
+    // At most one is pending, since each message breaks the previous one
+    private static ChunkSequence? GetPendingChunkSequence(ConsumerPipelineContext context) =>
+        context.SequenceStore.GetPendingSequences().OfType<ChunkSequence>().FirstOrDefault();
+
     // The reading is about to end, and the next reader consumes the incomplete messages again from their first chunk. An exception can't be
     // thrown instead, since the error policies would handle it as long as the reading isn't canceled. The token passed along the pipeline
     // isn't considered, since it can be replaced by the behaviors: nothing would consume the chunk again if the reading didn't end.
@@ -106,6 +208,26 @@ public class RawSequencerConsumerBehavior : SequencerConsumerBehaviorBase
 
         return !TryLeaveToNextReader(context);
     }
+
+    // The chunks of a message are always consecutive in their partition: any other message means that the open one will never be completed.
+    // It's skipped first, since a cumulative commit of the other message would commit its chunks. Returns false if the message being
+    // handled was left to the next reader.
+    private static async Task<bool> TryBreakOpenMessageAsync(
+        ConsumerPipelineContext context,
+        IChunkAssemblingConsumer consumer,
+        ChunkHeaders headers)
+    {
+        if (context.GetOpenChunkedMessage() is not { } openMessage ||
+            IsChunkOf(openMessage, consumer.GetChunkedMessageKey(context.Envelope), headers))
+        {
+            return true;
+        }
+
+        return !TryLeaveToNextReader(context) && await TrySkipAsync(openMessage, context).ConfigureAwait(false);
+    }
+
+    private static bool IsChunkOf(BufferedChunkedMessage message, ChunkedMessageKey? key, ChunkHeaders headers) =>
+        headers.IsPartOfMessage && message.Key.Equals(key);
 
     // The payload is read while the pipeline of its chunk is still running, since its stream belongs to the previous behaviors
     private static ValueTask<byte[]?> ReadPayloadAsync(ConsumerPipelineContext context) => context.Envelope.RawMessage.ReadAllAsync();
@@ -173,14 +295,22 @@ public class RawSequencerConsumerBehavior : SequencerConsumerBehaviorBase
         await message.RunAsync(() => ProcessAsync(message, next, cancellationToken)).ConfigureAwait(false);
     }
 
+    // Until its last chunk is received, the message is only a part of the one to be added to the batch, sequence or stream, or would block the
+    // messages of the other partitions
+    private bool MustBufferChunks(ConsumerPipelineContext context, IChunkAssemblingConsumer consumer) =>
+        consumer.AlwaysBuffersChunks || _hasCustomSequenceReader ||
+        context.Envelope.Endpoint.Configuration is { Batch: not null } or { AllowStreaming: true };
+
     // The chunks are only staged in the context: the transaction handler adds them to their message once their pipeline completed
     private async ValueTask HandleCoreAsync(
         ConsumerPipelineContext context,
         IChunkAssemblingConsumer consumer,
+        ChunkHeaders headers,
         ConsumerBehaviorHandler next,
         CancellationToken cancellationToken)
     {
-        ChunkHeaders headers = ChunkHeaders.Read(context.Envelope.Headers);
+        if (!await TryBreakOpenMessageAsync(context, consumer, headers).ConfigureAwait(false))
+            return;
 
         if (headers.Index is not { } index)
         {
@@ -197,7 +327,7 @@ public class RawSequencerConsumerBehavior : SequencerConsumerBehaviorBase
         if (key != null && headers.IsPartOfMessage)
             Activity.Current?.SetTag(ActivityTagNames.SequenceId, key.Value.SequenceId);
 
-        if (index >= 0 && !headers.IsPartOfMessage)
+        if (!headers.IsPartOfMessage)
         {
             await HandleSingleChunkAsync(context, message, index, next, cancellationToken).ConfigureAwait(false);
         }

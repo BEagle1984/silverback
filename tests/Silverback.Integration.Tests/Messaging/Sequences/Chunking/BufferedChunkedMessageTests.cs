@@ -138,6 +138,40 @@ public class BufferedChunkedMessageTests
         _consumer.GroupedChunks.Single().Count.ShouldBe(3);
     }
 
+    [Fact]
+    public void ShareOutcomeWith_ShouldAddIdentifierOnly()
+    {
+        BufferedChunkedMessage message = CreateMessage();
+        message.Add(new BufferedChunk(message, 0, [1]), new TestOffset("a", "1"));
+
+        message.ShareOutcomeWith(new TestOffset("a", "2"));
+
+        message.LastIndex.ShouldBe(0);
+        message.BrokerMessageIdentifiers.ShouldBe([new TestOffset("a", "1"), new TestOffset("a", "2")]);
+    }
+
+    [Fact]
+    public async Task SkipAsync_ShouldLogWithoutStoppingConsumer_WhenCommitFailsButIsCumulative()
+    {
+        CumulativeChunkAssemblingConsumer consumer = RequestHandlingConsumer.CreateSubstitute<CumulativeChunkAssemblingConsumer>();
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: consumer,
+            transactionManager: _transactionManager);
+        BufferedChunkedMessage message = new(
+            new ChunkedMessageKey("test", "key"),
+            3,
+            context,
+            new SilverbackLogger<BufferedChunkedMessageTests>(new MappedLevelsLogger<BufferedChunkedMessageTests>([], _loggerSubstitute)));
+        message.Add(new BufferedChunk(message, 0, [1]), new TestOffset("a", "1"));
+        _transactionManager.RollbackAsync(null, true).Returns(Task.FromException<bool>(new InvalidOperationException("Commit failed.")));
+
+        await message.SkipAsync().WaitAsync(Timeout);
+
+        // The chunks are committed by the next message
+        _loggerSubstitute.Received(LogLevel.Error, typeof(InvalidOperationException), null, 1085);
+        context.Incarnation.IsStopRequested.ShouldBeFalse();
+    }
+
     [Theory]
     [InlineData(3, 1, false, false)]
     [InlineData(3, 2, false, true)]

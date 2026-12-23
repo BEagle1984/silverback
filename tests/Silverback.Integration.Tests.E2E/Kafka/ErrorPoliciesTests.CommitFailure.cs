@@ -162,8 +162,6 @@ public partial class ErrorPoliciesTests
     [InlineData("batch", false)]
     [InlineData("batch-left-early", true)]
     [InlineData("batch-left-early", false)]
-    [InlineData("batch-with-partially-read-message", true)]
-    [InlineData("batch-with-partially-read-message", false)]
     public async Task StopPolicy_ShouldStopConsumerAndDisconnect_WhenCommitFailsAfterConsumerIsCommittedWhilePartitionIsBeingRevoked(
         string processing,
         bool isCanceled)
@@ -218,16 +216,10 @@ public partial class ErrorPoliciesTests
         {
             FailCommit(context);
 
-            int messagesCount = 0;
-
-            await foreach (BinaryMessage message in batch)
+            await foreach (BinaryMessage dummy in batch)
             {
                 if (processing == "batch-left-early")
                     break;
-
-                // Read the only chunk received, for the chunk not to be still being pushed when the batch completes
-                if (++messagesCount == 2 && processing == "batch-with-partially-read-message")
-                    await message.Content!.ReadExactlyAsync(new byte[1]);
             }
         }
 
@@ -257,8 +249,6 @@ public partial class ErrorPoliciesTests
 
         if (processing == "batch")
             await producer.RawProduceAsync("Message 2"u8.ToArray(), HeadersHelper.GetHeaders("1"));
-        else if (processing == "batch-with-partially-read-message")
-            await producer.RawProduceAsync("Mess"u8.ToArray(), HeadersHelper.GetChunkHeaders("1", 0, 3));
 
         await committed.Task.WaitAsync(timeout);
         long committedOffsetsCount = DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName);

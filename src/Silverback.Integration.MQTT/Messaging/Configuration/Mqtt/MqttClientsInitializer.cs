@@ -12,7 +12,6 @@ using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Sequences;
-using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Util;
 
 namespace Silverback.Messaging.Configuration.Mqtt;
@@ -106,7 +105,7 @@ internal class MqttClientsInitializer : BrokerClientsInitializer
     private void CheckSequenceReaders()
     {
         ISequenceReader? customReader = ServiceProvider.GetServices<ISequenceReader>()
-            .FirstOrDefault(reader => reader.HandlesRawMessages && reader.GetType() != typeof(ChunkSequenceReader));
+            .FirstOrDefault(reader => reader.HandlesRawMessages && reader.IsCustom());
 
         if (customReader == null)
             return;

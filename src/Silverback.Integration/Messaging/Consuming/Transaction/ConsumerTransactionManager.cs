@@ -193,14 +193,15 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
     /// <summary>
     ///     Returns a value indicating whether the consumer can be committed for the message that doesn't belong to a sequence and wasn't
     ///     processed (e.g. skipped by the error policies or by the sequencer), without implicitly committing the messages of the other
-    ///     sequences, which are pending or not resolved yet, or which were aborted by the consumer stop or by the end of the incarnation.
+    ///     sequences, which are pending or not resolved yet, or which were aborted by the consumer stop or by the end of the incarnation,
+    ///     nor the received chunks of an incomplete message.
     /// </summary>
     /// <returns>
     ///     A value indicating whether the consumer can be committed.
     /// </returns>
     internal bool CanCommitUnprocessedMessage() =>
         _context.SequenceStore.GetPendingSequences(includeChildren: true).Count == 0 && !HasUnresolvedSequences() &&
-        !IsStoppingOrEnding();
+        _context.GetOpenChunkedMessage() == null && !IsStoppingOrEnding();
 
     /// <summary>
     ///     Rolls back the transaction without committing the consumer and stops the consumer, when the error handling fails (e.g., an
@@ -343,10 +344,9 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
         if (_context.Sequence != null)
             return CanCommitSequence();
 
-        // The chunked message skipped while the consumer is stopping is consumed again, like any other message, unlike the incomplete one,
-        // which will never be processed. The other sequences don't matter, since the chunks are assembled only by consumers that
-        // acknowledge each message on its own (MQTT)
-        if (_context.ChunkedMessage != null)
+        // If each message is acknowledged on its own (MQTT), the other sequences don't matter. The chunked message skipped while the
+        // consumer is stopping is consumed again, like any other message, unlike the incomplete one, which will never be processed.
+        if (_context.ChunkedMessage != null && _context.Consumer is not ICumulativeCommitConsumer)
             return !_context.ChunkedMessage.IsComplete || !IsStoppingOrEnding();
 
         return CanCommitUnprocessedMessage();

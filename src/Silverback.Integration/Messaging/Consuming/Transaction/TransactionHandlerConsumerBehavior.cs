@@ -79,6 +79,11 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
         if (context.ChunkedMessage is not { } chunkedMessage)
         {
             await HandleOutcomeAsync(context, pipelineException, cancellationToken).ConfigureAwait(false);
+
+            // The error policies skipped or moved the message, which might have failed before breaking the incomplete one
+            if (pipelineException != null && context.TransactionManager is not ConsumerTransactionManager { IsConsumerRolledBack: true })
+                await RawSequencerConsumerBehavior.BreakIncompleteMessageAsync(context).ConfigureAwait(false);
+
             return;
         }
 

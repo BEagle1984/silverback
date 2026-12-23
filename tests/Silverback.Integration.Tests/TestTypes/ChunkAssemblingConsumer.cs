@@ -3,6 +3,7 @@
 
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences.Chunking;
@@ -22,9 +23,25 @@ public abstract class ChunkAssemblingConsumer : RequestHandlingConsumer, IChunkA
 
     public IReadOnlyList<IReadOnlyCollection<IBrokerMessageIdentifier>> GroupedChunks => _groupedChunks;
 
-    ChunkedMessageKey? IChunkAssemblingConsumer.GetChunkedMessageKey(IInboundEnvelope envelope) =>
-        envelope.Headers.GetValue(KeyHeaderName) is { } key ? new ChunkedMessageKey(envelope.Endpoint.RawName, key) : null;
+    public bool AlwaysBuffersChunks { get; set; } = true;
 
-    void IChunkAssemblingConsumer.GroupChunks(IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers) =>
+    // As with MQTT, while with Kafka a missing key is matched too
+    public bool IsKeyRequired { get; set; }
+
+    ChunkedMessageKey? IChunkAssemblingConsumer.GetChunkedMessageKey(IInboundEnvelope envelope)
+    {
+        string? key = envelope.Headers.GetValue(KeyHeaderName);
+
+        return key == null && (IsKeyRequired || this is not ICumulativeCommitConsumer)
+            ? null
+            : new ChunkedMessageKey(envelope.Endpoint.RawName, key);
+    }
+
+    IReadOnlyCollection<IBrokerMessageIdentifier> IChunkAssemblingConsumer.GroupChunks(
+        IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers)
+    {
         _groupedChunks.Add([.. brokerMessageIdentifiers]);
+
+        return this is ICumulativeCommitConsumer ? [brokerMessageIdentifiers.Last()] : brokerMessageIdentifiers;
+    }
 }

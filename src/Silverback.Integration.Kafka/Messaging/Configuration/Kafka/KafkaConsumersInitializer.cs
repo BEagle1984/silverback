@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using Microsoft.Extensions.DependencyInjection;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
@@ -10,6 +11,7 @@ using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Consuming.KafkaOffsetStore;
+using Silverback.Messaging.Sequences;
 using Silverback.Util;
 
 namespace Silverback.Messaging.Configuration.Kafka;
@@ -56,6 +58,8 @@ internal class KafkaConsumersInitializer : BrokerClientsInitializer
             mergedAction.Action.Invoke(builder);
             KafkaConsumerConfiguration configuration = builder.Build();
 
+            CheckSequenceReaders(configuration);
+
             ConfluentConsumerWrapper confluentConsumerWrapper = new(
                 mergedAction.Key,
                 ServiceProvider.GetRequiredService<IConfluentConsumerBuilder>(),
@@ -81,5 +85,27 @@ internal class KafkaConsumersInitializer : BrokerClientsInitializer
 
             AddConsumer(consumer);
         }
+    }
+
+    // The raw messages are read only by the built-in chunk handling when the chunks are collected in memory (see
+    // RawSequencerConsumerBehavior), which would ignore the custom reader
+    private void CheckSequenceReaders(KafkaConsumerConfiguration configuration)
+    {
+        ISequenceReader[] customReaders = [.. ServiceProvider.GetServices<ISequenceReader>().Where(reader => reader.IsCustom())];
+
+        if (customReaders.FirstOrDefault(reader => reader.HandlesRawMessages) is not { } rawMessagesReader)
+            return;
+
+        if (configuration.ProcessPartitionsIndependently &&
+            customReaders.All(reader => reader.HandlesRawMessages) &&
+            configuration.Endpoints.All(endpoint => endpoint.Batch == null && !endpoint.AllowStreaming))
+        {
+            return;
+        }
+
+        throw new BrokerConfigurationException(
+            $"The sequence reader {rawMessagesReader.GetType().FullName} handles the raw messages, which is supported only by the " +
+            "consumers that process each partition independently, without batches, streaming or other custom sequence readers. " +
+            $"Set {nameof(ISequenceReader.HandlesRawMessages)} to false to read the deserialized messages instead.");
     }
 }

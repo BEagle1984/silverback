@@ -149,6 +149,14 @@ public partial class MqttConsumerTests
         isMarked.ShouldBeFalse();
     }
 
+    [Fact]
+    public async Task AlwaysBuffersChunks_ShouldBeTrue()
+    {
+        await using UnconnectedConsumerHarness harness = new(MqttProtocolVersion.V500);
+
+        ((IChunkAssemblingConsumer)harness.Consumer).AlwaysBuffersChunks.ShouldBeTrue();
+    }
+
     [Theory]
     [InlineData("chunk-message-id", "message-key", "chunk-message-id")]
     [InlineData("chunk-message-id", null, "chunk-message-id")]

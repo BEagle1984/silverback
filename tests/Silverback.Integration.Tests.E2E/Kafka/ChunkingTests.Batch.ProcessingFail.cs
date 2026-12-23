@@ -336,8 +336,7 @@ public partial class ChunkingTests
 
             await foreach (BinaryMessage message in batch)
             {
-                // Fail the first batch while the second binary message is partly read: its first chunk is still being pushed and its
-                // next chunks are pending
+                // Fail the first batch while the second binary message is partly read
                 if (isFirstBatch && list.Count == 1)
                 {
                     byte[] buffer = new byte[5];
@@ -384,7 +383,7 @@ public partial class ChunkingTests
                 logEventsCollector.ContainsProcessingFatalError().ShouldBeFalse();
                 break;
             case "skip":
-                // The failed batch is skipped, with the remaining chunks of the binary message
+                // The failed batch is skipped, with all the chunks of the binary message
                 await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) >= 9);
 
                 batches.Count.ShouldBe(2);
@@ -412,7 +411,7 @@ public partial class ChunkingTests
     }
 
     [Fact]
-    public async Task Chunking_ShouldCommitAndSkipRemainingChunks_WhenEnumerationStopsWhileBinaryMessageConsumedInBatch()
+    public async Task Chunking_ShouldCommitBatch_WhenEnumerationStopsWhileBinaryMessageConsumedInBatch()
     {
         TestingCollection<List<string?>> batches = [];
         LogEventsCollector logEventsCollector = new();
@@ -442,8 +441,7 @@ public partial class ChunkingTests
 
             await foreach (BinaryMessage message in batch)
             {
-                // Stop enumerating the first batch while the second binary message is partly read: its first chunk is still being pushed
-                // and its next chunks are pending
+                // Stop enumerating the first batch while the second binary message is partly read
                 if (isFirstBatch && list.Count == 1)
                 {
                     byte[] buffer = new byte[5];
@@ -477,7 +475,7 @@ public partial class ChunkingTests
 
         IConsumer consumer = Helper.GetConsumerForEndpoint(DefaultTopicName);
 
-        // The first batch is committed when its enumeration stops, and the remaining chunks of the binary message are skipped
+        // The first batch is committed when its enumeration stops, with all the chunks of the binary message
         await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) >= 9);
 
         batches.Count.ShouldBe(2);
@@ -541,8 +539,7 @@ public partial class ChunkingTests
 
             await foreach (BinaryMessage message in batch)
             {
-                // Stop enumerating the first batch while the second binary message is partly read: its first chunk is still being pushed
-                // and its next chunks are pending, so its chunk sequence is aborted with the batch
+                // Stop enumerating the first batch while the second binary message is partly read
                 if (isFirstBatch && list.Count == 1)
                 {
                     byte[] buffer = new byte[5];
@@ -591,7 +588,7 @@ public partial class ChunkingTests
                 logEventsCollector.ContainsProcessingFatalError().ShouldBeFalse();
                 break;
             case "skip":
-                // The batch is skipped with the remaining chunks of the binary message, as when the commit of a completed batch fails
+                // The batch is skipped with all the chunks of the binary message, as when the commit of a completed batch fails
                 await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) >= 9);
 
                 batches.Count.ShouldBe(2);
@@ -615,7 +612,7 @@ public partial class ChunkingTests
                 break;
         }
 
-        // The commit exception is logged once (the chunk sequence aborted with the batch isn't logged as failed)
+        // The commit exception is logged once
         transactionEventsTracker.Events.Take(3).ShouldBe(["Committing", "Aborting", "Aborted"]);
         logEventsCollector.Count(IntegrationLogEvents.SequenceProcessingError.EventId).ShouldBe(1);
     }

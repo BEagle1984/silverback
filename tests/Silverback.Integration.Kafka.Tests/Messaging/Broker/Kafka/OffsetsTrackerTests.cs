@@ -291,6 +291,17 @@ public class OffsetsTrackerTests
     }
 
     [Fact]
+    public void TrackIdentifier_ShouldTrackLastChunkForCommitAndFirstOneForRollback_WhenMessageIsChunked()
+    {
+        IBrokerMessageIdentifiersTracker offsets = new OffsetsTracker();
+
+        offsets.TrackIdentifier(new KafkaOffset("topic1", 3, 42) { LastChunkOffset = 45 });
+
+        offsets.GetCommitIdentifiers().ShouldBe([new KafkaOffset("topic1", 3, 45)]);
+        offsets.GetRollbackIdentifiers().ShouldBe([new KafkaOffset("topic1", 3, 42)]);
+    }
+
+    [Fact]
     public void GetRollbackIdentifiers_ShouldReturnFirstOffsetPerPartition()
     {
         IBrokerMessageIdentifiersTracker tracker = new OffsetsTracker();

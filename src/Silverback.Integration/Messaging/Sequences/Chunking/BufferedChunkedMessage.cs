@@ -79,6 +79,11 @@ internal sealed class BufferedChunkedMessage
     /// </summary>
     public IReadOnlyCollection<IBrokerMessageIdentifier> BrokerMessageIdentifiers => _identifiers;
 
+    /// <summary>
+    ///     Gets the identifiers to be used to commit the message, set once it's complete or skipped.
+    /// </summary>
+    public IReadOnlyCollection<IBrokerMessageIdentifier> CommitIdentifiers { get; private set; } = [];
+
     public bool IsCompletedBy(int index, ChunkHeaders headers) => headers.IsLast || index == _chunksCount - 1;
 
     /// <summary>
@@ -99,7 +104,7 @@ internal sealed class BufferedChunkedMessage
     }
 
     /// <summary>
-    ///     Adds a chunk. The repeated last chunk only shares the outcome of the message.
+    ///     Adds a chunk. If it repeats the last one, it only shares the outcome of the message.
     /// </summary>
     /// <param name="chunk">
     ///     The chunk.
@@ -109,7 +114,7 @@ internal sealed class BufferedChunkedMessage
     /// </param>
     public void Add(BufferedChunk chunk, IBrokerMessageIdentifier brokerMessageIdentifier)
     {
-        _identifiers.Add(brokerMessageIdentifier);
+        ShareOutcomeWith(brokerMessageIdentifier);
 
         if (chunk.Index == LastIndex)
             return;
@@ -118,6 +123,14 @@ internal sealed class BufferedChunkedMessage
         LastIndex = chunk.Index;
         RemainingTime = _timeout;
     }
+
+    /// <summary>
+    ///     Makes another message (e.g. a repeated chunk) share the outcome of this one, without adding its content.
+    /// </summary>
+    /// <param name="brokerMessageIdentifier">
+    ///     The identifier of the other message.
+    /// </param>
+    public void ShareOutcomeWith(IBrokerMessageIdentifier brokerMessageIdentifier) => _identifiers.Add(brokerMessageIdentifier);
 
     public void ReduceRemainingTime(TimeSpan waitedTime) => RemainingTime -= waitedTime;
 
@@ -134,12 +147,13 @@ internal sealed class BufferedChunkedMessage
     }
 
     /// <summary>
-    ///     Skips the incomplete message without applying the error policies. It never throws: if it fails, the consumer is stopped.
+    ///     Skips the incomplete message without applying the error policies. It never throws: if it fails, the consumer is stopped, unless
+    ///     the commit is cumulative and the message is covered by the next one.
     /// </summary>
     /// <returns>
     ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged and consumer stopped")]
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged and consumer stopped if necessary")]
     public Task SkipAsync() =>
         RunAsync(async () =>
         {
@@ -157,7 +171,9 @@ internal sealed class BufferedChunkedMessage
             catch (Exception ex)
             {
                 _logger.LogIncompleteChunkedMessageDiscardError(Context.Envelope, ex);
-                Context.Incarnation.RequestStop(Context.Envelope.BrokerMessageIdentifier);
+
+                if (Context.Consumer is not ICumulativeCommitConsumer)
+                    Context.Incarnation.RequestStop(Context.Envelope.BrokerMessageIdentifier);
             }
         });
 
@@ -208,7 +224,7 @@ internal sealed class BufferedChunkedMessage
 
     private void ShareOutcome()
     {
+        CommitIdentifiers = ((IChunkAssemblingConsumer)Context.Consumer).GroupChunks(_identifiers);
         Context.ChunkedMessage = this;
-        ((IChunkAssemblingConsumer)Context.Consumer).GroupChunks(_identifiers);
     }
 }

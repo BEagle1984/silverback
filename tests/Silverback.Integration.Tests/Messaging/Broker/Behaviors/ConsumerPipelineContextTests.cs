@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
@@ -14,6 +15,7 @@ using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Chunking;
+using Silverback.Tests.Integration.TestTypes;
 using Silverback.Tests.Types;
 using Xunit;
 
@@ -298,12 +300,14 @@ public class ConsumerPipelineContextTests
     public void GetIdentifiers_ShouldReturnAllChunks_WhenMessageWasAssembled()
     {
         TestOffset[] identifiers = [new("topic", "1"), new("topic", "3")];
-        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(identifier: identifiers[0]);
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: RequestHandlingConsumer.CreateSubstitute<ChunkAssemblingConsumer>(),
+            identifier: identifiers[0]);
         BufferedChunkedMessage message = new(new ChunkedMessageKey("topic", "key"), 2, context, Substitute.For<ISilverbackLogger>());
         message.Add(new BufferedChunk(message, 0, []), identifiers[0]);
         message.Add(new BufferedChunk(message, 1, []), identifiers[1]);
 
-        context.ChunkedMessage = message;
+        message.Assemble();
 
         context.GetCommitIdentifiers().ShouldBe(identifiers);
         context.GetRollbackIdentifiers().ShouldBe(identifiers, ignoreOrder: true);
@@ -324,6 +328,73 @@ public class ConsumerPipelineContextTests
 
         context.GetCommitIdentifiers().ShouldBe(identifiers);
     }
+
+    [Fact]
+    public void GetCommitIdentifiers_ShouldReturnOnlyLastChunk_WhenCommitIsCumulative()
+    {
+        TestOffset[] identifiers = [new("test", "1"), new("test", "2")];
+        ConsumerPipelineContext context = CreateContext(CreateCumulativeConsumer(), new SequenceStore(Substitute.For<ISilverbackLogger>()), "1");
+        BufferedChunkedMessage message = new(new ChunkedMessageKey("test", "key"), 2, context, Substitute.For<ISilverbackLogger>());
+        message.Add(new BufferedChunk(message, 0, []), identifiers[0]);
+        message.Add(new BufferedChunk(message, 1, []), identifiers[1]);
+
+        message.Assemble();
+
+        context.GetCommitIdentifiers().ShouldBe([identifiers[1]]);
+        context.GetRollbackIdentifiers().ShouldBe(identifiers, ignoreOrder: true);
+    }
+
+    [Theory]
+    [InlineData("open message", true)]
+    [InlineData("no open message", false)]
+    [InlineData("other source", false)]
+    [InlineData("missing key", false)]
+    [InlineData("message in sequence", false)]
+    [InlineData("message in stream", false)]
+    [InlineData("not cumulative commit", false)]
+    [InlineData("not assembling consumer", false)]
+    public void GetOpenChunkedMessage_ShouldReturnMessageOnlyIfPrecedingInSameSource(string scenario, bool isExpected)
+    {
+        IConsumer consumer = scenario switch
+        {
+            "not cumulative commit" => RequestHandlingConsumer.CreateSubstitute<ChunkAssemblingConsumer>(),
+            "not assembling consumer" => RequestHandlingConsumer.CreateSubstitute<CumulativeCommitConsumer>(),
+            _ => CreateCumulativeConsumer()
+        };
+
+        if (scenario == "missing key")
+            ((ChunkAssemblingConsumer)consumer).IsKeyRequired = true;
+
+        ChannelIncarnation incarnation = new(consumer);
+        SequenceStore sequenceStore = new(Substitute.For<ISilverbackLogger>()) { Incarnation = incarnation };
+        ConsumerPipelineContext context = CreateContext(consumer, sequenceStore, "2");
+        BufferedChunkedMessage message = new(
+            new ChunkedMessageKey(scenario == "other source" ? "other" : "test", "key"),
+            2,
+            CreateContext(consumer, sequenceStore, "1"),
+            Substitute.For<ISilverbackLogger>());
+        message.Add(new BufferedChunk(message, 0, []), new TestOffset("test", "1"));
+
+        if (scenario != "no open message")
+            incarnation.ChunkedMessages.Add(message);
+
+        if (scenario == "message in sequence")
+            context.SetSequence(Substitute.For<ISequence>(), false);
+        else if (scenario == "message in stream")
+            context.UnboundedSequence = Substitute.For<ISequence>();
+
+        context.GetOpenChunkedMessage().ShouldBe(isExpected ? message : null);
+        context.GetRollbackIdentifiers().Contains(new TestOffset("test", "1")).ShouldBe(isExpected);
+    }
+
+    private static CumulativeChunkAssemblingConsumer CreateCumulativeConsumer() =>
+        RequestHandlingConsumer.CreateSubstitute<CumulativeChunkAssemblingConsumer>();
+
+    private static ConsumerPipelineContext CreateContext(IConsumer consumer, ISequenceStore sequenceStore, string offset) =>
+        ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: consumer,
+            sequenceStore: sequenceStore,
+            identifier: new TestOffset("test", offset));
 
     private static ConsumerPipelineContext CreateContext() => new(
         Substitute.For<IInboundEnvelope>(),

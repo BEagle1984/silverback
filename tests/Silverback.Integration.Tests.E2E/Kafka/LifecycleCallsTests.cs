@@ -67,7 +67,7 @@ public class LifecycleCallsTests : LifecycleCallsTestsBase
 
             await foreach (BinaryMessage dummy in batch.WithCancellation(cancellationToken))
             {
-                // The missing chunks keep the reading waiting for the message to be read, so that the stop has to abort the batch
+                // The batch isn't complete, so the stop has to abort it
                 processingStarted.TrySetResult();
                 await Task.Delay(Timeout.Infinite, cancellationToken);
             }
@@ -78,9 +78,8 @@ public class LifecycleCallsTests : LifecycleCallsTestsBase
         IProducer producer = Helper.GetProducer(producer => producer
             .WithBootstrapServers("PLAINTEXT://e2e")
             .Produce<byte[]>(endpoint => endpoint.ProduceTo(DefaultTopicName)));
-        await producer.RawProduceAsync([0x01], HeadersHelper.GetChunkHeaders("1", 0, 3, typeof(BinaryMessage)));
+        await producer.RawProduceAsync([0x01], HeadersHelper.GetChunkHeaders("1", 0, 1, typeof(BinaryMessage)));
         await processingStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        await producer.RawProduceAsync([0x02], HeadersHelper.GetChunkHeaders("1", 1, 3, typeof(BinaryMessage)));
 
         await consumer.StopAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 

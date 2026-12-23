@@ -23,8 +23,9 @@ namespace Silverback.Messaging.Consuming.ErrorHandling;
 /// <remarks>
 ///     This policy can be used also to move the message at the end of the current topic to retry it later on.
 ///     The number of retries can be limited using <see cref="ErrorPolicyBase.MaxFailedAttempts" />.
-///     A chunked message delivered complete (MQTT) is moved as a single message, chunked again according to the settings of the target
-///     endpoint. The other chunked messages (Kafka) and the batches can't be moved.
+///     A chunked message that is processed once all its chunks are received (always with MQTT, depending on the configuration with Kafka)
+///     is moved as a single message, chunked again according to the settings of the target endpoint. The ones processed while their chunks
+///     are received and the batches can't be moved.
 /// </remarks>
 public record MoveMessageErrorPolicy : ErrorPolicyBase
 {

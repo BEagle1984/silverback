@@ -574,6 +574,14 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
                 RemoveChildSequence(sequence);
                 _isAddRefused = true;
             }
+            else if (AbortReason != SequenceAbortReason.EnumerationAborted &&
+                     Context.Consumer is ICumulativeCommitConsumer &&
+                     IsLastPulled(envelope))
+            {
+                // The message that a subscriber was processing when it failed shares the outcome of the sequence. With a cumulative
+                // commit it's committed only if tracked, when the error policies skip the sequence.
+                _identifiersTracker?.TrackIdentifier(envelope.BrokerMessageIdentifier);
+            }
 
             throw;
         }

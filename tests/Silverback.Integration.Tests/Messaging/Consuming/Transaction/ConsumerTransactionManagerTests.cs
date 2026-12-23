@@ -505,6 +505,62 @@ public class ConsumerTransactionManagerTests
         counter.SkippingCount.ShouldBe(expectedCalls);
     }
 
+    // The chunks received before the message would be committed as well
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    public async Task RollbackAsync_ShouldCommitMessageOnlyIfNotCommittingIncompleteChunkedMessage_WhenCommittingConsumer(
+        bool isCommitCumulative,
+        bool isChunkedMessageOpen,
+        bool expectedIsCommitted)
+    {
+        await using SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        IConsumer consumer = isCommitCumulative
+            ? RequestHandlingConsumer.CreateSubstitute<CumulativeChunkAssemblingConsumer>()
+            : RequestHandlingConsumer.CreateSubstitute<ChunkAssemblingConsumer>();
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer, sequenceStore: store);
+        ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+
+        if (isChunkedMessageOpen)
+        {
+            context.Incarnation.ChunkedMessages.Add(
+                new BufferedChunkedMessage(
+                    new ChunkedMessageKey("test", "key"),
+                    2,
+                    ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer),
+                    Substitute.For<ISilverbackLogger>()));
+        }
+
+        await transaction.RollbackAsync(null, commitConsumer: true);
+
+        await consumer.Received(expectedIsCommitted ? 1 : 0).CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task RollbackAsync_ShouldCommitChunkedMessageOnlyIfNotCommittingOtherSequences_WhenCommittingConsumer(
+        bool isCommitCumulative,
+        bool expectedIsCommitted)
+    {
+        await using SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        IConsumer consumer = isCommitCumulative
+            ? RequestHandlingConsumer.CreateSubstitute<CumulativeChunkAssemblingConsumer>()
+            : RequestHandlingConsumer.CreateSubstitute<ChunkAssemblingConsumer>();
+        using ConsumerPipelineContext otherSequenceContext = ConsumerPipelineContextHelper.CreateSubstitute(sequenceStore: store);
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer, sequenceStore: store);
+        ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+        BufferedChunkedMessage message = new(new ChunkedMessageKey("test", "key"), 2, context, Substitute.For<ISilverbackLogger>());
+        message.Add(new BufferedChunk(message, 0, [1]), context.Envelope.BrokerMessageIdentifier);
+        context.ChunkedMessage = message;
+        await store.AddAsync(new ChunkSequence("other", 5, otherSequenceContext));
+
+        await transaction.RollbackAsync(null, commitConsumer: true);
+
+        await consumer.Received(expectedIsCommitted ? 1 : 0).CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+    }
+
     // The message is consumed again because of the stop or the ending, while with another sequence just pending it's still handled. The failed
     // attempts of a sequence are counted for its first message, while its commit refers to the last one. If the commit isn't cumulative, only
     // the message skipped while stopping isn't committed.

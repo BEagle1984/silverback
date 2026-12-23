@@ -13,7 +13,7 @@ This sample demonstrates how to deal with raw binary contents and large messages
 - Extending `BinaryMessage` with a custom property mapped to a header (`x-filename`) via the `[Header]` attribute.
 - Splitting the files into chunks of 512 kB with `EnableChunking` and producing them to a fixed partition, keeping the chunks contiguous.
 - Manually assigning all partitions on the consumer side, to avoid a rebalance in the middle of a sequence of chunks.
-- Streaming the consumed content straight to a file and retrying the whole chunks sequence up to 5 times in case of error.
+- Streaming the consumed content straight to a file (without batch processing, `AllowStreaming` or `ProcessAllPartitionsTogether`, which would load the whole file into memory, see <xref:consuming-chunking#buffered-or-incremental-processing>) and retrying the whole chunks sequence up to 5 times in case of error.
 
 ## How to Run
 

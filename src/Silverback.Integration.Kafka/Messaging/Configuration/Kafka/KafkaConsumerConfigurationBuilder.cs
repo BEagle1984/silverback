@@ -391,8 +391,8 @@ public partial class KafkaConsumerConfigurationBuilder
     /// </summary>
     /// <remarks>
     ///     The batches can also span across the endpoints, therefore all the endpoints must use the same batch settings. A streaming
-    ///     endpoint must be the only endpoint of the consumer. Chunked messages (<see cref="ChunkSequence" />) aren't supported: the chunks
-    ///     of a message would be interleaved with the messages of the other partitions, which discard it as incomplete.
+    ///     endpoint must be the only endpoint of the consumer. The chunked messages are collected in memory and processed once complete,
+    ///     instead of being streamed to the subscriber while their chunks are received.
     /// </remarks>
     /// <returns>
     ///     The <see cref="KafkaConsumerConfigurationBuilder" /> so that additional calls can be chained.

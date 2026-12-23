@@ -32,7 +32,7 @@ public sealed class OffsetsTracker : IBrokerMessageIdentifiersTracker
             offset.TopicPartition,
             static (_, newOffset) => newOffset,
             static (_, existingOffset, newOffset) => newOffset > existingOffset ? newOffset : existingOffset,
-            offset);
+            offset.GetCommitOffset());
 
         _rollbackOffsets.AddOrUpdate(
             offset.TopicPartition,
