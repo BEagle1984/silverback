@@ -1264,6 +1264,8 @@ public partial class MqttConsumerTests
 
         private readonly MqttQualityOfServiceLevel _qualityOfServiceLevel;
 
+        private readonly TaskCompletionSource _initialized = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         private Func<MqttApplicationMessageReceivedEventArgs, Task> _messageReceived = null!;
 
         private TaskCompletionSource<bool> _subscribed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1289,6 +1291,10 @@ public partial class MqttConsumerTests
             {
                 if (_connection > 0)
                     Reconnecting.TrySetResult(true);
+
+                // The consumer starts right away if the client is already connected when it's initialized, before the Connected event
+                if (BeforeConnected != null)
+                    await _initialized.Task;
 
                 await PendingReceive;
                 Interlocked.Increment(ref _connection);
@@ -1346,7 +1352,14 @@ public partial class MqttConsumerTests
                 MqttServiceProviderHelper.GetSubstitute(),
                 Substitute.For<ISilverbackLogger<MqttConsumer>>());
 
-            // Added after the consumer, which updates its status in its own handler
+            // Added after the consumer, whose own handlers start it and update its status
+            Client.Initialized.AddHandler(_ =>
+            {
+                _initialized.TrySetResult();
+
+                return ValueTask.CompletedTask;
+            });
+
             Client.Subscribed.AddHandler(_ =>
             {
                 _subscribed.TrySetResult(true);
