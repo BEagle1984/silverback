@@ -107,7 +107,7 @@ public class BatchSequenceReaderTests
         using BatchSequence completingBatch = new("batch-1", context);
         await using IAsyncEnumerator<IInboundEnvelope> enumerator =
             completingBatch.CreateStream<IInboundEnvelope>().GetAsyncEnumerator();
-        Task<AddToSequenceResult> addTask = completingBatch.AddAsync(CreateEnvelope(), null, true);
+        Task<AddToSequenceResult> addTask = completingBatch.AddAsync(CreateEnvelope(), true);
         (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
 
         // The batch is being completed (e.g. by its max wait time), waiting for the subscriber to acknowledge the pulled message

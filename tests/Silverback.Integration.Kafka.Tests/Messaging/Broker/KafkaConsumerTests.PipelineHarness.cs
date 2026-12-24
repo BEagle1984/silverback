@@ -411,7 +411,6 @@ public partial class KafkaConsumerTests
             ISequence observer = Substitute.For<ISequence>();
             observer.SequenceId.Returns("end-check-observer");
             observer.IsPending.Returns(true);
-            observer.ParentSequence.Returns((ISequence?)null);
             observer.Context.Returns(context);
             observer.GetCommitIdentifiers().Returns([]);
             observer.GetRollbackIdentifiers().Returns(_ =>

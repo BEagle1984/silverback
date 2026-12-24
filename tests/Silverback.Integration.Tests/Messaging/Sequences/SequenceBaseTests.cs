@@ -95,217 +95,6 @@ public class SequenceBaseTests
         sequence.AbortReason.ShouldBe(SequenceAbortReason.ConsumerAborted);
     }
 
-    [Theory]
-    [InlineData(SequenceAbortReason.Error)]
-    [InlineData(SequenceAbortReason.EnumerationAborted)]
-    [InlineData(SequenceAbortReason.IncompleteSequence)]
-    [InlineData(SequenceAbortReason.ConsumerAborted)]
-    [InlineData(SequenceAbortReason.Disposing)]
-    public async Task AbortAsync_ShouldAbortPendingChildSequenceWithoutCompletingItsTransaction(SequenceAbortReason reason)
-    {
-        using AbortTestSequence parentSequence = new(
-            CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()),
-            trackIdentifiers: true);
-        ((ISequenceImplementation)parentSequence).SetIsNew(false);
-        IConsumerTransactionManager childTransactionManager = Substitute.For<IConsumerTransactionManager>();
-        ISequenceStore childSequenceStore = Substitute.For<ISequenceStore>();
-        using TestSequence childSequence = new(
-            ConsumerPipelineContextHelper.CreateSubstitute(transactionManager: childTransactionManager, sequenceStore: childSequenceStore));
-        Task<AddToSequenceResult> childAddTask = await AddPendingChildSequenceAsync(parentSequence, childSequence);
-
-        await parentSequence
-            .AbortAsync(reason, reason == SequenceAbortReason.Error ? new InvalidOperationException("test") : null)
-            .WaitAsync(Timeout);
-
-        // The child sequence shares the outcome of the parent, which completed the transaction, and the message being added is aborted
-        // with it, instead of being added to a new sequence
-        AddToSequenceResult childResult = await childAddTask.WaitAsync(Timeout);
-        childResult.IsAborted.ShouldBeTrue();
-        childSequence.IsAborted.ShouldBeTrue();
-        childSequence.AbortReason.ShouldBe(reason);
-        await childSequenceStore.Received(1).RemoveAsync(childSequence.SequenceId);
-        childTransactionManager.ReceivedCalls().ShouldBeEmpty();
-        await childSequence.ProcessingCompletedTask.WaitAsync(Timeout);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Dispose_ShouldAbortPendingChildSequenceWithoutCompletingItsTransaction(bool isParentComplete)
-    {
-        AbortTestSequence parentSequence = new(
-            CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()),
-            trackIdentifiers: true);
-        ((ISequenceImplementation)parentSequence).SetIsNew(false);
-        IConsumerTransactionManager childTransactionManager = Substitute.For<IConsumerTransactionManager>();
-        ISequenceStore childSequenceStore = Substitute.For<ISequenceStore>();
-        using TestSequence childSequence = new(
-            ConsumerPipelineContextHelper.CreateSubstitute(transactionManager: childTransactionManager, sequenceStore: childSequenceStore));
-        Task<AddToSequenceResult> childAddTask = await AddPendingChildSequenceAsync(parentSequence, childSequence);
-
-        // E.g. the batch completed and committed while the binary message added to it wasn't read to the end
-        if (isParentComplete)
-        {
-            await parentSequence.CompleteFromTestAsync().WaitAsync(Timeout);
-            parentSequence.IsComplete.ShouldBeTrue();
-        }
-
-        await Task.Run(parentSequence.Dispose).WaitAsync(Timeout);
-
-        // The child sequence shares the outcome of the parent and the message being added is aborted with it, instead of being refused
-        // and added to a new sequence created on the context released by the dispose
-        AddToSequenceResult childResult = await childAddTask.WaitAsync(Timeout);
-        childResult.IsAborted.ShouldBeTrue();
-        childSequence.IsAborted.ShouldBeTrue();
-        childSequence.AbortReason.ShouldBe(isParentComplete ? SequenceAbortReason.EnumerationAborted : SequenceAbortReason.Disposing);
-        await childSequenceStore.Received(1).RemoveAsync(childSequence.SequenceId);
-        childTransactionManager.ReceivedCalls().ShouldBeEmpty();
-        await childSequence.ProcessingCompletedTask.WaitAsync(Timeout);
-    }
-
-    [Fact]
-    public async Task AbortPendingChildSequencesAsync_ShouldAbortPendingChildSequence_WhenComplete()
-    {
-        using AbortTestSequence parentSequence = new(
-            CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()),
-            trackIdentifiers: true);
-        ((ISequenceImplementation)parentSequence).SetIsNew(false);
-        IConsumerTransactionManager childTransactionManager = Substitute.For<IConsumerTransactionManager>();
-        using TestSequence childSequence = new(ConsumerPipelineContextHelper.CreateSubstitute(transactionManager: childTransactionManager));
-        Task<AddToSequenceResult> childAddTask = await AddPendingChildSequenceAsync(parentSequence, childSequence);
-        await parentSequence.CompleteFromTestAsync().WaitAsync(Timeout);
-
-        // The subscribers of the completed sequence returned without reading the child sequence to the end
-        await ((ISequenceImplementation)parentSequence).AbortPendingChildSequencesAsync().WaitAsync(Timeout);
-
-        AddToSequenceResult childResult = await childAddTask.WaitAsync(Timeout);
-        childResult.IsAborted.ShouldBeTrue();
-        childSequence.AbortReason.ShouldBe(SequenceAbortReason.EnumerationAborted);
-        childTransactionManager.ReceivedCalls().ShouldBeEmpty();
-        parentSequence.IsComplete.ShouldBeTrue();
-    }
-
-    [Fact]
-    public async Task AbortPendingChildSequencesAsync_ShouldNotAbortChildSequence_WhenCompleting()
-    {
-        using AbortTestSequence parentSequence = new(
-            CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()),
-            trackIdentifiers: true);
-        ((ISequenceImplementation)parentSequence).SetIsNew(false);
-        IConsumerTransactionManager childTransactionManager = Substitute.For<IConsumerTransactionManager>();
-        ISequenceStore childSequenceStore = Substitute.For<ISequenceStore>();
-        using TestSequence childSequence = new(
-            ConsumerPipelineContextHelper.CreateSubstitute(transactionManager: childTransactionManager, sequenceStore: childSequenceStore));
-        AddToSequenceResult parentResult = await parentSequence.AddAsync(CreateEnvelope(), childSequence, false).WaitAsync(Timeout);
-        parentResult.IsSuccess.ShouldBeTrue();
-        await parentSequence.CompleteFromTestAsync().WaitAsync(Timeout);
-        await using IAsyncEnumerator<IInboundEnvelope> childEnumerator =
-            childSequence.CreateStream<IInboundEnvelope>().GetAsyncEnumerator();
-        Task<AddToSequenceResult> childAddTask = childSequence.AddAsync(CreateEnvelope(), null, true);
-        (await childEnumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
-
-        // The child sequence is completing (e.g. its last message was read to the end), waiting for the subscriber to acknowledge the push,
-        // while the subscribers of the completed parent sequence return
-        Task childCompleteTask = childSequence.CompleteFromTestAsync();
-        await AsyncTestingUtil.WaitAsync(() => childSequence.IsCompleting);
-        childSequence.IsCompleting.ShouldBeTrue();
-        Task abortTask = ((ISequenceImplementation)parentSequence).AbortPendingChildSequencesAsync();
-        (await childEnumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeFalse();
-        await Task.WhenAll(abortTask, childCompleteTask).WaitAsync(Timeout);
-
-        AddToSequenceResult childResult = await childAddTask.WaitAsync(Timeout);
-        childResult.IsSuccess.ShouldBeTrue();
-        childSequence.IsComplete.ShouldBeTrue();
-        childSequence.AbortReason.ShouldBe(SequenceAbortReason.None);
-        await childSequenceStore.DidNotReceive().RemoveAsync(Arg.Any<string>());
-        childTransactionManager.ReceivedCalls().ShouldBeEmpty();
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the add, before the disposal")]
-    public async Task AbortPendingChildSequencesAsync_ShouldNotAbortChildSequenceOfRefusedMessage_WhenCompletedWhileLinking(bool isDisposed)
-    {
-        using AbortTestSequence parentSequence = new(
-            CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()),
-            trackIdentifiers: true);
-        ((ISequenceImplementation)parentSequence).SetIsNew(false);
-        ISequenceStore childSequenceStore = Substitute.For<ISequenceStore>();
-        Task? completeTask = null;
-        Task? abortTask = null;
-
-        // The sequence is completed (e.g. by the max wait time) while the chunk sequence of the next message is being linked, and its
-        // subscribers return (or it's disposed) right away, before the add refuses the message and unlinks the chunk sequence. The add
-        // waits a bit, to let the abort of the child sequences run before the refusal if it doesn't wait for the add.
-        using HookChildSequence childSequence = new(
-            ConsumerPipelineContextHelper.CreateSubstitute(sequenceStore: childSequenceStore),
-            () =>
-            {
-                completeTask = parentSequence.CompleteFromTestAsync();
-                Task task = isDisposed
-                    ? Task.Run(parentSequence.Dispose)
-                    : ((ISequenceImplementation)parentSequence).AbortPendingChildSequencesAsync();
-                abortTask = task;
-                SpinWait.SpinUntil(() => task.IsCompleted, TimeSpan.FromMilliseconds(200));
-            });
-
-        Task<AddToSequenceResult> addTask = parentSequence.AddAsync(CreateEnvelope(), childSequence, true);
-        (abortTask != null).ShouldBeTrue();
-        await Task.WhenAll(completeTask!, abortTask!).WaitAsync(Timeout);
-        ((ISequenceImplementation)parentSequence).NotifyProcessingCompleted();
-        AddToSequenceResult result = await addTask.WaitAsync(Timeout);
-
-        // The message is refused and added to the next sequence with its chunk sequence, which is left pending
-        result.IsSuccess.ShouldBeFalse();
-        result.IsAborted.ShouldBeFalse();
-        parentSequence.IsComplete.ShouldBeTrue();
-        childSequence.Parent.ShouldBeNull();
-        childSequence.IsPending.ShouldBeTrue();
-        await childSequenceStore.DidNotReceive().RemoveAsync(Arg.Any<string>());
-    }
-
-    [Fact]
-    public async Task AbortWithParentAsync_ShouldNotAbortChildSequence_WhenComplete()
-    {
-        ISequenceStore childSequenceStore = Substitute.For<ISequenceStore>();
-        using TestSequence childSequence = new(ConsumerPipelineContextHelper.CreateSubstitute(sequenceStore: childSequenceStore));
-        childSequence.CreateStream<IInboundEnvelope>();
-        await childSequence.CompleteFromTestAsync().WaitAsync(Timeout);
-        childSequence.IsComplete.ShouldBeTrue();
-
-        // E.g. the child sequence was found pending, then its last message was read before the parent aborted it
-        await ((ISequenceImplementation)childSequence).AbortWithParentAsync(SequenceAbortReason.EnumerationAborted, null).WaitAsync(Timeout);
-
-        childSequence.IsComplete.ShouldBeTrue();
-        childSequence.AbortReason.ShouldBe(SequenceAbortReason.None);
-        await childSequenceStore.DidNotReceive().RemoveAsync(Arg.Any<string>());
-    }
-
-    [Fact]
-    public async Task AbortParentsOfPendingSequencesAsync_ShouldAbortPendingParentWithItsPendingChildSequence()
-    {
-        using AbortTestSequence parentSequence = new(
-            CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()),
-            trackIdentifiers: true);
-        ((ISequenceImplementation)parentSequence).SetIsNew(false);
-        using TestSequence childSequence = new(ConsumerPipelineContextHelper.CreateSubstitute());
-        using TestSequence otherSequence = CreateSequence(new HookLogger());
-        Task<AddToSequenceResult> childAddTask = await AddPendingChildSequenceAsync(parentSequence, childSequence);
-
-        // E.g. the store of a stopping channel, whose reader is blocked pushing the message to the child sequence
-        await new ISequence[] { parentSequence, childSequence, otherSequence }
-            .AbortParentsOfPendingSequencesAsync(SequenceAbortReason.ConsumerAborted)
-            .AsTask()
-            .WaitAsync(Timeout);
-
-        AddToSequenceResult childResult = await childAddTask.WaitAsync(Timeout);
-        childResult.IsAborted.ShouldBeTrue();
-        parentSequence.AbortReason.ShouldBe(SequenceAbortReason.ConsumerAborted);
-        childSequence.AbortReason.ShouldBe(SequenceAbortReason.ConsumerAborted);
-        otherSequence.IsPending.ShouldBeTrue();
-    }
-
     [Fact]
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     public async Task Dispose_ShouldNotBlock_WhenAbortFailed()
@@ -348,7 +137,7 @@ public class SequenceBaseTests
                 // Just consume the stream
             }
         });
-        Task<AddToSequenceResult> addTask = Task.Run(() => sequence.AddAsync(CreateEnvelope(), null, true));
+        Task<AddToSequenceResult> addTask = Task.Run(() => sequence.AddAsync(CreateEnvelope(), true));
         await addIsCompletingTaskCompletionSource.Task.WaitAsync(Timeout);
 
         logger.OnLog("Semaphore acquired", abortHoldsCompleteSemaphore.Set);
@@ -425,7 +214,7 @@ public class SequenceBaseTests
             });
 
         // AddAsync returns the pending task as soon as it is waiting for the add semaphore
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), null, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), true);
         bool isAddCompletedBeforeDisposeContinues = addTask.IsCompleted;
         addIsWaiting.Set();
 
@@ -446,21 +235,16 @@ public class SequenceBaseTests
     {
         HookLogger logger = new();
         TestSequence sequence = CreateSequence(logger);
-        using ManualResetEventSlim disposeHoldsSemaphores = new();
-        using ManualResetEventSlim operationStarted = new();
+        Task disposeHoldsSemaphoresTask = ((TaskCompletionSource)typeof(SequenceBase<IInboundEnvelope>)
+            .GetField("_disposeTaskCompletionSource", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(sequence)!).Task;
         Task? disposeTask = null;
 
-        // Pause the dispose while it holds the semaphores and before it disposes them (when it disposes the child sequences), until
-        // the operation started waiting for the complete semaphore. Nothing is logged between acquiring the complete semaphore and
-        // stopping the pending waits, so the operation starts waiting after the waits are stopped.
-        ISequence childSequence = Substitute.For<ISequence>();
-        childSequence.When(child => child.Dispose()).Do(
-            _ =>
-            {
-                disposeHoldsSemaphores.Set();
-                operationStarted.Wait(Timeout);
-            });
-        await sequence.AddAsync(CreateEnvelope(), childSequence, false).WaitAsync(Timeout);
+        // The pending push holds the dispose completing the streams, after it acquired the semaphores and before it disposes them
+        sequence.CreateStream<IInboundEnvelope>();
+        using CancellationTokenSource pushCancellationTokenSource = new();
+        Task pushTask = ((MessageStreamProvider<IInboundEnvelope>)sequence.StreamProvider)
+            .PushAsync(CreateEnvelope(), cancellationToken: pushCancellationTokenSource.Token);
 
         // Dispose after the operation checked whether the sequence is disposed and before it waits for the complete semaphore
         logger.OnLog(
@@ -468,7 +252,7 @@ public class SequenceBaseTests
             () =>
             {
                 disposeTask = Task.Run(sequence.Dispose);
-                disposeHoldsSemaphores.Wait(Timeout);
+                disposeHoldsSemaphoresTask.Wait(Timeout);
             });
 
         Task operationTask = operation switch
@@ -478,10 +262,14 @@ public class SequenceBaseTests
             nameof(TestSequence.CompleteFromTestAsync) => sequence.CompleteFromTestAsync(),
             _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null)
         };
-        operationStarted.Set();
-
         await operationTask.WaitAsync(Timeout);
+        bool isDisposedBeforeOperationCompleted = disposeTask.ShouldNotBeNull().IsCompleted;
+
+        await pushCancellationTokenSource.CancelAsync();
+        await Should.ThrowAsync<OperationCanceledException>(pushTask.WaitAsync(Timeout));
         await disposeTask.ShouldNotBeNull().WaitAsync(Timeout);
+
+        isDisposedBeforeOperationCompleted.ShouldBeFalse();
 
         sequence.IsPending.ShouldBeTrue();
     }
@@ -496,7 +284,7 @@ public class SequenceBaseTests
 
         // Pull the message and stop enumerating: its push waits for the next pull, which never comes (and, being the first
         // message, nothing but the sequencer monitor is watching the processing task yet)
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), null, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), true);
         (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
 
         await sequence.CompleteFromTestAsync().WaitAsync(Timeout);
@@ -535,7 +323,7 @@ public class SequenceBaseTests
         Task? earlyExitHandlingTask = null;
 
         // Pull the message and stop enumerating: its push waits for the next pull, which never comes
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), null, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), true);
         (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
 
         // Complete the processing while the completion is starting and handle the early exit as the TransactionHandlerConsumerBehavior
@@ -564,7 +352,7 @@ public class SequenceBaseTests
     [Fact]
     public async Task AddAsync_ShouldCompleteSequence_WhenLastMessageIsAddedAfterProcessingCompleted()
     {
-        // E.g., a chunk sequence in a batch, whose processing task completes when the batch accepts the message
+        // The processing completes while the last message is being added
         TestSequence sequence = CreateSequence(new HookLogger());
         IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         sequence.Context.ProcessingTask = Task.CompletedTask;
@@ -580,7 +368,7 @@ public class SequenceBaseTests
 
             return count;
         });
-        AddToSequenceResult addResult = await sequence.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout);
+        AddToSequenceResult addResult = await sequence.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout);
 
         int enumeratedCount = await enumerationTask.WaitAsync(Timeout);
 
@@ -606,7 +394,7 @@ public class SequenceBaseTests
         await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
         InboundEnvelope envelope = CreateEnvelope();
 
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, null, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, true);
 
         if (isPulled)
             (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
@@ -625,7 +413,7 @@ public class SequenceBaseTests
         IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
 
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), null, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), true);
         (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
         await sequence.AbortAsync(SequenceAbortReason.ConsumerAborted).WaitAsync(Timeout);
         AddToSequenceResult result = await addTask.WaitAsync(Timeout);
@@ -641,7 +429,7 @@ public class SequenceBaseTests
         sequence.CreateStream<IInboundEnvelope>();
         InboundEnvelope envelope = CreateEnvelope();
 
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, null, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, true);
         await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).WaitAsync(Timeout);
         AddToSequenceResult addResult = await addTask.WaitAsync(Timeout);
 
@@ -658,7 +446,7 @@ public class SequenceBaseTests
         await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
         InboundEnvelope envelope = CreateEnvelope();
 
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, null, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, true);
         (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
         await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).WaitAsync(Timeout);
         AddToSequenceResult addResult = await addTask.WaitAsync(Timeout);
@@ -677,7 +465,7 @@ public class SequenceBaseTests
         await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).WaitAsync(Timeout);
         InboundEnvelope envelope = CreateEnvelope();
 
-        AddToSequenceResult addResult = await sequence.AddAsync(envelope, null, true).WaitAsync(Timeout);
+        AddToSequenceResult addResult = await sequence.AddAsync(envelope, true).WaitAsync(Timeout);
 
         addResult.IsAborted.ShouldBeTrue();
         sequence.IsLastPulled(envelope).ShouldBeFalse();
@@ -912,7 +700,7 @@ public class SequenceBaseTests
     [InlineData("consumer-aborted", true)]
     [InlineData("enumeration-aborted", false)]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the add, before the disposal")]
-    public async Task AddAsync_ShouldRefuseMessageAndSequence_WhenAbortedRightBeforePush(string abort, bool isFound)
+    public async Task AddAsync_ShouldRefuseMessage_WhenAbortedRightBeforePush(string abort, bool isFound)
     {
         using AbortTestSequence sequence = new(CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()));
 
@@ -935,24 +723,21 @@ public class SequenceBaseTests
             }
         });
 
-        AddToSequenceResult firstResult = await sequence.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout);
+        AddToSequenceResult firstResult = await sequence.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout);
         firstResult.IsSuccess.ShouldBeTrue();
 
-        // Aborted after the checks, while the chunk sequence of the next (chunked) message is being linked, right before the push
+        // Aborted after the checks at the beginning of the add, right before the push
         Task? abortTask = null;
-        using HookChildSequence childSequence = new(
-            ConsumerPipelineContextHelper.CreateSubstitute(),
-            () => abortTask = sequence.AbortAsync(
-                abort == "enumeration-aborted" ? SequenceAbortReason.EnumerationAborted : SequenceAbortReason.ConsumerAborted));
+        sequence.OnNextAdd(() => abortTask = sequence.AbortAsync(
+            abort == "enumeration-aborted" ? SequenceAbortReason.EnumerationAborted : SequenceAbortReason.ConsumerAborted));
 
-        AddToSequenceResult result = await sequence.AddAsync(CreateEnvelope(), childSequence, true).WaitAsync(Timeout);
+        AddToSequenceResult result = await sequence.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout);
         (abortTask != null).ShouldBeTrue();
         await abortTask!.WaitAsync(Timeout);
 
-        // The message didn't join the sequence (instead of failing the processing), which doesn't commit or complete the chunk sequence.
-        // The message that started the sequence shares its outcome instead of being added to the next one.
-        childSequence.Parent.ShouldBeNull();
-        sequence.Sequences.ShouldNotContain(childSequence);
+        // The message didn't join the sequence (instead of failing the processing). The message that started the sequence shares its
+        // outcome instead of being added to the next one.
+        sequence.Length.ShouldBe(1);
 
         if (abort == "enumeration-aborted" && isFound)
         {
@@ -970,7 +755,7 @@ public class SequenceBaseTests
     [InlineData(true)]
     [InlineData(false)]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the add, before the disposal")]
-    public async Task AddAsync_ShouldUnlinkSequence_WhenStreamIsCompletedWhilePushing(bool isFound)
+    public async Task AddAsync_ShouldRefuseMessage_WhenStreamIsCompletedWhilePushing(bool isFound)
     {
         using AbortTestSequence sequence = new(CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()));
 
@@ -994,31 +779,27 @@ public class SequenceBaseTests
             }
         });
 
-        AddToSequenceResult firstResult = await sequence.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout);
+        AddToSequenceResult firstResult = await sequence.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout);
         firstResult.IsSuccess.ShouldBeTrue();
 
-        // The sequence is being completed (e.g. by the max wait time) and its stream is completed while the chunk sequence of the next
-        // message is being linked, so that the push is canceled before the streams provider is marked as completed
-        using HookChildSequence childSequence = new(
-            ConsumerPipelineContextHelper.CreateSubstitute(),
-            () =>
-            {
-                typeof(SequenceBase<IInboundEnvelope>)
-                    .GetField("_isCompleting", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .SetValue(sequence, true);
-                _ = ((IMessageStreamEnumerable)stream).CompleteAsync();
-            });
+        // The sequence is being completed (e.g. by the max wait time) and its stream is completed right before the push, which is therefore
+        // canceled before the streams provider is marked as completed
+        sequence.OnNextAdd(() =>
+        {
+            typeof(SequenceBase<IInboundEnvelope>)
+                .GetField("_isCompleting", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(sequence, true);
+            _ = ((IMessageStreamEnumerable)stream).CompleteAsync();
+        });
 
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), childSequence, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), true);
         ((ISequenceImplementation)sequence).NotifyProcessingCompleted();
         AddToSequenceResult result = await addTask.WaitAsync(Timeout);
 
-        // The message is added to the next sequence (or shares the outcome of the sequence it started, never retried on its context),
-        // without leaving the chunk sequence linked to (and committed with) this one
+        // The message is added to the next sequence (or shares the outcome of the sequence it started, never retried on its context)
         result.IsSuccess.ShouldBe(!isFound);
         result.IsAborted.ShouldBe(!isFound);
-        childSequence.Parent.ShouldBeNull();
-        sequence.Sequences.ShouldNotContain(childSequence);
+        sequence.Length.ShouldBe(1);
     }
 
     [Fact]
@@ -1043,21 +824,19 @@ public class SequenceBaseTests
             }
         });
 
-        AddToSequenceResult firstResult = await sequence.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout);
+        AddToSequenceResult firstResult = await sequence.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout);
         firstResult.IsSuccess.ShouldBeTrue();
 
         // The sequence is being completed (e.g. by the max wait time) and its stream completed, so that the push is canceled
-        using HookChildSequence childSequence = new(
-            ConsumerPipelineContextHelper.CreateSubstitute(),
-            () =>
-            {
-                typeof(SequenceBase<IInboundEnvelope>)
-                    .GetField("_isCompleting", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .SetValue(sequence, true);
-                _ = ((IMessageStreamEnumerable)stream).CompleteAsync();
-            });
+        sequence.OnNextAdd(() =>
+        {
+            typeof(SequenceBase<IInboundEnvelope>)
+                .GetField("_isCompleting", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(sequence, true);
+            _ = ((IMessageStreamEnumerable)stream).CompleteAsync();
+        });
 
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), childSequence, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), true);
 
         // The sequence then fails and is skipped
         await sequence.AbortAsync(SequenceAbortReason.Error, new InvalidOperationException("test")).WaitAsync(Timeout);
@@ -1067,7 +846,7 @@ public class SequenceBaseTests
         result.IsSuccess.ShouldBeFalse();
         result.IsAborted.ShouldBeFalse();
         (result.AbortTask?.IsCompleted).ShouldBe(true);
-        childSequence.Parent.ShouldBeNull();
+        sequence.Length.ShouldBe(1);
     }
 
     [Fact]
@@ -1078,45 +857,13 @@ public class SequenceBaseTests
             trackIdentifiers: true);
         ((ISequenceImplementation)sequence).SetIsNew(false);
         InboundEnvelope firstEnvelope = CreateEnvelope();
-        using HookChildSequence childSequence = new(ConsumerPipelineContextHelper.CreateSubstitute(), () => { });
 
-        AddToSequenceResult result = await AddUnpulledMessageToSequenceAbortedByEnumerationAsync(sequence, firstEnvelope, childSequence);
+        AddToSequenceResult result = await AddUnpulledMessageToSequenceAbortedByEnumerationAsync(sequence, firstEnvelope);
 
         // The message isn't committed with the sequence without being processed, but added to the next sequence
         result.IsSuccess.ShouldBeFalse();
         result.IsAborted.ShouldBeFalse();
         (result.AbortTask?.IsCompleted).ShouldBe(true);
-        childSequence.Parent.ShouldBeNull();
-        sequence.GetCommitIdentifiers().ShouldBe([firstEnvelope.BrokerMessageIdentifier]);
-    }
-
-    [Theory]
-    [InlineData("none")]
-    [InlineData("self")]
-    [InlineData("not-implementation")]
-    public async Task AddAsync_ShouldRefuseMessage_WhenEnumerationIsAbortedBeforeMessageIsPulledWithoutLinkedSequence(string childSequenceKind)
-    {
-        using AbortTestSequence sequence = new(
-            CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()),
-            trackIdentifiers: true);
-        ((ISequenceImplementation)sequence).SetIsNew(false);
-        InboundEnvelope firstEnvelope = CreateEnvelope();
-
-        // No child sequence, the sequence itself (which isn't linked) or a custom sequence (linked, but not tracking its parent)
-        ISequence? childSequence = childSequenceKind switch
-        {
-            "none" => null,
-            "self" => sequence,
-            _ => Substitute.For<ISequence>()
-        };
-
-        AddToSequenceResult result = await AddUnpulledMessageToSequenceAbortedByEnumerationAsync(sequence, firstEnvelope, childSequence);
-
-        // The message is added to the next sequence and no sequence is left linked to this one
-        result.IsSuccess.ShouldBeFalse();
-        result.IsAborted.ShouldBeFalse();
-        (result.AbortTask?.IsCompleted).ShouldBe(true);
-        sequence.Sequences.ShouldBeEmpty();
         sequence.GetCommitIdentifiers().ShouldBe([firstEnvelope.BrokerMessageIdentifier]);
     }
 
@@ -1129,7 +876,7 @@ public class SequenceBaseTests
             trackIdentifiers: true);
         ((ISequenceImplementation)sequence).SetIsNew(false);
 
-        AddToSequenceResult result = await AddUnpulledMessageToSequenceAbortedByEnumerationAsync(sequence, CreateEnvelope(), null);
+        AddToSequenceResult result = await AddUnpulledMessageToSequenceAbortedByEnumerationAsync(sequence, CreateEnvelope());
 
         // The sequence is committed without the message, which is added to the next sequence
         result.IsSuccess.ShouldBeFalse();
@@ -1180,7 +927,7 @@ public class SequenceBaseTests
         });
 
         InboundEnvelope firstEnvelope = CreateEnvelope();
-        AddToSequenceResult firstResult = await sequence.AddAsync(firstEnvelope, null, true).WaitAsync(Timeout);
+        AddToSequenceResult firstResult = await sequence.AddAsync(firstEnvelope, true).WaitAsync(Timeout);
         firstResult.IsSuccess.ShouldBeTrue();
         await firstMessagePulled.Task.WaitAsync(Timeout);
         await subscriberCancellationTokenSource.CancelAsync();
@@ -1189,8 +936,7 @@ public class SequenceBaseTests
         // The next message is pushed, but nobody pulls it. The subscriber returned (abandoning the stream, see SubscribedMethodInvoker)
         // and the sequence is completed (e.g. by the max wait time) before the early exit handling aborts it, acknowledging the push.
         // The completion waits for the message being delivered to the stream, which the filter signals.
-        using HookChildSequence childSequence = new(ConsumerPipelineContextHelper.CreateSubstitute(), () => { });
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(secondEnvelope, childSequence, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(secondEnvelope, true);
         await secondMessagePushed.Task.WaitAsync(Timeout);
         ((MessageStreamEnumerable<IInboundEnvelope>)stream).Abandon();
         await sequence.CompleteFromTestAsync().WaitAsync(Timeout);
@@ -1208,13 +954,12 @@ public class SequenceBaseTests
         // sequence is rolled back, consuming the message again (an aborted result counts as handled, see AddToSequenceResult.Aborted)
         result.IsSuccess.ShouldBe(outcome == "retried");
         result.IsAborted.ShouldBe(outcome == "retried");
-        childSequence.Parent.ShouldBeNull();
         sequence.Length.ShouldBe(1);
         sequence.GetCommitIdentifiers().ShouldBe([firstEnvelope.BrokerMessageIdentifier]);
     }
 
     [Fact]
-    public async Task AddAsync_ShouldKeepSequenceLinked_WhenStreamsAreAbortedBeforeSequenceWhilePushing()
+    public async Task AddAsync_ShouldReturnAborted_WhenStreamsAreAbortedBeforeSequenceWhilePushing()
     {
         HookLogger logger = new();
         using AbortTestSequence sequence = new(CreateErrorPolicyContext(logger, new SkipMessageErrorPolicy()));
@@ -1246,11 +991,10 @@ public class SequenceBaseTests
 
         try
         {
-            AddToSequenceResult firstResult = await sequence.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout);
+            AddToSequenceResult firstResult = await sequence.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout);
             firstResult.IsSuccess.ShouldBeTrue();
 
-            using HookChildSequence childSequence = new(ConsumerPipelineContextHelper.CreateSubstitute(), () => { });
-            Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), childSequence, true);
+            Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), true);
             await secondMessagePulled.Task.WaitAsync(Timeout);
 
             // Another subscriber failed: the publisher aborts the streams first, and the sequence only once the subscribers returned
@@ -1264,9 +1008,8 @@ public class SequenceBaseTests
             await sequence.AbortAsync(SequenceAbortReason.Error, new InvalidOperationException("test")).WaitAsync(Timeout);
             AddToSequenceResult result = await addTask.WaitAsync(Timeout);
 
-            // The message (possibly processed by the healthy subscriber) shares the outcome of the abort with its chunk sequence
+            // The message (possibly processed by the healthy subscriber) shares the outcome of the abort
             result.IsAborted.ShouldBeTrue();
-            childSequence.Parent.ShouldBe(sequence);
         }
         finally
         {
@@ -1296,16 +1039,14 @@ public class SequenceBaseTests
             }
         });
 
-        AddToSequenceResult firstResult = await sequence.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout);
+        AddToSequenceResult firstResult = await sequence.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout);
         firstResult.IsSuccess.ShouldBeTrue();
 
         // Another subscriber failed right before the push: the publisher aborts the streams first, and the sequence only once the
         // subscribers returned
-        using HookChildSequence childSequence = new(
-            ConsumerPipelineContextHelper.CreateSubstitute(),
-            () => ((MessageStreamProvider)sequence.StreamProvider).AbortIfPending());
+        sequence.OnNextAdd(() => ((MessageStreamProvider)sequence.StreamProvider).AbortIfPending());
 
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), childSequence, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), true);
         sequence.IsPending.ShouldBeTrue();
         await sequence.AbortAsync(SequenceAbortReason.Error, new InvalidOperationException("test")).WaitAsync(Timeout);
         AddToSequenceResult result = await addTask.WaitAsync(Timeout);
@@ -1314,7 +1055,7 @@ public class SequenceBaseTests
         result.IsSuccess.ShouldBeFalse();
         result.IsAborted.ShouldBeFalse();
         (result.AbortTask?.IsCompleted).ShouldBe(true);
-        childSequence.Parent.ShouldBeNull();
+        sequence.Length.ShouldBe(1);
     }
 
     [Fact]
@@ -1337,7 +1078,7 @@ public class SequenceBaseTests
         InboundEnvelope<TestEventOne> envelope1 = CreateInboundEnvelope();
         InboundEnvelope<TestEventOne> envelope2 = CreateInboundEnvelope();
 
-        AddToSequenceResult filteredResult = await sequence.AddAsync(filteredEnvelope, null, true).WaitAsync(Timeout);
+        AddToSequenceResult filteredResult = await sequence.AddAsync(filteredEnvelope, true).WaitAsync(Timeout);
 
         // Not pushed, counted or tracked, like a message that no stream accepts
         filteredResult.IsSuccess.ShouldBeTrue();
@@ -1345,8 +1086,8 @@ public class SequenceBaseTests
         sequence.Length.ShouldBe(0);
         sequence.GetCommitIdentifiers().ShouldBeEmpty();
 
-        await sequence.AddAsync(envelope1, null, true).WaitAsync(Timeout);
-        await sequence.AddAsync(envelope2, null, true).WaitAsync(Timeout);
+        await sequence.AddAsync(envelope1, true).WaitAsync(Timeout);
+        await sequence.AddAsync(envelope2, true).WaitAsync(Timeout);
         List<IInboundEnvelope> enumeratedEnvelopes = await enumerationTask.WaitAsync(Timeout);
 
         sequence.IsComplete.ShouldBeTrue();
@@ -1363,7 +1104,7 @@ public class SequenceBaseTests
         IInboundEnvelope envelope = Substitute.For<IInboundEnvelope>();
         await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
 
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, null, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, true);
 
         (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
         enumerator.Current.ShouldBe(envelope);
@@ -1377,7 +1118,7 @@ public class SequenceBaseTests
         using TrackingTestSequence sequence = new(CreateContext(new HookLogger()), 2);
 
         // No stream accepts the message, which would throw because of throwIfUnhandled if it wasn't filtered
-        AddToSequenceResult result = await sequence.AddAsync(CreateInboundEnvelope(true), null, true).WaitAsync(Timeout);
+        AddToSequenceResult result = await sequence.AddAsync(CreateInboundEnvelope(true), true).WaitAsync(Timeout);
 
         result.IsSuccess.ShouldBeTrue();
         result.PushedStreamsCount.ShouldBe(0);
@@ -1385,27 +1126,11 @@ public class SequenceBaseTests
         sequence.GetCommitIdentifiers().ShouldBeEmpty();
     }
 
-    [Fact]
-    public async Task AddAsync_ShouldLinkSequence_WhenMessageIsFiltered()
-    {
-        using TrackingTestSequence sequence = new(CreateContext(new HookLogger()), 2);
-        TestSequence childSequence = CreateSequence(new HookLogger()); // Disposed by the parent sequence
-
-        AddToSequenceResult result = await sequence.AddAsync(CreateInboundEnvelope(true), childSequence, false).WaitAsync(Timeout);
-
-        // The filtered message (e.g. chunked) joins the sequence like a message that no stream accepts, so that its sequence is
-        // committed or rolled back with it
-        result.IsSuccess.ShouldBeTrue();
-        childSequence.ParentSequence.ShouldBeSameAs(sequence);
-        sequence.Sequences.ShouldBe([childSequence]);
-        sequence.Length.ShouldBe(0);
-    }
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the add, before the disposal")]
-    public async Task AddAsync_ShouldUnlinkSequence_WhenMessageIsFilteredWhileSequenceIsBeingCompleted(bool isFound)
+    public async Task AddAsync_ShouldRefuseFilteredMessage_WhenSequenceIsBeingCompleted(bool isFound)
     {
         using AbortTestSequence sequence = new(CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()));
 
@@ -1413,22 +1138,16 @@ public class SequenceBaseTests
         if (isFound)
             ((ISequenceImplementation)sequence).SetIsNew(false);
 
-        // The sequence starts being completed (e.g. by the max wait time) while the chunk sequence of the filtered message is being
-        // linked, after the checks at the beginning of the add: the completion may notify the processing completion without the link
-        using HookChildSequence childSequence = new(
-            ConsumerPipelineContextHelper.CreateSubstitute(),
-            () => typeof(SequenceBase<IInboundEnvelope>)
-                .GetField("_isCompleting", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .SetValue(sequence, true));
+        // The sequence starts being completed (e.g. by the max wait time) after the checks at the beginning of the add
+        sequence.OnNextAdd(() => typeof(SequenceBase<IInboundEnvelope>)
+            .GetField("_isCompleting", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(sequence, true));
 
-        AddToSequenceResult result = await sequence.AddAsync(CreateInboundEnvelope(true), childSequence, false).WaitAsync(Timeout);
+        AddToSequenceResult result = await sequence.AddAsync(CreateInboundEnvelope(true), false).WaitAsync(Timeout);
 
-        // The message is refused like a pushed one (added to the next sequence, or sharing the outcome of the sequence it started),
-        // without leaving the chunk sequence linked to this one, which wouldn't complete it
+        // The message is refused like a pushed one (added to the next sequence, or sharing the outcome of the sequence it started)
         result.IsSuccess.ShouldBe(!isFound);
         result.IsAborted.ShouldBe(!isFound);
-        childSequence.Parent.ShouldBeNull();
-        sequence.Sequences.ShouldNotContain(childSequence);
         sequence.Length.ShouldBe(0);
     }
 
@@ -1438,7 +1157,7 @@ public class SequenceBaseTests
         using TrackingTestSequence sequence = new(CreateContext(new HookLogger()), 2);
         await sequence.AbortAsync(SequenceAbortReason.ConsumerAborted).WaitAsync(Timeout);
 
-        AddToSequenceResult result = await sequence.AddAsync(CreateInboundEnvelope(true), null, false).WaitAsync(Timeout);
+        AddToSequenceResult result = await sequence.AddAsync(CreateInboundEnvelope(true), false).WaitAsync(Timeout);
 
         result.IsAborted.ShouldBeTrue();
     }
@@ -1452,7 +1171,7 @@ public class SequenceBaseTests
         TimeSpan timeout = TimeSpan.FromMilliseconds(timeoutMilliseconds);
         using TimeoutTrackingTestSequence sequence = new(CreateContext(new HookLogger(), timeProvider: timeProvider), timeout, true);
 
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
         timeProvider.Advance(timeout - TimeSpan.FromMilliseconds(1));
         await AssertTimeoutNotElapsedAsync(sequence);
 
@@ -1472,7 +1191,7 @@ public class SequenceBaseTests
             TimeSpan.FromSeconds(2),
             true);
 
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
         await timeProvider.WaitForStartedTimersAsync(1);
 
         // The sequence wakes up at least every second: let it wake up one second before the expiration, then advance while it starts
@@ -1500,7 +1219,7 @@ public class SequenceBaseTests
             TimeSpan.FromSeconds(2),
             true);
 
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
         await timeProvider.WaitForStartedTimersAsync(1);
 
         // The sequence wakes up at least every second: let it wake up one second before the expiration, then advance to the expiration in
@@ -1524,7 +1243,7 @@ public class SequenceBaseTests
         FieldInfo timeoutExpirationField = typeof(SequenceBase<IInboundEnvelope>)
             .GetField("_timeoutExpiration", BindingFlags.Instance | BindingFlags.NonPublic)!;
 
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
         await timeProvider.WaitForStartedTimersAsync(1);
 
         // Simulate a message added concurrently, then advance to the new expiration before the sequence waits again
@@ -1549,7 +1268,7 @@ public class SequenceBaseTests
         FakeTimeProvider timeProvider = new();
         ConsumerPipelineContext context = CreateContext(new HookLogger(), timeProvider: timeProvider);
         using TimeoutTrackingTestSequence sequence = new(context, TimeSpan.FromHours(1), true);
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
         Task timeoutLoop = context.Incarnation.GetPendingTasks().ShouldHaveSingleItem();
 
         await Task.Delay(50);
@@ -1583,9 +1302,9 @@ public class SequenceBaseTests
             TimeSpan.FromSeconds(1),
             true);
 
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
         timeProvider.Advance(TimeSpan.FromMilliseconds(100));
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
 
         timeProvider.Advance(TimeSpan.FromMilliseconds(999));
         await AssertTimeoutNotElapsedAsync(sequence);
@@ -1610,7 +1329,7 @@ public class SequenceBaseTests
             timeoutMinutes == null ? null : TimeSpan.FromMinutes(timeoutMinutes.Value),
             true);
 
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
         await timeProvider.WaitForStartedTimersAsync(1);
 
         // The timer waits for the last millisecond only if it found the timeout not elapsed yet
@@ -1634,9 +1353,9 @@ public class SequenceBaseTests
             true,
             SequenceTimeoutMode.Absolute);
 
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
         timeProvider.Advance(TimeSpan.FromMilliseconds(900));
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
         await AssertTimeoutNotElapsedAsync(sequence);
 
         timeProvider.Advance(TimeSpan.FromMilliseconds(100));
@@ -1653,7 +1372,7 @@ public class SequenceBaseTests
             TimeSpan.FromMilliseconds(200),
             false);
 
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
 
         await timeProvider.WaitForStartedTimersAsync(1);
         sequence.TimeoutElapsedCount.ShouldBe(0);
@@ -1676,7 +1395,7 @@ public class SequenceBaseTests
             TimeSpan.FromMilliseconds(200),
             true);
 
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
         await timeProvider.ElapseNextTimerAsync();
         await AsyncTestingUtil.WaitAsync(() => !sequence.IsPending);
         sequence.IsPending.ShouldBeFalse();
@@ -1700,7 +1419,7 @@ public class SequenceBaseTests
 
         // Completing before the add starts the timer, which therefore never sees the sequence pending and not completing
         isCompletingField.SetValue(sequence, true);
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
         await timeProvider.ElapseNextTimerAsync();
         await timeProvider.ElapseNextTimerAsync();
         await timeProvider.WaitForStartedTimersAsync(3);
@@ -1722,7 +1441,7 @@ public class SequenceBaseTests
         logger.OnLog("Error occurred executing timeout for {SequenceType} {SequenceId}", errorLogged.SetResult);
         using FailingTimeoutTestSequence sequence = new(CreateContext(logger, timeProvider: timeProvider));
 
-        await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
         await timeProvider.ElapseNextTimerAsync();
         await errorLogged.Task.WaitAsync(Timeout);
         await timeProvider.ElapseNextTimerAsync();
@@ -1758,14 +1477,17 @@ public class SequenceBaseTests
     }
 
     [Fact]
-    public void AbortPendingChildSequencesAsync_ShouldCompleteSynchronously_WhenDisposed()
+    public async Task NotifyProcessingFailed_ShouldFailProcessingAndCompleteSequencerBehaviorsTask()
     {
-        TestSequence sequence = CreateSequence(new HookLogger());
-        sequence.Dispose();
+        using TestSequence sequence = CreateSequence(new HookLogger());
+        InvalidOperationException exception = new("test");
+        bool isCompletedBefore = sequence.SequencerBehaviorsTask.IsCompleted;
 
-        Task abortTask = ((ISequenceImplementation)sequence).AbortPendingChildSequencesAsync();
+        ((ISequenceImplementation)sequence).NotifyProcessingFailed(exception);
 
-        abortTask.IsCompletedSuccessfully.ShouldBeTrue();
+        isCompletedBefore.ShouldBeFalse();
+        sequence.SequencerBehaviorsTask.IsCompletedSuccessfully.ShouldBeTrue();
+        (await Should.ThrowAsync<InvalidOperationException>(sequence.ProcessingCompletedTask.WaitAsync(Timeout))).ShouldBeSameAs(exception);
     }
 
     [Fact]
@@ -1774,7 +1496,7 @@ public class SequenceBaseTests
         using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
         using TypedTestSequence sequence = new(context);
 
-        Exception exception = await Should.ThrowAsync<ArgumentException>(() => sequence.AddAsync(CreateEnvelope(), null, false));
+        Exception exception = await Should.ThrowAsync<ArgumentException>(() => sequence.AddAsync(CreateEnvelope(), false));
 
         exception.Message.ShouldBe("Expected an envelope of type IInboundEnvelope`1.");
         sequence.Length.ShouldBe(0);
@@ -1789,11 +1511,11 @@ public class SequenceBaseTests
         using TestSequence sequence = CreateSequence(logger);
 
         // No stream accepts the message
-        await Should.ThrowAsync<UnhandledMessageException>(() => sequence.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout));
+        await Should.ThrowAsync<UnhandledMessageException>(() => sequence.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout));
 
         // The add semaphore is released: the next message can be added
         isErrorLogged.ShouldBeTrue();
-        AddToSequenceResult result = await sequence.AddAsync(CreateEnvelope(), null, false).WaitAsync(Timeout);
+        AddToSequenceResult result = await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
         result.IsSuccess.ShouldBeTrue();
         result.PushedStreamsCount.ShouldBe(0);
         sequence.IsPending.ShouldBeTrue();
@@ -1811,7 +1533,7 @@ public class SequenceBaseTests
         logger.OnLog("Waiting for semaphore...", sequence.Dispose);
         logger.OnLog("Object disposed exception while waiting for semaphore", () => isObjectDisposedLogged = true);
 
-        AddToSequenceResult result = await sequence.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout);
+        AddToSequenceResult result = await sequence.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout);
 
         result.ShouldBe(AddToSequenceResult.Failed);
         isObjectDisposedLogged.ShouldBeTrue();
@@ -1925,59 +1647,28 @@ public class SequenceBaseTests
     }
 
     [Fact]
-    public async Task GetCommitIdentifiers_ShouldIncludeIdentifiersOfChildSequences()
-    {
-        using TrackingTestSequence sequence = new(CreateContext(new HookLogger()), 10);
-        TestOffset childOffset = new("child", "1");
-        ISequence childSequence = Substitute.For<ISequence>();
-        childSequence.GetCommitIdentifiers().Returns([childOffset]);
-        await sequence.AddAsync(CreateEnvelope(), childSequence, false).WaitAsync(Timeout);
-
-        IReadOnlyCollection<IBrokerMessageIdentifier> identifiers = sequence.GetCommitIdentifiers();
-
-        identifiers.ShouldBe([childOffset]);
-    }
-
-    [Fact]
-    public async Task GetRollbackIdentifiers_ShouldIncludeIdentifiersOfChildSequences()
-    {
-        using TrackingTestSequence sequence = new(CreateContext(new HookLogger()), 10);
-        TestOffset childOffset = new("child", "1");
-        ISequence childSequence = Substitute.For<ISequence>();
-        childSequence.GetRollbackIdentifiers().Returns([childOffset]);
-        await sequence.AddAsync(CreateEnvelope(), childSequence, false).WaitAsync(Timeout);
-
-        IReadOnlyCollection<IBrokerMessageIdentifier> identifiers = sequence.GetRollbackIdentifiers();
-
-        identifiers.ShouldBe([childOffset]);
-    }
-
-    [Fact]
     public async Task GetCommitAndRollbackIdentifiers_ShouldReturnEmptyCollection_WhenIdentifiersAreNotTracked()
     {
         using TestSequence sequence = CreateSequence(new HookLogger());
-        ISequence childSequence = Substitute.For<ISequence>();
-        childSequence.GetCommitIdentifiers().Returns([new TestOffset("child", "1")]);
-        childSequence.GetRollbackIdentifiers().Returns([new TestOffset("child", "1")]);
-        await sequence.AddAsync(CreateEnvelope(), childSequence, false).WaitAsync(Timeout);
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
+        Task<List<IInboundEnvelope>> enumerationTask = Task.Run(async () => await stream.ToListAsync());
+        await sequence.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout);
+        (await enumerationTask.WaitAsync(Timeout)).Count.ShouldBe(1);
 
         sequence.GetCommitIdentifiers().ShouldBeEmpty();
         sequence.GetRollbackIdentifiers().ShouldBeEmpty();
     }
 
     [Fact]
-    public async Task AddAsync_ShouldLinkSequence_WhenMessageIsFilteredAndSequenceRefusesMessagesOnAbort()
+    public async Task AddAsync_ShouldSkipFilteredMessage_WhenSequenceRefusesMessagesOnAbort()
     {
         using AbortTestSequence sequence = new(CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()));
         ((ISequenceImplementation)sequence).SetIsNew(false);
-        TestSequence childSequence = CreateSequence(new HookLogger()); // Disposed by the parent sequence
 
-        AddToSequenceResult result = await sequence.AddAsync(CreateInboundEnvelope(true), childSequence, false).WaitAsync(Timeout);
+        AddToSequenceResult result = await sequence.AddAsync(CreateInboundEnvelope(true), false).WaitAsync(Timeout);
 
         result.IsSuccess.ShouldBeTrue();
         result.PushedStreamsCount.ShouldBe(0);
-        childSequence.ParentSequence.ShouldBeSameAs(sequence);
-        sequence.Sequences.ShouldBe([childSequence]);
         sequence.Length.ShouldBe(0);
     }
 
@@ -1985,37 +1676,33 @@ public class SequenceBaseTests
     [InlineData("sequence")]
     [InlineData("streams")]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the add, before the disposal")]
-    public async Task AddAsync_ShouldRefuseFilteredMessage_WhenAbortedWhileLinkingSequence(string aborted)
+    public async Task AddAsync_ShouldRefuseFilteredMessage_WhenAbortedAfterBeingFound(string aborted)
     {
         using AbortTestSequence sequence = new(CreateErrorPolicyContext(new HookLogger(), new SkipMessageErrorPolicy()));
         ((ISequenceImplementation)sequence).SetIsNew(false);
         Task? abortTask = null;
 
-        // The sequence (or only its streams, e.g. by the publisher when another subscriber fails) is aborted while the chunk sequence of the
-        // filtered message is being linked, after the checks at the beginning of the add
-        using HookChildSequence childSequence = new(
-            ConsumerPipelineContextHelper.CreateSubstitute(),
-            () =>
-            {
-                if (aborted == "sequence")
-                    abortTask = sequence.AbortAsync(SequenceAbortReason.EnumerationAborted);
-                else
-                    ((MessageStreamProvider)sequence.StreamProvider).AbortIfPending();
-            });
+        // The sequence (or only its streams, e.g. by the publisher when another subscriber fails) is aborted after the checks at the
+        // beginning of the add
+        sequence.OnNextAdd(() =>
+        {
+            if (aborted == "sequence")
+                abortTask = sequence.AbortAsync(SequenceAbortReason.EnumerationAborted);
+            else
+                ((MessageStreamProvider)sequence.StreamProvider).AbortIfPending();
+        });
 
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateInboundEnvelope(true), childSequence, false);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateInboundEnvelope(true), false);
 
         // The sequence whose streams were aborted is aborted once the subscribers returned
         abortTask ??= sequence.AbortAsync(SequenceAbortReason.Error, new InvalidOperationException("test"));
         await abortTask.WaitAsync(Timeout);
         AddToSequenceResult result = await addTask.WaitAsync(Timeout);
 
-        // The message didn't join the committed (or skipped) sequence and is added to the next one, without the chunk sequence linked
+        // The message didn't join the committed (or skipped) sequence and is added to the next one
         result.IsSuccess.ShouldBeFalse();
         result.IsAborted.ShouldBeFalse();
         (result.AbortTask?.IsCompleted).ShouldBe(true);
-        childSequence.Parent.ShouldBeNull();
-        sequence.Sequences.ShouldNotContain(childSequence);
     }
 
     [Fact]
@@ -2063,7 +1750,7 @@ public class SequenceBaseTests
             }
         });
 
-        AddToSequenceResult firstResult = await sequence.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout);
+        AddToSequenceResult firstResult = await sequence.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout);
         firstResult.IsSuccess.ShouldBeTrue();
 
         // The timer is held while handling the timeout, so that the sequence is still pending when the next message is added
@@ -2072,7 +1759,7 @@ public class SequenceBaseTests
 
         TaskCompletionSource addRefused = new(TaskCreationOptions.RunContinuationsAsynchronously);
         logger.OnLog("Operation canceled, skipping add to {SequenceType} '{SequenceId}' and waiting until it is completed.", addRefused.SetResult);
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), null, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), true);
         await addRefused.Task.WaitAsync(Timeout);
 
         try
@@ -2123,7 +1810,7 @@ public class SequenceBaseTests
                 }
             });
 
-            AddToSequenceResult firstResult = await sequence.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout);
+            AddToSequenceResult firstResult = await sequence.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout);
             firstResult.IsSuccess.ShouldBeTrue();
 
             // Aborted after the reader found it pending, before the next message is added
@@ -2140,7 +1827,7 @@ public class SequenceBaseTests
             if (isDisposed)
                 sequence.Dispose();
 
-            return await sequence.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout);
+            return await sequence.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout);
         }
         finally
         {
@@ -2153,8 +1840,7 @@ public class SequenceBaseTests
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The subscriber task is awaited before the disposal")]
     private static async Task<AddToSequenceResult> AddUnpulledMessageToSequenceAbortedByEnumerationAsync(
         AbortTestSequence sequence,
-        InboundEnvelope firstEnvelope,
-        ISequence? childSequence)
+        InboundEnvelope firstEnvelope)
     {
         IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         TaskCompletionSource firstMessagePulled = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2175,39 +1861,15 @@ public class SequenceBaseTests
             }
         });
 
-        AddToSequenceResult firstResult = await sequence.AddAsync(firstEnvelope, null, true).WaitAsync(Timeout);
+        AddToSequenceResult firstResult = await sequence.AddAsync(firstEnvelope, true).WaitAsync(Timeout);
         firstResult.IsSuccess.ShouldBeTrue();
         await firstMessagePulled.Task.WaitAsync(Timeout);
         await subscriberCancellationTokenSource.CancelAsync();
         await subscriberTask.WaitAsync(Timeout);
 
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), childSequence, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), true);
         await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).WaitAsync(Timeout);
         return await addTask.WaitAsync(Timeout);
-    }
-
-    // The child sequence joins the parent while still pending (e.g. the chunk sequence of a binary message added to a batch with its first
-    // chunk), then a message is being pushed to it: returns the pending add
-    private static async Task<Task<AddToSequenceResult>> AddPendingChildSequenceAsync(
-        SequenceBase<IInboundEnvelope> parentSequence,
-        SequenceBase<IInboundEnvelope> childSequence)
-    {
-        AddToSequenceResult parentResult = await parentSequence.AddAsync(CreateEnvelope(), childSequence, false).WaitAsync(Timeout);
-        parentResult.IsSuccess.ShouldBeTrue();
-
-        TaskCompletionSource childMessagePushed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        childSequence.CreateStream<IInboundEnvelope>(
-        [
-            new DelegateMessageFilter(_ =>
-            {
-                childMessagePushed.TrySetResult();
-                return true;
-            })
-        ]);
-        Task<AddToSequenceResult> childAddTask = childSequence.AddAsync(CreateEnvelope(), null, true);
-        await childMessagePushed.Task.WaitAsync(Timeout);
-
-        return childAddTask;
     }
 
     private static List<string> TrackTransactionEvents(ConsumerTransactionManager transactionManager)
@@ -2331,12 +1993,28 @@ public class SequenceBaseTests
     // Adds the message refused because of the abort to the next sequence, like the batches
     private sealed class AbortTestSequence : SequenceBase<IInboundEnvelope>
     {
+        private Action? _onNextAdd;
+
         public AbortTestSequence(ConsumerPipelineContext context, bool trackIdentifiers = false)
-            : base("abort-test-sequence", context, enforceTimeout: false, trackIdentifiers: trackIdentifiers)
+            : base("abort-test-sequence", context, enforceTimeout: true, trackIdentifiers: trackIdentifiers)
         {
         }
 
         private protected override bool IsMessageRefusedByAbortAddedToNextSequence => true;
+
+        // Read by each add to extend the timeout, after checking that the sequence is pending and right before pushing the message
+        private protected override SequenceTimeoutMode TimeoutMode
+        {
+            get
+            {
+                Interlocked.Exchange(ref _onNextAdd, null)?.Invoke();
+
+                return SequenceTimeoutMode.Sliding;
+            }
+        }
+
+        // Runs the action during the next add, to deterministically reproduce the sequence ending between its checks and the push
+        public void OnNextAdd(Action action) => Interlocked.Exchange(ref _onNextAdd, action);
 
         public Task CompleteFromTestAsync() => CompleteAsync();
     }
@@ -2351,29 +2029,6 @@ public class SequenceBaseTests
         }
 
         public bool MustProcess(object message) => _mustProcess(message);
-    }
-
-    // Runs the action when it's linked to the parent sequence, right before the message is pushed, to deterministically reproduce the
-    // parent being aborted in between, and records the parent (re-implementing the interface hides the base implementation)
-    private sealed class HookChildSequence : SequenceBase<IInboundEnvelope>, ISequenceImplementation
-    {
-        private readonly Action _onLinking;
-
-        public HookChildSequence(ConsumerPipelineContext context, Action onLinking)
-            : base("child-sequence", context, enforceTimeout: false, trackIdentifiers: false)
-        {
-            _onLinking = onLinking;
-        }
-
-        public ISequence? Parent { get; private set; }
-
-        void ISequenceImplementation.SetParentSequence(ISequence? parentSequence)
-        {
-            if (parentSequence != null)
-                _onLinking();
-
-            Parent = parentSequence;
-        }
     }
 
     // Runs an action right before the next timer is started, and optionally another one once the clock has been read afterward

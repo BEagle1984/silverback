@@ -116,12 +116,8 @@ internal sealed class SequenceStore : ISequenceStore
         return default;
     }
 
-    public IReadOnlyCollection<ISequence> GetPendingSequences(bool includeUnbounded = false, bool includeChildren = false) =>
-    [
-        .. GetSnapshot().Where(sequence => sequence.IsPending &&
-                                           (includeUnbounded || sequence is not UnboundedSequence) &&
-                                           (includeChildren || sequence.ParentSequence == null))
-    ];
+    public IReadOnlyCollection<ISequence> GetPendingSequences(bool includeUnbounded = false) =>
+        [.. GetSnapshot().Where(sequence => sequence.IsPending && (includeUnbounded || sequence is not UnboundedSequence))];
 
     public IEnumerator<ISequence> GetEnumerator() => ((IEnumerable<ISequence>)GetSnapshot()).GetEnumerator();
 

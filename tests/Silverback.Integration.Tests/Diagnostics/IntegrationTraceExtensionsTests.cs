@@ -60,8 +60,6 @@ public class IntegrationTraceExtensionsTests
             (logger, _, sequence) => logger.LogSequenceSubscribersCompleted(sequence, [Task.CompletedTask]),
         [nameof(IntegrationTraceExtensions.LogSequenceProcessingCompleted)] =
             (logger, envelope, sequence) => logger.LogSequenceProcessingCompleted(envelope, sequence),
-        [nameof(IntegrationTraceExtensions.LogSequenceProcessingCompletedNotOuterStart)] =
-            (logger, envelope, sequence) => logger.LogSequenceProcessingCompletedNotOuterStart(envelope, sequence),
         [nameof(IntegrationTraceExtensions.LogSequenceStillPending)] =
             (logger, envelope, sequence) => logger.LogSequenceStillPending(envelope, sequence, Task.CompletedTask),
         [nameof(IntegrationTraceExtensions.LogSequenceEndedAwaitingProcessingTask)] =
@@ -291,20 +289,6 @@ public class IntegrationTraceExtensionsTests
             LogLevel.Trace,
             null,
             "All FakeSequence 'fake1' subscribers completed. (sequence.IsCompleted=False, faultedTasks=1/3).",
-            1999);
-    }
-
-    [Fact]
-    public void LogSequenceProcessingCompletedNotOuterStart_ShouldLog()
-    {
-        (LoggerSubstitute<IntegrationTraceExtensionsTests> logger, ISilverbackLogger silverbackLogger) = CreateLogger(LogLevel.Trace);
-
-        silverbackLogger.LogSequenceProcessingCompletedNotOuterStart(CreateEnvelope(), new FakeSequence());
-
-        logger.Received(
-            LogLevel.Trace,
-            null,
-            "FakeSequence 'fake1' processing has completed but it's not the beginning of the outer sequence. No action will be performed. | EndpointName: test, BrokerMessageId: 42",
             1999);
     }
 

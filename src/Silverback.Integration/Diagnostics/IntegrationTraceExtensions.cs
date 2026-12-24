@@ -311,22 +311,6 @@ internal static partial class IntegrationTraceExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
-    public static void LogSequenceProcessingCompletedNotOuterStart(
-        this ISilverbackLogger logger,
-        IInboundEnvelope envelope,
-        ISequence sequence)
-    {
-        if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
-            return;
-
-        SequenceProcessingCompletedNotOuterStart(
-            logger.InnerLogger,
-            sequence.GetType().Name,
-            sequence.SequenceId,
-            envelope.Endpoint.DisplayName,
-            envelope.BrokerMessageIdentifier.ToLogString());
-    }
-
     public static void LogSequenceStillPending(
         this ISilverbackLogger logger,
         IInboundEnvelope envelope,
@@ -794,18 +778,6 @@ internal static partial class IntegrationTraceExtensions
         "{SequenceType} '{SequenceId}' processing completed. | EndpointName: {EndpointName}, BrokerMessageId: {BrokerMessageId}",
         EventName = "Silverback.Integration_Tracing_SequenceProcessingCompleted")]
     private static partial void SequenceProcessingCompleted(
-        ILogger logger,
-        string sequenceType,
-        string sequenceId,
-        string endpointName,
-        string brokerMessageId);
-
-    [LoggerMessage(
-        IntegrationLogEvents.TracingEventId,
-        LogLevel.Trace,
-        "{SequenceType} '{SequenceId}' processing has completed but it's not the beginning of the outer sequence. No action will be performed. | EndpointName: {EndpointName}, BrokerMessageId: {BrokerMessageId}",
-        EventName = "Silverback.Integration_Tracing_SequenceProcessingCompletedNotOuterStart")]
-    private static partial void SequenceProcessingCompletedNotOuterStart(
         ILogger logger,
         string sequenceType,
         string sequenceId,

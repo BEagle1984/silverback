@@ -81,10 +81,10 @@ public partial class TransactionHandlerConsumerBehaviorTests
             {
                 pipelineContext.SetSequence(sequence, true);
                 pipelineContext.ProcessingTask = processingTask;
-                await sequence.AddAsync(pipelineContext.Envelope, null, true);
+                await sequence.AddAsync(pipelineContext.Envelope, true);
             },
             CancellationToken.None).AsTask().WaitAsync(Timeout);
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(offset2), null, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(offset2), true);
 
         await sequence.ProcessingCompletedTask.WaitAsync(Timeout);
         AddToSequenceResult addResult = await addTask.WaitAsync(Timeout);
@@ -118,7 +118,6 @@ public partial class TransactionHandlerConsumerBehaviorTests
         using ConsumerPipelineContext context = CreateContext(new TestOffset());
         ISequence sequence = Substitute.For<ISequence>();
         sequence.Context.Returns(context);
-        sequence.ParentSequence.Returns((ISequence?)null);
         sequence.IsPending.Returns(isPending);
         sequence.IsCompleting.Returns(isCompleting);
         sequence.IsComplete.Returns(isComplete);
@@ -167,10 +166,10 @@ public partial class TransactionHandlerConsumerBehaviorTests
             {
                 pipelineContext.SetSequence(sequence, true);
                 pipelineContext.ProcessingTask = processingTask;
-                await sequence.AddAsync(pipelineContext.Envelope, null, true);
+                await sequence.AddAsync(pipelineContext.Envelope, true);
             },
             CancellationToken.None).AsTask().WaitAsync(Timeout);
-        AddToSequenceResult addResult = await sequence.AddAsync(CreateEnvelope(offset2), null, true).WaitAsync(Timeout);
+        AddToSequenceResult addResult = await sequence.AddAsync(CreateEnvelope(offset2), true).WaitAsync(Timeout);
 
         await sequence.ProcessingCompletedTask.WaitAsync(Timeout);
 
@@ -212,7 +211,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
             {
                 pipelineContext.SetSequence(sequence, true);
                 pipelineContext.ProcessingTask = processingTask;
-                addResult = await sequence.AddAsync(pipelineContext.Envelope, null, true);
+                addResult = await sequence.AddAsync(pipelineContext.Envelope, true);
             },
             CancellationToken.None).AsTask();
         await pulledTaskCompletionSource.Task.WaitAsync(Timeout);
@@ -272,10 +271,10 @@ public partial class TransactionHandlerConsumerBehaviorTests
             {
                 pipelineContext.SetSequence(sequence, true);
                 pipelineContext.ProcessingTask = processingTask;
-                await sequence.AddAsync(pipelineContext.Envelope, null, true);
+                await sequence.AddAsync(pipelineContext.Envelope, true);
             },
             CancellationToken.None).AsTask().WaitAsync(Timeout);
-        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(offset2), null, true);
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(offset2), true);
         await pulledTaskCompletionSource.Task.WaitAsync(Timeout);
 
         // Complete the sequence (as the batch timeout does) while the subscriber is still processing the second message: the
@@ -616,7 +615,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
             {
                 pipelineContext.SetSequence(sequence, true);
                 pipelineContext.ProcessingTask = processingTask;
-                await sequence.AddAsync(pipelineContext.Envelope, null, true);
+                await sequence.AddAsync(pipelineContext.Envelope, true);
             },
             cancellationToken).AsTask().WaitAsync(Timeout);
 
@@ -686,403 +685,6 @@ public partial class TransactionHandlerConsumerBehaviorTests
         await sequence.DisposedTask.WaitAsync(Timeout);
 
         sequence.AbortReason.ShouldBe(SequenceAbortReason.Error);
-    }
-
-    [Theory]
-    [InlineData(true, true, true, true)]
-    [InlineData(false, true, true, true)]
-    [InlineData(true, false, true, true)]
-    [InlineData(false, false, true, true)]
-    [InlineData(true, true, false, true)]
-    [InlineData(false, true, false, true)]
-    [InlineData(false, false, false, true)]
-    [InlineData(false, true, false, false)]
-    public async Task HandleAsync_ShouldAbortOuterSequenceOnly_WhenOuterSequenceStartedByContextFails(
-        bool isAbortedWithProcessingException,
-        bool isInnerSequenceLinked,
-        bool isOuterSequenceProcessingAwaited,
-        bool isOuterSequenceAborted)
-    {
-        using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "1"));
-        InvalidOperationException exception = new("test");
-        (ISequence innerSequence, Task innerContextRead, Task innerDisposed) = CreateInnerSequence(context);
-        ISequence outerSequence = Substitute.For<ISequence>();
-        outerSequence.Context.Returns(context);
-
-        // The message joins the outer sequence it starts, unless it's refused (e.g., because the streams are completed by the max wait
-        // time while it's being pushed)
-        if (isInnerSequenceLinked)
-            innerSequence.ParentSequence.Returns(outerSequence);
-
-        // The failed processing task aborts the outer sequence with its exception before rethrowing it, unless the outer sequence was
-        // aborted with another exception (e.g., by another message failing to be added to it), which fails the processing task as well
-        // (e.g., with the cancellation thrown by the subscriber when its stream is aborted). The outer sequence isn't aborted yet when
-        // pushing the message to it fails (e.g., because no subscriber handles it).
-        if (isOuterSequenceAborted)
-        {
-            outerSequence.IsAborted.Returns(true);
-            outerSequence.AbortReason.Returns(SequenceAbortReason.Error);
-            outerSequence.AbortException.Returns(isAbortedWithProcessingException ? exception : new InvalidOperationException("abort"));
-        }
-        TaskCompletionSource innerProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource outerProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
-
-        await behavior.HandleAsync(
-            context,
-            (pipelineContext, _) =>
-            {
-                pipelineContext.SetSequence(innerSequence, true);
-                pipelineContext.ProcessingTask = innerProcessingTaskCompletionSource.Task;
-                return ValueTask.CompletedTask;
-            },
-            CancellationToken.None).AsTask().WaitAsync(Timeout);
-
-        // The awaiter references the inner sequence (e.g., a chunk sequence) when the message is added to the outer sequence it starts
-        // (e.g., a batch), whose processing fails. The awaiter might still be awaiting the processing task it read first, which might be
-        // the one of the inner sequence, failing because the message can't be added to the outer sequence (e.g., because no subscriber
-        // handles it), or already the one of the outer sequence (e.g., when the awaiter starts after the message was added to it).
-        await innerContextRead.WaitAsync(Timeout);
-        context.SetSequence(outerSequence, true);
-
-        if (isOuterSequenceProcessingAwaited)
-        {
-            context.ProcessingTask = outerProcessingTaskCompletionSource.Task;
-            innerProcessingTaskCompletionSource.SetResult();
-            outerProcessingTaskCompletionSource.SetException(exception);
-        }
-        else
-        {
-            innerProcessingTaskCompletionSource.SetException(exception);
-        }
-
-        await innerDisposed.WaitAsync(Timeout);
-
-        // The error policies are applied only by the abort of the outer sequence. The inner sequence the outer one doesn't complete is
-        // rolled back without applying them.
-        await outerSequence.Received(1).AbortAsync(SequenceAbortReason.Error, exception);
-        await innerSequence.DidNotReceive().AbortAsync(SequenceAbortReason.Error, Arg.Any<Exception?>());
-        await innerSequence.Received(isInnerSequenceLinked ? 0 : 1).AbortAsync(SequenceAbortReason.ConsumerAborted, exception);
-        outerSequence.Received(1).Dispose();
-    }
-
-    [Fact]
-    public async Task HandleAsync_ShouldDisposeOuterSequenceOnceProcessed_WhenMessageFailsToBePushedToOuterSequenceStartedByContext()
-    {
-        using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "1"));
-        using ConsumerPipelineContext outerContext = CreateContext(new TestOffset("test", "1"));
-        InvalidOperationException exception = new("test");
-        (ISequence innerSequence, Task innerContextRead, Task innerDisposed) = CreateInnerSequence(context);
-        ISequence outerSequence = Substitute.For<ISequence>();
-        TaskCompletionSource outerAbortedTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource outerDisposedTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        outerSequence.AbortAsync(SequenceAbortReason.Error, exception).Returns(_ =>
-        {
-            outerAbortedTaskCompletionSource.TrySetResult();
-            return Task.CompletedTask;
-        });
-        outerSequence.When(substitute => substitute.Dispose()).Do(_ => outerDisposedTaskCompletionSource.TrySetResult());
-        innerSequence.ParentSequence.Returns(outerSequence);
-        TaskCompletionSource innerProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
-
-        // The subscribers of the outer sequence are still processing its streams (its processing task is tracked by the context, shared
-        // with the inner sequence, but a separate one is used to keep the inner processing task awaited)
-        TaskCompletionSource outerProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        outerContext.ProcessingTask = outerProcessingTaskCompletionSource.Task;
-        outerSequence.Context.Returns(outerContext);
-
-        await behavior.HandleAsync(
-            context,
-            (pipelineContext, _) =>
-            {
-                pipelineContext.SetSequence(innerSequence, true);
-                pipelineContext.ProcessingTask = innerProcessingTaskCompletionSource.Task;
-                return ValueTask.CompletedTask;
-            },
-            CancellationToken.None).AsTask().WaitAsync(Timeout);
-
-        // Pushing the message to the outer sequence it started fails (e.g., because no subscriber handles it)
-        await innerContextRead.WaitAsync(Timeout);
-        context.SetSequence(outerSequence, true);
-        innerProcessingTaskCompletionSource.SetException(exception);
-
-        // Aborted right away, but disposed only once processed
-        await outerAbortedTaskCompletionSource.Task.WaitAsync(Timeout);
-        await Task.Delay(100);
-        outerDisposedTaskCompletionSource.Task.IsCompleted.ShouldBeFalse();
-
-        outerProcessingTaskCompletionSource.SetException(new OperationCanceledException());
-
-        await outerDisposedTaskCompletionSource.Task.WaitAsync(Timeout);
-        await innerDisposed.WaitAsync(Timeout);
-    }
-
-    [Theory]
-    [InlineData("aborted with the exception")]
-    [InlineData("aborted with another exception")]
-    [InlineData("not aborted")]
-    public async Task HandleAsync_ShouldAwaitOuterSequenceAbortWithoutDisposingIt_WhenOuterSequenceJoinedByContextFails(string scenario)
-    {
-        using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "1"));
-        InvalidOperationException exception = new("test");
-        (ISequence innerSequence, Task innerContextRead, Task innerDisposed) = CreateInnerSequence(context);
-        ISequence outerSequence = Substitute.For<ISequence>();
-        innerSequence.ParentSequence.Returns(outerSequence);
-
-        // The outer sequence started by another message (e.g., a batch) is aborted with its exception, which is rethrown to the message
-        // being added to it as well, failing the processing of the inner sequence (e.g., a chunk sequence). The message joining it might
-        // fail with another exception as well (e.g., when completing the batch whose streams were aborted by the publisher, because one
-        // of several subscribers failed), or before the outer sequence is aborted (e.g., because no subscriber handles it).
-        if (scenario != "not aborted")
-        {
-            outerSequence.IsAborted.Returns(true);
-            outerSequence.AbortReason.Returns(SequenceAbortReason.Error);
-            outerSequence.AbortException.Returns(scenario == "aborted with the exception" ? exception : new InvalidOperationException("abort"));
-        }
-
-        TaskCompletionSource innerProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
-
-        await behavior.HandleAsync(
-            context,
-            (pipelineContext, _) =>
-            {
-                pipelineContext.SetSequence(innerSequence, true);
-                pipelineContext.ProcessingTask = innerProcessingTaskCompletionSource.Task;
-                return ValueTask.CompletedTask;
-            },
-            CancellationToken.None).AsTask().WaitAsync(Timeout);
-
-        await innerContextRead.WaitAsync(Timeout);
-        context.SetSequence(outerSequence, false);
-        innerProcessingTaskCompletionSource.SetException(exception);
-
-        await innerDisposed.WaitAsync(Timeout);
-
-        // The error policies are applied once, by the outer sequence abort, which is disposed by the awaiter of the message that started it
-        await outerSequence.Received(1).AbortAsync(SequenceAbortReason.Error, exception);
-        await innerSequence.DidNotReceive().AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>());
-        outerSequence.DidNotReceive().Dispose();
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task HandleAsync_ShouldNotApplyErrorPoliciesAgain_WhenErrorHandlingOfOuterSequenceJoinedByContextFails(bool isInnerSequenceLinked)
-    {
-        int stopCallbackCalls = 0;
-        IStopConsumerErrorPolicyCallback stopCallback = Substitute.For<IStopConsumerErrorPolicyCallback>();
-        stopCallback.OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
-            .Returns(_ =>
-            {
-                Interlocked.Increment(ref stopCallbackCalls);
-                return Task.FromException(new InvalidOperationException("Callback failed."));
-            });
-        using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "2"), callback: stopCallback);
-        using ConsumerPipelineContext outerContext = CreateContext(new TestOffset("test", "1"), callback: stopCallback);
-        using TestSequence outerSequence = new(outerContext, 10);
-        (ISequence innerSequence, Task innerContextRead, Task innerDisposed) = CreateInnerSequence(context);
-
-        // The message might have joined the outer sequence or been left out of it (e.g., refused because the batch timed out)
-        if (isInnerSequenceLinked)
-            innerSequence.ParentSequence.Returns(outerSequence);
-
-        TaskCompletionSource innerProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
-
-        await behavior.HandleAsync(
-            context,
-            (pipelineContext, _) =>
-            {
-                pipelineContext.SetSequence(innerSequence, true);
-                pipelineContext.ProcessingTask = innerProcessingTaskCompletionSource.Task;
-                return ValueTask.CompletedTask;
-            },
-            CancellationToken.None).AsTask().WaitAsync(Timeout);
-
-        await innerContextRead.WaitAsync(Timeout);
-        context.SetSequence(outerSequence, false);
-
-        // The error handling of the outer sequence started by another message fails, and the exception it throws (instead of the one
-        // that aborted the outer sequence) is rethrown to the message being added to it
-        await outerSequence.AbortAsync(SequenceAbortReason.Error, new InvalidOperationException("test")).WaitAsync(Timeout);
-        Exception? handlingException = outerSequence.ProcessingCompletedTask.Exception?.InnerException;
-        handlingException.ShouldNotBeNull();
-        innerProcessingTaskCompletionSource.SetException(handlingException);
-
-        await innerDisposed.WaitAsync(Timeout);
-
-        // The inner sequence left out of the outer sequence is rolled back without applying the error policies again
-        stopCallbackCalls.ShouldBe(1);
-        await innerSequence.DidNotReceive().AbortAsync(SequenceAbortReason.Error, Arg.Any<Exception?>());
-        await innerSequence.Received(isInnerSequenceLinked ? 0 : 1).AbortAsync(SequenceAbortReason.ConsumerAborted, handlingException);
-        outerSequence.DisposedTask.IsCompleted.ShouldBeFalse();
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task HandleAsync_ShouldAbortInnerSequenceWithoutErrorPolicies_WhenMessageLeftOutOfFailedOuterSequence(
-        bool isOuterSequenceStart)
-    {
-        using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "1"));
-        InvalidOperationException exception = new("test");
-        (ISequence innerSequence, Task innerContextRead, Task innerDisposed) = CreateInnerSequence(context);
-        ISequence outerSequence = Substitute.For<ISequence>();
-        outerSequence.Context.Returns(context);
-        TaskCompletionSource innerProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
-
-        // The outer sequence refused the message (e.g., because it timed out), so the inner sequence isn't linked to it, and then failed:
-        // its exception is rethrown to the message, failing the processing of the inner sequence
-        outerSequence.AbortException.Returns(exception);
-
-        await behavior.HandleAsync(
-            context,
-            (pipelineContext, _) =>
-            {
-                pipelineContext.SetSequence(innerSequence, true);
-                pipelineContext.ProcessingTask = innerProcessingTaskCompletionSource.Task;
-                return ValueTask.CompletedTask;
-            },
-            CancellationToken.None).AsTask().WaitAsync(Timeout);
-
-        await innerContextRead.WaitAsync(Timeout);
-        context.SetSequence(outerSequence, isOuterSequenceStart);
-        innerProcessingTaskCompletionSource.SetException(exception);
-
-        await innerDisposed.WaitAsync(Timeout);
-
-        // The outer sequence abort applied the error policies, while nothing else would complete the inner sequence: it's rolled back
-        // without applying them again
-        await outerSequence.Received(1).AbortAsync(SequenceAbortReason.Error, exception);
-        await innerSequence.Received(1).AbortAsync(SequenceAbortReason.ConsumerAborted, exception);
-        await innerSequence.DidNotReceive().AbortAsync(SequenceAbortReason.Error, Arg.Any<Exception?>());
-        outerSequence.Received(isOuterSequenceStart ? 1 : 0).Dispose();
-    }
-
-    [Theory]
-    [InlineData(false, false, SequenceAbortReason.None, false)]
-    [InlineData(true, false, SequenceAbortReason.None, false)]
-    [InlineData(true, true, SequenceAbortReason.None, false)]
-    [InlineData(true, true, SequenceAbortReason.IncompleteSequence, false)]
-    [InlineData(true, false, SequenceAbortReason.EnumerationAborted, true)]
-    [InlineData(true, true, SequenceAbortReason.EnumerationAborted, true)]
-    public async Task HandleAsync_ShouldAbortInnerSequence_WhenInnerSequenceProcessingFails(
-        bool isOuterSequenceSet,
-        bool isOuterSequenceStart,
-        SequenceAbortReason outerSequenceAbortReason,
-        bool isInnerSequenceLinked)
-    {
-        using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "1"));
-        InvalidOperationException exception = new("test");
-        (ISequence innerSequence, Task innerContextRead, Task innerDisposed) = CreateInnerSequence(context);
-        ISequence outerSequence = Substitute.For<ISequence>();
-        outerSequence.Context.Returns(context);
-
-        if (isInnerSequenceLinked)
-            innerSequence.ParentSequence.Returns(outerSequence);
-
-        // The abort of the outer sequence doesn't apply the error policies to the failure of the inner sequence when it's aborted as
-        // incomplete, or because the subscriber stopped enumerating it, and its own transaction fails (e.g., its commit), failing the
-        // message being pushed to it
-        if (outerSequenceAbortReason != SequenceAbortReason.None)
-        {
-            outerSequence.IsAborted.Returns(true);
-            outerSequence.AbortReason.Returns(outerSequenceAbortReason);
-            outerSequence.AbortException.Returns(exception);
-        }
-
-        TaskCompletionSource innerProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
-
-        await behavior.HandleAsync(
-            context,
-            (pipelineContext, _) =>
-            {
-                pipelineContext.SetSequence(innerSequence, true);
-                pipelineContext.ProcessingTask = innerProcessingTaskCompletionSource.Task;
-                return ValueTask.CompletedTask;
-            },
-            CancellationToken.None).AsTask().WaitAsync(Timeout);
-
-        // The message might be added to an outer sequence started by another message, whose processing task isn't awaited, or start an
-        // outer sequence and fail before being added to it (e.g., because the subscribers can't be invoked), not aborting it
-        await innerContextRead.WaitAsync(Timeout);
-
-        if (isOuterSequenceSet)
-            context.SetSequence(outerSequence, isOuterSequenceStart);
-
-        innerProcessingTaskCompletionSource.SetException(exception);
-
-        await innerDisposed.WaitAsync(Timeout);
-
-        // The error policies are applied by the abort of the inner sequence. The outer sequence started by the context, which the message
-        // didn't join, is rolled back without applying them again and disposed, not to leave it pending.
-        await innerSequence.Received(1).AbortAsync(SequenceAbortReason.Error, exception);
-        await outerSequence.DidNotReceive().AbortAsync(SequenceAbortReason.Error, Arg.Any<Exception?>());
-        await outerSequence.Received(isOuterSequenceStart ? 1 : 0).AbortAsync(SequenceAbortReason.ConsumerAborted, exception);
-        outerSequence.Received(isOuterSequenceStart ? 1 : 0).Dispose();
-    }
-
-    [Fact]
-    [SuppressMessage("Usage", "xUnit1031:Do not use blocking task operations in test method", Justification = "Holds the awaiter")]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The awaiter reads the context before the disposal")]
-    public async Task HandleAsync_ShouldAwaitProcessingTaskOfSequence_WhenReplacedBeforeAwaiterStarts()
-    {
-        using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "1"));
-        InvalidOperationException exception = new("test");
-        TaskCompletionSource releaseAwaiterTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource innerDisposedTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource outerAbortedTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        ISequence outerSequence = Substitute.For<ISequence>();
-        outerSequence.Context.Returns(context);
-        outerSequence.AbortAsync(SequenceAbortReason.Error, exception).Returns(_ =>
-        {
-            outerAbortedTaskCompletionSource.TrySetResult();
-            return Task.CompletedTask;
-        });
-
-        // The awaiter is held right after it starts, while the message joins the outer sequence it starts (e.g., a batch), which replaces
-        // the processing task of the context
-        ISequence innerSequence = Substitute.For<ISequence>();
-        innerSequence.Context.Returns(_ =>
-        {
-            releaseAwaiterTaskCompletionSource.Task.Wait(Timeout);
-            return context;
-        });
-        innerSequence.IsComplete.Returns(true);
-        innerSequence.ParentSequence.Returns(outerSequence);
-        innerSequence.When(substitute => substitute.Dispose()).Do(_ => innerDisposedTaskCompletionSource.TrySetResult());
-        TaskCompletionSource innerProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource outerProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
-
-        await behavior.HandleAsync(
-            context,
-            (pipelineContext, _) =>
-            {
-                pipelineContext.SetSequence(innerSequence, true);
-                pipelineContext.ProcessingTask = innerProcessingTaskCompletionSource.Task;
-                return ValueTask.CompletedTask;
-            },
-            CancellationToken.None).AsTask().WaitAsync(Timeout);
-
-        context.SetSequence(outerSequence, true);
-        context.ProcessingTask = outerProcessingTaskCompletionSource.Task;
-        releaseAwaiterTaskCompletionSource.TrySetResult();
-
-        // Pushing the message to the outer sequence fails, while its subscribers are still processing it: the failure must be handled
-        // anyway, since nothing else awaits the processing task of the inner sequence
-        innerProcessingTaskCompletionSource.SetException(exception);
-
-        await outerAbortedTaskCompletionSource.Task.WaitAsync(Timeout);
-        outerProcessingTaskCompletionSource.SetResult();
-        await innerDisposedTaskCompletionSource.Task.WaitAsync(Timeout);
-
-        await innerSequence.DidNotReceive().AbortAsync(SequenceAbortReason.Error, Arg.Any<Exception?>());
-        outerSequence.Received(1).Dispose();
     }
 
     [Fact]
@@ -1162,8 +764,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
         // is aborted by an error while the subscriber returns (e.g., when the max wait time elapses, see BatchSequence): the stop error
         // policy applied by the sequence abort stops the consumer, canceling the token, but no reader rethrows the exception. When the
         // error handling fails (the stop callback or the callback of the skip error policy throws), the consumer is stopped before the
-        // exception is rethrown. The processing of the sequence might be completed already (e.g., a chunk sequence completed by the
-        // batch it joined, whose own abort fails, failing the message being pushed to it). The failed commit of the sequence whose
+        // exception is rethrown. The processing of the sequence might be completed already. The failed commit of the sequence whose
         // subscriber stopped enumerating it is handled like an error as well.
         if (scenario == "aborted by error")
         {
@@ -1196,7 +797,6 @@ public partial class TransactionHandlerConsumerBehaviorTests
         TaskCompletionSource<bool> releaseAbort = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ISequence sequence = Substitute.For<ISequence>();
         sequence.Context.Returns(context);
-        sequence.ParentSequence.Returns((ISequence?)null);
         sequence.IsCompleting.Returns(true);
         sequence.IsAborted.Returns(true);
         sequence.AbortReason.Returns(SequenceAbortReason.EnumerationAborted);
@@ -1448,6 +1048,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
     [InlineData(false, false, true, true)]
     [InlineData(false, true, false, true)]
     [InlineData(false, true, true, false)]
+    [SuppressMessage("ReSharper", "GenericEnumeratorNotDisposed", Justification = "Disposed by the code under test")]
     public async Task HandleAsync_ShouldCommitDiscardedMessageOnlyIfNotCommittingPendingSequences_WhenCommitIsCumulative(
         bool isPublished,
         bool isCommitCumulative,
@@ -1457,7 +1058,9 @@ public partial class TransactionHandlerConsumerBehaviorTests
         TestOffset offset = new("test", "1");
         IConsumer consumer = isCommitCumulative ? Substitute.For<CumulativeCommitConsumer>() : Substitute.For<IConsumer>();
         ISequenceStore sequenceStore = Substitute.For<ISequenceStore>();
-        sequenceStore.GetPendingSequences(Arg.Any<bool>(), true).Returns(isOtherSequencePending ? [Substitute.For<ISequence>()] : []);
+        ISequence pendingSequence = Substitute.For<ISequence>();
+        pendingSequence.IsPending.Returns(true);
+        sequenceStore.GetEnumerator().Returns(_ => (isOtherSequencePending ? [pendingSequence] : Enumerable.Empty<ISequence>()).GetEnumerator());
         IConsumerBehavior sequencer = Substitute.For<IConsumerBehavior>();
         sequencer.SortIndex.Returns(BrokerBehaviorsSortIndexes.Consumer.Sequencer);
         IConsumerBehavior publisher = Substitute.For<IConsumerBehavior>();
@@ -1471,7 +1074,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
         TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
 
         // The message is either published or discarded by the sequencer (e.g., a duplicated chunk), while another sequence might be
-        // pending (e.g., the batch that the chunked message was added to)
+        // pending (e.g., a batch)
         await behavior.HandleAsync(
             context,
             (pipelineContext, _) =>
@@ -1561,6 +1164,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
         TestSequence sequence = new(context1, 3);
         IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
         TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
+        TaskCompletionSource subscriberRelease = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         Task processingTask = Task.Run(async () =>
         {
@@ -1568,6 +1172,8 @@ public partial class TransactionHandlerConsumerBehaviorTests
             {
                 // Just consume the stream
             }
+
+            await subscriberRelease.Task;
         });
 
         await behavior.HandleAsync(
@@ -1576,7 +1182,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
             {
                 pipelineContext.SetSequence(sequence, true);
                 pipelineContext.ProcessingTask = processingTask;
-                await sequence.AddAsync(pipelineContext.Envelope, null, true);
+                await sequence.AddAsync(pipelineContext.Envelope, true);
             },
             CancellationToken.None).AsTask().WaitAsync(Timeout);
 
@@ -1587,7 +1193,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
             {
                 scopedService2 = pipelineContext.ServiceProvider.GetRequiredService<ScopedService>();
                 pipelineContext.SetSequence(sequence, false);
-                await sequence.AddAsync(pipelineContext.Envelope, null, true);
+                await sequence.AddAsync(pipelineContext.Envelope, true);
             },
             CancellationToken.None).AsTask().WaitAsync(Timeout);
 
@@ -1597,169 +1203,35 @@ public partial class TransactionHandlerConsumerBehaviorTests
         await context1.Consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
 
         ScopedService? scopedService3 = null;
-        await behavior.HandleAsync(
+        TaskCompletionSource endAdded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task handleEndTask = behavior.HandleAsync(
             context3,
             async (pipelineContext, _) =>
             {
                 scopedService3 = pipelineContext.ServiceProvider.GetRequiredService<ScopedService>();
                 pipelineContext.SetSequence(sequence, false);
                 pipelineContext.SetIsSequenceEnd();
-                await sequence.AddAsync(pipelineContext.Envelope, null, true);
+                await sequence.AddAsync(pipelineContext.Envelope, true);
+
+                // The pipeline returns synchronously from here to the wait for the processing
+                endAdded.SetResult();
             },
-            CancellationToken.None).AsTask().WaitAsync(Timeout);
+            CancellationToken.None).AsTask();
 
         // The end of the sequence awaits its processing, including the commit
+        await endAdded.Task.WaitAsync(Timeout);
+        await Task.WhenAny(handleEndTask, Task.Delay(100));
+        handleEndTask.IsCompleted.ShouldBeFalse();
+
+        subscriberRelease.SetResult();
+        await handleEndTask.WaitAsync(Timeout);
+
         sequence.ProcessingCompletedTask.IsCompletedSuccessfully.ShouldBeTrue();
         scopedService3.ShouldNotBeNull().IsDisposed.ShouldBeTrue();
         await context1.Consumer.Received(1).CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
         await context1.Consumer.Received(1).CommitAsync(
             Arg.Is<IReadOnlyCollection<IBrokerMessageIdentifier>>(identifiers =>
                 identifiers.ToHashSet().SetEquals(new[] { offset1, offset2, offset3 })));
-    }
-
-    [Fact]
-    public async Task HandleAsync_ShouldNotAwaitSubscribersOfParentSequence_WhenChildSequenceIsAbortedAsIncomplete()
-    {
-        using ConsumerPipelineContext parentContext = CreateContext(new TestOffset("test", "1"));
-        using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "2"));
-        ScopedService? scopedService = null;
-        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
-
-        // The child sequence (e.g., the chunk sequence of a binary message added to a batch) shares the context of its parent, whose
-        // subscribers are still waiting for the next messages
-        TaskCompletionSource parentProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        parentContext.ProcessingTask = parentProcessingTaskCompletionSource.Task;
-        TestSequence childSequence = new(parentContext, 10);
-        ((ISequenceImplementation)childSequence).SetParentSequence(Substitute.For<ISequence>());
-
-        try
-        {
-            // The child sequence times out and is aborted as incomplete
-            await behavior.HandleAsync(
-                context,
-                async (pipelineContext, _) =>
-                {
-                    scopedService = pipelineContext.ServiceProvider.GetRequiredService<ScopedService>();
-                    pipelineContext.SetSequence(childSequence, false);
-                    await childSequence.AbortAsync(SequenceAbortReason.IncompleteSequence);
-                },
-                CancellationToken.None).AsTask().WaitAsync(Timeout);
-
-            // It shares the outcome of the parent: neither committed nor rolled back
-            parentProcessingTaskCompletionSource.Task.IsCompleted.ShouldBeFalse();
-            childSequence.ProcessingCompletedTask.IsCompletedSuccessfully.ShouldBeTrue();
-            scopedService.ShouldNotBeNull().IsDisposed.ShouldBeTrue();
-            await parentContext.Consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
-            await parentContext.Consumer.DidNotReceive().RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
-        }
-        finally
-        {
-            parentProcessingTaskCompletionSource.TrySetResult();
-        }
-    }
-
-    [Fact]
-    public async Task HandleAsync_ShouldNeitherCommitNorDisposeOuterSequence_WhenSequenceStartJoinsOuterSequenceStartedByAnotherMessage()
-    {
-        using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "1"));
-        (ISequence innerSequence, Task innerContextRead, Task innerDisposed) = CreateInnerSequence(context);
-        ISequence outerSequence = Substitute.For<ISequence>();
-        TaskCompletionSource innerProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
-
-        await behavior.HandleAsync(
-            context,
-            (pipelineContext, _) =>
-            {
-                pipelineContext.SetSequence(innerSequence, true);
-                pipelineContext.ProcessingTask = innerProcessingTaskCompletionSource.Task;
-                return ValueTask.CompletedTask;
-            },
-            CancellationToken.None).AsTask().WaitAsync(Timeout);
-
-        // The message starting the inner sequence (e.g., a chunk sequence) joins the outer sequence (e.g., a batch) started by another
-        // message, whose awaiter commits it
-        await innerContextRead.WaitAsync(Timeout);
-        context.SetSequence(outerSequence, false);
-        innerProcessingTaskCompletionSource.SetResult();
-
-        await innerDisposed.WaitAsync(Timeout);
-
-        await context.Consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
-        await context.Consumer.DidNotReceive().RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
-        await innerSequence.DidNotReceive().AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>());
-        await outerSequence.DidNotReceive().AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>());
-        outerSequence.DidNotReceive().Dispose();
-    }
-
-    [Fact]
-    public async Task HandleAsync_ShouldCommitAndDisposeOuterSequence_WhenOuterSequenceStartedByContextIsProcessed()
-    {
-        using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "1"));
-        (ISequence innerSequence, Task innerContextRead, Task innerDisposed) = CreateInnerSequence(context);
-        ISequence outerSequence = Substitute.For<ISequence>();
-        outerSequence.Context.Returns(context);
-        outerSequence.IsComplete.Returns(true);
-        outerSequence.ParentSequence.Returns((ISequence?)null);
-        TaskCompletionSource outerDisposedTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        outerSequence.When(substitute => substitute.Dispose()).Do(_ => outerDisposedTaskCompletionSource.TrySetResult());
-        TaskCompletionSource innerProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource outerProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
-
-        await behavior.HandleAsync(
-            context,
-            (pipelineContext, _) =>
-            {
-                pipelineContext.SetSequence(innerSequence, true);
-                pipelineContext.ProcessingTask = innerProcessingTaskCompletionSource.Task;
-                return ValueTask.CompletedTask;
-            },
-            CancellationToken.None).AsTask().WaitAsync(Timeout);
-
-        // The message starting the inner sequence (e.g., a chunk sequence) starts the outer sequence (e.g., a batch) as well, replacing
-        // the processing task of the context: the awaiter awaits both and commits the outer sequence
-        await innerContextRead.WaitAsync(Timeout);
-        context.SetSequence(outerSequence, true);
-        context.ProcessingTask = outerProcessingTaskCompletionSource.Task;
-        innerProcessingTaskCompletionSource.SetResult();
-        outerProcessingTaskCompletionSource.SetResult();
-
-        await outerDisposedTaskCompletionSource.Task.WaitAsync(Timeout);
-        await innerDisposed.WaitAsync(Timeout);
-
-        await context.Consumer.Received(1).CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
-        await context.Consumer.DidNotReceive().RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
-        await outerSequence.DidNotReceive().AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>());
-    }
-
-    [Fact]
-    public async Task HandleAsync_ShouldCommitWithoutAborting_WhenProcessingOfIncompleteSequenceLinkedToParentCompletes()
-    {
-        using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "1"));
-        ISequence sequence = Substitute.For<ISequence>();
-        sequence.Context.Returns(context);
-        sequence.ParentSequence.Returns(Substitute.For<ISequence>());
-        TaskCompletionSource disposedTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        sequence.When(substitute => substitute.Dispose()).Do(_ => disposedTaskCompletionSource.TrySetResult());
-        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
-
-        await behavior.HandleAsync(
-            context,
-            (pipelineContext, _) =>
-            {
-                pipelineContext.SetSequence(sequence, true);
-                pipelineContext.ProcessingTask = Task.CompletedTask;
-                return ValueTask.CompletedTask;
-            },
-            CancellationToken.None).AsTask().WaitAsync(Timeout);
-
-        await disposedTaskCompletionSource.Task.WaitAsync(Timeout);
-
-        // The sequence linked to a parent isn't aborted because the subscriber stopped enumerating it before its end: its parent
-        // decides its outcome
-        await context.Consumer.Received(1).CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
-        await sequence.DidNotReceive().AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>());
     }
 
     [Theory]
@@ -1790,7 +1262,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
             {
                 pipelineContext.SetSequence(sequence, true);
                 pipelineContext.ProcessingTask = processingTask;
-                await sequence.AddAsync(pipelineContext.Envelope, null, true);
+                await sequence.AddAsync(pipelineContext.Envelope, true);
             },
             cancellationTokenSource.Token).AsTask().WaitAsync(Timeout);
 
@@ -1835,40 +1307,6 @@ public partial class TransactionHandlerConsumerBehaviorTests
         }
 
         await context1.Consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
-    }
-
-    [Fact]
-    public async Task HandleAsync_ShouldAbortInnerSequence_WhenOuterSequenceJoinedByContextDidNotFail()
-    {
-        using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "2"));
-        using ConsumerPipelineContext outerContext = CreateContext(new TestOffset("test", "1"));
-        InvalidOperationException exception = new("test");
-        TestSequence outerSequence = new(outerContext, 10);
-        (ISequence innerSequence, Task innerContextRead, Task innerDisposed) = CreateInnerSequence(context);
-        TaskCompletionSource innerProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
-
-        await behavior.HandleAsync(
-            context,
-            (pipelineContext, _) =>
-            {
-                pipelineContext.SetSequence(innerSequence, true);
-                pipelineContext.ProcessingTask = innerProcessingTaskCompletionSource.Task;
-                return ValueTask.CompletedTask;
-            },
-            CancellationToken.None).AsTask().WaitAsync(Timeout);
-
-        // The processing of the inner sequence (e.g., a chunk sequence) fails while the outer sequence started by another message (e.g., a
-        // batch), which it's being added to, is still being processed: the failure belongs to the inner sequence
-        await innerContextRead.WaitAsync(Timeout);
-        context.SetSequence(outerSequence, false);
-        innerProcessingTaskCompletionSource.SetException(exception);
-
-        await innerDisposed.WaitAsync(Timeout);
-
-        await innerSequence.Received(1).AbortAsync(SequenceAbortReason.Error, exception);
-        outerSequence.IsAborted.ShouldBeFalse();
-        outerSequence.IsPending.ShouldBeTrue();
     }
 
     // Not using the ConsumerPipelineContextHelper, since the behavior initializes the transaction manager
@@ -1974,24 +1412,6 @@ public partial class TransactionHandlerConsumerBehaviorTests
         IReadOnlyCollection<Task> processingTasks = await streamPublisher.PublishAsync(sequence.StreamProvider);
 
         return processingTasks.Single();
-    }
-
-    // The context read signals that the sequence processing awaiter captured the sequence, since it reads its context right after
-    private static (ISequence Sequence, Task ContextRead, Task Disposed) CreateInnerSequence(ConsumerPipelineContext context)
-    {
-        ISequence sequence = Substitute.For<ISequence>();
-        TaskCompletionSource contextReadTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource disposedTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        sequence.Context.Returns(_ =>
-        {
-            contextReadTaskCompletionSource.TrySetResult();
-            return context;
-        });
-        sequence.IsComplete.Returns(true);
-        sequence.ParentSequence.Returns((ISequence?)null);
-        sequence.When(substitute => substitute.Dispose()).Do(_ => disposedTaskCompletionSource.TrySetResult());
-
-        return (sequence, contextReadTaskCompletionSource.Task, disposedTaskCompletionSource.Task);
     }
 
     // Resolved from the scope of the context, to check whether the context was disposed

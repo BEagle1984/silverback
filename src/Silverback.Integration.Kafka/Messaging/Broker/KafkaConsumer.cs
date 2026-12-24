@@ -633,12 +633,12 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         }
 
         // A shared channel streams the records of all its endpoints, since they must all use the same batch settings
-        IReadOnlyCollection<ISequence> pendingSequences = sequenceStore.GetPendingSequences(includeUnbounded: true, includeChildren: true);
+        IReadOnlyCollection<ISequence> pendingSequences = sequenceStore.GetPendingSequences(includeUnbounded: true);
         bool isStreaming = pendingSequences.Any(sequence => sequence is UnboundedSequence);
 
         // A batch still pending is being aborted (e.g. a subscriber failed before it could be completed): the outcome is tracked via
         // its commit or rollback
-        if (!isStreaming && pendingSequences.Any(sequence => sequence is BatchSequence && sequence.ParentSequence == null))
+        if (!isStreaming && pendingSequences.Any(sequence => sequence is BatchSequence))
             return;
 
         long? lastOffset = GetLastCommittableOffset(topicPartition, sequenceStore, pendingSequences);
@@ -910,10 +910,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         ISequenceStore sequenceStore,
         IReadOnlyCollection<ISequence> pendingSequences)
     {
-        long? firstIncompleteOffset = GetPartitionOffsets(
-                pendingSequences,
-                topicPartition,
-                sequence => (sequence.ParentSequence ?? sequence).GetRollbackIdentifiers())
+        long? firstIncompleteOffset = GetPartitionOffsets(pendingSequences, topicPartition, sequence => sequence.GetRollbackIdentifiers())
             .Min();
         long? lastInFlightOffset = GetPartitionOffsets(sequenceStore, topicPartition, sequence => sequence.GetCommitIdentifiers())
             .Where(offset => firstIncompleteOffset == null || offset < firstIncompleteOffset)

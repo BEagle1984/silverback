@@ -39,7 +39,7 @@ public class ChunkSequence : RawSequence
     internal int? LastIndex { get; private set; }
 
     /// <inheritdoc cref="SequenceBase{TEnvelope}.AddCoreAsync" />
-    protected override Task<AddToSequenceResult> AddCoreAsync(IInboundEnvelope envelope, ISequence? sequence, bool throwIfUnhandled)
+    protected override Task<AddToSequenceResult> AddCoreAsync(IInboundEnvelope envelope, bool throwIfUnhandled)
     {
         Check.NotNull(envelope);
 
@@ -49,7 +49,7 @@ public class ChunkSequence : RawSequence
         if (!EnsureOrdering(chunkIndex))
             return Task.FromResult(AddToSequenceResult.Success(0));
 
-        return base.AddCoreAsync(envelope, sequence, throwIfUnhandled);
+        return base.AddCoreAsync(envelope, throwIfUnhandled);
     }
 
     /// <inheritdoc cref="SequenceBase{TEnvelope}.IsLastMessage" />

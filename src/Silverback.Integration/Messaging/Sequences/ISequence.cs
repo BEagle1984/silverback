@@ -8,8 +8,6 @@ using System.Threading.Tasks;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Messages;
-using Silverback.Messaging.Sequences.Batch;
-using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Messaging.Subscribers;
 
 namespace Silverback.Messaging.Sequences;
@@ -83,18 +81,6 @@ public interface ISequence : IDisposable
     Exception? AbortException { get; }
 
     /// <summary>
-    ///     Gets the <see cref="ISequence" /> that were added to this sequence (e.g. the <see cref="ChunkSequence" /> whose aggregated
-    ///     message is added to a <see cref="BatchSequence" />).
-    /// </summary>
-    IReadOnlyCollection<ISequence> Sequences { get; }
-
-    /// <summary>
-    ///     Gets the <see cref="ISequence" /> that contain this sequence (e.g. the <see cref="ChunkSequence" /> whose aggregated message is
-    ///     added to a <see cref="BatchSequence" />).
-    /// </summary>
-    ISequence? ParentSequence { get; }
-
-    /// <summary>
     ///     Gets the <see cref="ConsumerPipelineContext" /> related to the processing of this sequence
     ///     (usually the context of the first message that initiated the sequence).
     /// </summary>
@@ -128,9 +114,6 @@ public interface ISequence : IDisposable
     /// <param name="envelope">
     ///     The envelope to be added to the sequence.
     /// </param>
-    /// <param name="sequence">
-    ///     The sequence to be added to the sequence.
-    /// </param>
     /// <param name="throwIfUnhandled">
     ///     A boolean value indicating whether an exception must be thrown if no subscriber is handling the
     ///     message.
@@ -139,7 +122,7 @@ public interface ISequence : IDisposable
     ///     A <see cref="Task{TResult}" /> representing the asynchronous operation. The task result contains a flag indicating whether
     ///     the operation was successful and the number of streams that have been actually pushed.
     /// </returns>
-    Task<AddToSequenceResult> AddAsync(IInboundEnvelope envelope, ISequence? sequence, bool throwIfUnhandled);
+    Task<AddToSequenceResult> AddAsync(IInboundEnvelope envelope, bool throwIfUnhandled);
 
     /// <summary>
     ///     Aborts the sequence processing if it hasn't been completed (or aborted) yet.

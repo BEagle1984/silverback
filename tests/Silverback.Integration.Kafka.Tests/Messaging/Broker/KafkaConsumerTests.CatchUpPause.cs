@@ -246,7 +246,7 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
-    public async Task ReadingLastRecord_ShouldMoveEndBeforeIncompleteParentSequence_WhenEarlierRecordsAreCommittedOrInFlight()
+    public async Task ReadingLastRecord_ShouldMoveEndBeforeIncompleteSequence_WhenEarlierRecordsAreCommittedOrInFlight()
     {
         await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
         await harness.StartAsync(0);
@@ -254,13 +254,13 @@ public partial class KafkaConsumerTests
         await harness.Consumer.CommitAsync(new KafkaOffset("topic", 0, 1));
         harness.Consumer.OnEndOfPartitionPolled(LifecycleHarness.ToTopicPartition(0));
 
-        // The pending child sequence doesn't complete before its parent, which holds the records from 4 on
-        ISequence parent = CreateLifecycleSequence(
-            isPending: true,
-            rollbackOffsets: [new KafkaOffset("topic", 0, 4), new KafkaOffset("topic", 0, 6)],
-            commitOffsets: []);
+        // The pending sequence holds the records from 4 on
         PartitionChannel channel = harness.GetChannel(0);
-        await channel.SequenceStore.AddAsync(CreateLifecycleSequence(isPending: true, rollbackOffsets: [], commitOffsets: [], parent));
+        await channel.SequenceStore.AddAsync(
+            CreateLifecycleSequence(
+                isPending: true,
+                rollbackOffsets: [new KafkaOffset("topic", 0, 4), new KafkaOffset("topic", 0, 6)],
+                commitOffsets: []));
         await channel.SequenceStore.AddAsync(
             CreateLifecycleSequence(
                 isPending: false,
@@ -461,8 +461,7 @@ public partial class KafkaConsumerTests
     private static ISequence CreateLifecycleSequence(
         bool isPending,
         IReadOnlyCollection<IBrokerMessageIdentifier> rollbackOffsets,
-        IReadOnlyCollection<IBrokerMessageIdentifier> commitOffsets,
-        ISequence? parent = null)
+        IReadOnlyCollection<IBrokerMessageIdentifier> commitOffsets)
     {
         // Created first, since it sets up other substitutes
         ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
@@ -470,7 +469,6 @@ public partial class KafkaConsumerTests
         sequence.Context.Returns(context);
         sequence.SequenceId.Returns(Guid.NewGuid().ToString());
         sequence.IsPending.Returns(isPending);
-        sequence.ParentSequence.Returns(parent);
         sequence.GetRollbackIdentifiers().Returns(rollbackOffsets);
         sequence.GetCommitIdentifiers().Returns(commitOffsets);
 

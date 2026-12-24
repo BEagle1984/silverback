@@ -42,10 +42,6 @@ public abstract class SubstitutableSequence : ISequenceImplementation
 
     public abstract Exception? AbortException { get; }
 
-    public abstract IReadOnlyCollection<ISequence> Sequences { get; }
-
-    public abstract ISequence? ParentSequence { get; }
-
     public abstract ConsumerPipelineContext Context { get; }
 
     public abstract IMessageStreamProvider StreamProvider { get; }
@@ -56,7 +52,7 @@ public abstract class SubstitutableSequence : ISequenceImplementation
 
     public abstract IMessageStreamEnumerable<TMessage> CreateStream<TMessage>(IReadOnlyCollection<IMessageFilter>? filters = null);
 
-    public abstract Task<AddToSequenceResult> AddAsync(IInboundEnvelope envelope, ISequence? sequence, bool throwIfUnhandled);
+    public abstract Task<AddToSequenceResult> AddAsync(IInboundEnvelope envelope, bool throwIfUnhandled);
 
     public abstract Task AbortIfIncompleteAsync();
 
@@ -68,17 +64,11 @@ public abstract class SubstitutableSequence : ISequenceImplementation
 
     public abstract void SetIsNew(bool value);
 
-    public abstract void SetParentSequence(ISequence? parentSequence);
-
     public abstract void CompleteSequencerBehaviorsTask();
 
     public abstract void NotifyProcessingCompleted();
 
     public abstract void NotifyProcessingFailed(Exception exception);
-
-    public abstract Task AbortWithParentAsync(SequenceAbortReason reason, Exception? exception);
-
-    public abstract Task AbortPendingChildSequencesAsync();
 
     public abstract void Dispose();
 }

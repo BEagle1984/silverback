@@ -54,7 +54,7 @@ public partial class RawSequencerConsumerBehaviorTests
         // Unlike the SequencerConsumerBehavior, the pending sequences aren't aborted (the deserialized message may still belong to one)
         nextContext.ShouldBeSameAs(context);
         await sequenceReader.DidNotReceive().CanHandleAsync(Arg.Any<ConsumerPipelineContext>());
-        sequenceStore.DidNotReceive().GetPendingSequences(Arg.Any<bool>(), Arg.Any<bool>());
+        sequenceStore.DidNotReceive().GetPendingSequences(Arg.Any<bool>());
     }
 
     [Fact]
@@ -85,7 +85,7 @@ public partial class RawSequencerConsumerBehaviorTests
         await nextCalledTaskCompletionSource.Task.WaitAsync(Timeout);
         Task processingTask = context.ProcessingTask.ShouldNotBeNull();
         processingTask.IsCompleted.ShouldBeFalse();
-        await sequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>());
+        await sequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<bool>());
 
         // The processing and the task monitoring its premature completion
         context.Incarnation.GetPendingTasks().Count.ShouldBe(2);
@@ -94,37 +94,6 @@ public partial class RawSequencerConsumerBehaviorTests
         releaseNextTaskCompletionSource.SetResult();
         await processingTask.WaitAsync(Timeout);
         await Task.WhenAll(context.Incarnation.GetPendingTasks()).WaitAsync(Timeout);
-    }
-
-    [Fact]
-    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
-    public async Task HandleAsync_ShouldKeepProcessingTask_WhenAlreadySet()
-    {
-        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
-        TaskCompletionSource nextCalledTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource existingProcessingTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        context.ProcessingTask = existingProcessingTaskCompletionSource.Task;
-
-        ISequence sequence = CreateSequence();
-        sequence.IsNew.Returns(true);
-
-        RawSequencerConsumerBehavior behavior = new(
-            [CreateSequenceReader(context, sequence)],
-            Substitute.For<ISilverbackLogger<RawSequencerConsumerBehavior>>());
-
-        await behavior.HandleAsync(
-            context,
-            (_, _) =>
-            {
-                nextCalledTaskCompletionSource.TrySetResult();
-                return ValueTask.CompletedTask;
-            },
-            CancellationToken.None).AsTask().WaitAsync(Timeout);
-
-        await nextCalledTaskCompletionSource.Task.WaitAsync(Timeout);
-        context.ProcessingTask.ShouldBeSameAs(existingProcessingTaskCompletionSource.Task);
-
-        existingProcessingTaskCompletionSource.SetResult();
     }
 
     [Theory]
@@ -150,7 +119,7 @@ public partial class RawSequencerConsumerBehaviorTests
 
         Task handleTask = behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None).AsTask();
 
-        // The sequence end can be determined only after the SequencerConsumerBehavior processed the message (e.g. chunk -> batch)
+        // The behaviors before the sequencer get back the control at the end of the sequence only once the subscribers returned
         handleTask.IsCompleted.ShouldBeFalse();
         context.IsSequenceEnd.ShouldBeFalse();
 
@@ -213,7 +182,6 @@ public partial class RawSequencerConsumerBehaviorTests
         sequence.SequenceId.Returns("sequence");
         sequence.IsNew.Returns(false);
         sequence.IsPending.Returns(true);
-        sequence.ParentSequence.Returns((ISequence?)null);
-        sequence.AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<ISequence?>(), Arg.Any<bool>()).Returns(AddToSequenceResult.Success(1));
+        sequence.AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<bool>()).Returns(AddToSequenceResult.Success(1));
     }
 }

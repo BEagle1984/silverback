@@ -1109,30 +1109,21 @@ public class ConsumerChannelsManagerTests
     {
         await using ConsumerHarness harness = new();
         ConsumerChannel channel = harness.Channels.Single();
-        InvalidOperationException failure = new("Abort failed.");
+        InvalidOperationException failure = new("Cancellation failed.");
         IBrokerMessageIdentifier? identifier = null;
-        ISequence? childSequence = null;
         harness.Behavior.OnProcessing = (context, _, _) =>
         {
+            harness.Consumer.TryMarkTracked((MqttMessageIdentifier)context.Envelope.BrokerMessageIdentifier).ShouldBeTrue();
             identifier = context.Envelope.BrokerMessageIdentifier;
-            harness.Consumer.TryMarkTracked((MqttMessageIdentifier)identifier).ShouldBeTrue();
-
-            // The parent of the pending sequence is aborted when the reading is canceled: its abort fails the restart
-            ISequence parentSequence = Substitute.For<ISequence>();
-            parentSequence.IsPending.Returns(true);
-            parentSequence.Context.Returns(context);
-            parentSequence.AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>())
-                .Returns(Task.FromException(failure), Task.CompletedTask);
-            ISequence sequence = CreateSequence(context, Task.CompletedTask);
-            sequence.ParentSequence.Returns(parentSequence);
-            childSequence = sequence;
 
             return Task.FromResult(false);
         };
         await harness.ConnectAsync();
         await harness.DeliverAsync(0);
-        await AsyncTestingUtil.WaitAsync(() => childSequence != null, Timeout);
-        await channel.SequenceStore.AddAsync(childSequence.ShouldNotBeNull());
+        await AsyncTestingUtil.WaitAsync(() => identifier != null, Timeout);
+
+        // The restart cancels the reading, whose callback fails it
+        channel.ReadCancellationToken.Register(() => throw failure);
 
         await harness.Consumer.RollbackAsync(identifier.ShouldNotBeNull());
         LogRecord startError = await harness.Logger.WaitForAsync(record => record.EventId == IntegrationLogEvents.ConsumerStartError.EventId.Id);
@@ -1149,48 +1140,37 @@ public class ConsumerChannelsManagerTests
     {
         await using ConsumerHarness harness = new();
         ConsumerChannel channel = harness.Channels.Single();
-        TaskCompletionSource<bool> aborting = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> failAbort = harness.CreateGate();
+        TaskCompletionSource<bool> canceling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> failCancellation = harness.CreateGate();
         IBrokerMessageIdentifier? identifier = null;
-        ISequence? childSequence = null;
         harness.Behavior.OnProcessing = (context, _, attempt) =>
         {
             if (attempt > 0)
                 return Task.FromResult(true);
 
+            harness.Consumer.TryMarkTracked((MqttMessageIdentifier)context.Envelope.BrokerMessageIdentifier).ShouldBeTrue();
             identifier = context.Envelope.BrokerMessageIdentifier;
-            harness.Consumer.TryMarkTracked((MqttMessageIdentifier)identifier).ShouldBeTrue();
-
-            // The parent of the pending sequence is aborted when the reading is canceled: its abort fails the restart
-            ISequence parentSequence = Substitute.For<ISequence>();
-            parentSequence.IsPending.Returns(true);
-            parentSequence.Context.Returns(context);
-            parentSequence.AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>())
-                .Returns(
-                    async _ =>
-                    {
-                        aborting.TrySetResult(true);
-                        await failAbort.Task.WaitAsync(Timeout);
-                        throw new InvalidOperationException("Abort failed.");
-                    },
-                    _ => Task.CompletedTask);
-            ISequence sequence = CreateSequence(context, Task.CompletedTask);
-            sequence.ParentSequence.Returns(parentSequence);
-            childSequence = sequence;
 
             return Task.FromResult(false);
         };
         await harness.ConnectAsync();
         await harness.DeliverAsync(0);
-        await AsyncTestingUtil.WaitAsync(() => childSequence != null, Timeout);
-        await channel.SequenceStore.AddAsync(childSequence.ShouldNotBeNull());
+        await AsyncTestingUtil.WaitAsync(() => identifier != null, Timeout);
 
-        // The user restarts the consumer while the restart of the reader is still aborting the sequence
+        // The restart cancels the reading, whose callback fails it
+        channel.ReadCancellationToken.Register(() =>
+        {
+            canceling.TrySetResult(true);
+            failCancellation.Task.Wait(Timeout);
+            throw new InvalidOperationException("Cancellation failed.");
+        });
+
+        // The user restarts the consumer while the restart of the reader is still canceling the reading
         await harness.Consumer.RollbackAsync(identifier.ShouldNotBeNull());
-        await aborting.Task.WaitAsync(Timeout);
+        await canceling.Task.WaitAsync(Timeout);
         await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
-        failAbort.TrySetResult(true);
+        failCancellation.TrySetResult(true);
 
         await harness.Logger.WaitForAsync(record => record.EventId == IntegrationLogEvents.ConsumerStartError.EventId.Id);
         await harness.Logger.WaitForAsync(record => record.Message.StartsWith("Ignoring the reconnect request", StringComparison.Ordinal));

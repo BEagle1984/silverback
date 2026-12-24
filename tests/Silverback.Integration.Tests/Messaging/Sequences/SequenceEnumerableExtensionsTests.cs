@@ -35,30 +35,12 @@ public class SequenceEnumerableExtensionsTests
         await completedSequence.DidNotReceive().AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>());
     }
 
-    [Fact]
-    public async Task AbortParentsOfPendingSequencesAsync_ShouldAbortParentAsPartOfItsIncarnation()
-    {
-        ISequence parentSequence = CreateSequence(isPending: true);
-        ISequence childSequence = CreateSequence(isPending: true);
-        childSequence.ParentSequence.Returns(parentSequence);
-        Task<ChannelIncarnation?> abort = SetupAbort(parentSequence, SequenceAbortReason.ConsumerAborted);
-
-        await new[] { parentSequence, childSequence }
-            .AbortParentsOfPendingSequencesAsync(SequenceAbortReason.ConsumerAborted)
-            .AsTask()
-            .WaitAsync(Timeout);
-
-        (await abort.WaitAsync(Timeout)).ShouldBe(parentSequence.Context.Incarnation);
-        await childSequence.DidNotReceive().AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>());
-    }
-
     private static ISequence CreateSequence(bool isPending)
     {
         // Created first, since it sets up other substitutes
         ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
         ISequence sequence = Substitute.For<ISequence>();
         sequence.IsPending.Returns(isPending);
-        sequence.ParentSequence.Returns((ISequence?)null);
         sequence.Context.Returns(context);
 
         return sequence;
