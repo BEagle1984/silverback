@@ -120,9 +120,9 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
     }
 
     // The message that doesn't belong to a sequence and is discarded before being published (e.g., a duplicated chunk or a chunk of an
-    // incomplete sequence, skipped by the sequencer) isn't committed while other sequences are pending or unresolved (e.g., the batch that
-    // a chunked message was added to), or while the consumer is stopping or the incarnation is ending, when the commit is cumulative
-    // (Kafka): it would implicitly commit their messages before they're processed. As when the error policies skip a message (see
+    // incomplete sequence, skipped by the sequencer) isn't committed while other sequences are pending or unresolved (e.g., a batch), or
+    // while the consumer is stopping or the incarnation is ending, when the commit is cumulative (Kafka): it would implicitly commit
+    // their messages before they're processed. As when the error policies skip a message (see
     // ConsumerTransactionManager.RollbackCoreAsync), it's committed by the next commit or it's consumed, and discarded, again. With MQTT,
     // the message must be acknowledged anyway, since nothing else would acknowledge it.
     private static bool CanCommit(ConsumerPipelineContext context) =>
@@ -154,82 +154,6 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
     private static bool IsHandledByUnboundedSequenceAbort(ConsumerPipelineContext context, Exception exception) =>
         context.UnboundedSequence is UnboundedSequence { IsErrorHandledByAbort: true } unboundedSequence &&
         exception == unboundedSequence.AbortException;
-
-    // The failure of the outer sequence the message is added to (e.g., the batch a chunked message is added to by the processing of its
-    // chunk sequence), while the inner sequence is still referenced, is handled by aborting the outer sequence, unless it was aborted for a
-    // reason that doesn't handle failures (e.g., because incomplete), applying the error policies to the inner sequence then. The outer
-    // sequence whose commit failed after the subscriber stopped enumerating it handles the failure, since it's then aborted because of the
-    // error (see SequenceBase):
-    // - Any failure of the message that joined the outer sequence is a failure of the outer sequence, as for the messages pushed directly
-    //   to it (see HandleSequenceExceptionAsync), whatever the exception (e.g., the failure pushing the message to the batch, or completing
-    //   the batch whose streams were aborted).
-    // - When the context started the aborted outer sequence as well, any failure belongs to it, whichever processing task threw it (e.g.,
-    //   the cancellation thrown by the subscriber when the batch was aborted with another exception).
-    // - The failure of an outer sequence is also rethrown to the message left out of it (e.g., refused because the batch timed out, see
-    //   SequenceBase.AddAsync): it's either the exception that aborted the outer sequence or the one thrown by its error handling.
-    // Otherwise the exception comes from the inner sequence processing (e.g., failing before the message is added to the outer sequence).
-    private static bool IsOuterSequenceFailure(
-        ConsumerPipelineContext context,
-        ISequence sequence,
-        Exception exception,
-        out ISequence outerSequence)
-    {
-        // The context of a sequence is the one that started it
-        outerSequence = context.GetRequiredSequence();
-
-        if (outerSequence == sequence || outerSequence.IsAborted && !HasErrorOrStopAbortReason(outerSequence))
-            return false;
-
-        if (sequence.ParentSequence == outerSequence || context.IsSequenceStart && outerSequence.IsAborted)
-            return true;
-
-        return outerSequence.AbortException == exception || GetProcessingException(outerSequence) == exception;
-    }
-
-    // The abort handles the failures of the sequence, applying the error policies or rolling it back because the consumer is stopped,
-    // unlike when aborted because incomplete or because the subscribers stopped enumerating it. The caller must check IsAborted first,
-    // since the abort reason is set before the sequence is flagged as aborted.
-    private static bool HasErrorOrStopAbortReason(ISequence sequence) =>
-        sequence.AbortReason is SequenceAbortReason.Error or SequenceAbortReason.ConsumerAborted or SequenceAbortReason.Disposing;
-
-    private static Exception? GetProcessingException(ISequence sequence)
-    {
-        if (sequence is not ISequenceImplementation sequenceImplementation)
-            return null;
-
-        Task processingCompletedTask = sequenceImplementation.ProcessingCompletedTask;
-        return processingCompletedTask.IsFaulted ? processingCompletedTask.Exception.InnerException : null;
-    }
-
-    // The abort of the outer sequence handles the failure, applying the error policies (unless aborted by the stop): await it (or abort it,
-    // when the message failed to be pushed to it), since aborting the inner sequence as failed would apply them a second time. The inner
-    // sequence is completed with the outer sequence it joined. When the message was left out instead, nothing else completes the inner
-    // sequence, which may be complete already and stays in the store, where the stop and the next messages await its processing: abort it
-    // like the stop aborts the pending sequences, rolling it back without applying the error policies (see SequencerConsumerBehaviorBase).
-    private static async Task HandleOuterSequenceFailureAsync(
-        ISequence sequence,
-        ISequence outerSequence,
-        SequenceAbortReason abortReason,
-        Exception exception)
-    {
-        try
-        {
-            await outerSequence.AbortAsync(abortReason, exception).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (sequence.ParentSequence != outerSequence)
-                await sequence.AbortAsync(SequenceAbortReason.ConsumerAborted, exception).ConfigureAwait(false);
-        }
-    }
-
-    // Awaits the subscribers of the sequence before it's disposed, which might still be processing its streams (e.g., when the message
-    // failed to be pushed to it)
-    private static async Task AwaitSubscribersAsync(ISequence sequence)
-    {
-        if (sequence.Context.ProcessingTask is { } processingTask)
-            await processingTask.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-    }
 
     // The exception is the one thrown by the pipeline, if any. The context is the one of the message, which isn't necessarily the one that the
     // pipeline was called with (see BufferedChunkedMessage).
@@ -311,20 +235,7 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
 
             try
             {
-                // The child sequence aborted on its own as incomplete shares the outcome of its parent, and its abort completes its
-                // processing (see SequenceBase). Its context might be the one of the parent (e.g., the batch started by the binary message
-                // whose chunk sequence timed out), whose subscribers wait for the next messages: don't wait for them.
-                if (context.Sequence is ISequenceImplementation
-                    {
-                        AbortReason: SequenceAbortReason.IncompleteSequence, ParentSequence: not null
-                    } childSequence)
-                {
-                    await childSequence.ProcessingCompletedTask.ConfigureAwait(false);
-                }
-                else
-                {
-                    await context.GetRequiredSequence().AwaitProcessingAsync(true).ConfigureAwait(false);
-                }
+                await context.GetRequiredSequence().AwaitProcessingAsync(true).ConfigureAwait(false);
             }
             finally
             {
@@ -338,9 +249,7 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
     }
 
     // The token is only used to recognize the cancellation requested by the consumer stop (see StopCancellationHelper), the awaiter must run
-    // until completion. The sequence and its processing task are captured before the awaiter runs, since the message might be added to an
-    // outer sequence in the meantime (e.g., the chunked message added to a batch, which replaces the processing task of the context): the
-    // processing task of the sequence must be awaited first, not to miss its failure.
+    // until completion
     private void StartSequenceProcessingAwaiter(ConsumerPipelineContext context, CancellationToken cancellationToken)
     {
         Task? processingTask = context.ProcessingTask;
@@ -349,143 +258,57 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception passed to AbortAsync")]
-    [SuppressMessage("Critical Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "The sequence abort, commit and rollback handling is concurrency-sensitive and is kept in one place to preserve the ordering of its steps.")]
     private async Task AwaitSequenceProcessingAsync(ISequence sequence, Task? processingTask, CancellationToken cancellationToken)
     {
         ConsumerPipelineContext context = sequence.Context;
 
-        // The outer sequence started by the context (e.g., the batch started by a chunked message), which this awaiter owns
-        ISequence? ownedOuterSequence = null;
-
         try
         {
-            (context, ISequence processedSequence) =
-                await AwaitSequenceCoreAsync(context, sequence, processingTask).ConfigureAwait(false);
-
-            if (processedSequence != sequence)
-                ownedOuterSequence = processedSequence;
-
-            if (!context.IsSequenceStart)
+            if (processingTask != null)
             {
-                _logger.LogSequenceProcessingCompletedNotOuterStart(context.Envelope, processedSequence);
+                _logger.LogSequenceProcessingTaskAwaiting(context.Envelope, sequence);
+
+                await processingTask.ConfigureAwait(false);
+
+                _logger.LogSequenceProcessingTaskAwaited(context.Envelope, sequence);
             }
 
-            LogSequenceCompletedTrace(context, processedSequence);
+            LogSequenceCompletedTrace(context, sequence);
 
-            // Commit only if it is the start of the outer sequence (e.g., when combining batching and chunking), to avoid commits in the
-            // middle of the outer sequence (batch).
-            if (context.IsSequenceStart)
+            if (IsCompletingOrComplete(sequence) && !sequence.IsAborted)
             {
-                if (processedSequence.ParentSequence == null && !IsCompletingOrComplete(processedSequence))
-                {
-                    // The subscriber stopped enumerating before the end of the sequence (or the sequence is being aborted): abort it as
-                    // the SequencerConsumerBehaviorBase does, or await the abort already in progress, instead of committing directly.
-                    // This waits for the pending add, to commit the message being pushed when the enumeration stopped as well. The abort
-                    // also commits and notifies the processing completion.
-                    await processedSequence.AbortAsync(SequenceAbortReason.EnumerationAborted).ConfigureAwait(false);
-                }
-                else if (!processedSequence.IsAborted)
-                {
-                    await context.TransactionManager.CommitAsync().ConfigureAwait(false);
+                await context.TransactionManager.CommitAsync().ConfigureAwait(false);
 
-                    if (context.Sequence is ISequenceImplementation sequenceImpl)
-                        sequenceImpl.NotifyProcessingCompleted();
-                }
-                else if (processedSequence.ParentSequence == null)
-                {
-                    // Aborted while being completed (e.g., by its max wait time, elapsed after the subscriber returned, see
-                    // SequenceBase.CompleteAsync): await the abort, which commits it or handles the failure of the commit, before disposing
-                    // the sequence
-                    await processedSequence.AbortAsync(SequenceAbortReason.EnumerationAborted).ConfigureAwait(false);
-                }
+                if (sequence is ISequenceImplementation sequenceImpl)
+                    sequenceImpl.NotifyProcessingCompleted();
+            }
+            else
+            {
+                // The subscriber stopped enumerating before the end of the sequence, or the sequence is being aborted (e.g., by its max
+                // wait time, elapsed after the subscriber returned, see SequenceBase.CompleteAsync): abort it as the
+                // SequencerConsumerBehaviorBase does, or await the abort already in progress, instead of committing directly. This waits
+                // for the pending add, to commit the message being pushed when the enumeration stopped as well. The abort also commits, or
+                // handles the failure of the commit, and notifies the processing completion.
+                await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).ConfigureAwait(false);
             }
         }
         catch (Exception exception)
         {
-            SequenceAbortReason abortReason = StopCancellationHelper.GetSequenceAbortReason(exception, context, cancellationToken);
-
-            if (IsOuterSequenceFailure(context, sequence, exception, out ISequence outerSequence))
-            {
-                if (context.IsSequenceStart)
-                    ownedOuterSequence = outerSequence;
-
-                await HandleOuterSequenceFailureAsync(sequence, outerSequence, abortReason, exception).ConfigureAwait(false);
-
-                if (ownedOuterSequence != null)
-                    await AwaitSubscribersAsync(ownedOuterSequence).ConfigureAwait(false);
-            }
-            else
-            {
-                await sequence.AbortAsync(abortReason, exception).ConfigureAwait(false);
-
-                // The outer sequence started by the context, which the message didn't join (e.g., failing to publish it), would be left
-                // pending otherwise: abort it as well, rolling it back without applying the error policies a second time
-                if (context is { IsSequenceStart: true, Sequence: { } startedSequence } && startedSequence != sequence)
-                {
-                    ownedOuterSequence = startedSequence;
-                    await startedSequence.AbortAsync(SequenceAbortReason.ConsumerAborted, exception).ConfigureAwait(false);
-                    await AwaitSubscribersAsync(startedSequence).ConfigureAwait(false);
-                }
-            }
+            await sequence.AbortAsync(StopCancellationHelper.GetSequenceAbortReason(exception, context, cancellationToken), exception)
+                .ConfigureAwait(false);
         }
         finally
         {
-            try
-            {
-                ownedOuterSequence?.Dispose();
-            }
-            finally
-            {
-                sequence.Dispose();
-            }
+            sequence.Dispose();
         }
-    }
-
-    private async Task<(ConsumerPipelineContext Context, ISequence Sequence)> AwaitSequenceCoreAsync(
-        ConsumerPipelineContext context,
-        ISequence sequence,
-        Task? processingTask)
-    {
-        // Keep awaiting in a loop because the sequence and the processing task may be reassigned
-        // (a ChunkSequence may be added to another sequence only after the message is complete and deserialized)
-        while (processingTask != null)
-        {
-            _logger.LogSequenceProcessingTaskAwaiting(context.Envelope, sequence);
-
-            await processingTask.ConfigureAwait(false);
-
-            _logger.LogSequenceProcessingTaskAwaited(context.Envelope, sequence);
-
-            // Break if this isn't the beginning of the outer sequence (e.g., when combining batching and chunking)
-            if (!context.IsSequenceStart)
-                return (context, sequence);
-
-            sequence = context.GetRequiredSequence();
-            context = sequence.Context;
-
-            processingTask = context.ProcessingTask != processingTask
-                ? context.ProcessingTask
-                : null;
-        }
-
-        return (context, sequence);
     }
 
     private void LogSequenceCompletedTrace(ConsumerPipelineContext context, ISequence sequence)
     {
-        if (!context.IsSequenceStart)
-        {
-            _logger.LogSequenceProcessingCompletedNotOuterStart(context.Envelope, sequence);
-        }
-
         if (sequence.IsPending)
-        {
             _logger.LogSequenceStillPending(context.Envelope, sequence, context.ProcessingTask);
-        }
         else
-        {
             _logger.LogSequenceProcessingCompleted(context.Envelope, sequence);
-        }
     }
 
     private async Task<bool> HandleSequenceExceptionAsync(

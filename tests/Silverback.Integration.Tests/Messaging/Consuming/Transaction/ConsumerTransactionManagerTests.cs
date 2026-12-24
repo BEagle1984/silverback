@@ -673,7 +673,6 @@ public class ConsumerTransactionManagerTests
             context.SetSequence(new ChunkSequence("skipped", 5, context), true);
 
         // The ending begins and aborts the other sequence right before the store is read
-        store.GetPendingSequences(Arg.Any<bool>(), Arg.Any<bool>()).Returns([]);
         store.GetEnumerator().Returns(_ =>
         {
             context.Incarnation.NotifyReadingStopped();
@@ -716,7 +715,7 @@ public class ConsumerTransactionManagerTests
             stoppingTokenSource.Token);
         EventsCounter counter = new(transaction);
 
-        // The skipped sequence itself (e.g. a chunked message failing before being added to the batch) doesn't count
+        // The skipped sequence itself doesn't count
         ChunkSequence skippedSequence = await store.AddAsync(new ChunkSequence("skipped", 5, context));
         context.SetSequence(skippedSequence, true);
 
@@ -996,10 +995,8 @@ public class ConsumerTransactionManagerTests
     }
 
     [Theory]
-    [InlineData("child of skipped sequence", true)]
     [InlineData("unbounded", true)]
     [InlineData("unresolved", false)]
-    [InlineData("unresolved child of another sequence", true)]
     [InlineData("resolved", true)]
     [InlineData("complete sequence not tracking its processing", true)]
     public async Task RollbackAsync_ShouldCommitSequenceOnlyIfOtherSequencesAreResolved_WhenCommittingConsumer(
@@ -1015,17 +1012,13 @@ public class ConsumerTransactionManagerTests
         ChunkSequence skippedSequence = await store.AddAsync(new ChunkSequence("skipped", 5, context));
         context.SetSequence(skippedSequence, true);
 
-        // The other sequences in the store don't prevent the commit when they're linked to the skipped sequence (and thus share its
-        // outcome), when they're unbounded (their messages are committed one by one) and when their processing is completed or tracked
-        // by their parent. A complete sequence whose processing isn't completed yet (e.g., a batch completed by its max wait time) does.
+        // The other sequences in the store don't prevent the commit when they're unbounded (their messages are committed one by one) and
+        // when their processing is completed. A complete sequence whose processing isn't completed yet (e.g., a batch completed by its max
+        // wait time) does.
         TestSequence? otherSequence = null;
 
         switch (scenario)
         {
-            case "child of skipped sequence":
-                ChunkSequence childSequence = await store.AddAsync(new ChunkSequence("child", 5, otherSequenceContext));
-                ((ISequenceImplementation)childSequence).SetParentSequence(skippedSequence);
-                break;
             case "unbounded":
                 await store.AddAsync(new UnboundedSequence("unbounded", otherSequenceContext));
                 break;
@@ -1037,9 +1030,6 @@ public class ConsumerTransactionManagerTests
             default:
                 otherSequence = await store.AddAsync(new TestSequence(otherSequenceContext));
                 await otherSequence.CompleteFromTestAsync();
-
-                if (scenario == "unresolved child of another sequence")
-                    ((ISequenceImplementation)otherSequence).SetParentSequence(Substitute.For<ISequence>());
 
                 if (scenario == "resolved")
                     ((ISequenceImplementation)otherSequence).NotifyProcessingCompleted();

@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -53,12 +52,6 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
     private readonly TaskCompletionSource _disposeTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    // The child sequences (_sequences) are added by the reader, while the identifiers may be read by the rollback of another sequence
-    // (see ConsumerPipelineContext.GetRollbackIdentifiers)
-    private readonly System.Threading.Lock _sequencesLock = new();
-
-    private readonly List<ISequence> _sequences = [];
-
     // The state and the completing flag are also read without holding the semaphores (e.g., when the processing completes). They are
     // volatile because the readers rely on the order of the updates: IsCompleting is reset only after the state is switched to complete,
     // while _abortingTaskCompletionSource, the abort reason and the abort exception are set before the state is switched to aborted.
@@ -85,10 +78,6 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     // completed while pushing, or no subscriber pulled the message (see IsMessageRefusedByAbortAddedToNextSequence): accessed only holding
     // the add semaphore
     private bool _isAddRefused;
-
-    // Set when the abort starts (holding the complete semaphore) if the sequence is aborted with its parent, sharing its outcome (see
-    // AbortWithParentAsync): read by the abort only
-    private bool _isAbortedWithParent;
 
     private bool _isDisposed;
 
@@ -165,9 +154,6 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     /// <inheritdoc cref="ISequence.IsBeingConsumed" />
     public bool IsBeingConsumed => _streamProvider.StreamsCount > 0;
 
-    /// <inheritdoc cref="ISequence.Sequences" />
-    public IReadOnlyCollection<ISequence> Sequences => GetSequencesSnapshot();
-
     /// <inheritdoc cref="ISequence.Context" />
     public ConsumerPipelineContext Context { get; }
 
@@ -179,9 +165,6 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
     /// <inheritdoc cref="ISequence.StreamProvider" />
     public IMessageStreamProvider StreamProvider => _streamProvider;
-
-    /// <inheritdoc cref="ISequence.ParentSequence" />
-    public ISequence? ParentSequence { get; private set; }
 
     /// <inheritdoc cref="ISequence.AbortException" />
     public Exception? AbortException { get; private set; }
@@ -266,58 +249,19 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     /// <inheritdoc cref="ISequenceImplementation.SetIsNew" />
     void ISequenceImplementation.SetIsNew(bool value) => IsNew = value;
 
-    /// <inheritdoc cref="ISequenceImplementation.SetParentSequence" />
-    void ISequenceImplementation.SetParentSequence(ISequence? parentSequence) =>
-        ParentSequence = parentSequence;
-
     /// <inheritdoc cref="ISequenceImplementation.CompleteSequencerBehaviorsTask" />
     void ISequenceImplementation.CompleteSequencerBehaviorsTask() =>
         _sequencerBehaviorsTaskCompletionSource.TrySetResult(true);
 
     /// <inheritdoc cref="ISequenceImplementation.NotifyProcessingCompleted" />
-    void ISequenceImplementation.NotifyProcessingCompleted()
-    {
+    void ISequenceImplementation.NotifyProcessingCompleted() =>
         _processingCompleteTaskCompletionSource.TrySetResult(true);
-        GetSequencesSnapshot().OfType<ISequenceImplementation>().ForEach(CompleteLinkedSequence);
-    }
 
     /// <inheritdoc cref="ISequenceImplementation.NotifyProcessingFailed" />
     void ISequenceImplementation.NotifyProcessingFailed(Exception exception)
     {
         _processingCompleteTaskCompletionSource.TrySetException(exception);
-
-        // Don't forward the error, it's enough to handle it once
-        GetSequencesSnapshot().OfType<ISequenceImplementation>().ForEach(CompleteLinkedSequence);
         _sequencerBehaviorsTaskCompletionSource.TrySetResult(true);
-    }
-
-    /// <inheritdoc cref="ISequenceImplementation.AbortWithParentAsync" />
-    Task ISequenceImplementation.AbortWithParentAsync(SequenceAbortReason reason, Exception? exception) =>
-        AbortAsync(reason, exception, true);
-
-    /// <inheritdoc cref="ISequenceImplementation.AbortPendingChildSequencesAsync" />
-    /// <remarks>
-    ///     The message being added to them counts as processed, as when the subscribers stop enumerating a sequence. The abort of this
-    ///     sequence aborts them instead, if it's aborted in the meantime, and so does the disposal, if it's disposed in the meantime.
-    /// </remarks>
-    async Task ISequenceImplementation.AbortPendingChildSequencesAsync()
-    {
-        // Wait for the message being added to this sequence, like the abort does (see AbortCoreAsync): the add may link the child sequence
-        // (e.g., the chunk sequence of a binary message) and then refuse the message, since this sequence is being completed, unlinking it.
-        // The refused message is added to the next sequence with its child sequence, which therefore must not be aborted with this one.
-        // The next adds are refused before linking (this sequence is complete) or unlink the child sequence before releasing the semaphore.
-        if (!await WaitIfNotDisposedAsync(_addSemaphoreSlim).ConfigureAwait(false))
-            return;
-
-        try
-        {
-            if (!IsAborted)
-                await AbortPendingChildSequencesAsync(SequenceAbortReason.EnumerationAborted, null).ConfigureAwait(false);
-        }
-        finally
-        {
-            _addSemaphoreSlim.Release();
-        }
     }
 
     /// <inheritdoc cref="ISequence.CreateStream{TMessage}" />
@@ -325,7 +269,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         StreamProvider.CreateStream<TMessage>(filters);
 
     /// <inheritdoc cref="ISequence.AddAsync" />
-    public async Task<AddToSequenceResult> AddAsync(IInboundEnvelope envelope, ISequence? sequence, bool throwIfUnhandled)
+    public async Task<AddToSequenceResult> AddAsync(IInboundEnvelope envelope, bool throwIfUnhandled)
     {
         Check.NotNull(envelope);
 
@@ -340,7 +284,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
         try
         {
-            return await AddCoreAsync(typedEnvelope, sequence, throwIfUnhandled).ConfigureAwait(false);
+            return await AddCoreAsync(typedEnvelope, throwIfUnhandled).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex)
         {
@@ -395,37 +339,40 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     }
 
     /// <inheritdoc cref="ISequence.AbortAsync" />
-    public Task AbortAsync(SequenceAbortReason reason, Exception? exception = null) => AbortAsync(reason, exception, false);
+    public async Task AbortAsync(SequenceAbortReason reason, Exception? exception = null)
+    {
+        if (reason == SequenceAbortReason.None)
+            throw new ArgumentOutOfRangeException(nameof(reason), reason, "Reason not specified.");
+
+        if (reason == SequenceAbortReason.Error && exception == null)
+            throw new ArgumentNullException(nameof(exception), "The exception must be specified if the reason is Error.");
+
+        if (!await WaitIfNotDisposedAsync(_completeSemaphoreSlim).ConfigureAwait(false))
+            return;
+
+        bool isAbortStarted;
+
+        try
+        {
+            isAbortStarted = BeginAbortCore(reason, exception);
+        }
+        finally
+        {
+            _completeSemaphoreSlim.Release();
+        }
+
+        // Multiple calls to AbortAsync should wait until the sequence is aborted for real; otherwise the TransactionHandlerConsumerBehavior
+        // could continue before the abort is done, preventing the error policies to be correctly and successfully applied.
+        await (isAbortStarted ? AbortCoreAsync(exception) : AbortingTaskCompletionSource.Task).ConfigureAwait(false);
+    }
 
     /// <inheritdoc cref="ISequence.GetCommitIdentifiers" />
-    public IReadOnlyCollection<IBrokerMessageIdentifier> GetCommitIdentifiers()
-    {
-        // Merge identifiers from the child sequences to ensure that they are all taken into account for the commit
-        if (_identifiersTracker != null)
-        {
-            foreach (IBrokerMessageIdentifier offset in GetSequencesSnapshot().SelectMany(sequence => sequence.GetCommitIdentifiers()))
-            {
-                _identifiersTracker.TrackIdentifier(offset);
-            }
-        }
-
-        return _identifiersTracker?.GetCommitIdentifiers() ?? [];
-    }
+    public IReadOnlyCollection<IBrokerMessageIdentifier> GetCommitIdentifiers() =>
+        _identifiersTracker?.GetCommitIdentifiers() ?? [];
 
     /// <inheritdoc cref="ISequence.GetRollbackIdentifiers" />
-    public IReadOnlyCollection<IBrokerMessageIdentifier> GetRollbackIdentifiers()
-    {
-        // Merge identifiers from the child sequences to ensure that they are all taken into account for the rollback
-        if (_identifiersTracker != null)
-        {
-            foreach (IBrokerMessageIdentifier offset in GetSequencesSnapshot().SelectMany(sequence => sequence.GetRollbackIdentifiers()))
-            {
-                _identifiersTracker.TrackIdentifier(offset);
-            }
-        }
-
-        return _identifiersTracker?.GetRollbackIdentifiers() ?? [];
-    }
+    public IReadOnlyCollection<IBrokerMessageIdentifier> GetRollbackIdentifiers() =>
+        _identifiersTracker?.GetRollbackIdentifiers() ?? [];
 
     /// <inheritdoc cref="IDisposable.Dispose" />
     public void Dispose()
@@ -455,9 +402,6 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     /// <param name="envelope">
     ///     The envelope to be added to the sequence.
     /// </param>
-    /// <param name="sequence">
-    ///     The sequence to be added to the sequence.
-    /// </param>
     /// <param name="throwIfUnhandled">
     ///     A boolean value indicating whether an exception must be thrown if no subscriber is handling the
     ///     message.
@@ -467,7 +411,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     ///     the operation was successful and the number of streams that have been actually pushed.
     /// </returns>
     [SuppressMessage("Critical Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "Adding a message to a sequence is concurrency-sensitive and splitting it would obscure the locking and state transitions.")]
-    protected virtual async Task<AddToSequenceResult> AddCoreAsync(TEnvelope envelope, ISequence? sequence, bool throwIfUnhandled)
+    protected virtual async Task<AddToSequenceResult> AddCoreAsync(TEnvelope envelope, bool throwIfUnhandled)
     {
         if (!IsPending)
         {
@@ -495,16 +439,6 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
             InitTimeoutTimer();
         }
 
-        if (sequence != null && sequence != this)
-        {
-            lock (_sequencesLock)
-            {
-                _sequences.Add(sequence);
-            }
-
-            (sequence as ISequenceImplementation)?.SetParentSequence(this);
-        }
-
         int pushedStreamsCount;
         try
         {
@@ -513,12 +447,10 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
             // The message rejected by the endpoint filter (see FilterConsumerBehavior) isn't pushed: like a message that no stream
             // accepts (see below), it doesn't count toward the length, doesn't complete the sequence (see the remarks of
             // ConsumerEndpointConfiguration.Filter) and isn't tracked, so it's committed with the next commit (Kafka) or acknowledged by
-            // the consumer (MQTT). The untracked message neither advances nor blocks the commit of the sequence, but the sequence linked
-            // above (e.g. its chunks) is completed with this one. A batch being completed concurrently (e.g. by its
-            // max wait time) may notify its processing completion without the link, which would never complete the linked sequence:
-            // refuse the message as when its push fails on the completed streams (see the catch block below), so that it's added to
-            // the next batch. Checked after linking, like the push: a completion whose snapshot of the linked sequences misses the link
-            // took it (under the same lock) after being marked as completing, so this check sees it.
+            // the consumer (MQTT). The untracked message neither advances nor blocks the commit of the sequence.
+            // A batch being completed or aborted concurrently (e.g. by its max wait time) refuses it as when its push fails on the
+            // completed streams (see the catch block below), so that it's added to the next batch: it would otherwise share the failure
+            // of the batch, which doesn't dispose its context.
             if (envelope is InboundEnvelope { IsFiltered: true })
             {
                 if (IsMessageRefusedByAbortAddedToNextSequence &&
@@ -558,20 +490,17 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
                 }
                 else
                 {
-                    RemoveChildSequence(sequence);
                     _isAddRefused = true;
                 }
             }
 
             // The streams were completed (e.g. by the max wait time) while pushing: the message is added to the next sequence (see
-            // AddAsync), so the added sequence must not stay linked to this one, which would commit or complete it. When the streams are
-            // aborted instead (also before the sequence, e.g. by the publisher when one of several subscribers fails), the message and
-            // the added sequence share the outcome of the abort.
+            // AddAsync). When the streams are aborted instead (also before the sequence, e.g. by the publisher when one of several
+            // subscribers fails), the message shares the outcome of the abort.
             // The message is refused, like when the push fails on the completed streams (see below), so that it's added to the next
             // sequence also if the sequence is then skipped (e.g. failing), instead of sharing its outcome.
             if (IsMessageRefusedByAbortAddedToNextSequence && IsBeingCompleted())
             {
-                RemoveChildSequence(sequence);
                 _isAddRefused = true;
             }
             else if (AbortReason != SequenceAbortReason.EnumerationAborted &&
@@ -589,10 +518,8 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
                                                  (IsCompleting || !IsPending || _streamProvider.IsCompletedOrAborted))
         {
             // The streams were completed (e.g. by the max wait time) or aborted after the checks above, before the message was pushed: the
-            // message didn't join the sequence, which must not commit or complete the added sequence either
-            RemoveChildSequence(sequence);
-
-            // The message that started the sequence shares its outcome instead (see IsRefusedMessageAddedToNextSequence)
+            // message didn't join the sequence. The message that started the sequence shares its outcome instead (see
+            // IsRefusedMessageAddedToNextSequence)
             if (IsBeingCompleted())
                 return IsNew ? AddToSequenceResult.Aborted(null) : AddToSequenceResult.Failed;
 
@@ -610,7 +537,6 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         // stop enumerating before the abort (see above), instead of being committed without being processed.
         if (IsRefusedMessageAddedToNextSequence && !IsLastPulled(envelope))
         {
-            RemoveChildSequence(sequence);
             _isAddRefused = true;
             throw new OperationCanceledException("The message was acknowledged without being pulled by any subscriber.");
         }
@@ -680,14 +606,13 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
             // Abort instead of completing if the subscriber already stopped enumerating (e.g., when the timeout elapses at the same
             // time), as the early exit handling would do: completing the streams would wait forever for the pending push. This doesn't
-            // apply when the last message is added (AddCoreAsync), since its push just completed, nor to the child sequences, which the
-            // early exit handling doesn't abort.
+            // apply when the last message is added (AddCoreAsync), since its push just completed.
             // IsCompleting is set (with a full fence) before checking the processing task, so that the early exit handling either
             // sees the sequence completing or aborted (and leaves it to this method) or completes the processing before this check.
             _isCompleting = true;
             Interlocked.MemoryBarrier();
 
-            if (ParentSequence == null && Context.ProcessingTask is { IsCompleted: true })
+            if (Context.ProcessingTask is { IsCompleted: true })
             {
                 try
                 {
@@ -749,16 +674,11 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
             WaitAddAndCompleteSemaphores();
         }
 
-        // Holding the semaphores, so that the message being added (if any) was either added or refused, unlinking its child sequence (see
-        // AbortPendingChildSequencesAsync), and before disposing the child sequences (and the context they may share with this sequence)
-        AbortPendingChildSequencesBeforeDispose();
-
         // Stop the callers still waiting for the semaphores, since disposing them doesn't complete the pending waits. Do it only after
         // acquiring the semaphores for the last time, since the abandoned waits must never be granted.
         _disposeTaskCompletionSource.TrySetResult();
 
         _streamProvider.Dispose();
-        GetSequencesSnapshot().ForEach(sequence => sequence.Dispose());
         _addSemaphoreSlim.Dispose();
         _addCancellationTokenSource.Dispose();
         _completeSemaphoreSlim.Dispose();
@@ -802,29 +722,6 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         ActivitySources.UpdateConsumeActivity(_pushedEnvelope!);
     }
 
-    private void CompleteLinkedSequence(ISequenceImplementation sequence)
-    {
-        sequence.NotifyProcessingCompleted();
-
-        if (_identifiersTracker == null)
-        {
-            lock (_sequencesLock)
-            {
-                _sequences.Remove(sequence);
-            }
-
-            sequence.Dispose();
-        }
-    }
-
-    private ISequence[] GetSequencesSnapshot()
-    {
-        lock (_sequencesLock)
-        {
-            return [.. _sequences];
-        }
-    }
-
     private void WaitAddAndCompleteSemaphores()
     {
         _logger.LogSequenceDisposeAwaitingAddSemaphore(this);
@@ -838,19 +735,6 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     // The sequence aborted by the error policies (e.g. skipped) or because the subscriber stopped enumerating is committed, unless its
     // transaction was rolled back (e.g. to be retried). The other aborts (e.g. the incomplete sequences or the consumer stop) aren't
     // affected by the messages they refused.
-    private void RemoveChildSequence(ISequence? sequence)
-    {
-        if (sequence == null || sequence == this)
-            return;
-
-        lock (_sequencesLock)
-        {
-            _sequences.Remove(sequence);
-        }
-
-        (sequence as ISequenceImplementation)?.SetParentSequence(null);
-    }
-
     // IsAborted is read first, since the completion source, the abort reason and the abort exception are set before the state is switched
     // to aborted
     private bool IsCommittedOnAbort() =>
@@ -947,7 +831,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
     private async Task RunTimeoutLoopAsync(CancellationToken cancellationToken)
     {
-        // The token also covers the child sequence disposed by its parent while still pending
+        // The token also covers a custom sequence disposed while still pending
         while (IsPending && !cancellationToken.IsCancellationRequested)
         {
             DateTime expiration = _timeoutExpiration;
@@ -976,46 +860,12 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         }
     }
 
-    private async Task AbortAsync(SequenceAbortReason reason, Exception? exception, bool isAbortedWithParent)
-    {
-        if (reason == SequenceAbortReason.None)
-            throw new ArgumentOutOfRangeException(nameof(reason), reason, "Reason not specified.");
-
-        if (reason == SequenceAbortReason.Error && exception == null)
-            throw new ArgumentNullException(nameof(exception), "The exception must be specified if the reason is Error.");
-
-        if (!await WaitIfNotDisposedAsync(_completeSemaphoreSlim).ConfigureAwait(false))
-            return;
-
-        bool isAbortStarted;
-
-        try
-        {
-            // The child sequence completed in the meantime (e.g., its last message was read just before the parent was completed): it's
-            // complete and committed with the parent, which doesn't decide its outcome anymore
-            if (isAbortedWithParent && IsComplete)
-                return;
-
-            isAbortStarted = BeginAbortCore(reason, exception, isAbortedWithParent);
-        }
-        finally
-        {
-            _completeSemaphoreSlim.Release();
-        }
-
-        // Multiple calls to AbortAsync should wait until the sequence is aborted for real; otherwise the TransactionHandlerConsumerBehavior
-        // could continue before the abort is done, preventing the error policies to be correctly and successfully applied.
-        await (isAbortStarted ? AbortCoreAsync(exception) : AbortingTaskCompletionSource.Task).ConfigureAwait(false);
-    }
-
     // Must be called holding the complete semaphore. Returns false if the sequence was already aborted, otherwise the caller has to
     // complete the abort calling AbortCoreAsync after releasing the complete semaphore.
-    private bool BeginAbortCore(SequenceAbortReason reason, Exception? exception, bool isAbortedWithParent = false)
+    private bool BeginAbortCore(SequenceAbortReason reason, Exception? exception)
     {
         if (IsAborted)
             return false;
-
-        _isAbortedWithParent = isAbortedWithParent;
 
         // The subscribers may have returned without processing the messages, because their token was canceled or because the consumer is
         // being stopped or reconnected (e.g. by the subscribers themselves), which cancels their token only later. The sequence is then
@@ -1077,56 +927,12 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
             }
 
             await _addCancellationTokenSource.CancelAsync().ConfigureAwait(false);
-
-            await AbortPendingChildSequencesAsync(AbortReason, AbortException).ConfigureAwait(false);
         }
         finally
         {
             // Complete the abort even if it failed, not to block forever the callers waiting for it (e.g. Dispose)
             AbortingTaskCompletionSource.TrySetResult(true);
         }
-    }
-
-    // A child sequence can still be pending when the parent is aborted or disposed (e.g., the chunk sequence of a binary message, which is
-    // added to the batch with its first chunk and isn't complete if the subscriber didn't read the whole message). It shares the outcome of
-    // the parent, whose abort or completion committed or rolled back its messages as well: abort it before it's disposed with this
-    // sequence, so that the message being added to it is handled as aborted, instead of being added to a new sequence created on the
-    // context that the dispose releases while its pipeline still runs, or its push waiting forever for a reader. Its next messages (e.g.,
-    // the remaining chunks, when the parent was skipped or committed) are then skipped as incomplete.
-    // The snapshot is taken once the message being added to this sequence (if any) was added or refused, since the add links the child
-    // sequence before pushing the message and unlinks it if the message is refused (e.g., when this sequence is being completed): the
-    // callers acquire the add semaphore first (the abort, the disposal and the completed sequence whose subscribers returned). It is never
-    // held by the push of the next message to the child sequence, which only holds the add semaphore of the child sequence.
-    // Its processing is notified as completed first, as the parent notifies its linked sequences when its own processing completes (see
-    // CompleteLinkedSequence), so that the pipeline of the message being added to it doesn't resume synchronously within its abort.
-    // A child sequence being completed (e.g., its last message was read to the end, completing its streams and therefore possibly letting
-    // the subscribers of this sequence return) isn't aborted: it completes on its own, and is committed with this sequence. IsCompleting is
-    // checked first, since it's reset only after the state is switched to complete. The abort is skipped as well if it starts completing
-    // after this check (see AbortAsync).
-    private async Task AbortPendingChildSequencesAsync(SequenceAbortReason reason, Exception? exception)
-    {
-        foreach (ISequenceImplementation sequence in GetSequencesSnapshot().OfType<ISequenceImplementation>())
-        {
-            if (sequence.IsCompleting || !sequence.IsPending)
-                continue;
-
-            sequence.NotifyProcessingCompleted();
-            await sequence.AbortWithParentAsync(reason, exception).ConfigureAwait(false);
-        }
-    }
-
-    // The child sequences still pending when this sequence is disposed weren't aborted with it, because it completed (e.g., a batch whose
-    // subscriber returned without reading the whole binary message added to it) or was disposed while pending: nothing will read them
-    // anymore. They share the outcome of this sequence: committed with it if complete (as when the subscriber stops enumerating, the
-    // message being added to them counts as processed), otherwise rolled back with it.
-    private void AbortPendingChildSequencesBeforeDispose()
-    {
-        if (IsAborted)
-            AbortPendingChildSequencesAsync(AbortReason, AbortException).SafeWait();
-        else if (IsComplete)
-            AbortPendingChildSequencesAsync(SequenceAbortReason.EnumerationAborted, null).SafeWait();
-        else
-            AbortPendingChildSequencesAsync(SequenceAbortReason.Disposing, null).SafeWait();
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception notified")]
@@ -1136,16 +942,6 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
         try
         {
-            // The abort of the parent sequence completed the transaction, which covers the messages of this sequence as well. The child
-            // sequence aborted on its own as incomplete (e.g., the chunk sequence of a binary message that the batch subscriber skipped,
-            // timing out while the batch is pending) shares the outcome of the parent as well, whose commit or rollback covers its
-            // messages: committing it here would commit the parent (the sequence of the shared context) before it's processed.
-            if (_isAbortedWithParent || AbortReason == SequenceAbortReason.IncompleteSequence && ParentSequence != null)
-            {
-                ((ISequenceImplementation)this).NotifyProcessingCompleted();
-                return true;
-            }
-
             switch (AbortReason)
             {
                 case SequenceAbortReason.Error:
@@ -1265,13 +1061,6 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
     private void LogAbort()
     {
-        // The error or the incomplete sequence was logged by the parent sequence
-        if (_isAbortedWithParent)
-        {
-            _logger.LogSequenceAborted(this, AbortReason);
-            return;
-        }
-
         switch (AbortReason)
         {
             case SequenceAbortReason.Error:

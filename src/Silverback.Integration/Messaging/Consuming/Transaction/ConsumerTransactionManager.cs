@@ -200,7 +200,7 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
     ///     A value indicating whether the consumer can be committed.
     /// </returns>
     internal bool CanCommitUnprocessedMessage() =>
-        _context.SequenceStore.GetPendingSequences(includeChildren: true).Count == 0 && !HasUnresolvedSequences() &&
+        !_context.SequenceStore.Any(IsOtherUnresolvedSequence) &&
         _context.GetOpenChunkedMessage() == null && !IsStoppingOrEnding();
 
     /// <summary>
@@ -353,9 +353,9 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
     }
 
     // The skipped (or incomplete) sequence, e.g. a batch or a chunked message, is committed right away, unless the commit is cumulative
-    // (Kafka) and would implicitly commit the messages of another sequence that isn't resolved yet (e.g. a pending batch, when a chunked
-    // message fails before being added to it) or that was aborted by the consumer stop or by the end of the incarnation. With MQTT, the
-    // messages of the sequence must be acknowledged anyway, since nothing else would acknowledge them.
+    // (Kafka) and would implicitly commit the messages of another sequence that isn't resolved yet or that was aborted by the consumer
+    // stop or by the end of the incarnation. With MQTT, the messages of the sequence must be acknowledged anyway, since nothing else would
+    // acknowledge them.
     private bool CanCommitSequence() =>
         _context.Consumer is not ICumulativeCommitConsumer ||
         !_context.SequenceStore.Any(IsOtherUnresolvedSequence) && !IsStoppingOrEnding();
@@ -375,15 +375,8 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
     private bool IsStoppingTokenCanceled() =>
         (_context.ChunkedMessage == null ? _stoppingToken : _context.StoppingToken).IsCancellationRequested;
 
+    // Pending, or not pending anymore but still being processed (e.g. a batch completed by its max wait time)
     private bool IsOtherUnresolvedSequence(ISequence sequence) =>
-        sequence != _context.Sequence && sequence.ParentSequence != _context.Sequence && sequence is not UnboundedSequence &&
-        (sequence.IsPending ||
-         sequence is ISequenceImplementation { ProcessingCompletedTask.IsCompleted: false } && sequence.ParentSequence == null);
-
-    // The sequences that aren't pending anymore but whose processing isn't completed yet, e.g. a batch completed by its max wait time
-    private bool HasUnresolvedSequences() =>
-        _context.SequenceStore.Any(sequence =>
-            sequence is ISequenceImplementation { ProcessingCompletedTask.IsCompleted: false } and not UnboundedSequence &&
-            sequence.ParentSequence == null &&
-            !sequence.IsPending);
+        sequence != _context.Sequence && sequence is not UnboundedSequence &&
+        (sequence.IsPending || sequence is ISequenceImplementation { ProcessingCompletedTask.IsCompleted: false });
 }

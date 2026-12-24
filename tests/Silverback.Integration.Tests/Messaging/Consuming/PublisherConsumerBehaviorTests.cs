@@ -405,7 +405,7 @@ public class PublisherConsumerBehaviorTests
         Task processingTask = context.ProcessingTask.ShouldNotBeNull();
         processingTask.IsCompleted.ShouldBeFalse();
 
-        await batchSequence.AddAsync(context.Envelope, null, true).WaitAsync(Timeout);
+        await batchSequence.AddAsync(context.Envelope, true).WaitAsync(Timeout);
         await processingTask.WaitAsync(Timeout);
 
         receivedMessages.Count.ShouldBe(1);

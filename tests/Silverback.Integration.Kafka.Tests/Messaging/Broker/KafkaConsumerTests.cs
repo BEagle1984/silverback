@@ -1952,7 +1952,7 @@ public partial class KafkaConsumerTests
 
         try
         {
-            await sequence.AddAsync(envelope, null, true).WaitAsync(Timeout);
+            await sequence.AddAsync(envelope, true).WaitAsync(Timeout);
             await received.Task.WaitAsync(Timeout);
 
             sequence.Length.ShouldBe(1);
@@ -2126,7 +2126,7 @@ public partial class KafkaConsumerTests
 
         try
         {
-            await sequence.AddAsync(envelope, null, true).WaitAsync(Timeout);
+            await sequence.AddAsync(envelope, true).WaitAsync(Timeout);
             await received.Task.WaitAsync(Timeout);
 
             // The handler returns and the read loop exits, aborting the batch

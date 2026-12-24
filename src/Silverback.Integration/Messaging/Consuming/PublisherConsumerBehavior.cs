@@ -137,7 +137,7 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
 
             try
             {
-                result = await unboundedSequence.AddAsync(context.Envelope, null, false).ConfigureAwait(false);
+                result = await unboundedSequence.AddAsync(context.Envelope, false).ConfigureAwait(false);
             }
             catch (InvalidOperationException) when (unboundedSequence.AbortReason == SequenceAbortReason.EnumerationAborted)
             {

@@ -535,7 +535,7 @@ public partial class ChunkingTests
         await producer.RawProduceAsync(chunks2[0], HeadersHelper.GetChunkHeaders("2", 0, chunks2.Length));
         await producer.RawProduceAsync(chunks2[1], HeadersHelper.GetChunkHeaders("2", 1, chunks2.Length));
 
-        // Disconnect while the subscriber is reading the incomplete binary message added to the batch
+        // Disconnect while the subscriber is waiting for the second message, which joins the batch only once complete
         IConsumer consumer = Helper.GetConsumerForEndpoint(DefaultTopicName);
         await AsyncTestingUtil.WaitAsync(() => batches is [{ Count: 1 }] && consumer.StatusInfo.ConsumedMessagesCount == 5);
         await consumer.Client.DisconnectAsync();

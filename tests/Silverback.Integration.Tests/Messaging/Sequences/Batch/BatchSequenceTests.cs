@@ -122,7 +122,7 @@ public class BatchSequenceTests
             serviceProvider: serviceProvider,
             endpoint: endpointConfiguration.GetDefaultEndpoint());
         using BatchSequence batch = new("batch-1", context);
-        await batch.AddAsync(context.Envelope, null, false).WaitAsync(Timeout);
+        await batch.AddAsync(context.Envelope, false).WaitAsync(Timeout);
         await timeProvider.WaitForStartedTimersAsync(1);
 
         // The timer waits for the last millisecond only if it found the timeout not elapsed yet
@@ -151,7 +151,7 @@ public class BatchSequenceTests
             endpoint: endpointConfiguration.GetDefaultEndpoint());
         using BatchSequence batch = new("batch-1", context);
 
-        await batch.AddAsync(context.Envelope, null, false).WaitAsync(Timeout);
+        await batch.AddAsync(context.Envelope, false).WaitAsync(Timeout);
 
         // The timer would be tracked before the add returns
         context.Incarnation.HasPendingTasks.ShouldBeFalse();
@@ -211,8 +211,8 @@ public class BatchSequenceTests
         Task<List<IInboundEnvelope>> enumerationTask = EnumerateAsync(batch);
         InboundEnvelope<TestEventOne> envelope1 = CreateEnvelope();
         InboundEnvelope<TestEventOne> envelope2 = CreateEnvelope();
-        (await batch.AddAsync(envelope1, null, true).WaitAsync(Timeout)).IsSuccess.ShouldBeTrue();
-        (await batch.AddAsync(envelope2, null, true).WaitAsync(Timeout)).IsSuccess.ShouldBeTrue();
+        (await batch.AddAsync(envelope1, true).WaitAsync(Timeout)).IsSuccess.ShouldBeTrue();
+        (await batch.AddAsync(envelope2, true).WaitAsync(Timeout)).IsSuccess.ShouldBeTrue();
 
         // E.g. the consumer caught up with the end of the partition
         await batch.CompleteEarlyAsync().WaitAsync(Timeout);
@@ -236,7 +236,7 @@ public class BatchSequenceTests
         using TimeoutTestBatchSequence batch = new("batch-1", context);
         Task<List<IInboundEnvelope>> enumerationTask = EnumerateAsync(batch);
         InboundEnvelope<TestEventOne> envelope = CreateEnvelope();
-        (await batch.AddAsync(envelope, null, true).WaitAsync(Timeout)).IsSuccess.ShouldBeTrue();
+        (await batch.AddAsync(envelope, true).WaitAsync(Timeout)).IsSuccess.ShouldBeTrue();
 
         await batch.ElapseTimeoutFromTestAsync().WaitAsync(Timeout);
 
@@ -267,12 +267,12 @@ public class BatchSequenceTests
         using BatchSequence batch = new("batch-1", context);
         Task<List<IInboundEnvelope>> enumerationTask = EnumerateAsync(batch);
 
-        (await batch.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout)).IsSuccess.ShouldBeTrue();
+        (await batch.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout)).IsSuccess.ShouldBeTrue();
         DateTime expectedExpiration = timeProvider.GetUtcNow().UtcDateTime.AddMinutes(1);
         GetTimeoutExpiration(batch).ShouldBe(expectedExpiration);
 
         timeProvider.Advance(TimeSpan.FromMilliseconds(100));
-        (await batch.AddAsync(CreateEnvelope(), null, true).WaitAsync(Timeout)).IsSuccess.ShouldBeTrue();
+        (await batch.AddAsync(CreateEnvelope(), true).WaitAsync(Timeout)).IsSuccess.ShouldBeTrue();
 
         // The max wait time runs from the first message
         GetTimeoutExpiration(batch).ShouldBe(expectedExpiration);

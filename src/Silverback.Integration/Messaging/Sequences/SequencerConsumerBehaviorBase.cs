@@ -73,15 +73,11 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
         // Store the original envelope in case it is replaced in the GetSequence method (see ChunkSequenceReader)
         IInboundEnvelope originalEnvelope = context.Envelope;
 
-        // Store the previous sequence since it must be added to the new one (e.g. ChunkSequence into BatchSequence)
-        ISequence? previousSequence = context.Sequence;
-
         ISequence? sequence = await AddMessageToSequenceAsync(
                 context,
                 next,
                 sequenceReader,
                 originalEnvelope,
-                previousSequence,
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -108,8 +104,8 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
     /// <summary>
     ///     When overridden in a derived class awaits for the sequence to be processed by the other twin behavior.
     ///     This is used to have the <see cref="RawSequencerConsumerBehavior" /> wait for the processing by the
-    ///     <see cref="SequencerConsumerBehavior" /> and it's needed to be able to properly determine the sequence
-    ///     end in the case where a ChunkSequence is added into another sequence (e.g. BatchSequence).
+    ///     <see cref="SequencerConsumerBehavior" />, so that the behaviors before it get back the control at the end of the sequence only
+    ///     once the subscribers returned.
     /// </summary>
     /// <param name="sequence">
     ///     The current sequence.
@@ -152,15 +148,10 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
         ChannelIncarnation incarnation,
         Task processingTask,
         ISequence sequence,
-        CancellationToken cancellationToken)
-    {
-        if (sequence.ParentSequence != null)
-            return;
-
+        CancellationToken cancellationToken) =>
         // The token is only used to recognize the cancellation requested by the consumer stop (see StopCancellationHelper), the monitor must
         // run until completion
         incarnation.RunAsync(() => MonitorProcessingTaskAsync(processingTask, sequence, incarnation, cancellationToken)).FireAndForget();
-    }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception passed to AbortAsync to be logged and forwarded.")]
     private static async Task MonitorProcessingTaskAsync(
@@ -173,23 +164,10 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
         {
             await processingTask.ConfigureAwait(false);
 
-            // Abort only parent sequences
-            if (sequence.ParentSequence != null)
-                return;
-
             // Don't consider the enumeration as aborted if the sequence is actually complete (check IsCompleting first, since it's reset
-            // only after the state is switched to complete). Its child sequences still pending (e.g., a binary message that the subscriber
-            // didn't read to the end) are aborted with it instead, since the push of their next message would otherwise wait forever,
-            // while the pipeline of the message being pushed is the one that completes and commits the sequence, if it started it. The
-            // message being added to the sequence is awaited first, since it may be refused, unlinking its child sequence (see
-            // SequenceBase).
+            // only after the state is switched to complete)
             if (sequence.IsCompleting || sequence.IsComplete)
-            {
-                if (sequence is ISequenceImplementation sequenceImplementation)
-                    await sequenceImplementation.AbortPendingChildSequencesAsync().ConfigureAwait(false);
-
                 return;
-            }
 
             // Call AbortAsync to abort the uncompleted sequence to avoid unreleased locks.
             // The reason behind this call here may be counterintuitive, but with
@@ -198,7 +176,7 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
         }
         catch (Exception exception)
         {
-            if (!sequence.IsPending || sequence.ParentSequence != null)
+            if (!sequence.IsPending)
                 return;
 
             await sequence.AbortAsync(
@@ -208,48 +186,12 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
         }
     }
 
-    // The previous sequence (e.g. the chunk sequence of a chunked message) is completed with the sequence it's added to (e.g. the batch).
-    // When the message is left out (by the stop or by the aborted sequence that refused it), abort it like the stop aborts the pending
-    // sequences, rolling it back, since it may be complete already and nothing else would remove it from the store or complete its
-    // processing, which the stop and the rollback await.
-    private static async Task AbortPreviousSequenceIfNotAddedAsync(ISequence? previousSequence, Exception? exception)
-    {
-        if (previousSequence is { ParentSequence: null })
-            await previousSequence.AbortAsync(SequenceAbortReason.ConsumerAborted, exception).ConfigureAwait(false);
-    }
-
-    // The stop aborts the parents of the pending child sequences as soon as the reading is canceled, since the reader may be blocked
-    // pushing the next message to a child sequence that nothing reads anymore (e.g., the next chunk of a binary message that the subscriber
-    // of the batch skipped), see SequenceEnumerableExtensions.AbortParentsOfPendingSequencesAsync. The previous sequence linked to this one
-    // after the stop took its snapshot (e.g., while the message was being deserialized) isn't covered: abort this sequence like the stop
-    // would, aborting the previous sequence with it. Checked after linking, with a full fence, so that either this check sees the reading
-    // canceled or the snapshot of the stop sees the link. A sequence being completed isn't aborted: its pending child sequences are aborted
-    // once its subscribers returned (see MonitorProcessingTaskAsync).
-    private static async Task AbortIfPendingSequenceLinkedWhileStoppingAsync(
-        ConsumerPipelineContext context,
-        ISequence sequence,
-        ISequence? previousSequence,
-        CancellationToken cancellationToken)
-    {
-        if (previousSequence == null || previousSequence == sequence || previousSequence.ParentSequence != sequence)
-            return;
-
-        Interlocked.MemoryBarrier();
-
-        if (previousSequence.IsPending && sequence is { IsPending: true, IsCompleting: false } &&
-            IsStoppingOrReadingCanceled(context, cancellationToken))
-        {
-            await sequence.AbortAsync(SequenceAbortReason.ConsumerAborted).ConfigureAwait(false);
-        }
-    }
-
     [SuppressMessage("Critical Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "The sequence lookup, creation and abort handling is concurrency-sensitive and is kept in one place to preserve the ordering of its steps.")]
     private async Task<ISequence?> AddMessageToSequenceAsync(
         ConsumerPipelineContext context,
         ConsumerBehaviorHandler next,
         ISequenceReader sequenceReader,
         IInboundEnvelope originalEnvelope,
-        ISequence? previousSequence,
         CancellationToken cancellationToken)
     {
         ISequence? sequence;
@@ -269,40 +211,31 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
             // The consumer may have been stopped (or the reading canceled to roll back or revoke the partition) while the new sequence
             // waited for the previous ones (e.g. by the error policies of the previous batch): don't publish it, since it could be
             // committed past the previous one (or would be processed and then consumed again), but roll back the message, which is
-            // consumed again after the restart. The sequence is aborted here, since the stop cancellation doesn't necessarily reach the
-            // transaction handler of its context (e.g. when the message is chunked), which handles the cancellation of the sequence
-            // aborted by the consumer as the stop cancellation (without applying the error policies).
+            // consumed again after the restart. The sequence is aborted here, so that the transaction handler handles the cancellation as
+            // the stop cancellation (without applying the error policies).
             if (sequence.IsNew && IsStoppingOrReadingCanceled(context, cancellationToken))
             {
                 OperationCanceledException stopCancellation = new(cancellationToken);
                 await sequence.AbortAsync(SequenceAbortReason.ConsumerAborted, stopCancellation).ConfigureAwait(false);
-                await AbortPreviousSequenceIfNotAddedAsync(previousSequence, stopCancellation).ConfigureAwait(false);
                 throw stopCancellation;
             }
 
             await PublishSequenceIfNewAsync(context, next, sequence, cancellationToken).ConfigureAwait(false);
 
-            addToSequenceResult = await sequence.AddAsync(
-                    originalEnvelope,
-                    previousSequence,
-                    context.Envelope.Endpoint.Configuration.ThrowIfUnhandled)
+            addToSequenceResult = await sequence.AddAsync(originalEnvelope, context.Envelope.Endpoint.Configuration.ThrowIfUnhandled)
                 .ConfigureAwait(false);
 
             // If the sequence was new, it means it was never handed over to the transaction handler
             // (no message was added to the sequence so far, the timeout elapsed before the sequence
             // was used).
-            // A child sequence is disposed by its parent instead (e.g., the chunk sequence of a binary message aborted with the batch it
-            // was added to), with which it may share the context.
             if (!addToSequenceResult.IsSuccess && sequence.IsNew)
             {
                 await context.SequenceStore.RemoveAsync(sequence.SequenceId).ConfigureAwait(false);
-
-                if (sequence.ParentSequence == null)
-                    sequence.Dispose();
+                sequence.Dispose();
             }
 
-            // Remove the sequence if it refuses the message again without being aborted (e.g., a child sequence disposed by its parent
-            // while still pending), to prevent an endless loop and let the next iteration create a new sequence
+            // Remove the sequence if it refuses the message again without being aborted (e.g., a custom sequence disposed while still
+            // pending), to prevent an endless loop and let the next iteration create a new sequence
             if (addToSequenceResult is { IsSuccess: false, IsAborted: false } && sequence == failedSequence)
                 await context.SequenceStore.RemoveAsync(sequence.SequenceId).ConfigureAwait(false);
 
@@ -316,8 +249,6 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
                 IsStoppingOrReadingCanceled(context, cancellationToken))
             {
                 await refusingSequenceAbortTask.ConfigureAwait(false);
-                await AbortPreviousSequenceIfNotAddedAsync(previousSequence, new OperationCanceledException(cancellationToken))
-                    .ConfigureAwait(false);
                 return sequence;
             }
         }
@@ -329,16 +260,10 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
             // continue before the abort and miss the exception
             if (addToSequenceResult.AbortTask != null)
                 await addToSequenceResult.AbortTask.ConfigureAwait(false);
-
-            // The message is rolled back with the aborted sequence, which it didn't join (e.g. refused because of the timeout or because
-            // the sequence was aborted after being found pending)
-            await AbortPreviousSequenceIfNotAddedAsync(previousSequence, sequence.AbortException).ConfigureAwait(false);
         }
         else
         {
             _logger.LogMessageAddedToSequence(context.Envelope, sequence);
-
-            await AbortIfPendingSequenceLinkedWhileStoppingAsync(context, sequence, previousSequence, cancellationToken).ConfigureAwait(false);
         }
 
         return sequence;
@@ -351,12 +276,7 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
 
         await AwaitOtherBehaviorIfNeededAsync(sequence).ConfigureAwait(false);
 
-        // Mark the envelope as the end of the sequence only if the sequence wasn't swapped (e.g. chunk -> batch)
-        if (sequence.Context.Sequence == null || sequence == sequence.Context.Sequence ||
-            sequence.Context.Sequence.IsCompleting || sequence.Context.Sequence.IsComplete)
-        {
-            context.SetIsSequenceEnd();
-        }
+        context.SetIsSequenceEnd();
 
         _logger.LogSequenceCompleted(sequence);
     }

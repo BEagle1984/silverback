@@ -456,8 +456,8 @@ public class InboundMessageFilterTests : KafkaTests
 
         IPublisher publisher = Host.ServiceProvider.GetRequiredService<IPublisher>();
 
-        // The filtered chunked messages are linked to the pending batch (or start it), without being part of it. The last message is
-        // accepted, so that the commit of the last batch covers all the offsets.
+        // The filtered chunked messages aren't part of any batch. The last message is accepted, so that the commit of the last batch covers
+        // all the offsets.
         string[] contents =
         [
             "Long message to discard", "Long message 1", "Long message to discard", "Long message 2", "Long message 3",

@@ -113,9 +113,7 @@ public class RawSequencerConsumerBehavior : SequencerConsumerBehaviorBase
         Check.NotNull(context);
         Check.NotNull(next);
 
-        Task processingTask = context.Incarnation.RunAsync(async () => await next(context, cancellationToken).ConfigureAwait(false));
-
-        context.ProcessingTask ??= processingTask;
+        context.ProcessingTask = context.Incarnation.RunAsync(async () => await next(context, cancellationToken).ConfigureAwait(false));
 
         return default;
     }

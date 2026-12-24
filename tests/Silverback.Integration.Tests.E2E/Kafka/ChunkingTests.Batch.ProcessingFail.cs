@@ -158,8 +158,7 @@ public partial class ChunkingTests
             .AddSingletonErrorPolicyCallback(stopCallback)
             .AddIntegrationSpy());
 
-        // The batch is started by a chunked message, and ended by one (unless the subscriber fails before it's added), whose reader awaits
-        // the processing of the chunk sequence instead of the batch
+        // The batch is started by a chunked message, and ended by one (unless the subscriber fails before it's added)
         async ValueTask HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch)
         {
             Interlocked.Increment(ref batchesCount);

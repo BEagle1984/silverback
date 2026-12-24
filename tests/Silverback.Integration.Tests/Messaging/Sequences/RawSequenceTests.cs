@@ -38,7 +38,7 @@ public class RawSequenceTests
             serviceProvider: serviceProvider,
             endpoint: endpointConfiguration.GetDefaultEndpoint());
         using TestRawSequence sequence = new(context, timeoutMinutes == null ? null : TimeSpan.FromMinutes(timeoutMinutes.Value));
-        await sequence.AddAsync(context.Envelope, null, false).WaitAsync(Timeout);
+        await sequence.AddAsync(context.Envelope, false).WaitAsync(Timeout);
         await timeProvider.WaitForStartedTimersAsync(1);
 
         // The timer waits for the last millisecond only if it found the timeout not elapsed yet

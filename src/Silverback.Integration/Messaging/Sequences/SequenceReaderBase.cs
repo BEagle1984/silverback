@@ -143,40 +143,26 @@ public abstract class SequenceReaderBase : ISequenceReader
         return context.SequenceStore.GetAsync<ISequence>(sequenceId);
     }
 
-    private async Task AwaitOrAbortPreviousSequencesAsync(ISequenceStore sequenceStore)
+    private static async Task AwaitOrAbortPreviousSequencesAsync(ISequenceStore sequenceStore)
     {
         List<ISequence> sequences = [.. sequenceStore];
 
-        // Prevent Sequence and RawSequence to mess with each other
-        bool IsHandledByOtherReader(ISequence sequence) =>
-            HandlesRawMessages && sequence is Sequence || !HandlesRawMessages && sequence is RawSequence;
-
-        async ValueTask AwaitOrAbortPreviousSequenceAsync(ISequence sequence)
+        static async ValueTask AwaitOrAbortPreviousSequenceAsync(ISequence sequence)
         {
-            if (IsHandledByOtherReader(sequence))
-                return;
-
             if (!sequence.IsComplete)
                 await sequence.AbortIfIncompleteAsync().ConfigureAwait(false);
 
-            ISequence? parentSequence = sequence.ParentSequence;
-
             // Await any sequence that isn't pending anymore, not only the complete ones: a complete sequence can switch to aborted at any
             // time (e.g. when its processing fails), and its processing completes only once the error policies were applied
-            if (parentSequence == null && !sequence.IsPending)
+            if (!sequence.IsPending)
                 await sequence.AwaitProcessingAsync(false).ConfigureAwait(false);
-
-            if (parentSequence is { IsPending: false })
-                await parentSequence.AwaitProcessingAsync(false).ConfigureAwait(false);
         }
 
         await sequences.ForEachAsync(AwaitOrAbortPreviousSequenceAsync).ConfigureAwait(false);
 
-        // The unbounded sequence aborted by an error stays in the store until its error is handled (see UnboundedSequence). The
-        // sequences of the other reader aren't awaited and are removed by that reader, after awaiting them (e.g. a failed batch stays in
-        // the store until its error policies were applied, see BatchSequence).
+        // The unbounded sequence aborted by an error stays in the store until its error is handled (see UnboundedSequence)
         await sequences
-            .Where(sequence => !sequence.IsPending && sequence is not UnboundedSequence && !IsHandledByOtherReader(sequence))
+            .Where(sequence => !sequence.IsPending && sequence is not UnboundedSequence)
             .ForEachAsync(sequence => sequenceStore.RemoveAsync(sequence.SequenceId))
             .ConfigureAwait(false);
     }

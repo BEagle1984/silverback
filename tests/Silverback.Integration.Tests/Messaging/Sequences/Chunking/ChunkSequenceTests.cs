@@ -30,9 +30,9 @@ public class ChunkSequenceTests
         using ChunkSequence sequence = new("chunk-123", null, context);
         Task<byte[]> readTask = ReadAllAsync(sequence);
 
-        AddToSequenceResult result1 = await sequence.AddAsync(CreateEnvelope(0, [1, 2, 3]), null, true).WaitAsync(Timeout);
-        AddToSequenceResult result2 = await sequence.AddAsync(CreateEnvelope(1, [4, 5, 6]), null, true).WaitAsync(Timeout);
-        AddToSequenceResult result3 = await sequence.AddAsync(CreateEnvelope(2, [7], true), null, true).WaitAsync(Timeout);
+        AddToSequenceResult result1 = await sequence.AddAsync(CreateEnvelope(0, [1, 2, 3]), true).WaitAsync(Timeout);
+        AddToSequenceResult result2 = await sequence.AddAsync(CreateEnvelope(1, [4, 5, 6]), true).WaitAsync(Timeout);
+        AddToSequenceResult result3 = await sequence.AddAsync(CreateEnvelope(2, [7], true), true).WaitAsync(Timeout);
 
         result1.ShouldBe(AddToSequenceResult.Success(1));
         result2.ShouldBe(AddToSequenceResult.Success(1));
@@ -50,9 +50,9 @@ public class ChunkSequenceTests
         using ChunkSequence sequence = new("chunk-123", 2, context);
         Task<byte[]> readTask = ReadAllAsync(sequence);
 
-        await sequence.AddAsync(CreateEnvelope(0, [1, 2, 3]), null, true).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(0, [1, 2, 3]), true).WaitAsync(Timeout);
         sequence.IsComplete.ShouldBeFalse();
-        await sequence.AddAsync(CreateEnvelope(1, [4, 5]), null, true).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(1, [4, 5]), true).WaitAsync(Timeout);
 
         sequence.IsComplete.ShouldBeTrue();
         sequence.Length.ShouldBe(2);
@@ -66,10 +66,10 @@ public class ChunkSequenceTests
         using ChunkSequence sequence = new("chunk-123", null, context);
         Task<byte[]> readTask = ReadAllAsync(sequence);
 
-        await sequence.AddAsync(CreateEnvelope(0, [1, 2, 3]), null, true).WaitAsync(Timeout);
-        AddToSequenceResult duplicateResult = await sequence.AddAsync(CreateEnvelope(0, [1, 2, 3]), null, true).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(0, [1, 2, 3]), true).WaitAsync(Timeout);
+        AddToSequenceResult duplicateResult = await sequence.AddAsync(CreateEnvelope(0, [1, 2, 3]), true).WaitAsync(Timeout);
         sequence.Length.ShouldBe(1);
-        await sequence.AddAsync(CreateEnvelope(1, [4, 5], true), null, true).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(1, [4, 5], true), true).WaitAsync(Timeout);
 
         duplicateResult.ShouldBe(AddToSequenceResult.Success(0));
         sequence.IsComplete.ShouldBeTrue();
@@ -84,7 +84,7 @@ public class ChunkSequenceTests
         using ChunkSequence sequence = new("chunk-123", null, context);
 
         Exception exception = await Should.ThrowAsync<InvalidOperationException>(
-            sequence.AddAsync(CreateEnvelope(null, [1, 2, 3]), null, true));
+            sequence.AddAsync(CreateEnvelope(null, [1, 2, 3]), true));
         exception.Message.ShouldBe("Chunk index header not found.");
         sequence.Length.ShouldBe(0);
     }
@@ -98,7 +98,7 @@ public class ChunkSequenceTests
         using ChunkSequence sequence = new("chunk-123", null, context);
 
         Exception exception = await Should.ThrowAsync<SequenceException>(
-            sequence.AddAsync(CreateEnvelope(chunkIndex, [1, 2, 3]), null, true));
+            sequence.AddAsync(CreateEnvelope(chunkIndex, [1, 2, 3]), true));
         exception.Message.ShouldBe(
             $"Sequence error. Received chunk with index {chunkIndex} as first chunk for the sequence chunk-123, expected index 0. ");
         sequence.Length.ShouldBe(0);
@@ -112,10 +112,10 @@ public class ChunkSequenceTests
         using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
         using ChunkSequence sequence = new("chunk-123", null, context);
         Task<byte[]> readTask = ReadAllAsync(sequence);
-        await sequence.AddAsync(CreateEnvelope(0, [1, 2, 3]), null, true).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(0, [1, 2, 3]), true).WaitAsync(Timeout);
 
         Exception exception = await Should.ThrowAsync<SequenceException>(
-            sequence.AddAsync(CreateEnvelope(chunkIndex, [4, 5, 6]), null, true));
+            sequence.AddAsync(CreateEnvelope(chunkIndex, [4, 5, 6]), true));
         exception.Message.ShouldBe($"Sequence error. Received chunk with index {chunkIndex} after index 0.");
         sequence.Length.ShouldBe(1);
         sequence.IsPending.ShouldBeTrue();
@@ -148,7 +148,7 @@ public class ChunkSequenceTests
             endpoint: endpointConfiguration.GetDefaultEndpoint());
         using ChunkSequence sequence = new("chunk-123", null, context);
         Task<byte[]> readTask = ReadAllAsync(sequence);
-        await sequence.AddAsync(CreateEnvelope(0, [1, 2, 3]), null, true).WaitAsync(Timeout);
+        await sequence.AddAsync(CreateEnvelope(0, [1, 2, 3]), true).WaitAsync(Timeout);
         await timeProvider.WaitForStartedTimersAsync(1);
 
         // The timer waits for the last millisecond only if it found the timeout not elapsed yet
