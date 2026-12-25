@@ -1015,6 +1015,32 @@ public partial class ConsumerTests
         client.DisconnectCalls.ShouldBe(0);
     }
 
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited before the disposal")]
+    public async Task RequestStop_ShouldDisconnectAndAllowNextStart_WhenStartFails()
+    {
+        TestBrokerClient client = new();
+        await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
+        using TestConsumer consumer = await CreateStartedConsumerAsync(client);
+        await consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        consumer.StartCoreCallback = () =>
+        {
+            Request(consumer, isReconnect: false, consumer.ProcessingToken);
+            throw new InvalidOperationException("Start failed");
+        };
+
+        await Should.ThrowAsync<InvalidOperationException>(consumer.StartAsync().AsTask().WaitAsync(Timeout));
+        await WaitUntilAsync(() => client.Status == ClientStatus.Disconnected);
+
+        consumer.Started.ShouldBeFalse();
+
+        // Neither the failed start nor the stop is left pending
+        consumer.StartCoreCallback = null;
+        await client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        consumer.StartedAndNotStopping.ShouldBeTrue();
+    }
+
     [Theory]
     [InlineData("stop reading", false)]
     [InlineData("stop reading", true)]

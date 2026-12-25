@@ -38,6 +38,7 @@ public sealed class KafkaMovePolicyMessageEnricherTests : IDisposable
             .Build();
 
         IConfluentConsumerWrapper confluentConsumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
+        confluentConsumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         _consumer = new KafkaConsumer(

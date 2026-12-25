@@ -1,7 +1,6 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
-using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
@@ -43,76 +42,86 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
             consumer.Configuration.MaxDegreeOfParallelism);
     }
 
-    public void StartReading(TopicPartition topicPartition) => StartReading(GetOrReplaceStoppingChannel(topicPartition));
+    /// <summary>
+    ///     Gets the channels that aren't dead yet, or whose restart is still pending.
+    /// </summary>
+    /// <returns>
+    ///     A copy of the registered channels.
+    /// </returns>
+    public IReadOnlyCollection<PartitionChannel> GetRegisteredChannels() => [.. _channels.Values];
 
-    public Task StopReadingAsync(TopicPartition topicPartition)
+    /// <summary>
+    ///     Gets the only channel registered for the specified partition.
+    /// </summary>
+    /// <param name="topicPartition">
+    ///     The partition, or the one identifying the channel (see <see cref="PartitionChannel.TopicPartition" />).
+    /// </param>
+    /// <returns>
+    ///     The channel, which might be ending, or <c>null</c>.
+    /// </returns>
+    public PartitionChannel? GetChannel(TopicPartition topicPartition) =>
+        _channels.GetValueOrDefault(GetTopicPartitionForChannelKey(topicPartition));
+
+    /// <summary>
+    ///     Registers a new channel for the specified partition and starts reading it. The previous channel must be unregistered already.
+    /// </summary>
+    /// <param name="topicPartition">
+    ///     The partition.
+    /// </param>
+    /// <param name="processingToken">
+    ///     The processing token of the current start of the consumer.
+    /// </param>
+    public void StartReading(TopicPartition topicPartition, CancellationToken processingToken)
     {
-        PartitionChannel? channel = GetChannel(topicPartition);
-
-        if (channel == null)
-            return Task.CompletedTask;
-
         Check.ThrowObjectDisposedIf(_isDisposed, this);
 
-        return StopReadingAsync(channel);
+        PartitionChannel channel = new(
+            _consumer.Configuration.BackpressureLimit,
+            GetTopicPartitionForChannelKey(topicPartition),
+            _logger);
+        _channels[channel.TopicPartition] = channel;
+
+        // Even if a stop was requested in the meantime: the reader exits at once, but a registered channel must be able to die
+        StartReading(channel, new ChannelIncarnation(_consumer, processingToken));
     }
 
-    public void Write(ConsumeResult<byte[]?, byte[]?> consumeResult, CancellationToken cancellationToken)
+    public void Unregister(PartitionChannel channel) =>
+        _channels.TryRemove(new KeyValuePair<TopicPartition, PartitionChannel>(channel.TopicPartition, channel));
+
+    /// <summary>
+    ///     Writes the record or end of partition to the channel, waiting for the reader to make room for it if the buffer is full.
+    /// </summary>
+    /// <param name="channel">
+    ///     The channel.
+    /// </param>
+    /// <param name="consumeResult">
+    ///     The polled record or end of partition.
+    /// </param>
+    /// <returns>
+    ///     <c>true</c> if the result was written, or <c>false</c> if the channel is ending.
+    /// </returns>
+    public bool Write(PartitionChannel channel, ConsumeResult<byte[]?, byte[]?> consumeResult)
     {
         Check.ThrowObjectDisposedIf(_isDisposed, this);
-
-        PartitionChannel? channel = GetChannel(consumeResult.TopicPartition);
-
-        // A stopped partition is replayed when a rollback or reassignment starts a new reader, or when the consumer restart seeks
-        // back to its first uncommitted offset
-        if (channel == null)
-            return;
 
         _logger.LogMessageWritingToChannel(_consumer, consumeResult, channel);
 
-        try
-        {
-            // There's unfortunately no async version of Confluent.Kafka.IConsumer.Consume() so we need to run
-            // synchronously to stay within a single long-running thread with the Consume loop.
-            channel.WriteAsync(consumeResult, cancellationToken).SafeWait();
-        }
-        catch (OperationCanceledException)
-        {
-            // The consume loop is stopping. A channel that is still reading is either about to be stopped as well or a
-            // replacement created by a restart: in both cases the record is dropped, since it is consumed again after the
-            // restart seek (or the reassignment) and must not be buffered ahead of the replayed records. The end of partition
-            // isn't consumed again, so it is still forwarded via the overflow. A stopping channel takes any result into the
-            // overflow, which is discarded with the channel.
-            if (!consumeResult.IsPartitionEOF && !channel.ReadCancellationToken.IsCancellationRequested)
-            {
-                _logger.LogPolledMessageDropped(_consumer, consumeResult);
-
-                return;
-            }
-
-            channel.WriteOverflow(consumeResult);
-        }
-    }
-
-    public bool IsReading(TopicPartition topicPartition) =>
-        GetChannel(topicPartition)?.ReadCancellationToken.IsCancellationRequested == false;
-
-    internal PartitionChannel? GetChannel(TopicPartition topicPartition) =>
-        _channels.GetValueOrDefault(GetTopicPartitionForChannelKey(topicPartition));
-
-    internal async Task StopChannelAsync(PartitionChannel channel)
-    {
-        await base.StopReadingAsync(channel).ConfigureAwait(false);
-
-        channel.Complete();
-
-        // A late stop must not remove a replacement registered under the same partition key
-        _channels.TryRemove(new KeyValuePair<TopicPartition, PartitionChannel>(channel.TopicPartition, channel));
+        // There's unfortunately no async version of Confluent.Kafka.IConsumer.Consume() so we need to run
+        // synchronously to stay within a single long-running thread with the Consume loop.
+        return channel.WriteAsync(consumeResult).SafeWait();
     }
 
     protected override IEnumerable<PartitionChannel> GetChannels() => _channels.Values;
 
-    protected override Task StopReadingAsync(PartitionChannel channel) => StopChannelAsync(channel);
+    protected override Task StopReadingAsync(PartitionChannel channel)
+    {
+        _consumer.EndChannel(channel);
+
+        return channel.Incarnation!.Dead;
+    }
+
+    // The messages in the channel and the ones being aborted are consumed again by the next channel
+    protected override void OnReaderExiting(PartitionChannel channel) => _consumer.EndChannel(channel);
 
     protected override void Dispose(bool disposing)
     {
@@ -162,6 +171,9 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
 
         try
         {
+            // The slot can still be granted while the reading is being canceled
+            channel.ReadCancellationToken.ThrowIfCancellationRequested();
+
             await _consumer.HandleMessageAsync(
                     consumeResult.Message,
                     consumeResult.TopicPartitionOffset,
@@ -183,32 +195,6 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
         channel.IsReadingStopping
             ? ValueTask.CompletedTask
             : _consumer.OnRecordReadAsync(channel, topicPartition, offset);
-
-    private PartitionChannel GetOrCreateChannel(TopicPartition topicPartition) =>
-        GetChannel(topicPartition) ?? _channels.GetOrAdd(
-            GetTopicPartitionForChannelKey(topicPartition),
-            static (keyTopicPartition, args) =>
-                new PartitionChannel(args.BackpressureLimit, keyTopicPartition, args.Logger),
-            (_consumer.Configuration.BackpressureLimit, Logger: _logger));
-
-    private PartitionChannel GetOrReplaceStoppingChannel(TopicPartition topicPartition)
-    {
-        while (true)
-        {
-            PartitionChannel channel = GetOrCreateChannel(topicPartition);
-
-            if (!channel.ReadCancellationToken.IsCancellationRequested)
-                return channel;
-
-            // A pending stop completes and unregisters its channel, so it must not be restarted
-            PartitionChannel replacement = new(_consumer.Configuration.BackpressureLimit, channel.TopicPartition, _logger);
-
-            if (_channels.TryUpdate(channel.TopicPartition, replacement, channel))
-                return replacement;
-
-            replacement.Dispose();
-        }
-    }
 
     private TopicPartition GetTopicPartitionForChannelKey(TopicPartition topicPartition) =>
         _consumer.Configuration.ProcessPartitionsIndependently ? topicPartition : AnyTopicPartition;

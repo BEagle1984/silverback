@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Chunking;
+using Silverback.Util;
 
 namespace Silverback.Messaging.Broker;
 
@@ -20,8 +21,6 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
     private readonly System.Threading.Lock _channelLock = new();
 
     private Channel<T> _channel;
-
-    private Channel<T> _overflowChannel; // Used to store messages when the main channel is full, to ensure nothing is lost
 
     private TaskCompletionSource<bool> _readTaskCompletionSource = new();
 
@@ -40,7 +39,6 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
         _logger = logger;
 
         _channel = Channel.CreateBounded<T>(_capacity);
-        _overflowChannel = Channel.CreateUnbounded<T>();
         _sequenceStore = CreateSequenceStore();
     }
 
@@ -52,8 +50,6 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
     public bool IsReadCanceled => _readCancellationTokenSource.IsCancellationRequested;
 
     public Task ReadTask => _readTaskCompletionSource.Task;
-
-    public bool IsCompleted => _channel.Reader.Completion.IsCompleted;
 
     /// <summary>
     ///     Gets the identity of the current channel buffers and processing state. Resetting the channel replaces this identity.
@@ -84,62 +80,39 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
             _channel.Writer.TryComplete();
     }
 
-    public async ValueTask WriteAsync(T message, CancellationToken cancellationToken)
+    /// <summary>
+    ///     Writes the message, waiting for the reader to make room for it if the buffer is full.
+    /// </summary>
+    /// <param name="message">
+    ///     The message to be written.
+    /// </param>
+    /// <returns>
+    ///     A <see cref="ValueTask{TResult}" /> representing the asynchronous operation. The task result is <c>false</c> if the message wasn't
+    ///     written because the channel is completed, or was completed or reset while waiting.
+    /// </returns>
+    public async ValueTask<bool> WriteAsync(T message)
     {
-        (Channel<T> channel, Channel<T> overflowChannel) = GetChannels();
+        ChannelWriter<T> writer = GetChannel().Writer;
 
-        while (true)
+        while (await writer.WaitToWriteAsync().ConfigureAwait(false))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            bool overflowPending;
-
-            lock (_channelLock)
-            {
-                // Older main-channel records precede overflow, which in turn precedes new writes
-                overflowPending = overflowChannel.Reader.Count > 0;
-
-                if (!overflowPending && channel.Writer.TryWrite(message))
-                    return;
-            }
-
-            // Wait outside the lock and retry admission rather than enqueueing a pending write
-            if (!await channel.Writer.WaitToWriteAsync(cancellationToken).ConfigureAwait(false))
-                throw new ChannelClosedException();
-
-            // Waits for the reader to progress rather than for a time to elapse: polled in real time, not to block the writer while the
-            // clock of an injected TimeProvider is frozen
-            if (overflowPending)
-                await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+            if (writer.TryWrite(message))
+                return true;
         }
-    }
 
-    public void WriteOverflow(T message)
-    {
-        lock (_channelLock)
-        {
-            // The overflow channel is unbounded and only Reset completes it, replacing it under the same lock: the write always succeeds
-            _overflowChannel.Writer.TryWrite(message);
-        }
+        return false;
     }
 
     public async ValueTask<T> ReadAsync()
     {
-        (Channel<T> channel, Channel<T> overflowChannel) = GetChannels();
+        ChannelReader<T> reader = GetChannel().Reader;
 
         while (true)
         {
             ReadCancellationToken.ThrowIfCancellationRequested();
 
-            lock (_channelLock)
-            {
-                // A canceled write enters overflow after records already buffered in the main channel
-                if (channel.Reader.TryRead(out T? message))
-                    return message;
-
-                if (overflowChannel.Reader.TryRead(out T? overflowMessage))
-                    return overflowMessage;
-            }
+            if (reader.TryRead(out T? message))
+                return message;
 
             // Checked only when there is no message to be read, which could be the awaited chunk
             BufferedChunkedMessages? chunkedMessages = Incarnation?.ChunkedMessages;
@@ -154,32 +127,24 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
                 continue;
             }
 
-            // Either queue can receive a message after the empty checks
-            // Wait without consuming so the next iteration can select the oldest record under the lock
             using CancellationTokenSource waitCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(ReadCancellationToken);
 
             try
             {
-                Task<bool> messageAvailable = channel.Reader.WaitToReadAsync(waitCancellationTokenSource.Token).AsTask();
-                Task<bool> overflowAvailable = overflowChannel.Reader.WaitToReadAsync(waitCancellationTokenSource.Token).AsTask();
+                Task<bool> messageAvailable = reader.WaitToReadAsync(waitCancellationTokenSource.Token).AsTask();
 
                 if (chunkedMessages is { IsEmpty: false } &&
-                    !await chunkedMessages.WaitAsync(
-                            Task.WhenAny(messageAvailable, overflowAvailable),
-                            waitCancellationTokenSource.Token)
-                        .ConfigureAwait(false))
+                    !await chunkedMessages.WaitAsync(messageAvailable, waitCancellationTokenSource.Token).ConfigureAwait(false))
                 {
                     continue;
                 }
 
-                Task<bool> available = await Task.WhenAny(messageAvailable, overflowAvailable).ConfigureAwait(false);
-
-                if (!await available.ConfigureAwait(false))
+                if (!await messageAvailable.ConfigureAwait(false))
                     throw new ChannelClosedException();
             }
             finally
             {
-                // Do not accumulate pending waits on the queue that didn't receive a message
+                // Don't accumulate the waits for a message when a chunked message times out first
                 await waitCancellationTokenSource.CancelAsync().ConfigureAwait(false);
             }
         }
@@ -190,9 +155,7 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
         lock (_channelLock)
         {
             _channel.Writer.TryComplete();
-            _overflowChannel.Writer.TryComplete();
             _channel = Channel.CreateBounded<T>(_capacity);
-            _overflowChannel = Channel.CreateUnbounded<T>();
         }
 
         _sequenceStore.Dispose();
@@ -202,11 +165,6 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
 
     public bool StartReading(ChannelIncarnation incarnation)
     {
-        // The consumer was requested to stop or reconnect: reading the next messages (e.g. because another partition was assigned) would
-        // skip the failed one. The channels are read again when the consumer is started again, with another processing token.
-        if (incarnation.IsStopRequested)
-            return false;
-
         if (Interlocked.CompareExchange(ref _isReading, 1, 0) == 1)
             return false;
 
@@ -231,6 +189,16 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
         }
 
         return true;
+    }
+
+    /// <summary>
+    ///     Stops the reading for good, without waiting: the reader is canceled and no further message can be written.
+    /// </summary>
+    public void CancelReading()
+    {
+        // The callbacks registered on the token don't run on the calling thread, which can be holding a lock
+        _readCancellationTokenSource.CancelAsync().FireAndForget();
+        Complete();
     }
 
     public async Task StopReadingAsync()
@@ -313,9 +281,9 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
     // The store tells the sequencer whether the reading was canceled, not to start new sequences that would be aborted anyway
     private SequenceStore CreateSequenceStore() => new(_logger, () => IsReadingStopping);
 
-    private (Channel<T> Channel, Channel<T> OverflowChannel) GetChannels()
+    private Channel<T> GetChannel()
     {
         lock (_channelLock)
-            return (_channel, _overflowChannel);
+            return _channel;
     }
 }

@@ -104,20 +104,16 @@ public sealed class OffsetsTracker : IBrokerMessageIdentifiersTracker
     IReadOnlyCollection<IBrokerMessageIdentifier> IBrokerMessageIdentifiersTracker.GetRollbackIdentifiers() => GetRollbackOffSets();
 
     /// <summary>
-    ///     Tracks an assigned partition whose position is unknown, without altering the offsets already tracked for it.
+    ///     Tracks the offset assigned to a partition, replacing the offsets tracked for it. No record is polled yet: only the rollback
+    ///     offset is known.
     /// </summary>
-    /// <remarks>
-    ///     Tracking <see cref="Offset.Unset" /> via <see cref="TrackOffset(KafkaOffset)" /> would instead reset the rollback
-    ///     offset of a tracked partition, since the special offset compares lower than any actual offset.
-    /// </remarks>
-    /// <param name="topicPartition">
-    ///     The partition to be tracked.
+    /// <param name="offset">
+    ///     The assigned offset, which can be a special one (e.g. <see cref="Offset.Unset" />).
     /// </param>
-    internal void TrackPartition(TopicPartition topicPartition)
+    internal void TrackAssignedOffset(TopicPartitionOffset offset)
     {
-        KafkaOffset unset = new(topicPartition, Offset.Unset);
-        _commitOffsets.TryAdd(topicPartition, unset);
-        _rollbackOffsets.TryAdd(topicPartition, unset);
+        _commitOffsets[offset.TopicPartition] = new KafkaOffset(offset.TopicPartition, Offset.Unset);
+        _rollbackOffsets[offset.TopicPartition] = new KafkaOffset(offset);
     }
 
     /// <summary>
@@ -132,31 +128,36 @@ public sealed class OffsetsTracker : IBrokerMessageIdentifiersTracker
     internal KafkaOffset? GetRollbackOffset(TopicPartition topicPartition) => _rollbackOffsets.GetValueOrDefault(topicPartition);
 
     /// <summary>
-    ///     Gets the first uncommitted offset of each partition whose position is ahead of it, i.e. the offsets to seek to
-    ///     in order to consume the discarded records again.
+    ///     Gets the offset assigned to the specified partition, if none of its records was polled yet.
     /// </summary>
+    /// <param name="topicPartition">
+    ///     The partition.
+    /// </param>
     /// <returns>
-    ///     The offsets to seek to.
+    ///     The offset, or <c>null</c> if a record was polled, if the partition isn't tracked or if a special offset was assigned.
     /// </returns>
-    internal IReadOnlyCollection<KafkaOffset> GetReplayOffsets()
-    {
-        List<KafkaOffset> replayOffsets = [];
+    internal KafkaOffset? GetNotPolledOffset(TopicPartition topicPartition) =>
+        _rollbackOffsets.GetValueOrDefault(topicPartition) is { IsSpecial: false } rollbackOffset &&
+        _commitOffsets.GetValueOrDefault(topicPartition) is { IsSpecial: true }
+            ? rollbackOffset
+            : null;
 
-        foreach ((TopicPartition topicPartition, KafkaOffset rollbackOffset) in _rollbackOffsets)
-        {
-            if (rollbackOffset.IsSpecial ||
-                !_commitOffsets.TryGetValue(topicPartition, out KafkaOffset? lastOffset) ||
-                lastOffset.IsSpecial ||
-                rollbackOffset > lastOffset)
-            {
-                continue;
-            }
-
-            replayOffsets.Add(rollbackOffset);
-        }
-
-        return replayOffsets;
-    }
+    /// <summary>
+    ///     Gets the first uncommitted offset of the specified partition, if any of its records was polled but not committed yet, i.e. the
+    ///     offset to seek to in order to consume the discarded records again.
+    /// </summary>
+    /// <param name="topicPartition">
+    ///     The partition.
+    /// </param>
+    /// <returns>
+    ///     The offset to seek to, or <c>null</c> if there is no record to be consumed again.
+    /// </returns>
+    internal KafkaOffset? GetReplayOffset(TopicPartition topicPartition) =>
+        _rollbackOffsets.GetValueOrDefault(topicPartition) is { IsSpecial: false } rollbackOffset &&
+        _commitOffsets.GetValueOrDefault(topicPartition) is { IsSpecial: false } lastOffset &&
+        rollbackOffset <= lastOffset
+            ? rollbackOffset
+            : null;
 
     /// <summary>
     ///     Removes all tracked offsets.

@@ -30,6 +30,7 @@ public class KafkaGroupIdFilterAttributeTests
     public void MustProcess_ShouldFilterByGroupId(string consumerGroupId, bool expectedResult)
     {
         IConfluentConsumerWrapper confluentConsumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
+        confluentConsumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         InboundEnvelope envelope = new(

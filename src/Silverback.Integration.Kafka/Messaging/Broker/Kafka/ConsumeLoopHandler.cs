@@ -4,7 +4,6 @@
 using System;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using Silverback.Diagnostics;
@@ -19,32 +18,19 @@ internal sealed class ConsumeLoopHandler : IDisposable
 
     private readonly ISilverbackLogger _logger;
 
-    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "Life cycle externally handled")]
-    private readonly ConsumerChannelsManager _channelsManager;
-
-    private readonly OffsetsTracker _offsetsTracker;
-
     private readonly System.Threading.Lock _lock = new(); // serializes the loop start and stop
 
     private CancellationTokenSource _cancellationTokenSource = new();
 
     private TaskCompletionSource<bool>? _consumeTaskCompletionSource;
 
-    private TaskCompletionSource<bool>? _pendingPollTaskCompletionSource;
-
     private DateTime _lastSuccessfulConsume = DateTime.UtcNow;
 
     private bool _isDisposed;
 
-    public ConsumeLoopHandler(
-        KafkaConsumer consumer,
-        ConsumerChannelsManager channelsManager,
-        OffsetsTracker offsetsTracker,
-        ISilverbackLogger logger)
+    public ConsumeLoopHandler(KafkaConsumer consumer, ISilverbackLogger logger)
     {
         _consumer = Check.NotNull(consumer);
-        _channelsManager = Check.NotNull(channelsManager);
-        _offsetsTracker = Check.NotNull(offsetsTracker);
         _logger = Check.NotNull(logger);
     }
 
@@ -105,8 +91,8 @@ internal sealed class ConsumeLoopHandler : IDisposable
         {
             stopping = Stopping;
 
-            // Flag the loop as stopped as soon as it is canceled, without waiting for the cancellation callbacks (e.g. of a write
-            // waiting for room in a full channel): a start following a non-blocking stop must create a new loop
+            // Flag the loop as stopped as soon as it is canceled, without waiting for the cancellation callbacks: a start following a
+            // non-blocking stop must create a new loop
             if (IsConsuming)
             {
                 IsConsuming = false;
@@ -126,23 +112,6 @@ internal sealed class ConsumeLoopHandler : IDisposable
         }
 
         await stopping.ConfigureAwait(false);
-    }
-
-    public Task WaitUntilCurrentPollCompletesAsync()
-    {
-        Task stopping = Stopping;
-
-        if (stopping.IsCompleted)
-            return Task.CompletedTask;
-
-        // Joins the wait already pending, if any. The only caller serializes the calls under the assignment lock, but the exchange keeps
-        // the method safe without it.
-        TaskCompletionSource<bool> newCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> completion =
-            Interlocked.CompareExchange(ref _pendingPollTaskCompletionSource, newCompletion, null) ?? newCompletion;
-
-        // Stopping also completes the wait if the last poll finished before this request was registered
-        return Task.WhenAny(completion.Task, stopping);
     }
 
     public void Dispose()
@@ -180,20 +149,16 @@ internal sealed class ConsumeLoopHandler : IDisposable
         // Reset the last successful consume time to avoid false stall detection
         _lastSuccessfulConsume = DateTime.UtcNow;
 
-        // Before polling: read again the partitions whose reader was stopped by the last poll of the previous loop, seek back to consume the
-        // records discarded by the stop again, then resume the partitions paused by a rollback that the stop defeated
-        bool continueConsuming = RestorePartitions(processingToken, cancellationToken);
+        bool continueConsuming = StartReadingAssignment(processingToken, cancellationToken);
 
         while (continueConsuming && !IsStopping(processingToken, cancellationToken))
         {
             continueConsuming = ConsumeOnce(processingToken, cancellationToken);
-            NotifyPollCompleted();
         }
 
         _logger.LogConsumeLoopStopped(_consumer, Id, taskCompletionSource.Task.Id);
 
         taskCompletionSource.TrySetResult(true);
-        NotifyPollCompleted();
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
@@ -201,6 +166,8 @@ internal sealed class ConsumeLoopHandler : IDisposable
     {
         try
         {
+            _consumer.PrepareToPoll();
+
             ConsumeResult<byte[]?, byte[]?>? consumeResult = Consume(_consumer.Client, processingToken, cancellationToken);
 
             if (consumeResult == null)
@@ -209,26 +176,10 @@ internal sealed class ConsumeLoopHandler : IDisposable
             _lastSuccessfulConsume = DateTime.UtcNow;
             _logger.LogConsuming(consumeResult, _consumer);
 
-            // The end of partition is a position, not a record to be consumed again after a restart
-            if (consumeResult.IsPartitionEOF)
-            {
-                _consumer.OnEndOfPartitionPolled(consumeResult.TopicPartition);
-            }
-            else
-            {
-                _offsetsTracker.TrackOffset(consumeResult.TopicPartitionOffset);
-                _consumer.OnRecordPolled(consumeResult.TopicPartitionOffset);
-            }
-
-            _channelsManager.Write(consumeResult, cancellationToken);
+            _consumer.DispatchPolledResult(consumeResult);
         }
         catch (OperationCanceledException ex)
         {
-            _logger.LogConsumingCanceled(_consumer, ex);
-        }
-        catch (ChannelClosedException ex)
-        {
-            // The channel can be closed while a concurrent rollback or rebalance retires it
             _logger.LogConsumingCanceled(_consumer, ex);
         }
         catch (Exception ex)
@@ -241,7 +192,7 @@ internal sealed class ConsumeLoopHandler : IDisposable
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    private bool RestorePartitions(CancellationToken processingToken, CancellationToken cancellationToken)
+    private bool StartReadingAssignment(CancellationToken processingToken, CancellationToken cancellationToken)
     {
         if (IsStopping(processingToken, cancellationToken))
             return true;
@@ -249,8 +200,6 @@ internal sealed class ConsumeLoopHandler : IDisposable
         try
         {
             _consumer.StartReadingAssignment();
-            _consumer.SeekToUncommittedOffsets();
-            _consumer.ResumeRollbackPausedPartitions();
             return true;
         }
         catch (Exception ex)
@@ -266,9 +215,6 @@ internal sealed class ConsumeLoopHandler : IDisposable
             return false;
         }
     }
-
-    // Two loops overlapping on a stop and a start can notify concurrently: the exchange completes the pending wait only once
-    private void NotifyPollCompleted() => Interlocked.Exchange(ref _pendingPollTaskCompletionSource, null)?.TrySetResult(true);
 
     [SuppressMessage("Performance", "CA1848:Use the LoggerMessage delegates", Justification = "Temporary tracing")]
     private ConsumeResult<byte[]?, byte[]?>? Consume(

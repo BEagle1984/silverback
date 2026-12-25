@@ -8,13 +8,16 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Silverback.Configuration;
+using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Consuming.KafkaOffsetStore;
+using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
 using Silverback.Tests.Integration.E2E.TestTypes;
 using Silverback.Tests.Integration.E2E.TestTypes.Logging;
@@ -201,6 +204,198 @@ public partial class BatchProcessingTests
             .ShouldBeEmpty();
 
         await rebalance.WaitAsync(timeout);
+    }
+
+    // The subscriber received only a part of the batch, whatever happens before it returns. The offset of a revoked partition can't be
+    // committed anymore, but it could still be written to the client side offset store.
+    [Theory]
+    [InlineData("stop")]
+    [InlineData("rebalance")]
+    public async Task Batch_ShouldNotBeCommitted_WhenMaxWaitTimeElapsesWhileSubscriberReturnsBecauseOfEnding(string trigger)
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        TimeSpan maxWaitTime = TimeSpan.FromMinutes(1);
+        FakeTimeProvider timeProvider = new();
+        LogEventsCollector logEventsCollector = new();
+        TaskCompletionSource messageReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource[] released =
+        [
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously)
+        ];
+        int batchesCount = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace))
+            .AddSingleton<TimeProvider>(timeProvider)
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1))
+                .AddInMemoryKafkaOffsetStore())
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .CommitOffsetEach(1)
+                    .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory())
+                    .Consume<BinaryMessage>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .EnableBatchProcessing(10, maxWaitTime))))
+            .AddDelegateSubscriber<IAsyncEnumerable<IInboundEnvelope<BinaryMessage>>>(HandleBatchAsync));
+
+        async Task HandleBatchAsync(IAsyncEnumerable<IInboundEnvelope<BinaryMessage>> batch)
+        {
+            int batchIndex = Interlocked.Increment(ref batchesCount) - 1;
+
+            await foreach (IInboundEnvelope<BinaryMessage> envelope in batch)
+            {
+                if (envelope.GetKafkaOffset().Offset != 1)
+                    continue;
+
+                messageReceived.TrySetResult();
+                await released[batchIndex].Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+                return;
+            }
+        }
+
+        bool IsMaxWaitTimeEnforced() =>
+            logEventsCollector.ContainsSequenceCompleting("BatchSequence") ||
+            logEventsCollector.Contains(IntegrationLogEvents.Tracing.EventId, "Aborting BatchSequence ");
+
+        KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+        IKafkaOffsetStore offsetStore = Host.ServiceProvider
+            .GetRequiredService<IKafkaOffsetStoreFactory>()
+            .GetStore(consumer.Configuration.ClientSideOffsetStore!, Host.ServiceProvider);
+        IProducer producer = GetPartitionProducer(0);
+
+        try
+        {
+            await producer.RawProduceAsync(Chunk);
+            await producer.RawProduceAsync(Chunk);
+            await messageReceived.Task.WaitAsync(timeout);
+
+            Task stop = Task.CompletedTask;
+
+            if (trigger == "stop")
+                stop = consumer.StopAsync().AsTask();
+            else
+                DefaultConsumerGroup.Rebalance();
+
+            await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsChannelStopping, timeout);
+            logEventsCollector.ContainsChannelStopping().ShouldBeTrue();
+            IsMaxWaitTimeEnforced().ShouldBeFalse();
+
+            timeProvider.Advance(maxWaitTime);
+            await AsyncTestingUtil.WaitAsync(IsMaxWaitTimeEnforced, timeout);
+            IsMaxWaitTimeEnforced().ShouldBeTrue();
+            released[0].SetResult();
+            await stop.WaitAsync(timeout);
+
+            if (trigger == "stop")
+                await consumer.StartAsync();
+
+            // The messages are consumed again only once the first batch is over. The second batch is held, for its offsets not to be stored
+            // before the checks.
+            await AsyncTestingUtil.WaitAsync(() => batchesCount == 2, timeout);
+            logEventsCollector.GetStoredKafkaOffsets().ShouldBeEmpty();
+            offsetStore.GetStoredOffsets(DefaultGroupId).ShouldBeEmpty();
+            DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(0);
+            batchesCount.ShouldBe(2);
+
+            released[1].SetResult();
+            await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
+        }
+        finally
+        {
+            Array.ForEach(released, source => source.TrySetResult());
+        }
+
+        batchesCount.ShouldBe(2);
+        offsetStore.GetStoredOffsets(DefaultGroupId).ShouldHaveSingleItem().Offset.Value.ShouldBe(1);
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(2);
+    }
+
+    // The batch is closed by its max wait time and still being processed when the next message is rolled back to be retried
+    [Fact]
+    public async Task Batch_ShouldBeConsumedAgain_WhenItsRollbackFailsWhileFollowingMessageIsRolledBack()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        LogEventsCollector logEventsCollector = new();
+        TaskCompletionSource batchReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource batchReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TestingCollection<long> processedOffsets = [];
+        int batchesCount = 0;
+        int failuresCount = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace))
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .CommitOffsetEach(1)
+                    .Consume<BinaryMessage>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .EnableBatchProcessing(10, TimeSpan.FromMilliseconds(300))
+                        .OnError(policy => policy.Retry(1).ThenSkip()))))
+            .AddDelegateSubscriber<IAsyncEnumerable<IInboundEnvelope<BinaryMessage>>, ISilverbackContext>(HandleBatchAsync)
+            .AddSingletonBrokerBehavior(
+                new DelegateConsumerBehavior(
+                    BrokerBehaviorsSortIndexes.Consumer.RawSequencer - 1,
+                    async (context, next, cancellationToken) =>
+                    {
+                        if (context.Envelope.Headers.Contains(FailingMessageConsumerBehavior.HeaderName))
+                        {
+                            Interlocked.Increment(ref failuresCount);
+                            throw new InvalidOperationException("Retry!");
+                        }
+
+                        await next(context, cancellationToken);
+                    })));
+
+        async Task HandleBatchAsync(IAsyncEnumerable<IInboundEnvelope<BinaryMessage>> batch, ISilverbackContext context)
+        {
+            List<long> batchOffsets = [];
+
+            await foreach (IInboundEnvelope<BinaryMessage> envelope in batch)
+            {
+                batchOffsets.Add(envelope.GetKafkaOffset().Offset.Value);
+            }
+
+            if (Interlocked.Increment(ref batchesCount) > 1)
+            {
+                batchOffsets.ForEach(processedOffsets.Add);
+                return;
+            }
+
+            context.GetConsumerPipelineContext().TransactionManager.Aborting.AddHandler(_ =>
+                throw new InvalidOperationException("Rollback failed."));
+
+            batchReady.SetResult();
+            await batchReleased.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            throw new OperationCanceledException("Canceled.");
+        }
+
+        IProducer producer = GetPartitionProducer(0);
+        await producer.RawProduceAsync(Chunk);
+        await batchReady.Task.WaitAsync(timeout);
+        await producer.RawProduceAsync(Chunk, [new MessageHeader(FailingMessageConsumerBehavior.HeaderName, "true")]);
+        await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsChannelStopping, timeout);
+        logEventsCollector.ContainsChannelStopping().ShouldBeTrue();
+        batchReleased.SetResult();
+
+        // Commits the skipped message too
+        await producer.RawProduceAsync(Chunk);
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
+
+        processedOffsets.ShouldBe([0, 2]);
+        failuresCount.ShouldBe(2);
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
     }
 
     private static void ConfigureCanceledBatchConsumer(KafkaConsumerConfigurationBuilder consumer) => consumer

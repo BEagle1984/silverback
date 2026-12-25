@@ -69,6 +69,8 @@ public interface IConsumer
     ///     messages consumed before are processed, the client is disconnected, or connected again and the consumer started.
     ///     When called by the code processing the messages (e.g. a subscriber), the method doesn't wait and a failure is only logged, as
     ///     for <see cref="StopAsync(bool)" />.
+    ///     The method doesn't wait for the messages still being processed after a <see cref="StopAsync(bool)" /> that didn't wait for them.
+    ///     With Kafka, their partitions are consumed again only once they're processed, or all the partitions if they're processed together.
     /// </remarks>
     /// <returns>
     ///     A <see cref="ValueTask" /> representing the asynchronous operation.

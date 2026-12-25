@@ -8,6 +8,7 @@ using System.Reactive.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
@@ -16,6 +17,7 @@ using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Messages;
 using Silverback.Tests.Integration.E2E.TestTypes;
+using Silverback.Tests.Integration.E2E.TestTypes.Logging;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
 using Xunit;
 
@@ -528,14 +530,14 @@ public partial class StreamingTests
     [Fact]
     public async Task Streaming_ShouldNotStartNewStream_WhenMessageIsConsumedWhileHandlingErrorThrownWhileNoMessageIsPushed()
     {
+        LogEventsCollector logEventsCollector = new();
         int subscriberCallsCount = 0;
 
-        // Keep handling the error until the next message disconnects the consumer
-        StopCallback callback = new(() => AsyncTestingUtil.WaitAsync(() =>
-            Helper.GetConsumerForEndpoint(DefaultTopicName).Client.Status == ClientStatus.Disconnected));
+        // Keep handling the error until the next message stops the consumer, which is disconnected only once the error is handled
+        StopCallback callback = new(() => AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsChannelStopping));
 
         await Host.ConfigureServicesAndRunAsync(services => services
-            .AddLogging()
+            .AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace))
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options
                 .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))

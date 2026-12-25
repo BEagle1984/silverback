@@ -33,6 +33,8 @@ public class ConsumeLoopHandlerTests
 
     private const string ConsumeLoopHandlerDisposingEventName = "Silverback.Integration.Kafka_Tracing_ConsumeLoopHandlerDisposing";
 
+    private const string PolledMessageDroppedEventName = "Silverback.Integration.Kafka_Tracing_PolledMessageDropped";
+
     private const string ConsumerReconnectTriggeredEventName = "Silverback.Integration_Tracing_ConsumerReconnectTriggered";
 
     private const string ConsumerReconnectIgnoredEventName = "Silverback.Integration_Tracing_ConsumerReconnectIgnored";
@@ -85,47 +87,6 @@ public class ConsumeLoopHandlerTests
         (ChannelIncarnation? currentIncarnation, Activity? currentActivity) = await poll.Task.WaitAsync(Timeout);
         currentIncarnation.ShouldBeNull();
         currentActivity.ShouldBeNull();
-    }
-
-    [Fact]
-    public void WaitUntilCurrentPollCompletesAsync_ShouldReturnCompletedTask_WhenNotConsuming()
-    {
-        using LoopFixture fixture = new();
-
-        Task result = fixture.Handler.WaitUntilCurrentPollCompletesAsync();
-
-        result.ShouldBeSameAs(Task.CompletedTask);
-    }
-
-    [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The poll is released before the event is disposed.")]
-    public async Task WaitUntilCurrentPollCompletesAsync_ShouldCompleteAllWaits_WhenPendingPollCompletes()
-    {
-        using LoopFixture fixture = new();
-        await fixture.StartConsumerWithBlockedPollAsync();
-        TaskCompletionSource<bool> pollEntered = NewSignal();
-        using ManualResetEventSlim releasePoll = new();
-        fixture.EnqueuePoll(() =>
-        {
-            pollEntered.TrySetResult(true);
-            releasePoll.Wait(Timeout);
-
-            return null;
-        });
-
-        fixture.Handler.Start();
-        await pollEntered.Task.WaitAsync(Timeout);
-
-        Task firstWait = fixture.Handler.WaitUntilCurrentPollCompletesAsync();
-        Task secondWait = fixture.Handler.WaitUntilCurrentPollCompletesAsync();
-
-        firstWait.IsCompleted.ShouldBeFalse();
-        secondWait.IsCompleted.ShouldBeFalse();
-
-        releasePoll.Set();
-
-        await Task.WhenAll(firstWait, secondWait).WaitAsync(Timeout);
-        fixture.Handler.IsConsuming.ShouldBeTrue();
     }
 
     [Fact]
@@ -256,9 +217,10 @@ public class ConsumeLoopHandlerTests
             pollStarted.TrySetResult(true);
             releasePoll.Wait(Timeout);
 
-            // Without topic, to fail while tracking its offset
-            return new ConsumeResult<byte[]?, byte[]?>();
+            // Of a partition that isn't assigned, to fail while logging that it's dropped
+            return new ConsumeResult<byte[]?, byte[]?> { TopicPartitionOffset = new TopicPartitionOffset("topic", 0, 0) };
         });
+        fixture.Logger.FailingEventName = PolledMessageDroppedEventName;
         await fixture.StartConsumerAsync();
 
         try
@@ -288,7 +250,7 @@ public class ConsumeLoopHandlerTests
 
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The poll completes before the disposal")]
-    public async Task Start_ShouldNotRestorePartitions_WhenStopIsRequestedWhileWaitingForPreviousLoop()
+    public async Task Start_ShouldNotReadAssignment_WhenStopIsRequestedWhileWaitingForPreviousLoop()
     {
         using LoopFixture fixture = new();
         using ManualResetEventSlim releasePoll = new();
@@ -300,7 +262,7 @@ public class ConsumeLoopHandlerTests
             await polling.WaitAsync(Timeout);
             await fixture.RestartConsumerAsync();
 
-            // Not read by the start, but it would be read when restoring the partitions
+            // It would be read before the first poll of the new loop
             fixture.Consumer.ResetAssignment([new TopicPartition("topic", 0)]);
 
             // The state of an accepted stop request that isn't carried out yet
@@ -414,9 +376,7 @@ public class ConsumeLoopHandlerTests
 
     private sealed class LoopFixture : IDisposable
     {
-        private readonly BlockingCollection<Func<ConsumeResult<byte[]?, byte[]?>?>> _polls = [];
-
-        private readonly ConsumerChannelsManager _channels;
+        private readonly ScriptedPolls _polls = new();
 
         private readonly ManualResetEventSlim _releaseConsumerPoll = new();
 
@@ -427,6 +387,7 @@ public class ConsumeLoopHandlerTests
         public LoopFixture(bool enableAutoRecovery = true, TimeSpan? stallDetectionThreshold = null)
         {
             Client = Substitute.For<IConfluentConsumerWrapper>();
+            Client.Initializing.Returns(new AsyncEvent<BrokerClient>());
             Client.Initialized.Returns(new AsyncEvent<BrokerClient>());
             Client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
             Client.Status.Returns(ClientStatus.Initialized);
@@ -435,7 +396,7 @@ public class ConsumeLoopHandlerTests
             {
                 Interlocked.Increment(ref _pollsCount);
 
-                return _polls.TryTake(out Func<ConsumeResult<byte[]?, byte[]?>?>? poll, call.Arg<TimeSpan>()) ? poll() : null;
+                return _polls.Consume(call.Arg<TimeSpan>());
             });
 
             Client.DisconnectAsync().Returns(_ =>
@@ -451,8 +412,6 @@ public class ConsumeLoopHandlerTests
 
                 return ValueTask.CompletedTask;
             });
-
-            IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
 
             Consumer = new TestKafkaConsumer(
                 "consumer",
@@ -472,13 +431,12 @@ public class ConsumeLoopHandlerTests
                     ])
                 },
                 Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
-                callbacksInvoker,
+                Substitute.For<IBrokerClientCallbacksInvoker>(),
                 Substitute.For<IKafkaOffsetStoreFactory>(),
                 ServiceProviderHelper.GetSubstitute(),
                 Logger);
 
-            _channels = new ConsumerChannelsManager(Consumer, callbacksInvoker, Logger);
-            Handler = new ConsumeLoopHandler(Consumer, _channels, new OffsetsTracker(), Logger);
+            Handler = new ConsumeLoopHandler(Consumer, Logger);
         }
 
         public IConfluentConsumerWrapper Client { get; }
@@ -543,7 +501,6 @@ public class ConsumeLoopHandlerTests
         {
             _releaseConsumerPoll.Set();
             Handler.Dispose();
-            _channels.Dispose();
             Consumer.Dispose();
             _polls.Dispose();
             _releaseConsumerPoll.Dispose();
@@ -555,6 +512,8 @@ public class ConsumeLoopHandlerTests
         private readonly ConcurrentQueue<(string? EventName, Exception? Exception)> _entries = new();
 
         public ILogger InnerLogger => this;
+
+        public string? FailingEventName { get; set; }
 
         public int Count(string? eventName) => _entries.Count(entry => entry.EventName == eventName);
 
@@ -568,7 +527,17 @@ public class ConsumeLoopHandlerTests
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull => null;
 
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
             _entries.Enqueue((eventId.Name, exception));
+
+            if (eventId.Name == FailingEventName)
+                throw new InvalidOperationException("The logger failed.");
+        }
     }
 }

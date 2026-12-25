@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
+using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Kafka;
@@ -104,9 +105,8 @@ public partial class KafkaConsumerTests
             PartitionChannel channel = harness.GetChannel(0);
             harness.Consumer.CancelProcessingTokenForTest();
             releaseProcessing.TrySetResult(true);
-            await channel.ReadTask.WaitAsync(Timeout);
+            await LifecycleHarness.WaitUntilAsync(() => channel.ReadTask.IsCompleted);
 
-            channel.ReadCancellationToken.IsCancellationRequested.ShouldBeFalse();
             harness.IsPartitionCaughtUp(0).ShouldBeFalse();
         }
         finally
@@ -284,10 +284,9 @@ public partial class KafkaConsumerTests
                     harness.Consumer.StopAsync(false).AsTask().Wait(Timeout).ShouldBeTrue();
                     break;
                 case "restart":
-                    // The non-blocking stop and the start replace the channel whose reader is still running
+                    // The channel is replaced once its reader, which is still running, exits
                     harness.Consumer.StopAsync(false).AsTask().Wait(Timeout).ShouldBeTrue();
                     harness.Consumer.StartAsync().AsTask().Wait(Timeout).ShouldBeTrue();
-                    SpinWait.SpinUntil(() => harness.Resumes.Contains(PipelineHarness.Partition0), Timeout).ShouldBeTrue();
                     break;
                 case "rollback":
                     harness.Consumer.RollbackAsync(offset).AsTask().Wait(Timeout).ShouldBeTrue();
@@ -354,6 +353,135 @@ public partial class KafkaConsumerTests
         await harness.Disconnected.Task.WaitAsync(Timeout);
 
         harness.CountPauses(PipelineHarness.Partition0).ShouldBe(2);
+        harness.Errors.ShouldBeEmpty();
+    }
+
+    // The client doesn't report the end of the partition again, unless the next start seeks it
+    [Theory]
+    [InlineData(CatchUpMode.KeepConsuming, true, true)]
+    [InlineData(CatchUpMode.KeepConsuming, true, false)]
+    [InlineData(CatchUpMode.KeepConsuming, false, true)]
+    [InlineData(CatchUpMode.KeepConsuming, false, false)]
+    [InlineData(CatchUpMode.Disconnect, true, true)]
+    [InlineData(CatchUpMode.Disconnect, true, false)]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task WaitUntilCaughtUpAsync_ShouldComplete_WhenEndOfPartitionIsPolledWhileStopping(
+        CatchUpMode mode,
+        bool isIndependent,
+        bool isCommittedBeforeStop)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            CatchUpMode = mode,
+            ProcessPartitionsIndependently = isIndependent
+        });
+        TaskCompletionSource<bool> disconnected = NewSignal();
+        harness.Client.DisconnectAsync().Returns(_ =>
+        {
+            disconnected.TrySetResult(true);
+
+            return ValueTask.CompletedTask;
+        });
+        Gate processing = isCommittedBeforeStop ? new Gate() : HoldFirstDelivery(harness, 0, 0);
+        await harness.StartAsync(0);
+        await harness.DeliverAsync((0, 0));
+
+        if (isCommittedBeforeStop)
+            await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
+        else
+            await processing.Started.Task.WaitAsync(Timeout);
+
+        Gate poll = new();
+        Task pendingPoll = harness.PollAsync(() =>
+        {
+            poll.Started.TrySetResult(true);
+            poll.Release.Task.Wait(Timeout).ShouldBeTrue();
+
+            return CreatePolledResult(0, 1, true);
+        });
+
+        try
+        {
+            await poll.Started.Task.WaitAsync(Timeout);
+            await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+        }
+        finally
+        {
+            poll.Release.TrySetResult(true);
+            processing.Release.TrySetResult(true);
+        }
+
+        await pendingPoll;
+        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
+        harness.IsPartitionCaughtUp(0).ShouldBe(isCommittedBeforeStop);
+
+        await harness.StartAgainAsync();
+
+        if (!isCommittedBeforeStop)
+        {
+            harness.Seeks.ShouldBe([ToOffset(0, 0)]);
+            await harness.DeliverAsync((0, 0));
+        }
+
+        await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
+
+        if (mode == CatchUpMode.Disconnect)
+            await disconnected.Task.WaitAsync(Timeout);
+
+        harness.Stored.ShouldBe([ToOffset(0, 1)]);
+        harness.Errors.ShouldBeEmpty();
+    }
+
+    // The end that was returned already when the partition is sought back is read ahead of the records to be consumed again
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EndOfPartition_ShouldNotCompleteCatchUp_WhenPartitionIsSoughtBackAfterChannelWasStartedDuringPoll(bool isIndependent)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            CatchUpMode = CatchUpMode.KeepConsuming,
+            ProcessPartitionsIndependently = isIndependent
+        });
+        Gate processing = HoldFirstDelivery(harness, 0, 1);
+        await harness.StartAsync(0);
+        await harness.DeliverAsync((0, 0), (0, 1));
+        await harness.DeliverEndOfPartitionAsync(0, 2);
+        await processing.Started.Task.WaitAsync(Timeout);
+
+        Gate poll = new();
+        Task pendingPoll = harness.PollAsync(() =>
+        {
+            poll.Started.TrySetResult(true);
+            poll.Release.Task.Wait(Timeout).ShouldBeTrue();
+
+            return CreatePolledResult(0, 2, true);
+        });
+
+        try
+        {
+            await poll.Started.Task.WaitAsync(Timeout);
+            await harness.Consumer.RollbackAsync(harness.Handled.Last());
+            processing.Release.TrySetResult(true);
+            await LifecycleHarness.WaitUntilAsync(() => !harness.Resumes.IsEmpty);
+            harness.Consumer.Seek(ToOffset(0, 0));
+        }
+        finally
+        {
+            processing.Release.TrySetResult(true);
+            poll.Release.TrySetResult(true);
+        }
+
+        await pendingPoll;
+        await harness.DeliverAsync((0, 0));
+        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 2);
+
+        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+
+        await harness.DeliverAsync((0, 1));
+        await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
+
+        harness.Stored.ShouldBe([ToOffset(0, 1), ToOffset(0, 1), ToOffset(0, 2)]);
         harness.Errors.ShouldBeEmpty();
     }
 

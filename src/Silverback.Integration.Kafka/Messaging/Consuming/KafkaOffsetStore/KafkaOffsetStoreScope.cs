@@ -54,7 +54,8 @@ public sealed class KafkaOffsetStoreScope
     /// <remarks>
     ///     Like the consumer commit, the offsets lower than the ones already committed (e.g., of an incomplete chunked message still being
     ///     aborted by its timeout when the next message is committed) and the offsets of the partitions being rolled back (which may be
-    ///     rolled back to a preceding message) aren't stored. Unlike the consumer commit, the offsets are stored even if the partition was
+    ///     rolled back to a preceding message) aren't stored. If the consumer is stopped before the partition is consumed again, the offsets
+    ///     preceding the rolled back message are stored. Unlike the consumer commit, the offsets are stored even if the partition was
     ///     revoked while the message was being processed: the message was processed and the offsets are stored atomically with the changes
     ///     done by the subscriber, so that it isn't processed again after the partition is assigned again.
     /// </remarks>
@@ -113,8 +114,9 @@ public sealed class KafkaOffsetStoreScope
 
     // Like the consumer commit, the offsets lower than the committed ones aren't stored (unless the partition was sought via Seek since
     // it was assigned), so that the stored offsets don't move back (e.g., when the next message is committed while an incomplete chunked
-    // message is still being aborted by its timeout), and the offsets of the partitions being rolled back are never stored, since the
-    // rollback may seek back to a preceding message. The offsets of the revoked partitions are stored only by the subscriber's storage
+    // message is still being aborted by its timeout), and the offsets of the partitions being rolled back aren't stored, since the
+    // rollback may seek back to a preceding message, except the ones preceding the rolled back message if the consumer is stopped
+    // meanwhile. The offsets of the revoked partitions are stored only by the subscriber's storage
     // transaction (and the commit), which stores the processed messages atomically with their changes; like the consumer commit, the skip
     // doesn't store them, so that they're consumed again. The offsets are filtered right before each store, since the committed offsets and
     // the assignment change in the meantime.

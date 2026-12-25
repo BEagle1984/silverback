@@ -166,32 +166,69 @@ public class OffsetsTrackerTests
     }
 
     [Fact]
-    public void TrackPartition_ShouldTrackUnsetOffset_WhenPartitionIsNotTracked()
+    public void TrackAssignedOffset_ShouldTrackPositionWithoutPolledRecords()
     {
         OffsetsTracker tracker = new();
 
-        tracker.TrackPartition(new TopicPartition("topic", 1));
+        tracker.TrackAssignedOffset(new TopicPartitionOffset("topic", 1, 2));
 
-        tracker.GetRollbackOffSets().ShouldBe([new KafkaOffset("topic", 1, Offset.Unset)]);
+        tracker.GetRollbackOffSets().ShouldBe([new KafkaOffset("topic", 1, 2)]);
         tracker.GetCommitOffsets().ShouldBe([new KafkaOffset("topic", 1, Offset.Unset)]);
     }
 
     [Fact]
-    public void TrackPartition_ShouldKeepTrackedOffsets_WhenPartitionIsAlreadyTracked()
+    public void TrackAssignedOffset_ShouldReplaceTrackedOffsets()
     {
         OffsetsTracker tracker = new();
 
         tracker.TrackOffset(new KafkaOffset("topic", 1, 2));
         tracker.TrackOffset(new KafkaOffset("topic", 1, 3));
 
-        tracker.TrackPartition(new TopicPartition("topic", 1));
+        tracker.TrackAssignedOffset(new TopicPartitionOffset("topic", 1, 7));
 
-        tracker.GetRollbackOffSets().ShouldBe([new KafkaOffset("topic", 1, 2)]);
-        tracker.GetCommitOffsets().ShouldBe([new KafkaOffset("topic", 1, 3)]);
+        tracker.GetRollbackOffSets().ShouldBe([new KafkaOffset("topic", 1, 7)]);
+        tracker.GetCommitOffsets().ShouldBe([new KafkaOffset("topic", 1, Offset.Unset)]);
     }
 
     [Fact]
-    public void GetReplayOffsets_ShouldReturnFirstUncommittedOffset()
+    public void GetNotPolledOffset_ShouldReturnAssignedOffset_WhenNoRecordIsPolled()
+    {
+        OffsetsTracker tracker = new();
+
+        tracker.TrackAssignedOffset(new TopicPartitionOffset("topic", 1, 2));
+
+        tracker.GetNotPolledOffset(new TopicPartition("topic", 1)).ShouldBe(new KafkaOffset("topic", 1, 2));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GetNotPolledOffset_ShouldReturnNull_WhenRecordIsPolled(bool isCommitted)
+    {
+        OffsetsTracker tracker = new();
+
+        tracker.TrackAssignedOffset(new TopicPartitionOffset("topic", 1, 2));
+        tracker.TrackOffset(new KafkaOffset("topic", 1, 2));
+
+        if (isCommitted)
+            tracker.Commit(new KafkaOffset("topic", 1, 2));
+
+        tracker.GetNotPolledOffset(new TopicPartition("topic", 1)).ShouldBeNull();
+    }
+
+    [Fact]
+    public void GetNotPolledOffset_ShouldReturnNull_WhenSpecialOffsetIsAssignedOrPartitionIsNotTracked()
+    {
+        OffsetsTracker tracker = new();
+
+        tracker.TrackAssignedOffset(new TopicPartitionOffset("topic", 1, Offset.End));
+
+        tracker.GetNotPolledOffset(new TopicPartition("topic", 1)).ShouldBeNull();
+        tracker.GetNotPolledOffset(new TopicPartition("topic", 2)).ShouldBeNull();
+    }
+
+    [Fact]
+    public void GetReplayOffset_ShouldReturnFirstUncommittedOffset()
     {
         OffsetsTracker tracker = new();
 
@@ -200,14 +237,16 @@ public class OffsetsTrackerTests
             tracker.TrackOffset(new KafkaOffset("topic", 1, offset));
         }
 
+        tracker.TrackOffset(new KafkaOffset("topic", 2, 7));
         tracker.Commit(new KafkaOffset("topic", 1, 0));
         tracker.Commit(new KafkaOffset("topic", 1, 1));
 
-        tracker.GetReplayOffsets().ShouldBe([new KafkaOffset("topic", 1, 2)]);
+        tracker.GetReplayOffset(new TopicPartition("topic", 1)).ShouldBe(new KafkaOffset("topic", 1, 2));
+        tracker.GetReplayOffset(new TopicPartition("topic", 2)).ShouldBe(new KafkaOffset("topic", 2, 7));
     }
 
     [Fact]
-    public void GetReplayOffsets_ShouldReturnNothing_WhenAllTrackedOffsetsAreCommitted()
+    public void GetReplayOffset_ShouldReturnNull_WhenAllTrackedOffsetsAreCommitted()
     {
         OffsetsTracker tracker = new();
 
@@ -217,41 +256,20 @@ public class OffsetsTrackerTests
             tracker.Commit(new KafkaOffset("topic", 1, offset));
         }
 
-        tracker.GetReplayOffsets().ShouldBeEmpty();
+        tracker.GetReplayOffset(new TopicPartition("topic", 1)).ShouldBeNull();
     }
 
     [Fact]
-    public void GetReplayOffsets_ShouldSkipPartition_WhenOnlySpecialOffsetIsTracked()
+    public void GetReplayOffset_ShouldReturnNull_WhenNoRecordIsPolled()
     {
         OffsetsTracker tracker = new();
 
-        tracker.TrackPartition(new TopicPartition("topic", 1));
+        tracker.TrackAssignedOffset(new TopicPartitionOffset("topic", 1, 2));
         tracker.TrackOffset(new KafkaOffset("topic", 2, Offset.End));
 
-        tracker.GetReplayOffsets().ShouldBeEmpty();
-    }
-
-    [Fact]
-    public void GetReplayOffsets_ShouldReturnOffsetPerPartition()
-    {
-        OffsetsTracker tracker = new();
-
-        tracker.TrackOffset(new KafkaOffset("topic", 1, 2));
-        tracker.TrackOffset(new KafkaOffset("topic", 1, 3));
-        tracker.TrackOffset(new KafkaOffset("topic", 2, 4));
-        tracker.TrackOffset(new KafkaOffset("topic", 2, 5));
-        tracker.TrackOffset(new KafkaOffset("topic", 3, 6));
-        tracker.TrackPartition(new TopicPartition("topic", 4));
-
-        tracker.Commit(new KafkaOffset("topic", 2, 4));
-        tracker.Commit(new KafkaOffset("topic", 3, 6));
-
-        tracker.GetReplayOffsets().ShouldBe(
-            [
-                new KafkaOffset("topic", 1, 2),
-                new KafkaOffset("topic", 2, 5)
-            ],
-            true);
+        tracker.GetReplayOffset(new TopicPartition("topic", 1)).ShouldBeNull();
+        tracker.GetReplayOffset(new TopicPartition("topic", 2)).ShouldBeNull();
+        tracker.GetReplayOffset(new TopicPartition("topic", 3)).ShouldBeNull();
     }
 
     [Fact]
@@ -261,13 +279,14 @@ public class OffsetsTrackerTests
 
         tracker.TrackOffset(new KafkaOffset("topic", 1, 2));
         tracker.TrackOffset(new KafkaOffset("topic", 2, 4));
-        tracker.TrackPartition(new TopicPartition("topic", 3));
+        tracker.TrackAssignedOffset(new TopicPartitionOffset("topic", 3, 6));
 
         tracker.Clear();
 
         tracker.GetRollbackOffSets().ShouldBeEmpty();
         tracker.GetCommitOffsets().ShouldBeEmpty();
-        tracker.GetReplayOffsets().ShouldBeEmpty();
+        tracker.GetReplayOffset(new TopicPartition("topic", 1)).ShouldBeNull();
+        tracker.GetNotPolledOffset(new TopicPartition("topic", 3)).ShouldBeNull();
     }
 
     [Fact]

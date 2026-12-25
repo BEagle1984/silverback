@@ -361,6 +361,9 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         {
             _currentOffsets[offset.TopicPartition] = offset;
 
+            // Like librdkafka, which reports the end of the partition again after a seek
+            _lastEofOffsets.Remove(offset.TopicPartition);
+
             lock (_offsetsLock)
             {
                 // Reset processing progress without making the seek offset eligible for commit
@@ -379,9 +382,20 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
     public void Resume(IEnumerable<TopicPartition> partitions)
     {
+        TopicPartition[] resumedPartitions;
+
         lock (_pausedPartitionsLock)
         {
-            _pausedPartitions.ExceptWith(partitions);
+            resumedPartitions = [.. partitions.Where(_pausedPartitions.Remove)];
+        }
+
+        // Like librdkafka, which reports the end of the partition again when it's resumed, but only if it was paused
+        lock (_assignmentStateLock)
+        {
+            foreach (TopicPartition partition in resumedPartitions)
+            {
+                _lastEofOffsets.Remove(partition);
+            }
         }
     }
 

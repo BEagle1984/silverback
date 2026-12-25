@@ -246,7 +246,7 @@ public class CatchUpTrackerTests
     {
         CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
         tracker.AddPartitions([Partition0]);
-        _offsetsTracker.TrackPartition(Partition0);
+        _offsetsTracker.TrackAssignedOffset(new TopicPartitionOffset(Partition0, Offset.Unset));
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
 
         (bool isEndReached, CatchUpTracker.CaughtUpNotification? notification) = tracker.OnEndOfPartitionPolled(Partition0);

@@ -47,6 +47,7 @@ public class KafkaTransactionTests
         transaction.Begin();
 
         IConfluentConsumerWrapper confluentConsumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
+        confluentConsumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         KafkaConsumer consumer = new(
@@ -87,6 +88,7 @@ public class KafkaTransactionTests
         transaction.Begin();
 
         IConfluentConsumerWrapper confluentConsumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
+        confluentConsumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         KafkaConsumer consumer = new(
@@ -137,6 +139,7 @@ public class KafkaTransactionTests
         transaction.Begin();
 
         IConfluentConsumerWrapper confluentConsumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
+        confluentConsumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         KafkaConsumer consumer = new(

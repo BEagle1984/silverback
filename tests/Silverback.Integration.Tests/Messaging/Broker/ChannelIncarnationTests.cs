@@ -140,6 +140,32 @@ public class ChannelIncarnationTests
     }
 
     [Fact]
+    public async Task Dead_ShouldCompleteOnlyOnceLastTaskIsCompleted()
+    {
+        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
+        TaskCompletionSource releaseLoop = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseTask = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? task = null;
+        incarnation.Dead.IsCompleted.ShouldBeFalse();
+
+        // The loop starts the other tasks, e.g. the processing of a batch
+        Task loop = incarnation.RunAsync(async () =>
+        {
+            await releaseLoop.Task;
+            task = incarnation.RunAsync(() => releaseTask.Task);
+        });
+        releaseLoop.SetResult();
+        await loop.WaitAsync(Timeout);
+        incarnation.Dead.IsCompleted.ShouldBeFalse();
+
+        releaseTask.SetException(new InvalidOperationException("test"));
+
+        await incarnation.Dead.WaitAsync(Timeout);
+        incarnation.HasPendingTasks.ShouldBeFalse();
+        task.ShouldNotBeNull().IsFaulted.ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task GetCallingProcessing_ShouldReturnLiveIncarnationOfConsumerUsingClientOnly()
     {
         IConsumer consumer = CreateConsumer();
@@ -300,6 +326,21 @@ public class ChannelIncarnationTests
         consumer.DidNotReceive().RequestReconnect(Arg.Any<CancellationToken>());
 
         // The consumer cancels the processing, if it accepts the request
+        incarnation.IsStopRequested.ShouldBeFalse();
+        processingTokenSource.Cancel();
+        incarnation.IsStopRequested.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void RequestStop_ShouldForwardRequestWithSpecifiedProcessingToken()
+    {
+        using CancellationTokenSource processingTokenSource = new();
+        RequestHandlingConsumer consumer = Substitute.For<RequestHandlingConsumer>();
+        ChannelIncarnation incarnation = new(consumer, processingTokenSource.Token);
+
+        incarnation.RequestStop();
+
+        consumer.Received(1).RequestStop(null, processingTokenSource.Token);
         incarnation.IsStopRequested.ShouldBeFalse();
         processingTokenSource.Cancel();
         incarnation.IsStopRequested.ShouldBeTrue();

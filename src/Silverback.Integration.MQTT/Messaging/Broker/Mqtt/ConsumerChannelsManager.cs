@@ -7,7 +7,6 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
-using System.Threading.Channels;
 using System.Threading.Tasks;
 using MQTTnet;
 using MQTTnet.Packets;
@@ -410,14 +409,8 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
 
         eventArgs.AutoAcknowledge = false;
 
-        try
-        {
-            await channel.WriteAsync(receivedMessage, CancellationToken.None).ConfigureAwait(false);
-        }
-        catch (ChannelClosedException)
-        {
-            // Disconnecting closes the buffer to release the native receive callback without acknowledging the delivery
+        // Disconnecting closes the buffer to release the native receive callback without acknowledging the delivery
+        if (!await channel.WriteAsync(receivedMessage).ConfigureAwait(false))
             eventArgs.ProcessingFailed = true;
-        }
     }
 }

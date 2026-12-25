@@ -432,6 +432,51 @@ public partial class ConsumerTests
         consumer.StartedAndNotStopping.ShouldBeTrue();
     }
 
+    // E.g. a start failing once some channels are already being read
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited before the disposal")]
+    public async Task StartAsync_ShouldStopReadingBeforeCancelingSubscribers_WhenStartFails(bool isStopFailing)
+    {
+        CancellationTokenCapturingBehavior behavior = new();
+        using TestConsumer consumer = CreateConsumer(behavior);
+        List<string> events = [];
+        consumer.StartCoreCallback = () =>
+        {
+            consumer.ConsumeAsync().AsTask().Wait(Timeout).ShouldBeTrue();
+            throw new InvalidOperationException("Start failed");
+        };
+        consumer.StopCoreCallback = () =>
+        {
+            events.Add($"stop reading, processing: {!consumer.ProcessingToken.IsCancellationRequested}, " +
+                       $"subscribers canceled: {behavior.CancellationToken.IsCancellationRequested}");
+        };
+
+        if (isStopFailing)
+            consumer.StopGate = Task.FromException(new InvalidOperationException("Stop failed"));
+
+        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(
+            consumer.StartAsync().AsTask().WaitAsync(Timeout));
+
+        exception.Message.ShouldBe("Start failed");
+        events.ShouldBe(["stop reading, processing: False, subscribers canceled: False"]);
+        behavior.CancellationToken.IsCancellationRequested.ShouldBeTrue();
+        consumer.Started.ShouldBeFalse();
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+
+        if (isStopFailing)
+            consumer.Logger.Received(LogLevel.Error, typeof(InvalidOperationException), null, 1032, "Stop failed");
+
+        // The next start isn't affected
+        consumer.StartCoreCallback = null;
+        consumer.StopGate = Task.CompletedTask;
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        await consumer.ConsumeAsync().AsTask().WaitAsync(Timeout);
+        behavior.HandledCount.ShouldBe(2);
+        behavior.CancellationToken.IsCancellationRequested.ShouldBeFalse();
+    }
+
     [Fact]
     public async Task StopAsync_ShouldLeaveConsumerProcessing_WhenReadingFailsToStop()
     {

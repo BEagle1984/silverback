@@ -69,6 +69,23 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
 
         ChannelIncarnation incarnation = new(_consumer);
 
+        // The consumer was requested to stop or reconnect: reading the next messages would skip the failed one. The channels are read
+        // again when the consumer is started again, with another processing token.
+        if (incarnation.IsStopRequested)
+        {
+            _logger.LogChannelProcessingLoopStartupIgnored(_consumer, channel);
+
+            return;
+        }
+
+        StartReading(channel, incarnation);
+    }
+
+    /// <summary>
+    ///     Starts the reader even if the specified incarnation was already requested to stop: it then exits at once.
+    /// </summary>
+    protected void StartReading(TChannel channel, ChannelIncarnation incarnation)
+    {
         if (!channel.StartReading(incarnation))
         {
             _logger.LogChannelProcessingLoopStartupIgnored(_consumer, channel);
@@ -113,6 +130,14 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
 
     protected abstract Task ReadChannelOnceAsync(TChannel channel);
 
+    /// <summary>
+    ///     Called when the reader is exiting for any reason, before the pending sequences and the incomplete chunked messages are aborted.
+    ///     The stop is already requested, if the reader failed.
+    /// </summary>
+    protected virtual void OnReaderExiting(TChannel channel)
+    {
+    }
+
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
     private async Task ReadChannelAsync(TChannel channel, ChannelIncarnation incarnation)
     {
@@ -152,6 +177,8 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
         // Request the stop before notifying, for the channel not to be restarted (e.g. by the rollback of the sequences being aborted)
         if (hasThrown)
             incarnation.RequestStop();
+
+        OnReaderExiting(channel);
 
         // Notify exactly once, since the channel can be restarted as soon as it's notified and the new loop must not be notified by this
         // one

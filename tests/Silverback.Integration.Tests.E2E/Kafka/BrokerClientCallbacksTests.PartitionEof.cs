@@ -1,6 +1,7 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Collections.Concurrent;
 using System.Linq;
 using System.Threading.Tasks;
@@ -74,11 +75,69 @@ public partial class BrokerClientCallbacksTests
         callbackKafkaEndOfPartitionReached.AllPartitionsEofCallbackCount.ShouldBe(8);
     }
 
+    // The end of the partition without messages is polled while its channel is still processing the message of the other partition
+    [Fact]
+    public async Task PartitionEofCallback_ShouldBeInvoked_WhenConsumerIsRestartedBeforeEndIsRead()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        TopicPartition emptyPartition = new(DefaultTopicName, 1);
+        KafkaPartitionEofCallback callback = new();
+        TaskCompletionSource processing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(2))
+                .ManuallyConnect())
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .CommitOffsetEach(1)
+                    .EnablePartitionEof()
+                    .ProcessAllPartitionsTogether()
+                    .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
+            .AddSingletonBrokerClientCallback(new SetOffsetPartitionsAssignedCallback(0))
+            .AddSingletonBrokerClientCallback(callback)
+            .AddDelegateSubscriber<TestEventOne>(HandleMessageAsync));
+
+        async Task HandleMessageAsync(TestEventOne message)
+        {
+            processing.TrySetResult();
+            await released.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+
+        IProducer producer = Helper.GetProducer(producer => producer
+            .WithBootstrapServers("PLAINTEXT://e2e")
+            .Produce<TestEventOne>(endpoint => endpoint.ProduceTo(DefaultTopicName, 0)));
+        await producer.ProduceAsync(new TestEventOne());
+
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        await consumer.Client.ConnectAsync();
+        await processing.Task.WaitAsync(timeout);
+        bool isEndRead = callback.Contains(emptyPartition);
+
+        Task stopping = consumer.StopAsync().AsTask();
+        released.SetResult();
+        await stopping.WaitAsync(timeout);
+        callback.Contains(emptyPartition).ShouldBe(isEndRead);
+
+        await consumer.StartAsync().AsTask().WaitAsync(timeout);
+        await AsyncTestingUtil.WaitAsync(() => callback.Contains(emptyPartition), timeout);
+
+        callback.Contains(emptyPartition).ShouldBeTrue();
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
+    }
+
     private sealed class KafkaPartitionEofCallback : IKafkaPartitionEofCallback
     {
         public int AllPartitionsEofCallbackCount => PartitionEofCallbacksDictionary.Sum(pair => pair.Value);
 
         private ConcurrentDictionary<TopicPartition, int> PartitionEofCallbacksDictionary { get; } = new();
+
+        public bool Contains(TopicPartition topicPartition) => PartitionEofCallbacksDictionary.ContainsKey(topicPartition);
 
         public void OnEndOfTopicPartitionReached(TopicPartition topicPartition, IKafkaConsumer consumer) =>
             PartitionEofCallbacksDictionary.AddOrUpdate(topicPartition, 1, (_, value) => value + 1);

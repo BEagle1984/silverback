@@ -538,7 +538,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
 
         ErrorPolicyCallbackInvocationException exception = await Should.ThrowAsync<ErrorPolicyCallbackInvocationException>(Act);
         exception.InnerException.ShouldNotBeNull().Message.ShouldBe("Callback failed.");
-        await context.Consumer.DidNotReceive().RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+        await context.Consumer.Received(1).RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
         context.Consumer.ShouldHaveReceivedStopRequest(offset);
 
         // The rollback failure isn't hidden: it's logged, while the exception thrown by the error handling is rethrown

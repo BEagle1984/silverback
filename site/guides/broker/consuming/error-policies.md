@@ -388,6 +388,7 @@ Other things to consider:
 
 - Partitions are processed independently by default, so a retry only blocks the affected partition. With `ProcessAllPartitionsTogether()` a retry blocks the consumption of all partitions.
 - Since a rollback seeks back to the failed offset, the messages already buffered for that partition are consumed again after the retry.
+- The messages of a partition are consumed again, after a retry, a restart or a rebalance, only once the subscribers still processing them returned (or the messages of any partition, with `ProcessAllPartitionsTogether()`). A rebalance waits for them as well before releasing the partition, so a subscriber that takes longer than `max.poll.interval.ms` causes the consumer to be removed from the group. A stop of the consumer cancels the `CancellationToken` of the subscribers and a rebalance interrupts the enumeration of the open batches and streams: don't swallow these cancellations to continue processing.
 - For long-lasting failures, prefer moving the message to a retry or dead letter topic over long in-process retries.
 
 ## MQTT Considerations

@@ -29,6 +29,7 @@ public class ConsumerNameFilterAttributeTests
     public void MustProcess_ShouldFilterByName(string name, bool expectedResult)
     {
         IConfluentConsumerWrapper confluentConsumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
+        confluentConsumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         InboundEnvelope envelope = new(
