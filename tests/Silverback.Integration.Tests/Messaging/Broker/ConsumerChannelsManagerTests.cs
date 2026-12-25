@@ -42,7 +42,7 @@ public class ConsumerChannelsManagerTests
 
         // The stop isn't awaited
         await channel.ReadTask.WaitAsync(Timeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
-        channel.Events.ShouldBe(["RequestStop(True)", "NotifyReadingStopped(True)"]);
+        channel.Events.ShouldBe(["RequestStop(True)", "ReaderExiting", "NotifyReadingStopped(True)"]);
         channel.ReadTask.IsCompleted.ShouldBeTrue();
 
         // Carry out the request and start again
@@ -55,7 +55,31 @@ public class ConsumerChannelsManagerTests
 
         await manager.StopReadingAsync().WaitAsync(Timeout);
 
-        channel.Events.ShouldBe(["RequestStop(True)", "NotifyReadingStopped(True)", "NotifyReadingStopped(False)"]);
+        channel.Events.ShouldBe(
+        [
+            "RequestStop(True)",
+            "ReaderExiting",
+            "NotifyReadingStopped(True)",
+            "ReaderExiting",
+            "NotifyReadingStopped(False)"
+        ]);
+    }
+
+    // Whoever registered the channel waits for the incarnation to be dead, which requires its reader to be started
+    [Fact]
+    public async Task StartReading_ShouldStartReaderThatExitsAtOnce_WhenStopOfSpecifiedIncarnationIsAlreadyRequested()
+    {
+        using ConsumerChannel<int> channel = new(10, "test", Substitute.For<ISilverbackLogger>());
+        RequestHandlingConsumer consumer = RequestHandlingConsumer.CreateSubstitute();
+        using StopRequestingConsumerChannelsManager manager = new(consumer, channel);
+        ChannelIncarnation incarnation = new(consumer, new CancellationToken(true));
+
+        manager.StartReading(incarnation);
+
+        await incarnation.Dead.WaitAsync(Timeout);
+        channel.Incarnation.ShouldBeSameAs(incarnation);
+        channel.ReadTask.IsCompleted.ShouldBeTrue();
+        manager.ReadCount.ShouldBe(0);
     }
 
     [Fact]
@@ -271,6 +295,8 @@ public class ConsumerChannelsManagerTests
 
         protected override IEnumerable<RecordingChannel> GetChannels() => [_channel];
 
+        protected override void OnReaderExiting(RecordingChannel channel) => channel.Events.Enqueue("ReaderExiting");
+
         // The first read fails, the next ones wait for a message until the reading is stopped
         protected override async Task ReadChannelOnceAsync(RecordingChannel channel)
         {
@@ -295,6 +321,8 @@ public class ConsumerChannelsManagerTests
         public int ReadCount { get; private set; }
 
         public void StartReading() => StartReading(_channel);
+
+        public void StartReading(ChannelIncarnation incarnation) => StartReading(_channel, incarnation);
 
         protected override IEnumerable<ConsumerChannel<int>> GetChannels() => [_channel];
 

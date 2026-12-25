@@ -40,6 +40,7 @@ public sealed class KafkaLoggerExtensionsTests : IDisposable
         _silverbackLogger = new SilverbackLogger<KafkaLoggerExtensionsTests>(mappedLevelsLogger);
 
         IConfluentConsumerWrapper confluentConsumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
+        confluentConsumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         _consumer = new KafkaConsumer(

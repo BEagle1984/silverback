@@ -79,6 +79,7 @@ public class KafkaConsumerLocalTimeoutMonitorTests
     private KafkaConsumer CreateConsumer(bool enableAutoRecovery)
     {
         IConfluentConsumerWrapper client = Substitute.For<IConfluentConsumerWrapper>();
+        client.Initializing.Returns(new AsyncEvent<BrokerClient>());
         client.Initialized.Returns(new AsyncEvent<BrokerClient>());
         client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
 

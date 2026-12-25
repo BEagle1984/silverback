@@ -36,7 +36,8 @@ public partial class KafkaConsumerTests
             .Do(_ => throw new InvalidOperationException("Seek failed"));
 
         // The restarted loop seeks back to the uncommitted record before its first poll
-        await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await PollHarness.WaitUntilAsync(() => harness.GetChannel(0) == null);
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
 
         await harness.Disconnected.Task.WaitAsync(Timeout);
@@ -80,7 +81,8 @@ public partial class KafkaConsumerTests
             throw new InvalidOperationException("Seek failed");
         });
 
-        await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await PollHarness.WaitUntilAsync(() => harness.GetChannel(0) == null);
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
 
         Task stopping = await stopRequested.Task.WaitAsync(Timeout);
@@ -118,13 +120,15 @@ public partial class KafkaConsumerTests
         await pollEntered.Task.WaitAsync(Timeout);
 
         // The new loop waits for the previous one, still inside Consume, and is stopped before it could seek
-        Task firstStop = consumeLoopHandler.StopAsync();
-        consumeLoopHandler.Start();
+        await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+        await PollHarness.WaitUntilAsync(() => harness.GetChannel(0) == null);
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
         Task secondStop = consumeLoopHandler.StopAsync();
 
         releasePoll.Set();
-        await Task.WhenAll(heldPoll, firstStop, secondStop).WaitAsync(Timeout);
+        await Task.WhenAll(heldPoll, secondStop).WaitAsync(Timeout);
 
+        harness.GetChannel(0).ShouldBeNull();
         harness.Seeks.ShouldBeEmpty();
         harness.Logs.Count(log => log.StartsWith("Consume loop stopped", StringComparison.Ordinal)).ShouldBe(2);
 

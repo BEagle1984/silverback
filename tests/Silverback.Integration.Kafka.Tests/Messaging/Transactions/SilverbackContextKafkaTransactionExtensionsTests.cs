@@ -50,6 +50,7 @@ public class SilverbackContextKafkaTransactionExtensionsTests
     {
         SilverbackContext context = new(Substitute.For<IServiceProvider>());
         IConfluentConsumerWrapper confluentConsumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
+        confluentConsumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         KafkaConsumer kafkaConsumer = new(
@@ -82,6 +83,7 @@ public class SilverbackContextKafkaTransactionExtensionsTests
     {
         SilverbackContext context = new(Substitute.For<IServiceProvider>());
         IConfluentConsumerWrapper confluentConsumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
+        confluentConsumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         KafkaConsumer kafkaConsumer = new(
@@ -128,6 +130,7 @@ public class SilverbackContextKafkaTransactionExtensionsTests
     {
         SilverbackContext context = new(Substitute.For<IServiceProvider>());
         IConfluentConsumerWrapper confluentConsumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
+        confluentConsumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
         confluentConsumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         KafkaConsumer kafkaConsumer = new(

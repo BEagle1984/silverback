@@ -297,6 +297,30 @@ public class SequenceBaseTests
         sequence.Dispose();
     }
 
+    // E.g. the max wait time of a batch elapses while its subscriber, which might swallow the cancellation, is still handling it
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CompleteAsync_ShouldRollBackInsteadOfCompleting_WhenIncarnationIsEndingOrStopIsRequested(bool isEnding)
+    {
+        TestSequence sequence = CreateSequence(new HookLogger());
+
+        if (isEnding)
+            sequence.Context.Incarnation.NotifyReadingStopped();
+        else
+            sequence.Context.Incarnation.RequestStop();
+
+        await sequence.CompleteFromTestAsync().WaitAsync(Timeout);
+
+        sequence.IsComplete.ShouldBeFalse();
+        sequence.IsCompleting.ShouldBeFalse();
+        sequence.IsAborted.ShouldBeTrue();
+        sequence.AbortReason.ShouldBe(SequenceAbortReason.ConsumerAborted);
+        await sequence.Context.TransactionManager.Received(1).RollbackAsync(null, throwIfAlreadyCommitted: false, stopConsuming: false);
+        await sequence.Context.TransactionManager.DidNotReceive().CommitAsync();
+        sequence.Dispose();
+    }
+
     [Fact]
     public async Task CompleteAsync_ShouldNotSetCompleting_WhenAlreadyAborted()
     {

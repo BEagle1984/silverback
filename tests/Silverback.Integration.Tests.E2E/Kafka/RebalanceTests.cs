@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using Confluent.Kafka;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Diagnostics;
@@ -1103,6 +1104,181 @@ public class RebalanceTests : KafkaTests
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(2);
         consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
         logEventsCollector.ContainsProcessingFatalError().ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task Rebalance_ShouldNotProcessOtherMessagesOfRevokedPartition_WhenMessageIsBeingProcessed()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        LogEventsCollector logEventsCollector = new();
+        TaskCompletionSource processing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConcurrentQueue<string> events = new();
+        int releasedCount = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace))
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .CommitOffsetEach(1)
+                    .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
+            .AddSingletonBrokerClientCallback(new EventsRecordingCallback(events))
+            .AddDelegateSubscriber<TestEventOne>(HandleMessageAsync));
+
+        async Task HandleMessageAsync(TestEventOne message)
+        {
+            events.Enqueue(message.ContentEventOne!);
+            processing.TrySetResult();
+            await released.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            if (Interlocked.Increment(ref releasedCount) == 1)
+                events.Enqueue("processed");
+        }
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+
+        for (int i = 0; i < 3; i++)
+        {
+            await producer.ProduceAsync(new TestEventOne { ContentEventOne = i.ToString(CultureInfo.InvariantCulture) });
+        }
+
+        await processing.Task.WaitAsync(timeout);
+        await AsyncTestingUtil.WaitAsync(
+            () => logEventsCollector.Contains(KafkaLogEvents.ConsumingMessage.EventId, $"{DefaultTopicName}[0]@2"),
+            timeout);
+        logEventsCollector.Contains(KafkaLogEvents.ConsumingMessage.EventId, $"{DefaultTopicName}[0]@2").ShouldBeTrue();
+
+        DefaultConsumerGroup.Rebalance();
+        await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsChannelStopping, timeout);
+        logEventsCollector.ContainsChannelStopping().ShouldBeTrue();
+        released.SetResult();
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
+
+        // The next messages are consumed only once the partition is assigned again, together with the one whose commit was refused
+        events.ShouldBe(["0", "processed", "revoked", "0", "1", "2"]);
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
+    }
+
+    // The shared channel can't read the assigned partition before the failed message is retried
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Rebalance_ShouldReadAssignedPartition_WhenAssignedDuringRetryDelayOfSharedChannel(bool hasMessage)
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        FakeTimeProvider timeProvider = new();
+        LogEventsCollector logEventsCollector = new();
+        EndOfPartitionsCallback callback = new();
+        TestingCollection<string> receivedMessages = [];
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace))
+            .AddSingleton<TimeProvider>(timeProvider)
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(2)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer("consumer1", ConfigureConsumer)
+                .AddConsumer("consumer2", ConfigureConsumer))
+            .AddSingletonBrokerClientCallback(callback)
+            .AddDelegateSubscriber<TestEventOne>(HandleMessage));
+
+        static void ConfigureConsumer(KafkaConsumerConfigurationBuilder consumer) => consumer
+            .WithGroupId(DefaultGroupId)
+            .CommitOffsetEach(1)
+            .EnablePartitionEof()
+            .ProcessAllPartitionsTogether()
+            .WithCooperativeStickyPartitionAssignmentStrategy()
+            .Consume<TestEventOne>(endpoint => endpoint
+                .ConsumeFrom(DefaultTopicName)
+                .OnError(policy => policy.Retry(retry => retry.WithInterval(TimeSpan.FromMinutes(1)))));
+
+        void HandleMessage(TestEventOne message)
+        {
+            receivedMessages.Add(message.ContentEventOne!);
+
+            if (receivedMessages.Count == 1)
+                throw new InvalidOperationException("Retry!");
+        }
+
+        IProducer GetPartitionProducer(Partition partition) => Helper.GetProducer(producer => producer
+            .WithBootstrapServers("PLAINTEXT://e2e")
+            .Produce<TestEventOne>(endpoint => endpoint.ProduceTo(DefaultTopicName, partition)));
+
+        KafkaConsumer consumer1 = (KafkaConsumer)Helper.GetConsumer("consumer1");
+        KafkaConsumer consumer2 = (KafkaConsumer)Helper.GetConsumer("consumer2");
+        await AsyncTestingUtil.WaitAsync(() => consumer1.Client.Assignment.Count == 1 && consumer2.Client.Assignment.Count == 1, timeout);
+        Partition failingPartition = consumer1.Client.Assignment.ShouldHaveSingleItem().Partition;
+        Partition assignedPartition = consumer2.Client.Assignment.ShouldHaveSingleItem().Partition;
+
+        // The message is left to the consumer that is assigned the partition afterwards
+        await consumer2.StopAsync().AsTask().WaitAsync(timeout);
+
+        if (hasMessage)
+            await GetPartitionProducer(assignedPartition).ProduceAsync(new TestEventOne { ContentEventOne = "first" });
+
+        await GetPartitionProducer(failingPartition).ProduceAsync(new TestEventOne { ContentEventOne = "fail" });
+        await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsRetryDelayWaiting, timeout);
+        logEventsCollector.ContainsRetryDelayWaiting().ShouldBeTrue();
+
+        await consumer2.Client.DisconnectAsync().AsTask().WaitAsync(timeout);
+
+        // The first message or the end of the partition is polled while the retry delay is still pending
+        string firstResult = $"{DefaultTopicName}[{assignedPartition.Value}]@{(hasMessage ? 0 : -1)} | ConsumerName: consumer1";
+        await AsyncTestingUtil.WaitAsync(
+            () => logEventsCollector.Contains(KafkaLogEvents.ConsumingMessage.EventId, firstResult),
+            timeout);
+        logEventsCollector.Contains(KafkaLogEvents.ConsumingMessage.EventId, firstResult).ShouldBeTrue();
+        logEventsCollector.ContainsRetryProcessing().ShouldBeFalse();
+
+        // Repeated, since the delay might start only after the time was advanced
+        await AsyncTestingUtil.WaitAsync(
+            () =>
+            {
+                timeProvider.Advance(TimeSpan.FromMinutes(1));
+
+                return logEventsCollector.ContainsRetryProcessing();
+            },
+            timeout);
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
+        await AsyncTestingUtil.WaitAsync(() => callback.ContainsEnd(consumer1, assignedPartition), timeout);
+
+        receivedMessages.ShouldBe(hasMessage ? ["fail", "fail", "first"] : ["fail", "fail"], ignoreOrder: true);
+        callback.ContainsEnd(consumer1, assignedPartition).ShouldBeTrue();
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(hasMessage ? 2 : 1);
+    }
+
+    // Records the first revocation along with the other events of the test
+    private sealed class EventsRecordingCallback : IKafkaPartitionsRevokedCallback
+    {
+        private readonly ConcurrentQueue<string> _events;
+
+        public EventsRecordingCallback(ConcurrentQueue<string> events)
+        {
+            _events = events;
+        }
+
+        public void OnPartitionsRevoked(IReadOnlyCollection<TopicPartitionOffset> topicPartitionsOffset, IKafkaConsumer consumer)
+        {
+            if (!_events.Contains("revoked"))
+                _events.Enqueue("revoked");
+        }
+    }
+
+    private sealed class EndOfPartitionsCallback : IKafkaPartitionEofCallback
+    {
+        private readonly ConcurrentQueue<(IKafkaConsumer Consumer, Partition Partition)> _ends = new();
+
+        public bool ContainsEnd(IKafkaConsumer consumer, Partition partition) => _ends.Contains((consumer, partition));
+
+        public void OnEndOfTopicPartitionReached(TopicPartition topicPartition, IKafkaConsumer consumer) =>
+            _ends.Enqueue((consumer, topicPartition.Partition));
     }
 
     // Stops the first consumer from its first assigned callback, which returns only after the rebalance triggered by the other consumer

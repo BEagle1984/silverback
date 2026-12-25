@@ -2,7 +2,6 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -125,10 +124,9 @@ public partial class KafkaConsumerTests
         }
 
         await stopping.WaitAsync(Timeout);
-        await LifecycleHarness.WaitUntilAsync(() => harness.Logs.Count(log => log.StartsWith("Skipping rollback restart", StringComparison.Ordinal)) == 2);
+        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog("Skipping rollback restart"));
 
-        await harness.Consumer.StartAsync();
-        await harness.PollAsync(() => null);
+        await harness.StartAgainAsync();
 
         harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0)]);
 
@@ -152,25 +150,5 @@ public partial class KafkaConsumerTests
 
         // The lower offset requested before the restart (3) doesn't apply to the current assignment
         harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0), new TopicPartitionOffset("topic", 0, expectedSeekOffset)]);
-    }
-
-    [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The offsets are enumerated before the harness is disposed")]
-    public async Task Rollback_ShouldBeSkipped_WhenClientStartsDisconnectingWhileOffsetsAreEnumerated()
-    {
-        await using LifecycleHarness harness = new();
-        harness.OnMessage = (_, _) => Task.CompletedTask;
-        await harness.StartAsync(0);
-
-        await harness.DeliverAsync((0, 0));
-        await LifecycleHarness.WaitUntilAsync(() => harness.Handled.Count == 1);
-        KafkaOffset offset = harness.Handled.ShouldHaveSingleItem();
-
-        await harness.Consumer.RollbackCoreForTestAsync(
-            new BoundaryOffsets(offset, () => harness.Status = ClientStatus.Disconnecting, null));
-
-        harness.HasLog("Skipping rollback restart").ShouldBeTrue();
-        harness.Pauses.ShouldBeEmpty();
-        harness.Seeks.ShouldBeEmpty();
     }
 }

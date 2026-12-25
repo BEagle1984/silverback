@@ -3,7 +3,6 @@
 
 using System;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -1413,7 +1412,7 @@ public class ConsumerChannelTests
             channel,
             position);
 
-        await channel.WriteAsync(message, CancellationToken.None);
+        await channel.WriteAsync(message);
 
         return message;
     }

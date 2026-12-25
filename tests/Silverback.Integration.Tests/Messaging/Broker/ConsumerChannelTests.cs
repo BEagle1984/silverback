@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -182,197 +183,121 @@ public class ConsumerChannelTests
         ConsumerChannel<TestMessage> channel = new(10, "test", Substitute.For<ISilverbackLogger>());
         TestMessage testMessage = new();
 
-        await channel.WriteAsync(testMessage, CancellationToken.None);
+        await channel.WriteAsync(testMessage);
 
         TestMessage readMessage = await channel.ReadAsync();
         readMessage.ShouldBeSameAs(testMessage);
     }
 
-    [Fact]
-    public async Task ReadAsync_ShouldPullOverflowMessages()
-    {
-        ConsumerChannel<TestMessage> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
-        TestMessage testMessage1 = new();
-        TestMessage testMessage2 = new();
-
-        channel.WriteOverflow(testMessage1);
-        channel.WriteOverflow(testMessage2);
-
-        TestMessage readMessage1 = await channel.ReadAsync();
-        TestMessage readMessage2 = await channel.ReadAsync();
-        readMessage1.ShouldBeSameAs(testMessage1);
-        readMessage2.ShouldBeSameAs(testMessage2);
-    }
-
-    [Fact]
-    public async Task ReadAsync_ShouldGuaranteeOrder_WhenOverflowMessagesAreAdded()
-    {
-        ConsumerChannel<TestMessage> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
-        TestMessage testMessage1 = new();
-        TestMessage testMessage2 = new();
-        TestMessage testMessage3 = new();
-        TestMessage testMessage4 = new();
-
-        channel.WriteOverflow(testMessage1);
-        channel.WriteOverflow(testMessage2);
-        Task.Run(async () =>
-        {
-            await channel.WriteAsync(testMessage3, CancellationToken.None);
-            await channel.WriteAsync(testMessage4, CancellationToken.None);
-        }).FireAndForget();
-
-        TestMessage readMessage1 = await channel.ReadAsync();
-        TestMessage readMessage2 = await channel.ReadAsync();
-        TestMessage readMessage3 = await channel.ReadAsync();
-        TestMessage readMessage4 = await channel.ReadAsync();
-        readMessage1.ShouldBeSameAs(testMessage1);
-        readMessage2.ShouldBeSameAs(testMessage2);
-        readMessage3.ShouldBeSameAs(testMessage3);
-        readMessage4.ShouldBeSameAs(testMessage4);
-    }
-
-    [Theory]
-    [InlineData(1, 1)]
-    [InlineData(2, 1)]
-    [InlineData(1, 3)]
-    [InlineData(2, 3)]
-    public async Task ReadAsync_ShouldPreserveWriteOrder_WhenCanceledWritesOverflowFullBuffer(int capacity, int overflowCount)
-    {
-        using ConsumerChannel<int> channel = new(capacity, "test", Substitute.For<ISilverbackLogger>());
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-
-        for (int value = 0; value < capacity; value++)
-        {
-            await channel.WriteAsync(value, timeout.Token);
-        }
-
-        for (int value = capacity; value < capacity + overflowCount; value++)
-        {
-            using CancellationTokenSource cancellation = new();
-            Task write = channel.WriteAsync(value, cancellation.Token).AsTask();
-
-            write.IsCompleted.ShouldBeFalse();
-
-            await cancellation.CancelAsync();
-            await Should.ThrowAsync<OperationCanceledException>(async () => await write.WaitAsync(timeout.Token));
-            channel.WriteOverflow(value);
-        }
-
-        Task nextWrite = channel.WriteAsync(capacity + overflowCount, timeout.Token).AsTask();
-
-        nextWrite.IsCompleted.ShouldBeFalse();
-
-        int[] actual = new int[capacity + overflowCount + 1];
-
-        for (int index = 0; index < actual.Length; index++)
-        {
-            actual[index] = await channel.ReadAsync().AsTask().WaitAsync(timeout.Token);
-        }
-
-        await nextWrite.WaitAsync(timeout.Token);
-
-        for (int index = 0; index < actual.Length; index++)
-        {
-            actual[index].ShouldBe(index);
-        }
-    }
-
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The writer is awaited before the channel and timeout are disposed.")]
-    public async Task ReadAsync_ShouldPreserveWriteOrder_WhenNormalAndOverflowWritesRunAlongsideReader(int capacity)
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The writer is awaited before the channel is disposed")]
+    public async Task ReadAsync_ShouldPreserveWriteOrder_WhenBufferIsFull(int capacity)
     {
         using ConsumerChannel<int> channel = new(capacity, "test", Substitute.For<ISilverbackLogger>());
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-        Task writer = Task.Run(async () =>
+        Task<bool> writer = Task.Run(async () =>
         {
+            bool allWritten = true;
+
             for (int value = 0; value < 120; value++)
             {
-                try
-                {
-                    await channel.WriteAsync(value, value % 3 == 2 ? new CancellationToken(true) : timeout.Token);
-                }
-                catch (OperationCanceledException) when (!timeout.IsCancellationRequested)
-                {
-                    channel.WriteOverflow(value);
-                }
+                allWritten &= await channel.WriteAsync(value);
             }
+
+            return allWritten;
         });
 
         try
         {
-            int[] actual = new int[120];
+            List<int> actual = [];
 
-            for (int index = 0; index < actual.Length; index++)
+            for (int i = 0; i < 120; i++)
             {
-                actual[index] = await channel.ReadAsync().AsTask().WaitAsync(timeout.Token);
+                actual.Add(await channel.ReadAsync().AsTask().WaitAsync(Timeout));
             }
 
-            await writer.WaitAsync(timeout.Token);
-
-            for (int index = 0; index < actual.Length; index++)
-            {
-                actual[index].ShouldBe(index);
-            }
+            (await writer.WaitAsync(Timeout)).ShouldBeTrue();
+            actual.ShouldBe(Enumerable.Range(0, 120));
         }
         finally
         {
-            await timeout.CancelAsync();
-
-            try
-            {
-                await writer;
-            }
-            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-            {
-                // A failed assertion or read must not leave the writer running after disposal
-            }
+            // A failed assertion or read must not leave the writer running after the disposal
+            channel.Complete();
+            await writer.WaitAsync(Timeout);
         }
     }
 
-    [Fact]
-    public async Task WriteAsync_ShouldThrow_WhenResetReplacesBuffersWhileWaitingForOverflow()
+    [Theory]
+    [InlineData("complete")]
+    [InlineData("reset")]
+    [InlineData("cancel reading")]
+    public async Task WriteAsync_ShouldReturnFalse_WhenClosedWhileWaitingForRoom(string scenario)
     {
         using ConsumerChannel<int> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
-        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
-        channel.WriteOverflow(1);
-
-        Task pendingWrite = channel.WriteAsync(2, timeout.Token).AsTask();
-
+        (await channel.WriteAsync(1)).ShouldBeTrue();
+        Task<bool> pendingWrite = channel.WriteAsync(2).AsTask();
         pendingWrite.IsCompleted.ShouldBeFalse();
 
-        channel.Reset();
+        switch (scenario)
+        {
+            case "complete":
+                channel.Complete();
+                break;
+            case "reset":
+                channel.Reset();
+                break;
+            case "cancel reading":
+                channel.CancelReading();
+                break;
+        }
 
-        await Should.ThrowAsync<ChannelClosedException>(async () => await pendingWrite.WaitAsync(timeout.Token));
-        await channel.WriteAsync(3, timeout.Token);
+        (await pendingWrite.WaitAsync(Timeout)).ShouldBeFalse();
+        (await channel.WriteAsync(3)).ShouldBe(scenario == "reset");
 
-        (await channel.ReadAsync()).ShouldBe(3);
+        // The messages buffered before the reset are consumed again
+        if (scenario == "reset")
+            (await channel.ReadAsync().AsTask().WaitAsync(Timeout)).ShouldBe(3);
     }
 
     [Fact]
-    public async Task WriteAsync_ShouldBlockWhileOverflowChannelNotEmpty()
+    public async Task WriteAsync_ShouldWaitUntilThereIsRoom()
     {
-        ConsumerChannel<TestMessage> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
-        TestMessage testMessage1 = new();
-        TestMessage testMessage2 = new();
-        TestMessage testMessage3 = new();
+        using ConsumerChannel<int> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
+        await channel.WriteAsync(1);
+        Task<bool> pendingWrite = channel.WriteAsync(2).AsTask();
+        pendingWrite.IsCompleted.ShouldBeFalse();
 
-        await channel.WriteAsync(testMessage1, CancellationToken.None);
-        channel.WriteOverflow(testMessage2);
-        ValueTask writeTask = channel.WriteAsync(testMessage3, CancellationToken.None);
+        (await channel.ReadAsync()).ShouldBe(1);
 
-        await Task.Delay(100);
+        (await pendingWrite.WaitAsync(Timeout)).ShouldBeTrue();
+        (await channel.ReadAsync()).ShouldBe(2);
+    }
 
-        writeTask.IsCompleted.ShouldBeFalse();
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callback is released before the event is disposed")]
+    public async Task CancelReading_ShouldCancelReaderWithoutRunningCallbacksOnCallingThread()
+    {
+        using ConsumerChannel<int> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
+        ChannelIncarnation incarnation = CreateIncarnation();
+        channel.StartReading(incarnation).ShouldBeTrue();
+        Task<int> pendingRead = channel.ReadAsync().AsTask();
+        using ManualResetEventSlim releaseCallback = new();
+        await using CancellationTokenRegistration registration = channel.ReadCancellationToken.Register(
+            () => releaseCallback.Wait(Timeout, CancellationToken.None));
 
-        await channel.ReadAsync();
-        await channel.ReadAsync();
+        // Returns without waiting for the callback
+        await Task.Run(channel.CancelReading).WaitAsync(Timeout);
 
-        await Task.Delay(100);
-        await AsyncTestingUtil.WaitAsync(() => writeTask.IsCompleted);
+        channel.IsReadCanceled.ShouldBeTrue();
+        incarnation.IsEnding.ShouldBeTrue();
+        releaseCallback.IsSet.ShouldBeFalse();
+        releaseCallback.Set();
+        await Should.ThrowAsync<Exception>(pendingRead.WaitAsync(Timeout));
 
-        writeTask.IsCompletedSuccessfully.ShouldBeTrue();
+        // Can be repeated
+        channel.CancelReading();
+        await channel.NotifyReadingStoppedAsync(false).WaitAsync(Timeout);
     }
 
     [Fact]
@@ -390,55 +315,24 @@ public class ConsumerChannelTests
     public async Task Reset_ShouldResetChannel()
     {
         ConsumerChannel<TestMessage> channel = new(10, "test", Substitute.For<ISilverbackLogger>());
-        await channel.WriteAsync(new TestMessage(), CancellationToken.None);
+        await channel.WriteAsync(new TestMessage());
 
         channel.Reset();
 
         TestMessage secondMessage = new();
-        await channel.WriteAsync(secondMessage, CancellationToken.None);
+        await channel.WriteAsync(secondMessage);
         TestMessage readMessage = await channel.ReadAsync();
         readMessage.ShouldBeSameAs(secondMessage);
     }
 
     [Fact]
-    public async Task ReadAsync_ShouldWakeUp_WhenOverflowMessageArrivesAfterReadStarted()
-    {
-        using ConsumerChannel<TestMessage> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
-        TestMessage overflowMessage = new();
-        TestMessage nextMessage = new();
-
-        Task<TestMessage> pendingRead = channel.ReadAsync().AsTask();
-
-        pendingRead.IsCompleted.ShouldBeFalse();
-
-        // Reproduce a canceled Kafka write being redirected to overflow after the reader is already waiting
-        channel.WriteOverflow(overflowMessage);
-
-        try
-        {
-            TestMessage readMessage = await pendingRead.WaitAsync(TimeSpan.FromSeconds(2));
-
-            readMessage.ShouldBeSameAs(overflowMessage);
-
-            using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(2));
-            await channel.WriteAsync(nextMessage, timeout.Token);
-
-            (await channel.ReadAsync()).ShouldBeSameAs(nextMessage);
-        }
-        finally
-        {
-            await channel.StopReadingAsync();
-        }
-    }
-
-    [Fact]
-    public async Task ReadAsync_ShouldWakeUp_WhenMainMessageArrivesAfterReadStarted()
+    public async Task ReadAsync_ShouldWakeUp_WhenMessageArrivesAfterReadStarted()
     {
         using ConsumerChannel<TestMessage> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
         TestMessage message = new();
         Task<TestMessage> pendingRead = channel.ReadAsync().AsTask();
 
-        await channel.WriteAsync(message, CancellationToken.None);
+        await channel.WriteAsync(message);
 
         try
         {
@@ -451,7 +345,7 @@ public class ConsumerChannelTests
     }
 
     [Fact]
-    public async Task ReadAsync_ShouldCancel_WhenStoppedWhileBothQueuesAreEmpty()
+    public async Task ReadAsync_ShouldCancel_WhenStoppedWhileWaiting()
     {
         using ConsumerChannel<TestMessage> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
         Task<TestMessage> pendingRead = channel.ReadAsync().AsTask();
@@ -482,49 +376,6 @@ public class ConsumerChannelTests
         }
         finally
         {
-            await channel.StopReadingAsync();
-        }
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task WriteAsync_ShouldCancelAndAllowReplay_WhenMainBufferAndOverflowAreOccupied(bool overflow)
-    {
-        using ConsumerChannel<TestMessage> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
-        TestMessage buffered = new();
-        TestMessage waiting = new();
-        await channel.WriteAsync(buffered, CancellationToken.None);
-
-        if (overflow)
-            channel.WriteOverflow(new TestMessage());
-
-        using CancellationTokenSource cancellation = new();
-        Task writer = channel.WriteAsync(waiting, cancellation.Token).AsTask();
-
-        writer.IsCompleted.ShouldBeFalse();
-
-        await cancellation.CancelAsync();
-        await Should.ThrowAsync<OperationCanceledException>(async () => await writer.WaitAsync(TimeSpan.FromSeconds(2)));
-        await channel.StopReadingAsync().WaitAsync(TimeSpan.FromSeconds(2));
-        channel.Reset();
-
-        channel.StartReading(CreateIncarnation()).ShouldBeTrue();
-
-        try
-        {
-            // A reset discards both queues; Kafka must redeliver every uncommitted record
-            await channel.WriteAsync(buffered, CancellationToken.None);
-
-            (await channel.ReadAsync()).ShouldBeSameAs(buffered);
-
-            await channel.WriteAsync(waiting, CancellationToken.None);
-
-            (await channel.ReadAsync()).ShouldBeSameAs(waiting);
-        }
-        finally
-        {
-            await channel.NotifyReadingStoppedAsync(false);
             await channel.StopReadingAsync();
         }
     }
@@ -785,10 +636,8 @@ public class ConsumerChannelTests
         isEndingWhenAborted.ShouldBe(true);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ReadAsync_ShouldReturnMessage_WhenReceivedWhileChunkedMessageIsIncomplete(bool isOverflow)
+    [Fact]
+    public async Task ReadAsync_ShouldReturnMessage_WhenReceivedWhileChunkedMessageIsIncomplete()
     {
         using ConsumerChannel<TestMessage> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
         ChannelIncarnation incarnation = CreateIncarnation();
@@ -798,11 +647,7 @@ public class ConsumerChannelTests
         Task<TestMessage> readTask = channel.ReadAsync().AsTask();
         timeProvider.Advance(TimeSpan.FromMinutes(20));
         TestMessage writtenMessage = new();
-
-        if (isOverflow)
-            channel.WriteOverflow(writtenMessage);
-        else
-            await channel.WriteAsync(writtenMessage, CancellationToken.None);
+        await channel.WriteAsync(writtenMessage);
 
         (await readTask.WaitAsync(Timeout)).ShouldBeSameAs(writtenMessage);
         message.RemainingTime.ShouldBe(TimeSpan.FromMinutes(10));
@@ -830,7 +675,7 @@ public class ConsumerChannelTests
         await skippedSignal.Task.WaitAsync(Timeout);
         readTask.IsCompleted.ShouldBeFalse();
         TestMessage writtenMessage = new();
-        await channel.WriteAsync(writtenMessage, CancellationToken.None);
+        await channel.WriteAsync(writtenMessage);
         (await readTask.WaitAsync(Timeout)).ShouldBeSameAs(writtenMessage);
         incarnation.ChunkedMessages.IsEmpty.ShouldBeTrue();
     }
@@ -844,7 +689,7 @@ public class ConsumerChannelTests
         BufferedChunkedMessage message = AddChunkedMessage(incarnation, new FakeTimeProvider());
         message.ReduceRemainingTime(message.RemainingTime);
         TestMessage writtenMessage = new();
-        await channel.WriteAsync(writtenMessage, CancellationToken.None);
+        await channel.WriteAsync(writtenMessage);
 
         TestMessage readMessage = await channel.ReadAsync().AsTask().WaitAsync(Timeout);
 

@@ -286,6 +286,7 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
         _logger.LogConsumerTransactionCommitted(_context.Envelope);
     }
 
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "The exception thrown by the Aborting handlers is rethrown instead")]
     private async Task<bool> RollbackCoreAsync(Exception? exception, bool commitConsumer, bool stopConsuming)
     {
         _logger.LogConsumerTransactionAborting(_context.Envelope, exception);
@@ -294,10 +295,18 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
         {
             await Aborting.InvokeAsync(_context).ConfigureAwait(false);
         }
-        catch (Exception) when (!commitConsumer && stopConsuming)
+        catch (Exception) when (!commitConsumer)
         {
-            // The rollback failed: stop the consumer anyway, as when the error handling fails (see ErrorPoliciesHelper)
-            RequestConsumerStop();
+            // Roll back the consumer (and stop it) anyway: the messages would otherwise be skipped, if the consumer restarts after them
+            try
+            {
+                await RollbackConsumerAsync(stopConsuming).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Already logged by the consumer
+            }
+
             throw;
         }
 
@@ -326,10 +335,7 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
         }
         else
         {
-            if (stopConsuming)
-                RequestConsumerStop();
-
-            await _context.Consumer.RollbackAsync(_context.GetRollbackIdentifiers()).ConfigureAwait(false);
+            await RollbackConsumerAsync(stopConsuming).ConfigureAwait(false);
         }
 
         await Aborted.InvokeAsync(_context).ConfigureAwait(false);
@@ -337,6 +343,14 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
         _logger.LogConsumerTransactionAborted(_context.Envelope);
 
         return true;
+    }
+
+    private ValueTask RollbackConsumerAsync(bool stopConsuming)
+    {
+        if (stopConsuming)
+            RequestConsumerStop();
+
+        return _context.Consumer.RollbackAsync(_context.GetRollbackIdentifiers());
     }
 
     private bool CanCommitSkipped()

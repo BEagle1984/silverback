@@ -32,14 +32,21 @@ internal sealed class ChannelIncarnation
 
     private readonly HashSet<Task> _pendingTasks = [];
 
+    private readonly TaskCompletionSource _deadTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     [SuppressMessage("Blocker Bug", "S2930:\"IDisposables\" should be disposed", Justification = "Can be canceled after the processing completed and holds no resources")]
     private readonly CancellationTokenSource _delaysCancellationTokenSource = new();
 
     public ChannelIncarnation(IConsumer consumer)
+        : this(consumer, (consumer as IConsumerRequestHandler)?.ProcessingToken ?? CancellationToken.None)
+    {
+    }
+
+    public ChannelIncarnation(IConsumer consumer, CancellationToken processingToken)
     {
         _consumer = Check.NotNull(consumer);
         _requestHandler = consumer as IConsumerRequestHandler;
-        _processingToken = _requestHandler?.ProcessingToken ?? CancellationToken.None;
+        _processingToken = processingToken;
     }
 
     /// <summary>
@@ -61,6 +68,12 @@ internal sealed class ChannelIncarnation
             }
         }
     }
+
+    /// <summary>
+    ///     Gets a <see cref="Task" /> that completes when the last tracked task is completed. The reading is the first task to be tracked
+    ///     and only the tracked tasks start other ones: no task can follow.
+    /// </summary>
+    public Task Dead => _deadTaskCompletionSource.Task;
 
     /// <summary>
     ///     Gets a value indicating whether the consumer was requested to stop or reconnect, or stopped for any other reason. After a
@@ -256,6 +269,9 @@ internal sealed class ChannelIncarnation
         lock (_tasksLock)
         {
             _pendingTasks.Remove(task);
+
+            if (_pendingTasks.Count == 0)
+                _deadTaskCompletionSource.TrySetResult();
         }
     }
 }

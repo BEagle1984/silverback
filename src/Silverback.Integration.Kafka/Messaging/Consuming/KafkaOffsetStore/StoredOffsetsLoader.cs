@@ -31,6 +31,8 @@ internal class StoredOffsetsLoader
         _serviceProvider = Check.NotNull(serviceProvider);
     }
 
+    public bool IsLoaded => _storedOffsets != null;
+
     public void LoadStoredOffsets()
     {
         if (_configuration.ClientSideOffsetStore == null)

@@ -62,7 +62,7 @@ public partial class KafkaConsumerTests
     // can be configured.
     private sealed class PipelineHarness : IAsyncDisposable, IConsumerBehavior, ISilverbackLogger<KafkaConsumer>, ILogger
     {
-        private readonly BlockingCollection<Func<ConsumeResult<byte[]?, byte[]?>?>> _polls = [];
+        private readonly ScriptedPolls _polls = new();
 
         private readonly ConcurrentDictionary<(int Partition, long Offset), TaskCompletionSource<bool>> _blocked = new();
 
@@ -84,12 +84,12 @@ public partial class KafkaConsumerTests
             bool autoRecovery = false)
         {
             Client = Substitute.For<IConfluentConsumerWrapper>();
+            Client.Initializing.Returns(new AsyncEvent<BrokerClient>());
             Client.Initialized.Returns(new AsyncEvent<BrokerClient>());
             Client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
             Client.Status.Returns(ClientStatus.Initialized);
             Client.Assignment.Returns(_ => throw new InvalidOperationException("The native assignment must not be read."));
-            Client.Consume(Arg.Any<TimeSpan>()).Returns(call =>
-                _polls.TryTake(out Func<ConsumeResult<byte[]?, byte[]?>?>? poll, call.Arg<TimeSpan>()) ? poll() : null);
+            Client.Consume(Arg.Any<TimeSpan>()).Returns(call => _polls.Consume(call.Arg<TimeSpan>()));
 
             Client.When(client => client.StoreOffset(Arg.Any<TopicPartitionOffset>())).Do(call =>
             {

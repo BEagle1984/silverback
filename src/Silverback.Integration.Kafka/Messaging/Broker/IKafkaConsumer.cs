@@ -31,7 +31,9 @@ public interface IKafkaConsumer : IConsumer
     /// <remarks>
     ///     The consumer pauses a partition itself while rolling back its processing (for example to retry a failed message) and
     ///     resumes it once sought back to the first message to be processed again: this also resumes a partition that was paused
-    ///     through this method before the rollback.
+    ///     through this method before the rollback. A partition paused during the rollback stays paused instead, and the failed message is
+    ///     retried only after <see cref="Resume" />, unless another message or the end of the partition is received
+    ///     in the meantime.
     /// </remarks>
     /// <param name="partitions">
     ///     The list of <see cref="TopicPartition" /> to be paused.

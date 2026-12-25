@@ -32,7 +32,7 @@ public sealed partial class LogEventsCollector : ILoggerProvider, ILogger
         _logEvents.Count(logEvent => logEvent.EventId == eventId && (exceptionPredicate == null || exceptionPredicate(logEvent.Exception)));
 
     // Whether a channel started stopping, because of a stop or, with Kafka, of a rollback or a revocation (the MQTT rollback doesn't write
-    // this trace): it's written right before the reading of the channel is canceled
+    // this trace): with Kafka the reading of the channel is canceled already, while with MQTT it's canceled right after
     public bool ContainsChannelStopping() =>
         Contains(IntegrationLogEvents.Tracing.EventId, "Stopping processing loop of channel");
 

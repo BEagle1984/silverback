@@ -2,7 +2,6 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System.Diagnostics.CodeAnalysis;
-using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using NSubstitute;
@@ -37,6 +36,7 @@ public partial class KafkaConsumerTests
         await harness.DeliverAsync((0, 0));
         ChannelIncarnation? currentInRestart = await seek.Task.WaitAsync(Timeout);
         await LifecycleHarness.WaitUntilAsync(() => !harness.Resumes.IsEmpty);
+        await harness.PollAsync(() => null);
         await harness.DeliverAsync((0, 0));
 
         currentInRestart.ShouldBeNull();
@@ -85,7 +85,7 @@ public partial class KafkaConsumerTests
         TaskCompletionSource<ChannelIncarnation> processing = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<ChannelIncarnation> retainedPartitionProcessing = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<bool> releaseRetainedPartition = NewSignal();
-        bool isEndingOnceDelayIsCanceled = false;
+        TaskCompletionSource<bool> isEndingOnceDelayIsCanceled = NewSignal();
 
         harness.OnMessage = async (offset, cancellationToken) =>
         {
@@ -98,9 +98,9 @@ public partial class KafkaConsumerTests
             }
             else if (processing.TrySetResult(incarnation))
             {
-                // Invoked synchronously by the cancellation, before the revocation can proceed
-                await using CancellationTokenRegistration registration = incarnation.DelaysCancellationToken.Register(
-                    () => isEndingOnceDelayIsCanceled = incarnation.IsEnding);
+                // Invoked synchronously by the cancellation, before the revocation can proceed. Never disposed, since the callbacks are
+                // invoked in reverse order: the delay is interrupted first and the processing can complete before this one is invoked.
+                incarnation.DelaysCancellationToken.Register(() => isEndingOnceDelayIsCanceled.TrySetResult(incarnation.IsEnding));
 
                 // Like a retry policy waiting for its delay to elapse
                 await Task.Delay(System.Threading.Timeout.Infinite, incarnation.DelaysCancellationToken)
@@ -124,7 +124,7 @@ public partial class KafkaConsumerTests
         incarnation.DelaysCancellationToken.IsCancellationRequested.ShouldBeTrue();
 
         // The reading was already canceled, otherwise another message could be processed before the failed one is consumed again
-        isEndingOnceDelayIsCanceled.ShouldBeTrue();
+        (await isEndingOnceDelayIsCanceled.Task.WaitAsync(Timeout)).ShouldBeTrue();
 
         if (isIndependent)
         {

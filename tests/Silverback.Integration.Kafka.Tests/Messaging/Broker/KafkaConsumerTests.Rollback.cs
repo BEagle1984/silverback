@@ -2,15 +2,14 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Kafka;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Broker;
@@ -27,7 +26,7 @@ public partial class KafkaConsumerTests
     [InlineData(true, true, true)]
     [InlineData(false, true, true)]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The poll and rollback complete before the harness is disposed")]
-    public async Task Rollback_ShouldDrainPendingPollBeforeSeekingAndReplaying(bool independent, bool autoCommit, bool beforeConsumeReturns)
+    public async Task Rollback_ShouldDropAndReplayRecordOfPendingPoll(bool independent, bool autoCommit, bool beforeConsumeReturns)
     {
         await using PollHarness harness = new(independent, autoCommit: autoCommit);
         await harness.StartAsync(0);
@@ -36,6 +35,7 @@ public partial class KafkaConsumerTests
         active.SkipCommit = true;
         await harness.DeliverAsync((0, 0), (0, 1), (0, 2));
         await active.Started.Task.WaitAsync(Timeout);
+        PartitionChannel channel = harness.GetChannel(0).ShouldNotBeNull();
 
         TaskCompletionSource<bool> recordPolled = NewSignal();
         TaskCompletionSource<bool> releasePoll = NewSignal();
@@ -57,21 +57,25 @@ public partial class KafkaConsumerTests
         {
             await recordPolled.Task.WaitAsync(Timeout);
             await harness.Consumer.RollbackAsync(active.Context!.Envelope.BrokerMessageIdentifier);
-            await active.ReaderStopped.Task.WaitAsync(Timeout);
 
-            // Seeking while a fetched record is still outstanding lets it enter the replacement before replay
-            harness.Seeks.ShouldBeEmpty();
-            harness.Resumes.ShouldBeEmpty();
+            active.Release.TrySetResult(true);
+
+            // The restart doesn't wait for the pending poll, whose record was fetched before the seek
+            await PollHarness.WaitUntilAsync(() => harness.GetChannel(0) is { } replacement && replacement != channel);
+            harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0)]);
         }
         finally
         {
             harness.AfterConsume = null;
-            active.Release.TrySetResult(true);
             releasePoll.TrySetResult(true);
             await poll.WaitAsync(Timeout);
         }
 
-        await harness.RollbackRestartObserved.Task.WaitAsync(Timeout);
+        // Sought again, since nothing tells whether the record was fetched before or after the first seek
+        await harness.PollAsync(() => null);
+        harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0), new TopicPartitionOffset("topic", 0, 0)]);
+        harness.Logs.ShouldContain(log => log.StartsWith("Dropping message (topic[0]@5)", StringComparison.Ordinal));
+
         await harness.DeliverAsync([.. Enumerable.Range(0, 6).Select(offset => (0, (long)offset))]);
         await PollHarness.WaitUntilAsync(() => harness.StoredOffset(0) == 6);
         harness.Client.Commit();
@@ -80,6 +84,7 @@ public partial class KafkaConsumerTests
 
         harness.Completed.Select(delivery => delivery.Offset).ShouldBe([0L, 1L, 2L, 3L, 4L, 5L]);
         harness.CommittedOffset(0).ShouldBe(6);
+        harness.Paused.ShouldBeEmpty();
         harness.UnsafeStores.ShouldBeEmpty();
         harness.UnsafeCommits.ShouldBeEmpty();
         harness.Errors.ShouldBeEmpty();
@@ -94,10 +99,12 @@ public partial class KafkaConsumerTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The pending poll is released before the harness is disposed")]
-    public async Task Rollback_ShouldReplayFirstPolledRecord_WhenSharedPartitionPositionWasUnknown(bool autoCommit)
+    public async Task Rollback_ShouldProcessFirstPolledRecord_WhenSharedPartitionPositionWasUnknown(bool autoCommit, bool isPolledBeforeRestart)
     {
         await using PollHarness harness = new(independent: false, autoCommit: autoCommit);
         await harness.StartAsync();
@@ -114,8 +121,10 @@ public partial class KafkaConsumerTests
 
         ProcessingGate active = harness.Block(0, 0);
         active.SkipCommit = true;
+        active.IgnoreCancellation = true;
         await harness.DeliverAsync((0, 0), (0, 1));
         await active.Started.Task.WaitAsync(Timeout);
+        PartitionChannel channel = harness.GetChannel(0).ShouldNotBeNull();
 
         TaskCompletionSource<bool> recordPolled = NewSignal();
         TaskCompletionSource<bool> releasePoll = NewSignal();
@@ -132,6 +141,16 @@ public partial class KafkaConsumerTests
             await recordPolled.Task.WaitAsync(Timeout);
             await harness.Consumer.RollbackAsync(active.Context!.Envelope.BrokerMessageIdentifier);
             await active.ReaderStopped.Task.WaitAsync(Timeout);
+
+            if (isPolledBeforeRestart)
+            {
+                releasePoll.TrySetResult(true);
+                await poll.WaitAsync(Timeout);
+                await harness.PollAsync(() => null);
+            }
+
+            active.Release.TrySetResult(true);
+            await PollHarness.WaitUntilAsync(() => harness.GetChannel(0) is { } replacement && replacement != channel);
         }
         finally
         {
@@ -140,16 +159,26 @@ public partial class KafkaConsumerTests
             await poll.WaitAsync(Timeout);
         }
 
-        await PollHarness.WaitUntilAsync(() => harness.Resumes.Count == 2);
+        await harness.PollAsync(() => null);
 
-        harness.Seeks.ShouldContain(new TopicPartitionOffset("topic", 0, 0));
-        harness.Seeks.ShouldContain(new TopicPartitionOffset("topic", 1, 0));
+        if (isPolledBeforeRestart)
+        {
+            // Dropped while the channel was ending
+            harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0), new TopicPartitionOffset("topic", 1, 0)], true);
+            await harness.DeliverAsync((1, 0));
+        }
+        else
+        {
+            // Taken by the new channel: no other record of the partition was fetched before
+            harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0)]);
+        }
 
-        await harness.DeliverAsync((0, 0), (0, 1), (1, 0), (1, 1));
+        await harness.DeliverAsync((0, 0), (0, 1), (1, 1));
         await PollHarness.WaitUntilAsync(() => harness.StoredOffset(0) == 2 && harness.StoredOffset(1) == 2);
         harness.Client.Commit();
 
-        harness.Completed.Select(delivery => (delivery.Partition, delivery.Offset)).ShouldBe([(0, 0L), (0, 1L), (1, 0L), (1, 1L)]);
+        harness.Completed.Select(delivery => (delivery.Partition, delivery.Offset)).ShouldBe([(1, 0L), (0, 0L), (0, 1L), (1, 1L)]);
+        harness.Paused.ShouldBeEmpty();
         harness.UnsafeStores.ShouldBeEmpty();
         harness.UnsafeCommits.ShouldBeEmpty();
         harness.Errors.ShouldBeEmpty();
@@ -161,13 +190,14 @@ public partial class KafkaConsumerTests
     [InlineData(true, false)]
     [InlineData(true, true)]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The pending poll is released before the harness is disposed")]
-    public async Task Shutdown_ShouldCompleteAndDiscardRollback_WhenWaitingForPendingPoll(bool independent, bool reconnect)
+    public async Task Shutdown_ShouldCompleteAndDiscardRollback_WhenPollIsPending(bool independent, bool reconnect)
     {
         await using PollHarness harness = new(independent);
         await harness.StartAsync(0);
 
         ProcessingGate active = harness.Block(0, 0);
         active.SkipCommit = true;
+        active.IgnoreCancellation = true;
         await harness.DeliverAsync((0, 0), (0, 1));
         await active.Started.Task.WaitAsync(Timeout);
 
@@ -246,31 +276,18 @@ public partial class KafkaConsumerTests
         await harness.DeliverAsync((0, 0), (0, 1));
         await active.Started.Task.WaitAsync(Timeout);
 
-        TaskCompletionSource<bool> entered = NewSignal();
-        TaskCompletionSource<bool> release = NewSignal();
-        int stoppingCount = 0;
-        active.OnReaderStopped = () =>
-        {
-            if (Interlocked.Increment(ref stoppingCount) != 1)
-                return;
-
-            entered.TrySetResult(true);
-
-            release.Task.Wait(Timeout).ShouldBeTrue();
-        };
-
-        Task rollback = Task.Run(async () => await harness.Consumer.RollbackAsync(active.Context!.Envelope.BrokerMessageIdentifier));
+        TaskCompletionSource<bool> releaseRestart = NewSignal();
+        harness.BeforeRestart = () => releaseRestart.Task.Wait(Timeout).ShouldBeTrue();
+        await harness.Consumer.RollbackAsync(active.Context!.Envelope.BrokerMessageIdentifier);
 
         try
         {
-            await entered.Task.WaitAsync(Timeout);
             await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
 
             // A partition paused by the user must stay paused, even if the rollback paused it as well (when sharing one channel)
             harness.Consumer.Pause([new TopicPartition("topic", 1)]);
 
-            release.TrySetResult(true);
-            await rollback.WaitAsync(Timeout);
+            releaseRestart.TrySetResult(true);
             await PollHarness.WaitUntilAsync(() => harness.Logs.Any(log => log.StartsWith("Skipping rollback restart", StringComparison.Ordinal)));
 
             harness.Resumes.ShouldBeEmpty();
@@ -278,14 +295,11 @@ public partial class KafkaConsumerTests
         }
         finally
         {
-            release.TrySetResult(true);
-            active.Release.TrySetResult(true);
-            await rollback.WaitAsync(Timeout);
+            releaseRestart.TrySetResult(true);
         }
 
         int mutationsBeforeRestart = harness.NativeMutations.Count;
-        await harness.Consumer.StartAsync();
-        await harness.PollAsync(() => null);
+        await harness.StartAgainAsync();
 
         // The partition paused by the defeated rollback is resumed once sought back to its first uncommitted record
         harness.Seeks.ShouldContain(new TopicPartitionOffset("topic", 0, 0));
@@ -324,47 +338,41 @@ public partial class KafkaConsumerTests
         active.SkipCommit = true;
         await harness.DeliverAsync((0, 0), (0, 1));
         await active.Started.Task.WaitAsync(Timeout);
-
-        TaskCompletionSource<bool> entered = NewSignal();
-        TaskCompletionSource<bool> release = NewSignal();
-        int stoppingCount = 0;
-        active.OnReaderStopped = () =>
-        {
-            if (Interlocked.Increment(ref stoppingCount) != 1)
-                return;
-
-            entered.TrySetResult(true);
-
-            release.Task.Wait(Timeout).ShouldBeTrue();
-        };
+        PartitionChannel channel = harness.GetChannel(0).ShouldNotBeNull();
 
         // The eager assignor revokes and assigns every partition again, the cooperative one only the partition that moves
         int[] reassigned = cooperative ? [0] : [0, 1];
-        Task rollback = Task.Run(async () => await harness.Consumer.RollbackAsync(active.Context!.Envelope.BrokerMessageIdentifier));
+        TaskCompletionSource<bool> releaseRestart = NewSignal();
+        harness.BeforeRestart = () => releaseRestart.Task.Wait(Timeout).ShouldBeTrue();
+        await harness.Consumer.RollbackAsync(active.Context!.Envelope.BrokerMessageIdentifier);
+        active.Release.TrySetResult(true);
 
         try
         {
-            await entered.Task.WaitAsync(Timeout);
-
             harness.Paused.ShouldContain(new TopicPartition("topic", 0));
 
-            Task revoke = harness.PollAsync(() =>
+            await harness.PollAsync(() =>
             {
                 harness.Revoke(reassigned);
 
                 return null;
             });
 
-            await PollHarness.WaitUntilAsync(() => harness.Logs.Count(log => log.StartsWith("Stopping processing loop", StringComparison.Ordinal)) >= 2);
-            active.Release.TrySetResult(true);
-            await revoke.WaitAsync(Timeout);
-
             if (assignBeforeRestart)
                 await AssignAsync();
 
-            release.TrySetResult(true);
-            await rollback.WaitAsync(Timeout);
-            await PollHarness.WaitUntilAsync(() => harness.Logs.Any(log => log.StartsWith("Skipping rollback restart", StringComparison.Ordinal)));
+            releaseRestart.TrySetResult(true);
+
+            // The shared channel is restarted anyway for the partition that isn't revoked
+            if (cooperative && !independent)
+            {
+                await harness.WaitForRestartAsync(0, channel);
+            }
+            else
+            {
+                await PollHarness.WaitUntilAsync(() =>
+                    harness.Logs.Any(log => log.StartsWith("Skipping rollback restart", StringComparison.Ordinal)));
+            }
 
             if (!assignBeforeRestart)
             {
@@ -376,12 +384,10 @@ public partial class KafkaConsumerTests
         }
         finally
         {
-            release.TrySetResult(true);
-            active.Release.TrySetResult(true);
-            await rollback.WaitAsync(Timeout);
+            releaseRestart.TrySetResult(true);
         }
 
-        // The new assignment resumes the partition paused by the defeated rollback, which neither seeks nor resumes it
+        // The new assignment resumes the partition paused by the rollback, which neither seeks nor resumes it
         harness.Paused.ShouldBeEmpty();
         harness.Resumes.Count(partition => partition.Partition.Value == 0).ShouldBe(1);
         harness.Seeks.ShouldNotContain(offset => offset.Partition.Value == 0);
@@ -392,8 +398,7 @@ public partial class KafkaConsumerTests
         // A restart doesn't resume it again
         int resumes = harness.Resumes.Count;
         await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
-        await harness.Consumer.StartAsync();
-        await harness.PollAsync(() => null);
+        await harness.StartAgainAsync();
 
         harness.Resumes.Count.ShouldBe(resumes);
         harness.Starts.ShouldBe([new Delivery(0, 0, 1), new Delivery(0, 0, 2), new Delivery(0, 1, 2)]);
@@ -427,43 +432,34 @@ public partial class KafkaConsumerTests
         await active0.Started.Task.WaitAsync(Timeout);
         await active1.Started.Task.WaitAsync(Timeout);
 
-        TaskCompletionSource<bool> entered0 = NewSignal();
-        TaskCompletionSource<bool> release0 = NewSignal();
-        HoldFirstReaderStop(active0, entered0, release0);
-
-        TaskCompletionSource<bool> entered1 = NewSignal();
-        TaskCompletionSource<bool> release1 = NewSignal();
-        HoldFirstReaderStop(active1, entered1, release1);
-
         TopicPartition partition0 = new("topic", 0);
         TopicPartition partition1 = new("topic", 1);
-        Task rollback0 = Task.CompletedTask;
-        Task rollback1 = Task.Run(async () => await harness.Consumer.RollbackAsync(active1.Context!.Envelope.BrokerMessageIdentifier));
+        PartitionChannel channel0 = harness.GetChannel(0).ShouldNotBeNull();
+        TaskCompletionSource<bool> releaseRestart0 = NewSignal();
+        TaskCompletionSource<bool> releaseRestart1 = NewSignal();
         int mutations;
 
         try
         {
             // Partition 1 is revoked while being rolled back and isn't assigned again: it stays paused by the rollback
-            await entered1.Task.WaitAsync(Timeout);
+            harness.BeforeRestart = () => releaseRestart1.Task.Wait(Timeout).ShouldBeTrue();
+            await harness.Consumer.RollbackAsync(active1.Context!.Envelope.BrokerMessageIdentifier);
+            active1.Release.TrySetResult(true);
 
-            Task revoke = harness.PollAsync(() =>
+            await harness.PollAsync(() =>
             {
                 harness.Revoke(1);
 
                 return null;
             });
 
-            await PollHarness.WaitUntilAsync(() => harness.Logs.Count(log => log.StartsWith("Stopping processing loop", StringComparison.Ordinal)) >= 2);
-            active1.Release.TrySetResult(true);
-            await revoke.WaitAsync(Timeout);
-
-            release1.TrySetResult(true);
-            await rollback1.WaitAsync(Timeout);
+            releaseRestart1.TrySetResult(true);
             await PollHarness.WaitUntilAsync(() => harness.Logs.Any(log => log.StartsWith("Skipping rollback restart", StringComparison.Ordinal)));
 
             // Partition 2 is assigned incrementally while the rollback restart of partition 0 is pending
-            rollback0 = Task.Run(async () => await harness.Consumer.RollbackAsync(active0.Context!.Envelope.BrokerMessageIdentifier));
-            await entered0.Task.WaitAsync(Timeout);
+            harness.BeforeRestart = () => releaseRestart0.Task.Wait(Timeout).ShouldBeTrue();
+            await harness.Consumer.RollbackAsync(active0.Context!.Envelope.BrokerMessageIdentifier);
+            active0.Release.TrySetResult(true);
 
             await harness.PollAsync(() =>
             {
@@ -477,19 +473,13 @@ public partial class KafkaConsumerTests
             harness.Resumes.ShouldBeEmpty();
 
             mutations = harness.NativeMutations.Count;
-            active0.Release.TrySetResult(true);
-            release0.TrySetResult(true);
-            await rollback0.WaitAsync(Timeout);
-            await PollHarness.WaitUntilAsync(() => harness.Resumes.Contains(partition0));
+            releaseRestart0.TrySetResult(true);
+            await harness.WaitForRestartAsync(0, channel0);
         }
         finally
         {
-            release0.TrySetResult(true);
-            release1.TrySetResult(true);
-            active0.Release.TrySetResult(true);
-            active1.Release.TrySetResult(true);
-            await rollback0.WaitAsync(Timeout);
-            await rollback1.WaitAsync(Timeout);
+            releaseRestart0.TrySetResult(true);
+            releaseRestart1.TrySetResult(true);
         }
 
         // The rollback restart seeks partition 0 before resuming it, while partition 1 stays paused until it's assigned again
@@ -520,22 +510,6 @@ public partial class KafkaConsumerTests
         harness.UnsafeStores.ShouldBeEmpty();
         harness.UnsafeCommits.ShouldBeEmpty();
         harness.Errors.ShouldBeEmpty();
-
-        return;
-
-        static void HoldFirstReaderStop(ProcessingGate gate, TaskCompletionSource<bool> entered, TaskCompletionSource<bool> release)
-        {
-            int stoppingCount = 0;
-            gate.OnReaderStopped = () =>
-            {
-                if (Interlocked.Increment(ref stoppingCount) != 1)
-                    return;
-
-                entered.TrySetResult(true);
-
-                release.Task.Wait(Timeout).ShouldBeTrue();
-            };
-        }
     }
 
     [Theory]
@@ -554,33 +528,21 @@ public partial class KafkaConsumerTests
         await harness.DeliverAsync((0, 0));
         await active.Started.Task.WaitAsync(Timeout);
 
-        TaskCompletionSource<bool> entered = NewSignal();
-        TaskCompletionSource<bool> release = NewSignal();
-        int stoppingCount = 0;
-        active.OnReaderStopped = () =>
-        {
-            if (Interlocked.Increment(ref stoppingCount) != 1)
-                return;
-
-            entered.TrySetResult(true);
-
-            release.Task.Wait(Timeout).ShouldBeTrue();
-        };
-
         TopicPartition partition = new("topic", 0);
-        Task rollback = Task.Run(async () => await harness.Consumer.RollbackAsync(active.Context!.Envelope.BrokerMessageIdentifier));
+        TaskCompletionSource<bool> releaseRestart = NewSignal();
+        harness.BeforeRestart = () => releaseRestart.Task.Wait(Timeout).ShouldBeTrue();
+        await harness.Consumer.RollbackAsync(active.Context!.Envelope.BrokerMessageIdentifier);
+        active.Release.TrySetResult(true);
 
         try
         {
-            await entered.Task.WaitAsync(Timeout);
-
             // The user pauses or resumes the partition while it's paused by the rollback
             if (userAction == "pause")
                 harness.Consumer.Pause([partition]);
             else
                 harness.Consumer.Resume([partition]);
 
-            Task rebalance = harness.PollAsync(() =>
+            await harness.PollAsync(() =>
             {
                 harness.Revoke(0);
                 harness.Assign(0);
@@ -588,19 +550,12 @@ public partial class KafkaConsumerTests
                 return null;
             });
 
-            await PollHarness.WaitUntilAsync(() => harness.Logs.Count(log => log.StartsWith("Stopping processing loop", StringComparison.Ordinal)) >= 2);
-            active.Release.TrySetResult(true);
-            await rebalance.WaitAsync(Timeout);
-
-            release.TrySetResult(true);
-            await rollback.WaitAsync(Timeout);
+            releaseRestart.TrySetResult(true);
             await PollHarness.WaitUntilAsync(() => harness.Logs.Any(log => log.StartsWith("Skipping rollback restart", StringComparison.Ordinal)));
         }
         finally
         {
-            release.TrySetResult(true);
-            active.Release.TrySetResult(true);
-            await rollback.WaitAsync(Timeout);
+            releaseRestart.TrySetResult(true);
         }
 
         // Only the user resumed the partition, if at all
@@ -623,53 +578,29 @@ public partial class KafkaConsumerTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Rollback_ShouldNotRollBackPartitions_WhenClientStartsDisconnectingAfterOffsetsAreChecked(bool independent)
+    public async Task Rollback_ShouldEndChannelWithoutPausingNorRestarting_WhenClientIsDisconnecting(bool independent)
     {
         await using PollHarness harness = new(independent);
         await harness.StartAsync(0);
 
         ProcessingGate active = harness.Block(0, 0);
         active.SkipCommit = true;
-        await harness.DeliverAsync((0, 0));
+        await harness.DeliverAsync((0, 0), (0, 1));
         await active.Started.Task.WaitAsync(Timeout);
+        PartitionChannel channel = harness.GetChannel(0).ShouldNotBeNull();
 
-        // The status changes outside the assignment lock. Here the client starts disconnecting after the rollback checked that the
-        // requested offset is current, while it selects the partitions to roll back. Before that, the rollback reads the status when it
-        // starts, when it tracks the lower offsets of the partitions already rolling back (only if independent) and for the requested
-        // offset.
-        int statusReadsBeforeDisconnecting = independent ? 3 : 2;
-        int statusReads = 0;
-        AsyncLocal<bool> isRollingBack = new();
-        harness.Client.Status.Returns(_ =>
-            isRollingBack.Value && Interlocked.Increment(ref statusReads) > statusReadsBeforeDisconnecting
-                ? ClientStatus.Disconnecting
-                : ClientStatus.Initialized);
-
-        isRollingBack.Value = true;
+        // The consumer is stopped by the disconnecting client only later
+        harness.Client.Status.Returns(ClientStatus.Disconnecting);
         await harness.Consumer.RollbackAsync(active.Context!.Envelope.BrokerMessageIdentifier);
-        isRollingBack.Value = false;
 
-        statusReads.ShouldBe(statusReadsBeforeDisconnecting + 1);
-        harness.Client.DidNotReceive().Pause(Arg.Any<IEnumerable<TopicPartition>>());
-        harness.Paused.ShouldBeEmpty();
-        harness.Logs.ShouldNotContain(log => log.StartsWith("Skipping rollback restart", StringComparison.Ordinal));
+        channel.ReadCancellationToken.IsCancellationRequested.ShouldBeTrue();
+        active.Release.TrySetResult(true);
+        await PollHarness.WaitUntilAsync(() => harness.Logs.Any(log => log.StartsWith("Skipping rollback restart", StringComparison.Ordinal)));
 
-        // The partition isn't left flagged as being rolled back: the next rollback rolls it back
-        try
-        {
-            await harness.Consumer.RollbackAsync(active.Context.Envelope.BrokerMessageIdentifier);
-            await active.ReaderStopped.Task.WaitAsync(Timeout);
-
-            harness.Paused.ShouldBe([new TopicPartition("topic", 0)]);
-        }
-        finally
-        {
-            active.Release.TrySetResult(true);
-        }
-
-        await harness.RollbackRestartObserved.Task.WaitAsync(Timeout);
-
-        harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0)]);
+        harness.GetChannel(0).ShouldBeNull();
+        harness.NativeMutations.ShouldBeEmpty();
+        harness.Starts.ShouldHaveSingleItem();
+        harness.Completed.ShouldBeEmpty();
         harness.Errors.ShouldBeEmpty();
     }
 }

@@ -897,10 +897,12 @@ public class ConfluentConsumerWrapperTests
     public async Task ConnectAsync_ShouldLetConsumerReadStaticAssignment()
     {
         await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync(staticAssignment: true);
+        await WaitForPollAsync();
 
         consumer.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
 
         await consumer.ReconnectAsync().AsTask().WaitAsync(Timeout);
+        await WaitForPollAsync();
 
         consumer.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
     }
@@ -912,6 +914,7 @@ public class ConfluentConsumerWrapperTests
         consumer.Consumer.ResetAssignment([new TopicPartition("topic", 0)]);
 
         await consumer.ReconnectAsync().AsTask().WaitAsync(Timeout);
+        await WaitForPollAsync();
 
         consumer.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
     }
@@ -924,11 +927,18 @@ public class ConfluentConsumerWrapperTests
 
         await Should.ThrowAsync<KafkaException>(() => consumer.DisconnectAsync().AsTask().WaitAsync(Timeout));
 
-        // The start fails and reconnects, since the native consumer was released: hold the reconnection
+        // The consume loop fails and reconnects, since the native consumer was released: hold the reconnection
+        TaskCompletionSource reconnecting = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource reconnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        consumer.Disconnecting.AddHandler(_ => new ValueTask(reconnect.Task.WaitAsync(Timeout)));
+        consumer.Disconnecting.AddHandler(_ =>
+        {
+            reconnecting.TrySetResult();
+
+            return new ValueTask(reconnect.Task.WaitAsync(Timeout));
+        });
 
         await consumer.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        await reconnecting.Task.WaitAsync(Timeout);
 
         ConsumerStatus[] statuses = [.. consumer.Consumer.StatusInfo.History.Select(change => change.Status)];
         reconnect.SetResult();
@@ -952,6 +962,7 @@ public class ConfluentConsumerWrapperTests
         await Should.ThrowAsync<KafkaException>(() => consumer.DisconnectAsync().AsTask().WaitAsync(Timeout));
         await consumer.DisconnectAsync().AsTask().WaitAsync(Timeout);
         await consumer.ConnectAsync().AsTask().WaitAsync(Timeout);
+        await WaitForPollAsync();
 
         consumer.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
     }
@@ -1234,6 +1245,16 @@ public class ConfluentConsumerWrapperTests
         Substitute.For<IKafkaOffsetStoreFactory>(),
         ServiceProviderHelper.GetSubstitute(),
         Substitute.For<ISilverbackLogger<KafkaConsumer>>());
+
+    // The consumer reads the assigned partitions, and is therefore connected, right before the first poll
+    private async Task WaitForPollAsync()
+    {
+        int initialCount = CountPolls();
+        await AsyncTestingUtil.WaitAsync(() => CountPolls() > initialCount, Timeout);
+        CountPolls().ShouldBeGreaterThan(initialCount);
+
+        int CountPolls() => _confluentConsumer.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IConsumer<,>.Consume));
+    }
 
     private async Task<ConfluentConsumerWrapper> GetConnectedConsumerAsync(
         bool enableAutoCommit = true,

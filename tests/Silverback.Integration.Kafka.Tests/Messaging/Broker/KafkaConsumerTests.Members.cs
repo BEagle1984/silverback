@@ -90,8 +90,7 @@ public partial class KafkaConsumerTests
         harness.Consumer.Seek(new TopicPartitionOffset("topic", 1, 10));
 
         await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
-        await harness.Consumer.StartAsync();
-        await harness.PollAsync(() => null);
+        await harness.StartAgainAsync();
 
         // The restart seeks the assigned partition back to its assigned offset, but not the other one
         harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 1, 10), new TopicPartitionOffset("topic", 0, 0)]);
@@ -101,6 +100,7 @@ public partial class KafkaConsumerTests
     private static IConfluentConsumerWrapper CreateSubstituteClient()
     {
         IConfluentConsumerWrapper client = Substitute.For<IConfluentConsumerWrapper>();
+        client.Initializing.Returns(new AsyncEvent<BrokerClient>());
         client.Initialized.Returns(new AsyncEvent<BrokerClient>());
         client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         client.Status.Returns(ClientStatus.Initialized);

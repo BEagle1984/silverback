@@ -32,6 +32,7 @@ internal sealed class AssignedKafkaConsumer : IAsyncDisposable
     public AssignedKafkaConsumer(KafkaConsumerConfiguration configuration, params TopicPartition[] assignment)
     {
         IConfluentConsumerWrapper client = Substitute.For<IConfluentConsumerWrapper>();
+        client.Initializing.Returns(new AsyncEvent<BrokerClient>());
         client.Initialized.Returns(new AsyncEvent<BrokerClient>());
         client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         client.Status.Returns(ClientStatus.Initialized);

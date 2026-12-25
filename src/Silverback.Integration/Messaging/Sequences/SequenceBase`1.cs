@@ -597,36 +597,11 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         if (!await WaitIfNotDisposedAsync(_completeSemaphoreSlim).ConfigureAwait(false))
             return;
 
-        bool isAbortStarted = false;
+        bool isAbortStarted;
 
         try
         {
-            if (!IsPending)
-                return;
-
-            // Abort instead of completing if the subscriber already stopped enumerating (e.g., when the timeout elapses at the same
-            // time), as the early exit handling would do: completing the streams would wait forever for the pending push. This doesn't
-            // apply when the last message is added (AddCoreAsync), since its push just completed.
-            // IsCompleting is set (with a full fence) before checking the processing task, so that the early exit handling either
-            // sees the sequence completing or aborted (and leaves it to this method) or completes the processing before this check.
-            _isCompleting = true;
-            Interlocked.MemoryBarrier();
-
-            if (Context.ProcessingTask is { IsCompleted: true })
-            {
-                try
-                {
-                    isAbortStarted = BeginAbortCore(SequenceAbortReason.EnumerationAborted, null);
-                }
-                finally
-                {
-                    _isCompleting = false;
-                }
-            }
-            else
-            {
-                await CompleteCoreAsync(cancellationToken).ConfigureAwait(false);
-            }
+            isAbortStarted = await CompleteOrBeginAbortCoreAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -792,6 +767,43 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
             await _streamProvider.CompleteAsync(cancellationToken).ConfigureAwait(false);
             await _addCancellationTokenSource.CancelAsync().ConfigureAwait(false);
             _completeState = CompleteState.Complete;
+        }
+        finally
+        {
+            _isCompleting = false;
+        }
+    }
+
+    // Must be called holding the complete semaphore. Returns true if the sequence is aborted instead of being completed: the caller has to
+    // complete the abort calling AbortCoreAsync after releasing the complete semaphore.
+    private async ValueTask<bool> CompleteOrBeginAbortCoreAsync(CancellationToken cancellationToken)
+    {
+        if (!IsPending)
+            return false;
+
+        // The messages are consumed again by the next incarnation: they must not be committed because the subscriber swallows the
+        // cancellation, which it can still be handling when the timeout elapses. This doesn't apply when the last message is added
+        // (AddCoreAsync), since the subscriber received the whole sequence.
+        if (Context.Incarnation.IsEnding || Context.Incarnation.IsStopRequested)
+            return BeginAbortCore(SequenceAbortReason.ConsumerAborted, null);
+
+        // Abort instead of completing if the subscriber already stopped enumerating (e.g., when the timeout elapses at the same
+        // time), as the early exit handling would do: completing the streams would wait forever for the pending push. This doesn't
+        // apply when the last message is added (AddCoreAsync), since its push just completed.
+        // IsCompleting is set (with a full fence) before checking the processing task, so that the early exit handling either
+        // sees the sequence completing or aborted (and leaves it to this method) or completes the processing before this check.
+        _isCompleting = true;
+        Interlocked.MemoryBarrier();
+
+        if (Context.ProcessingTask is not { IsCompleted: true })
+        {
+            await CompleteCoreAsync(cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+
+        try
+        {
+            return BeginAbortCore(SequenceAbortReason.EnumerationAborted, null);
         }
         finally
         {

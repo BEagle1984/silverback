@@ -330,7 +330,7 @@ public class KafkaEventsBinderTests
             act.ShouldNotThrow();
 
         // The consumer is connected only if it finds some assigned partitions when starting
-        await consumer.StartAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        await StartAndWaitForFirstPollAsync(consumerWrapper);
 
         consumer.StatusInfo.Status.ShouldBe(fail ? ConsumerStatus.Started : ConsumerStatus.Connected);
     }
@@ -384,7 +384,7 @@ public class KafkaEventsBinderTests
 
         result.ShouldBe(returnedPartitions.Select(partition => new TopicPartitionOffset("topic1", partition, 42)));
 
-        await consumer.StartAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        await StartAndWaitForFirstPollAsync(consumerWrapper);
 
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
     }
@@ -425,7 +425,7 @@ public class KafkaEventsBinderTests
             act.ShouldNotThrow();
 
         // The consumer is connected only if it finds some assigned partitions when starting
-        await consumer.StartAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        await StartAndWaitForFirstPollAsync(consumerWrapper);
 
         consumer.StatusInfo.Status.ShouldBe(fail ? ConsumerStatus.Started : ConsumerStatus.Connected);
     }
@@ -630,12 +630,24 @@ public class KafkaEventsBinderTests
         where THandler : Delegate =>
         builder.ReceivedCalls().SelectMany(call => call.GetArguments()).OfType<THandler>().ShouldHaveSingleItem();
 
+    // The consumer reads the assigned partitions, and is therefore connected, right before the first poll
+    private static async Task StartAndWaitForFirstPollAsync(IConfluentConsumerWrapper consumerWrapper)
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        await consumerWrapper.Consumer.StartAsync().AsTask().WaitAsync(timeout);
+        await AsyncTestingUtil.WaitAsync(IsPolled, timeout);
+        IsPolled().ShouldBeTrue();
+
+        bool IsPolled() => consumerWrapper.ReceivedCalls().Any(call => call.GetMethodInfo().Name == nameof(IConfluentConsumerWrapper.Consume));
+    }
+
     private static IConfluentConsumerWrapper GetConsumerWrapper(
         KafkaConsumerConfiguration? consumerConfiguration = null,
         ClientStatus status = ClientStatus.Initialized)
     {
         IConfluentConsumerWrapper consumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
         consumerWrapper.Status.Returns(status);
+        consumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
         consumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
         consumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
         consumerWrapper.Consume(Arg.Any<TimeSpan>()).Returns(_ =>

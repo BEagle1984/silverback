@@ -289,6 +289,59 @@ public partial class ChunkingTests
 
     [Theory]
     [MemberData(nameof(AllChunksProcessing))]
+    public async Task Chunking_ShouldNotKeepChunksOfIncompleteMessage_WhenConsumerIsStoppedAndStarted(ChunksProcessing processing)
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        TestingCollection<string?> receivedMessages = [];
+        TestingCollection<int?> handledChunks = [];
+        LogEventsCollector logEventsCollector = new();
+
+        await RunConsumerAsync(
+            processing,
+            receivedMessages,
+            configure: builder =>
+            {
+                builder.Services.AddLogging(logging => logging.SetMinimumLevel(LogLevel.Trace));
+                builder.AddSingletonBrokerBehavior(CreateChunksTracker(handledChunks));
+            },
+            logEventsCollector: logEventsCollector);
+
+        IConsumer consumer = Helper.GetConsumerForEndpoint(DefaultTopicName);
+
+        await ProduceChunkAsync("first", 0, 1);
+        await ProduceChunkAsync("message", 0, 4);
+        await ProduceChunkAsync("message", 1, 4);
+        await AsyncTestingUtil.WaitAsync(() => handledChunks.Count >= 3 && GetCommittedOffset(0) == 1, timeout);
+        handledChunks.ShouldBe([null, 0, 1]);
+
+        await consumer.StopAsync().AsTask().WaitAsync(timeout);
+        consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
+        await consumer.StartAsync().AsTask().WaitAsync(timeout);
+
+        // The chunks consumed before the stop are read again, even if the message can't be completed yet
+        await AsyncTestingUtil.WaitAsync(() => handledChunks.Count >= 5, timeout);
+        await ProduceChunkAsync("message", 2, 4);
+        await AsyncTestingUtil.WaitAsync(() => handledChunks.Count >= 6, timeout);
+
+        handledChunks.ShouldBe([null, 0, 1, 0, 1, 2]);
+        receivedMessages.ShouldBe(["first"]);
+        logEventsCollector.GetStoredKafkaOffsets().ShouldBe([1]);
+        GetCommittedOffset(0).ShouldBe(1);
+
+        await ProduceChunkAsync("message", 3, 4);
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
+
+        handledChunks.ShouldBe([null, 0, 1, 0, 1, 2, 3]);
+        receivedMessages.ShouldBe(["first", "message"]);
+        logEventsCollector.GetStoredKafkaOffsets().ShouldBe([1, 5]);
+        GetCommittedOffset(0).ShouldBe(5);
+
+        // Nothing is left of the chunks consumed before the stop, or they would be skipped when the first one is read again
+        CountIncompleteMessages(logEventsCollector).ShouldBe(0);
+    }
+
+    [Theory]
+    [MemberData(nameof(AllChunksProcessing))]
     public async Task Chunking_ShouldReplayIncompleteMessageFromFirstChunk_WhenPartitionIsRevoked(ChunksProcessing processing)
     {
         TestingCollection<string?> receivedMessages = [];

@@ -17,11 +17,11 @@ namespace Silverback.Messaging.Broker.Kafka;
 /// </summary>
 /// <remarks>
 ///     A partition is caught up when its end was polled and every record polled before it is committed (or skipped), which is
-///     determined comparing the last record polled before the end with the first uncommitted offset. The end of partition isn't
-///     reported again when the records are consumed again (e.g. after a rollback), so it's tracked once per assignment. The consumer is
-///     caught up when all the partitions assigned to it until then are, which happens once per connection. The partitions assigned
-///     afterward are ignored. With a dynamic assignment, at least one partition must be assigned: a member joining a group may receive
-///     an empty assignment first and its partitions in a later rebalance (e.g. with the cooperative sticky assignor).
+///     determined comparing the last record polled before the end with the first uncommitted offset. The end of partition is tracked
+///     once per assignment: it can be reported again when the records are consumed again (e.g. after a rollback), possibly at a higher
+///     offset. The consumer is caught up when all the partitions assigned to it until then are, which happens once per connection. The
+///     partitions assigned afterward are ignored. With a dynamic assignment, at least one partition must be assigned: a member joining a
+///     group may receive an empty assignment first and its partitions in a later rebalance (e.g. with the cooperative sticky assignor).
 /// </remarks>
 internal sealed class CatchUpTracker
 {
@@ -221,8 +221,8 @@ internal sealed class CatchUpTracker
     ///     the end of a partition that isn't caught up yet, whose pending sequences must therefore be completed.
     /// </summary>
     /// <remarks>
-    ///     The end of the partition counts only if the same channel instance read the last record before it: the end may otherwise be
-    ///     forwarded to a channel replacing a stopped one, ahead of the records consumed again after the restart.
+    ///     The end of the partition counts only if the same channel instance read the last record before it: the channel that replaced it can
+    ///     read the end again with nothing to complete, or ahead of the records to be consumed again (e.g. after a seek).
     /// </remarks>
     /// <param name="topicPartition">
     ///     The partition.

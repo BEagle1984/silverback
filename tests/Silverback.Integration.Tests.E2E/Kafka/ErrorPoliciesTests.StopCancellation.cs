@@ -552,6 +552,71 @@ public partial class ErrorPoliciesTests
         logEventsCollector.ContainsProcessingFatalError().ShouldBeFalse();
     }
 
+    // The message is skipped while the consumer is stopping, so it isn't committed but consumed again: as many times as when it was consumed
+    // the first time, since the previous attempts are reset before that
+    [Fact]
+    public async Task SkipPolicy_ShouldRetryAsManyTimesAsConfigured_WhenConsumerIsRestartedWhileSkipping()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        TaskCompletionSource skipping = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int failuresCount = 0;
+        int processedCount = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .CommitOffsetEach(1)
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .OnError(policy => policy.Retry(1).ThenSkip()))))
+            .AddDelegateSubscriber<TestEventOne, ISilverbackContext>(HandleMessage));
+
+        void HandleMessage(TestEventOne message, ISilverbackContext context)
+        {
+            if (message.ContentEventOne != "Fail")
+            {
+                Interlocked.Increment(ref processedCount);
+                return;
+            }
+
+            if (Interlocked.Increment(ref failuresCount) == 2)
+            {
+                context.GetConsumerPipelineContext().TransactionManager.Aborting.AddHandler(async _ =>
+                {
+                    skipping.TrySetResult();
+                    await released.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                });
+            }
+
+            throw new InvalidOperationException("Processing failed.");
+        }
+
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "Fail" });
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "Next" });
+        await skipping.Task.WaitAsync(timeout);
+
+        await consumer.StopAsync(false).AsTask().WaitAsync(timeout);
+        await consumer.StartAsync().AsTask().WaitAsync(timeout);
+
+        // Leave the time to consume the message again
+        await AsyncTestingUtil.WaitAsync(() => failuresCount > 2, TimeSpan.FromMilliseconds(300));
+        released.SetResult();
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
+
+        failuresCount.ShouldBe(4);
+        processedCount.ShouldBe(1);
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(2);
+    }
+
     private static void ConfigureErrorPolicy(IErrorPolicyBuilder errorPolicy, string policy)
     {
         switch (policy)

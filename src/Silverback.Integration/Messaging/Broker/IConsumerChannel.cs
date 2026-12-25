@@ -45,9 +45,7 @@ internal interface IConsumerChannel
     /// <returns>
     ///     A value indicating whether the reading process has been started. Returns <c>false</c> if the reading process was already started
     ///     before calling this method, including while the previous reading process is still aborting its pending sequences (see
-    ///     <see cref="NotifyReadingStoppedAsync" />): it can be restarted after the <see cref="ReadTask" /> completes. Returns <c>false</c>
-    ///     also if the consumer was requested to stop or reconnect: the reading can be restarted only once the consumer is started again,
-    ///     with another incarnation.
+    ///     <see cref="NotifyReadingStoppedAsync" />): it can be restarted after the <see cref="ReadTask" /> completes.
     /// </returns>
     bool StartReading(ChannelIncarnation incarnation);
 

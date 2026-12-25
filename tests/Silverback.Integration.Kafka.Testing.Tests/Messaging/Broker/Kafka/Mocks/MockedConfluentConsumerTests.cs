@@ -381,6 +381,43 @@ public class MockedConfluentConsumerTests
         endOfPartition2.TopicPartition.ShouldBe(Partition0);
     }
 
+    [Theory]
+    [InlineData("seek", true)]
+    [InlineData("pause and resume", true)]
+    [InlineData("resume", false)]
+    public void Consume_ShouldReturnEndOfPartitionAgain_WhenPartitionIsSoughtOrResumed(string action, bool isReportedAgain)
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
+        PushMessages(topics, Partition0, 1);
+        using MockedConfluentConsumer consumer = GetConsumer(
+            new FakeInternalMockedConsumerGroup(),
+            topics: topics,
+            configure: config => config.EnablePartitionEof = true);
+        consumer.Assign(new TopicPartitionOffset(Partition0, 1));
+        ConsumeResult<byte[]?, byte[]?>? endOfPartition = consumer.Consume(TimeSpan.FromSeconds(5));
+
+        switch (action)
+        {
+            case "seek":
+                consumer.Seek(new TopicPartitionOffset(Partition0, 1));
+                break;
+            case "pause and resume":
+                consumer.Pause([Partition0]);
+                consumer.Resume([Partition0]);
+                break;
+            default:
+                consumer.Resume([Partition0]);
+                break;
+        }
+
+        ConsumeResult<byte[]?, byte[]?>? endOfPartitionAgain = consumer.Consume(TimeSpan.FromMilliseconds(200));
+        ConsumeResult<byte[]?, byte[]?>? noResult = consumer.Consume(TimeSpan.FromMilliseconds(50));
+
+        endOfPartition.ShouldNotBeNull().IsPartitionEOF.ShouldBeTrue();
+        (endOfPartitionAgain?.IsPartitionEOF ?? false).ShouldBe(isReportedAgain);
+        noResult.ShouldBeNull();
+    }
+
     [Fact]
     public void Consume_ShouldSkipPausedPartitions()
     {

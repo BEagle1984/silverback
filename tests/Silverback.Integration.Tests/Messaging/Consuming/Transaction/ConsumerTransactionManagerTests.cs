@@ -97,20 +97,62 @@ public class ConsumerTransactionManagerTests
         transaction.IsStopCancellation(new OperationCanceledException()).ShouldBe(expected);
     }
 
+    // The messages would otherwise be skipped by the next incarnation, which could begin after them
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RollbackAsync_ShouldRollBackConsumerAndRethrow_WhenAbortingHandlerFails(bool stopConsuming)
+    {
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
+        ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+        EventsCounter counter = new(transaction);
+        transaction.Aborting.AddHandler(_ => ValueTask.FromException(new InvalidOperationException("Handler failed.")));
+
+        Task Act() => transaction.RollbackAsync(new InvalidOperationException("test"), stopConsuming: stopConsuming);
+
+        AggregateException exception = await Should.ThrowAsync<AggregateException>(Act);
+        exception.InnerExceptions.ShouldHaveSingleItem().Message.ShouldBe("Handler failed.");
+        await context.Consumer.Received(1).RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+        counter.AbortedCount.ShouldBe(0);
+
+        if (stopConsuming)
+            context.Consumer.ShouldHaveReceivedStopRequest(context.Envelope.BrokerMessageIdentifier);
+        else
+            context.Consumer.ShouldNotHaveReceivedStopRequest();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task RollbackAsync_ShouldThrowExceptionOfAbortingHandler_WhenConsumerRollbackFailsAsWell(bool stopConsuming)
+    {
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
+        ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+        transaction.Aborting.AddHandler(_ => ValueTask.FromException(new InvalidOperationException("Handler failed.")));
+        context.Consumer.RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>())
+            .Returns(_ => ValueTask.FromException(new InvalidOperationException("Rollback failed.")));
+
+        Task Act() => transaction.RollbackAsync(new InvalidOperationException("test"), stopConsuming: stopConsuming);
+
+        AggregateException exception = await Should.ThrowAsync<AggregateException>(Act);
+        exception.InnerExceptions.ShouldHaveSingleItem().Message.ShouldBe("Handler failed.");
+        await context.Consumer.Received(1).RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+    }
+
     [Fact]
-    public async Task RollbackAsync_ShouldStopConsumerAndRethrow_WhenAbortingHandlerFails()
+    public async Task RollbackAsync_ShouldNotCommitConsumer_WhenAbortingHandlerFailsWhileCommittingConsumer()
     {
         using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
         ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
         transaction.Aborting.AddHandler(_ => ValueTask.FromException(new InvalidOperationException("Handler failed.")));
 
-        Task Act() => transaction.RollbackAsync(new InvalidOperationException("test"));
+        Task Act() => transaction.RollbackAsync(new InvalidOperationException("test"), commitConsumer: true);
 
-        // The consumer is stopped anyway, as when the error handling fails
-        AggregateException exception = await Should.ThrowAsync<AggregateException>(Act);
-        exception.InnerExceptions.ShouldHaveSingleItem().Message.ShouldBe("Handler failed.");
-        context.Consumer.ShouldHaveReceivedStopRequest(context.Envelope.BrokerMessageIdentifier);
+        await Should.ThrowAsync<AggregateException>(Act);
+        await context.Consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
         await context.Consumer.DidNotReceive().RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+        context.Consumer.ShouldNotHaveReceivedStopRequest();
     }
 
     [Fact]

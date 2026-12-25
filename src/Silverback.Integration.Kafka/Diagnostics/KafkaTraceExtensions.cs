@@ -167,7 +167,7 @@ internal static partial class KafkaTraceExtensions
     [LoggerMessage(
         IntegrationLogEvents.TracingEventId,
         LogLevel.Trace,
-        "Dropping message ({Topic}[{Partition}]@{Offset}) polled while stopping: it will be consumed again | ConsumerName: {ConsumerName}",
+        "Dropping message ({Topic}[{Partition}]@{Offset}) that no channel can take | ConsumerName: {ConsumerName}",
         EventName = "Silverback.Integration.Kafka_Tracing_PolledMessageDropped")]
     private static partial void PolledMessageDropped(ILogger logger, string topic, int partition, long offset, string consumerName);
 
@@ -181,7 +181,7 @@ internal static partial class KafkaTraceExtensions
     [LoggerMessage(
         IntegrationLogEvents.TracingEventId,
         LogLevel.Trace,
-        "Skipping rollback restart for obsolete partition assignments | ConsumerName: {ConsumerName}",
+        "Skipping rollback restart (consumer stopped, partitions revoked or channel replaced) | ConsumerName: {ConsumerName}",
         EventName = "Silverback.Integration.Kafka_Tracing_RollbackRestartSkipped")]
     private static partial void RollbackRestartSkipped(ILogger logger, string consumerName);
 }

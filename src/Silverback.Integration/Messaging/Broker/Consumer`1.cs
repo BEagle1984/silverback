@@ -499,6 +499,26 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
         Client.Status == ClientStatus.Initialized && !IsStopping && (IsStarting || IsStarted);
 
     /// <summary>
+    ///     Checks whether a channel can be started: the consumer is started (or will start), isn't being stopped, and no stop or reconnection
+    ///     was requested since that start.
+    /// </summary>
+    /// <param name="processingToken">
+    ///     The processing token of the current start, to be passed to the <see cref="ChannelIncarnation" />.
+    /// </param>
+    /// <returns>
+    ///     <c>true</c> if a channel can be started, otherwise <c>false</c>.
+    /// </returns>
+    private protected bool TryGetStartToken(out CancellationToken processingToken)
+    {
+        lock (_stateLock)
+        {
+            processingToken = _processingTokenSource.Token;
+
+            return IsStartedAndNotStopping() && !processingToken.IsCancellationRequested;
+        }
+    }
+
+    /// <summary>
     ///     Cancels the processing without notifying the subscribers yet: its requests are ignored and no further message is processed. The
     ///     consumer must be stopped right after.
     /// </summary>
@@ -618,12 +638,8 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
         }
         catch (Exception ex) when (IsStarting || isCalledByProcessing)
         {
-            // The consumer isn't started: neither the token of the failed start nor a reconnection requested with it must stay live
             if (IsStarting)
-            {
-                DropPendingReconnect();
-                CancelProcessingToken();
-            }
+                await StopAfterFailedStartAsync().ConfigureAwait(false);
 
             // Logged also when the start failed before beginning, if called by the processing, which doesn't wait to see the failure
             _logger.LogConsumerStartError(this, ex);
@@ -636,6 +652,30 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
         }
 
         _logger.LogConsumerStarted(this);
+    }
+
+    // The consumer isn't started, but it might be reading already: nothing of the failed start must stay live, in the same order as when
+    // stopping. The token is canceled first, for no request to be accepted and no channel to be started from here on. A stop requested
+    // meanwhile is still carried out.
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
+    private async ValueTask StopAfterFailedStartAsync()
+    {
+        CancelProcessingToken();
+        DropPendingReconnect();
+
+        try
+        {
+            await StopCoreAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // The start failure is the one to be thrown
+            _logger.LogConsumerStopError(this, ex);
+        }
+
+        await CancelSubscribersAsync().ConfigureAwait(false);
+
+        _statusInfo.SetStopped();
     }
 
     // A callback registered by a subscriber on its token is user code: its failure doesn't fail the stop

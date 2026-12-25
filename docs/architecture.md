@@ -43,9 +43,10 @@ through a lowest common denominator. Kafka and MQTT, which differ a lot, are the
 - **Silverback.Integration.Kafka** hides Confluent.Kafka behind `IConfluentConsumerBuilder`, `IConfluentProducerBuilder` and
   `IConfluentAdminClientFactory` (in `Messaging/Broker/Kafka`). Confluent's `Consume` is synchronous, so `KafkaConsumer` runs one
   long-running consume loop (`ConsumeLoopHandler`). The loop writes into per-partition `PartitionChannel`s, which are processed
-  concurrently up to `MaxDegreeOfParallelism`. Rebalance callbacks start and stop these channels, and `OffsetsTracker` tracks the offsets
-  to commit or roll back. Consumer and producer settings are fluent builders, such as `KafkaConsumerConfigurationBuilder`, that produce
-  immutable configuration records validated on build.
+  concurrently up to `MaxDegreeOfParallelism`. A stop, a rollback or a revocation ends a channel, which stays registered until all its
+  processing has completed. Only then can the next channel seek back and read the same partition, so the two never overlap.
+  `OffsetsTracker` tracks the offsets to commit or roll back. Consumer and producer settings are fluent builders, such as
+  `KafkaConsumerConfigurationBuilder`, that produce immutable configuration records validated on build.
 - **Silverback.Integration.MQTT** follows the same structure, with MQTTnet behind `IMqttNetClientFactory`/`IMqttClientWrapper`.
 - **Storage.** `Silverback.Storage.Relational` is the base for `PostgreSql` and `Sqlite`, while `EntityFramework` builds on it through
   `DbContext`. `Memory` provides in-memory implementations. Together they implement the outbox, the Kafka offset store and the locks.

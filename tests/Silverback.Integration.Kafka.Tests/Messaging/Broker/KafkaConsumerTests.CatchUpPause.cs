@@ -191,9 +191,9 @@ public partial class KafkaConsumerTests
     [Fact]
     public async Task ReadingLastRecord_ShouldMoveEndAfterLastRecordInFlight_WhenNoSequenceIsPending()
     {
-        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        await using LifecycleHarness harness = CreateLifecycleHarnessWithHeldReader();
         await harness.StartAsync(0);
-        PollLifecycleRecordsAndEnd(harness, 8);
+        await PollLifecycleRecordsAndEndAsync(harness, 8);
 
         // The records after the ones held by the sequence (5 to 7) are never committed, e.g. filtered out
         PartitionChannel channel = harness.GetChannel(0);
@@ -223,9 +223,12 @@ public partial class KafkaConsumerTests
     [Fact]
     public async Task ReadingLastRecord_ShouldMoveEndBeforeIncompleteSequence_WhenNothingIsCommittedOrInFlight()
     {
-        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
-        await harness.StartAsync([new TopicPartitionOffset("topic", 0, Offset.Unset)]);
-        PollLifecycleRecordsAndEnd(harness, 6);
+        await using LifecycleHarness harness = CreateLifecycleHarnessWithHeldReader();
+        await harness.StartAsync(0);
+        await PollLifecycleRecordsAndEndAsync(harness, 6);
+
+        // No position is known after seeking to a special offset
+        harness.Consumer.Seek(new TopicPartitionOffset("topic", 0, Offset.Beginning));
 
         PartitionChannel channel = harness.GetChannel(0);
         await channel.SequenceStore.AddAsync(
@@ -248,11 +251,11 @@ public partial class KafkaConsumerTests
     [Fact]
     public async Task ReadingLastRecord_ShouldMoveEndBeforeIncompleteSequence_WhenEarlierRecordsAreCommittedOrInFlight()
     {
-        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        await using LifecycleHarness harness = CreateLifecycleHarnessWithHeldReader();
         await harness.StartAsync(0);
-        PollLifecycleRecords(harness, 7);
+        await PollLifecycleRecordsAsync(harness, 7);
         await harness.Consumer.CommitAsync(new KafkaOffset("topic", 0, 1));
-        harness.Consumer.OnEndOfPartitionPolled(LifecycleHarness.ToTopicPartition(0));
+        await harness.DeliverEndOfPartitionAsync(0, 7);
 
         // The pending sequence holds the records from 4 on
         PartitionChannel channel = harness.GetChannel(0);
@@ -277,56 +280,52 @@ public partial class KafkaConsumerTests
         await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
     }
 
-    [Theory]
-    [InlineData("replaced")]
-    [InlineData("stopped")]
-    [InlineData("reset")]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The sequence is read before the channel is disposed")]
-    public async Task ReadingLastRecord_ShouldBeIgnored_WhenReadByStaleChannel(string staleness)
+    [Fact]
+    public async Task ReadingLastRecord_ShouldBeIgnored_WhenReadByReplacedChannel()
     {
-        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        await using LifecycleHarness harness = CreateLifecycleHarnessWithHeldReader();
         await harness.StartAsync(0);
-        PollLifecycleRecordsAndEnd(harness, 3);
+        await PollLifecycleRecordsAndEndAsync(harness, 3);
 
-        // Only the replaced channel isn't registered: the stopped and the reset ones are still the channel of the partition
         using PartitionChannel replacedChannel = new(8, LifecycleHarness.ToTopicPartition(0), harness);
-        PartitionChannel staleChannel = staleness == "replaced" ? replacedChannel : harness.GetChannel(0);
-
-        switch (staleness)
-        {
-            case "stopped":
-                // Stopped, but not removed yet (as by StopChannelAsync)
-                await staleChannel.StopReadingAsync().WaitAsync(Timeout);
-                break;
-            case "reset":
-                // Reset while being read (once: the reset disposes the store, reading the sequence again)
-                ISequence sequence = CreateLifecycleSequence(isPending: false, rollbackOffsets: [], commitOffsets: []);
-                bool isReset = false;
-                sequence.IsPending.Returns(_ =>
-                {
-                    if (!isReset)
-                    {
-                        isReset = true;
-                        staleChannel.Reset();
-                    }
-
-                    return false;
-                });
-                await staleChannel.SequenceStore.AddAsync(sequence);
-                break;
-        }
-
-        await harness.Consumer.OnRecordReadAsync(staleChannel, LifecycleHarness.ToTopicPartition(0), 2);
+        await harness.Consumer.OnRecordReadAsync(replacedChannel, LifecycleHarness.ToTopicPartition(0), 2);
 
         harness.IsPartitionCaughtUp(0).ShouldBeFalse();
 
-        // The records polled and not committed by the current channel are never committed (no sequence holds them). The reset channel
-        // is current again with its new identity, while the stopped one can't read anymore.
-        if (staleness != "stopped")
-        {
-            await harness.Consumer.OnRecordReadAsync(harness.GetChannel(0), LifecycleHarness.ToTopicPartition(0), 2);
+        // The records polled and not committed by the current channel are never committed (no sequence holds them)
+        await harness.Consumer.OnRecordReadAsync(harness.GetChannel(0), LifecycleHarness.ToTopicPartition(0), 2);
 
-            harness.IsPartitionCaughtUp(0).ShouldBeTrue();
+        harness.IsPartitionCaughtUp(0).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task ReadingLastRecord_ShouldBeIgnored_WhenChannelIsEnding()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        TaskCompletionSource<bool> processing = NewSignal();
+        TaskCompletionSource<bool> release = NewSignal();
+        harness.OnMessage = async (_, _) =>
+        {
+            processing.TrySetResult(true);
+            await release.Task.WaitAsync(Timeout, CancellationToken.None);
+        };
+        await harness.StartAsync(0);
+        await PollLifecycleRecordsAndEndAsync(harness, 3);
+        await processing.Task.WaitAsync(Timeout);
+
+        try
+        {
+            PartitionChannel channel = harness.GetChannel(0);
+            harness.Consumer.EndChannel(channel);
+            await harness.Consumer.OnRecordReadAsync(channel, LifecycleHarness.ToTopicPartition(0), 2);
+
+            // Its records are consumed again once its processing is completed
+            harness.GetChannel(0).ShouldBeSameAs(channel);
+            harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+        }
+        finally
+        {
+            release.TrySetResult(true);
         }
     }
 
@@ -351,8 +350,7 @@ public partial class KafkaConsumerTests
 
         // The stop cancels the processing of the record, which isn't committed
         await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
-        await harness.Consumer.StartAsync();
-        await harness.PollAsync(() => null);
+        await harness.StartAgainAsync();
 
         harness.IsPartitionCaughtUp(0).ShouldBeFalse();
         harness.Seeks.ShouldContain(new TopicPartitionOffset("topic", 0, 0));
@@ -378,51 +376,72 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The poll is awaited before the harness is disposed")]
+    public async Task Rollback_ShouldKeepPartitionPausedAtEnd_WhenOtherPartitionOfSharedChannelIsRolledBack()
+    {
+        await using LifecycleHarness harness = await StartLifecycleHarnessWithCaughtUpPartitionAsync(isSharedChannel: true);
+        TaskCompletionSource<bool> processing = NewSignal();
+        TaskCompletionSource<bool> release = NewSignal();
+        harness.OnMessage = async (_, _) =>
+        {
+            processing.TrySetResult(true);
+            await release.Task.WaitAsync(Timeout, CancellationToken.None);
+        };
+
+        await harness.DeliverAsync((1, 0));
+        await processing.Task.WaitAsync(Timeout);
+        await harness.Consumer.RollbackAsync(new KafkaOffset("topic", 1, 0));
+
+        harness.Paused.ShouldBe([LifecycleHarness.ToTopicPartition(0), LifecycleHarness.ToTopicPartition(1)], ignoreOrder: true);
+
+        release.TrySetResult(true);
+        await harness.WaitUntilRestartedAsync();
+
+        harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 1, 0)]);
+        harness.Resumes.ShouldBe([LifecycleHarness.ToTopicPartition(1)]);
+        harness.Paused.ShouldBe([LifecycleHarness.ToTopicPartition(0)]);
+        harness.IsPartitionCaughtUp(0).ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task Restart_ShouldKeepPartitionPausedAtEnd_WhenCaughtUpPartitionWasPausedByDefeatedRollback()
     {
         await using LifecycleHarness harness = await StartLifecycleHarnessWithCaughtUpPartitionAsync();
         KafkaOffset offset = harness.HandlerCommits.ShouldHaveSingleItem();
 
-        TaskCompletionSource<bool> pollEntered = NewSignal();
-        TaskCompletionSource<bool> releasePoll = NewSignal();
-        Task poll = harness.PollAsync(() =>
+        // The rollback restart is held, while the stop defeats it
+        TaskCompletionSource<bool> releaseRestart = NewSignal();
+        harness.OnLog = log =>
         {
-            pollEntered.TrySetResult(true);
-            releasePoll.Task.Wait(Timeout).ShouldBeTrue();
-
-            return null;
-        });
-        Task stopping;
+            if (log.StartsWith("Stopping processing loop of channel topic[0]", StringComparison.Ordinal))
+                releaseRestart.Task.Wait(Timeout).ShouldBeTrue();
+        };
 
         try
         {
-            await pollEntered.Task.WaitAsync(Timeout);
-
-            // The rollback restart waits for the pending poll, while the stop defeats it
             await harness.Consumer.RollbackAsync(offset);
-            stopping = harness.Consumer.StopAsync().AsTask();
+            await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
         }
         finally
         {
-            releasePoll.TrySetResult(true);
+            releaseRestart.TrySetResult(true);
         }
 
-        await poll;
-        await stopping.WaitAsync(Timeout);
         await LifecycleHarness.WaitUntilAsync(() => harness.HasLog("Skipping rollback restart"));
 
-        await harness.Consumer.StartAsync();
-        await harness.PollAsync(() => null);
+        await harness.StartAgainAsync();
 
         harness.Resumes.ShouldBeEmpty();
         harness.Paused.ShouldBe([LifecycleHarness.ToTopicPartition(0)]);
     }
 
     // Partition 0 is caught up and paused at its end, while partition 1 is still catching up
-    private static async Task<LifecycleHarness> StartLifecycleHarnessWithCaughtUpPartitionAsync()
+    private static async Task<LifecycleHarness> StartLifecycleHarnessWithCaughtUpPartitionAsync(bool isSharedChannel = false)
     {
-        LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.Disconnect });
+        LifecycleHarness harness = new(configuration => configuration with
+        {
+            CatchUpMode = CatchUpMode.Disconnect,
+            ProcessPartitionsIndependently = !isSharedChannel
+        });
 
         try
         {
@@ -444,18 +463,20 @@ public partial class KafkaConsumerTests
         }
     }
 
-    private static void PollLifecycleRecords(LifecycleHarness harness, int count)
-    {
-        for (int offset = 0; offset < count; offset++)
+    // The reader is held by the first record, for the test to notify the last one in its place
+    private static LifecycleHarness CreateLifecycleHarnessWithHeldReader() =>
+        new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming })
         {
-            harness.Consumer.OnRecordPolled(new TopicPartitionOffset("topic", 0, offset));
-        }
-    }
+            OnMessage = (_, cancellationToken) => NewSignal().Task.WaitAsync(Timeout, cancellationToken)
+        };
 
-    private static void PollLifecycleRecordsAndEnd(LifecycleHarness harness, int count)
+    private static Task PollLifecycleRecordsAsync(LifecycleHarness harness, int count) =>
+        harness.DeliverAsync([.. Enumerable.Range(0, count).Select(offset => (0, (long)offset))]);
+
+    private static async Task PollLifecycleRecordsAndEndAsync(LifecycleHarness harness, int count)
     {
-        PollLifecycleRecords(harness, count);
-        harness.Consumer.OnEndOfPartitionPolled(LifecycleHarness.ToTopicPartition(0));
+        await PollLifecycleRecordsAsync(harness, count);
+        await harness.DeliverEndOfPartitionAsync(0, count);
     }
 
     private static ISequence CreateLifecycleSequence(

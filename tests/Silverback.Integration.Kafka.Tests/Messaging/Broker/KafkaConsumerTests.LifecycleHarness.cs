@@ -22,6 +22,7 @@ using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Consuming.KafkaOffsetStore;
 using Silverback.Messaging.Serialization;
+using Silverback.Tests.Integration.Kafka.TestTypes;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Broker;
 
@@ -48,8 +49,6 @@ public partial class KafkaConsumerTests
         {
         }
 
-        public ValueTask RollbackCoreForTestAsync(IReadOnlyCollection<KafkaOffset> offsets) => RollbackCoreAsync(offsets);
-
         public void DisposeForTest(bool disposing) => Dispose(disposing);
 
         public void CancelProcessingTokenForTest() => CancelProcessingToken();
@@ -59,7 +58,7 @@ public partial class KafkaConsumerTests
     // The scripted callbacks execute synchronously on the thread calling Consume, as the Confluent client does.
     private sealed class LifecycleHarness : IAsyncDisposable, IConsumerBehavior, ISilverbackLogger<KafkaConsumer>, ILogger
     {
-        private readonly BlockingCollection<Func<ConsumeResult<byte[]?, byte[]?>?>> _polls = [];
+        private readonly ScriptedPolls _polls = new();
 
         private readonly ConcurrentDictionary<TopicPartition, byte> _paused = new();
 
@@ -71,12 +70,12 @@ public partial class KafkaConsumerTests
         public LifecycleHarness(Func<KafkaConsumerConfiguration, KafkaConsumerConfiguration>? configure = null)
         {
             Client = Substitute.For<IConfluentConsumerWrapper>();
+            Client.Initializing.Returns(new AsyncEvent<BrokerClient>());
             Client.Initialized.Returns(new AsyncEvent<BrokerClient>());
             Client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
             Client.Status.Returns(_ => Status);
             Client.Assignment.Returns(_ => throw new InvalidOperationException("The native assignment must not be read."));
-            Client.Consume(Arg.Any<TimeSpan>()).Returns(call =>
-                _polls.TryTake(out Func<ConsumeResult<byte[]?, byte[]?>?>? poll, call.Arg<TimeSpan>()) ? poll() : null);
+            Client.Consume(Arg.Any<TimeSpan>()).Returns(call => _polls.Consume(call.Arg<TimeSpan>()));
 
             Client.When(client => client.StoreOffset(Arg.Any<TopicPartitionOffset>())).Do(call =>
             {
@@ -89,10 +88,24 @@ public partial class KafkaConsumerTests
 
             Client.When(client => client.Pause(Arg.Any<IEnumerable<TopicPartition>>())).Do(call =>
             {
-                foreach (TopicPartition partition in call.Arg<IEnumerable<TopicPartition>>())
+                BeforePause?.Invoke();
+
+                TopicPartition[] partitions = [.. call.Arg<IEnumerable<TopicPartition>>()];
+
+                foreach (TopicPartition partition in partitions.Where(partition => partition != PartitionBeingAssigned))
                 {
                     _paused[partition] = 0;
                     Pauses.Enqueue(partition);
+                }
+
+                if (partitions.Contains(PartitionBeingAssigned))
+                {
+                    throw new TopicPartitionException(
+                    [
+                        .. partitions.Select(partition => new TopicPartitionError(
+                            partition,
+                            new Error(partition == PartitionBeingAssigned ? ErrorCode.Local_UnknownPartition : ErrorCode.NoError)))
+                    ]);
                 }
             });
 
@@ -168,12 +181,41 @@ public partial class KafkaConsumerTests
 
         public ClientStatus Status { get; set; } = ClientStatus.Initialized;
 
+        public ConsumerChannelsManager Channels => typeof(KafkaConsumer)
+            .GetField("_channelsManager", BindingFlags.Instance | BindingFlags.NonPublic)
+            .ShouldNotBeNull()
+            .GetValue(Consumer)
+            .ShouldBeOfType<ConsumerChannelsManager>();
+
+        public bool IsReaderWaitingForSlot
+        {
+            get
+            {
+                SemaphoreSlim semaphore = typeof(ConsumerChannelsManager)
+                    .GetField("_messagesLimiterSemaphoreSlim", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .ShouldNotBeNull()
+                    .GetValue(Channels)
+                    .ShouldBeOfType<SemaphoreSlim>();
+
+                // The runtime doesn't expose the queue of the asynchronous waits
+                return typeof(SemaphoreSlim)
+                    .GetField("m_asyncHead", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .ShouldNotBeNull()
+                    .GetValue(semaphore) != null;
+            }
+        }
+
         // Invoked for each handled record instead of committing it
         public Func<KafkaOffset, CancellationToken, Task>? OnMessage { get; set; }
 
         public Action<TopicPartitionOffset>? BeforeStore { get; set; }
 
         public Action? BeforeGetStore { get; set; }
+
+        public Action? BeforePause { get; set; }
+
+        // Not known to the native client until the assigned callback returns: it pauses the other partitions, but reports an error
+        public TopicPartition? PartitionBeingAssigned { get; set; }
 
         // Invoked with the message by the thread logging it
         public Action<string>? OnLog { get; set; }
@@ -211,6 +253,13 @@ public partial class KafkaConsumerTests
             }
         }
 
+        // Whether something is waiting for the task, which the runtime doesn't expose
+        public static bool IsAwaited(Task task) =>
+            typeof(Task)
+                .GetField("m_continuationObject", BindingFlags.Instance | BindingFlags.NonPublic)
+                .ShouldNotBeNull()
+                .GetValue(task) != null;
+
         public static TopicPartition ToTopicPartition(int partition) => new("topic", partition);
 
         public void SetStoredOffsets(params KafkaOffset[] offsets) => _storedOffsets = offsets;
@@ -227,6 +276,27 @@ public partial class KafkaConsumerTests
 
                 return null;
             });
+        }
+
+        // Starts the stopped consumer again
+        public async Task StartAgainAsync()
+        {
+            // The loop being stopped might still poll once
+            int loopsCount = CountConsumeLoops();
+            await Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+            await WaitUntilAsync(() => CountConsumeLoops() > loopsCount);
+            await WaitUntilRestartedAsync();
+        }
+
+        // Every ended channel is replaced, either by its restart or by the new consume loop, and the seeks are followed by another poll
+        public async Task WaitUntilRestartedAsync()
+        {
+            await WaitUntilAsync(() => Channels.GetRegisteredChannels().All(channel => !channel.IsEnding));
+
+            // The ended channel is unregistered and replaced while holding the lock that this call waits for
+            Consumer.GetStorableOffsets([], false).ShouldBeEmpty();
+
+            await PollAsync(() => null);
         }
 
         public void AssignOffsets(IReadOnlyCollection<TopicPartitionOffset> offsets) => Consumer.OnPartitionsAssigned(offsets);
@@ -288,16 +358,16 @@ public partial class KafkaConsumerTests
             await PollAsync(() => null);
         }
 
-        public PartitionChannel GetChannel(int partition)
-        {
-            ConsumerChannelsManager channelsManager = typeof(KafkaConsumer)
-                .GetField("_channelsManager", BindingFlags.Instance | BindingFlags.NonPublic)
-                .ShouldNotBeNull()
-                .GetValue(Consumer)
-                .ShouldBeOfType<ConsumerChannelsManager>();
+        public PartitionChannel GetChannel(int partition) => Channels.GetChannel(ToTopicPartition(partition)).ShouldNotBeNull();
 
-            return channelsManager.GetChannel(ToTopicPartition(partition)).ShouldNotBeNull();
-        }
+        // Tracked right before the record is written to the channel
+        public long? GetLastPolledOffset(int partition) => typeof(KafkaConsumer)
+            .GetField("_offsets", BindingFlags.Instance | BindingFlags.NonPublic)
+            .ShouldNotBeNull()
+            .GetValue(Consumer)
+            .ShouldBeOfType<OffsetsTracker>()
+            .GetCommitOffsets()
+            .FirstOrDefault(offset => offset.TopicPartition == ToTopicPartition(partition))?.Offset.Value;
 
         public bool IsPartitionCaughtUp(int partition) => GetCatchUpTracker(Consumer).IsPartitionCaughtUp(ToTopicPartition(partition));
 
@@ -307,8 +377,12 @@ public partial class KafkaConsumerTests
             _isConsumerDisposed |= disposing;
         }
 
-        public ValueTask RaiseClientInitializedAsync() =>
-            Client.Initialized.InvokeAsync(Substitute.For<BrokerClient>("client", TimeProvider.System, Substitute.For<ISilverbackLogger>()));
+        public async ValueTask RaiseClientInitializedAsync()
+        {
+            BrokerClient client = Substitute.For<BrokerClient>("client", TimeProvider.System, Substitute.For<ISilverbackLogger>());
+            await Client.Initializing.InvokeAsync(client);
+            await Client.Initialized.InvokeAsync(client);
+        }
 
         public async ValueTask HandleAsync(ConsumerPipelineContext context, ConsumerBehaviorHandler next, CancellationToken cancellationToken)
         {
@@ -364,5 +438,7 @@ public partial class KafkaConsumerTests
         }
 
         public bool HasLog(string prefix) => Logs.Any(log => log.StartsWith(prefix, StringComparison.Ordinal));
+
+        private int CountConsumeLoops() => Logs.Count(log => log.StartsWith("Starting consume loop", StringComparison.Ordinal));
     }
 }

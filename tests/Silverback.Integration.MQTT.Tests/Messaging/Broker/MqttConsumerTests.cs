@@ -512,6 +512,62 @@ public partial class MqttConsumerTests
         ]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The start is awaited before the harness is disposed")]
+    public async Task StartAsync_ShouldStopReadingAndCancelSubscribers_WhenStartFails(bool isStopRequested)
+    {
+        await using ReconnectConsumerHarness harness = new(MqttQualityOfServiceLevel.AtLeastOnce);
+        harness.Behavior.RollbackCanceledProcessing = true;
+        harness.Behavior.ExpectedMessages = 2;
+        await harness.ConnectAsync();
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(ReconnectTimeout);
+        await harness.DeliverAsync(0);
+        harness.Consumer.OnReadingStarted = async () =>
+        {
+            harness.Consumer.OnReadingStarted = null;
+            await harness.Behavior.FirstStarted.Task.WaitAsync(ReconnectTimeout);
+
+            if (isStopRequested)
+                harness.Behavior.RequestStop();
+
+            throw new InvalidOperationException("Start failed");
+        };
+
+        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(
+            harness.Consumer.StartAsync().AsTask().WaitAsync(ReconnectTimeout));
+
+        exception.Message.ShouldBe("Start failed");
+        harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+
+        // The subscriber can wait for its token
+        await harness.Behavior.Stopping.Task.WaitAsync(ReconnectTimeout);
+        harness.Behavior.ReleaseFirst.TrySetResult(true);
+
+        if (isStopRequested)
+        {
+            // The request accepted before the failure is still carried out, and isn't left pending
+            await AsyncTestingUtil.WaitAsync(() => harness.Client.Status == ClientStatus.Disconnected, ReconnectTimeout);
+            harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+
+            await harness.ConnectAsync();
+            await harness.DeliverAsync(0);
+        }
+        else
+        {
+            await harness.Consumer.StartAsync().AsTask().WaitAsync(ReconnectTimeout);
+        }
+
+        await harness.DeliverAsync(1);
+        await harness.Behavior.AllProcessed.Task.WaitAsync(ReconnectTimeout);
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(ReconnectTimeout);
+
+        // The canceled processing isn't retried until the next start
+        harness.Behavior.CanceledAttempts.ShouldBe(1);
+        harness.Behavior.Processed.ShouldBe([0, 1]);
+    }
+
     [Fact]
     public async Task StopAsync_ShouldNotWaitForStopRequestedByProcessing_WhenWaitingForThatProcessing()
     {
@@ -1344,7 +1400,7 @@ public partial class MqttConsumerTests
                 return ValueTask.CompletedTask;
             });
 
-            Consumer = new MqttConsumer(
+            Consumer = new ReconnectConsumer(
                 "reconnect-test",
                 Client,
                 configuration,
@@ -1373,7 +1429,7 @@ public partial class MqttConsumerTests
 
         public MqttClientWrapper Client { get; }
 
-        public MqttConsumer Consumer { get; }
+        public ReconnectConsumer Consumer { get; }
 
         public ReconnectBlockingBehavior Behavior { get; } = new();
 
@@ -1468,11 +1524,37 @@ public partial class MqttConsumerTests
         }
     }
 
+    private sealed class ReconnectConsumer : MqttConsumer
+    {
+        public ReconnectConsumer(
+            string name,
+            IMqttClientWrapper client,
+            MqttClientConfiguration configuration,
+            IBrokerBehaviorsProvider<IConsumerBehavior> behaviorsProvider,
+            IServiceProvider serviceProvider,
+            ISilverbackLogger<MqttConsumer> logger)
+            : base(name, client, configuration, behaviorsProvider, serviceProvider, logger)
+        {
+        }
+
+        public Func<Task>? OnReadingStarted { get; set; }
+
+        protected override async ValueTask StartCoreAsync()
+        {
+            await base.StartCoreAsync();
+
+            if (OnReadingStarted != null)
+                await OnReadingStarted();
+        }
+    }
+
     private sealed class ReconnectBlockingBehavior : IConsumerBehavior
     {
         private int _isFirstAttemptRolledBack;
 
         private int _canceledAttempts;
+
+        private ConsumerPipelineContext? _firstContext;
 
         public int SortIndex => 0;
 
@@ -1508,6 +1590,9 @@ public partial class MqttConsumerTests
 
         public ConcurrentQueue<int> Processed { get; } = new();
 
+        // Requested while the first message is still being processed, as when another message of its batch fails
+        public void RequestStop() => _firstContext!.Incarnation.RequestStop(_firstContext.Envelope.BrokerMessageIdentifier);
+
         public async ValueTask HandleAsync(ConsumerPipelineContext context, ConsumerBehaviorHandler next, CancellationToken cancellationToken)
         {
             using (context)
@@ -1519,6 +1604,7 @@ public partial class MqttConsumerTests
 
                 if (number == 0)
                 {
+                    _firstContext = context;
                     using CancellationTokenRegistration registration = cancellationToken.Register(() => Stopping.TrySetResult(true));
                     FirstStarted.TrySetResult(true);
                     await ReleaseFirst.Task.WaitAsync(ReconnectTimeout, CancellationToken.None);
