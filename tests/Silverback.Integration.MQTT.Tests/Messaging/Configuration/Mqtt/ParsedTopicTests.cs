@@ -136,4 +136,20 @@ public class ParsedTopicTests
 
         parsedTopic.SharedSubscriptionGroup.ShouldBe("group");
     }
+
+    [Theory]
+    [InlineData("test", false)]
+    [InlineData("test/+", true)]
+    [InlineData("test/#", true)]
+    [InlineData("$share/group/test", false)]
+    [InlineData("$share/group/+/test", true)]
+    public void IsWildcardFilter_ShouldReturnWhetherTopicContainsWildcards(string topic, bool expected) =>
+        ParsedTopic.IsWildcardFilter(topic).ShouldBe(expected);
+
+    [Theory]
+    [InlineData("test/sub", "test/sub")]
+    [InlineData("$share/group/test/sub", "test/sub")]
+    [InlineData("$share/group/test/+", "test/+")]
+    public void RemoveSharedSubscriptionPrefix_ShouldReturnActualTopic(string topic, string expectedTopic) =>
+        ParsedTopic.RemoveSharedSubscriptionPrefix(topic).ShouldBe(expectedTopic);
 }

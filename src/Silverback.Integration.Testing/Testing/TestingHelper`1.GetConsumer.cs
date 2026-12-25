@@ -2,8 +2,6 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Configuration;
 
@@ -20,8 +18,7 @@ public abstract partial class TestingHelper
 
     /// <inheritdoc cref="ITestingHelper.GetConsumerForEndpoint" />
     public IConsumer GetConsumerForEndpoint(string endpointName) =>
-        _consumers?.FirstOrDefault(consumer => consumer.EndpointsConfiguration.Any(endpoint => endpoint.FriendlyName == endpointName)) ??
-        _consumers?.FirstOrDefault(consumer => consumer.EndpointsConfiguration.Any(endpoint => endpoint.RawName == endpointName)) ??
+        FindConsumerEndpointByName(endpointName)?.Consumer ??
         throw new InvalidOperationException($"No consumer found for endpoint '{endpointName}'.");
 
     /// <summary>
@@ -35,9 +32,8 @@ public abstract partial class TestingHelper
     ///     The <see cref="ConsumerEndpointConfiguration" />, or <c>null</c> if no endpoint matches.
     /// </returns>
     protected ConsumerEndpointConfiguration? GetConsumerEndpointConfiguration(string endpointName) =>
-        GetConsumerEndpointConfigurations().FirstOrDefault(configuration => configuration.FriendlyName == endpointName) ??
-        GetConsumerEndpointConfigurations().FirstOrDefault(configuration => configuration.RawName == endpointName);
+        FindConsumerEndpointByName(endpointName)?.EndpointConfiguration;
 
-    private IEnumerable<ConsumerEndpointConfiguration> GetConsumerEndpointConfigurations() =>
-        _consumers?.SelectMany(consumer => consumer.EndpointsConfiguration) ?? [];
+    private ConsumerEndpointMatch<IConsumer, ConsumerEndpointConfiguration>? FindConsumerEndpointByName(string endpointName) =>
+        _consumers == null ? null : ConsumerEndpointLookup.FindByName(_consumers, endpointName);
 }

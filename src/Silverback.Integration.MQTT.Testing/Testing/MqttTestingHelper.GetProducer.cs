@@ -2,10 +2,10 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Extensions.DependencyInjection;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Util;
 
@@ -42,63 +42,22 @@ public partial class MqttTestingHelper
     {
         Check.NotNull(endpointName);
 
-        List<(MqttClientConfiguration ClientConfiguration, MqttConsumerEndpointConfiguration EndpointConfiguration)> endpoints =
-        [
-            .. consumers
-                .OfType<MqttConsumer>()
-                .SelectMany(consumer => consumer.Configuration.ConsumerEndpoints.Select(endpoint => (consumer.Configuration, endpoint)))
-        ];
+        ConsumerEndpointMatch<MqttConsumer, MqttConsumerEndpointConfiguration>? match =
+            MqttConsumerEndpointLookup.Find(consumers, endpointName);
 
-        // The friendly name takes precedence over the topic name
-        (MqttClientConfiguration? namedClientConfiguration, MqttConsumerEndpointConfiguration? namedEndpointConfiguration) =
-            endpoints.FirstOrDefault(tuple => tuple.EndpointConfiguration.FriendlyName == endpointName);
-
-        if (namedClientConfiguration == null || namedEndpointConfiguration == null)
-        {
-            (namedClientConfiguration, namedEndpointConfiguration) =
-                endpoints.FirstOrDefault(tuple => tuple.EndpointConfiguration.RawName == endpointName);
-        }
-
-        if (namedClientConfiguration != null && namedEndpointConfiguration != null)
-            return CreateProducerForNamedEndpoint(namedClientConfiguration, namedEndpointConfiguration, endpointName);
+        if (match is { Topic: null })
+            return CreateProducerForNamedEndpoint(match.Consumer.Configuration, match.EndpointConfiguration, endpointName);
 
         // A wildcard filter can't be a topic name and no message can be published to it
-        if (!IsWildcardFilter(endpointName))
-        {
-            string topic = GetTopicWithoutSharedSubscriptionGroup(endpointName);
-
-            // A topic name is resolved to the endpoint subscribing it, giving precedence to the names over the wildcard filters
-            (MqttClientConfiguration? clientConfiguration, MqttConsumerEndpointConfiguration? endpointConfiguration) =
-                endpoints.FirstOrDefault(tuple => tuple.EndpointConfiguration.Topics.Any(subscribedTopic =>
-                    GetTopicWithoutSharedSubscriptionGroup(subscribedTopic) == topic));
-
-            if (clientConfiguration == null || endpointConfiguration == null)
-            {
-                (clientConfiguration, endpointConfiguration) =
-                    endpoints.FirstOrDefault(tuple => tuple.EndpointConfiguration.Topics.Any(subscribedTopic =>
-                        IsWildcardFilter(subscribedTopic) && new ParsedTopic(subscribedTopic).IsMatch(topic)));
-            }
-
-            if (clientConfiguration != null && endpointConfiguration != null)
-                return CreateProducer(clientConfiguration, endpointConfiguration, topic);
-        }
-
-        if (IsWildcardFilter(endpointName))
+        if (ParsedTopic.IsWildcardFilter(endpointName))
         {
             throw new InvalidOperationException(
                 $"Cannot produce to '{endpointName}', since it is a wildcard topic filter. " +
                 "Get a producer for one of the matching topics instead, specifying its name.");
         }
 
-        return null;
+        return match == null ? null : CreateProducer(match.Consumer.Configuration, match.EndpointConfiguration, match.Topic);
     }
-
-    private static bool IsWildcardFilter(string topic) =>
-        topic.Contains('+', StringComparison.Ordinal) || topic.Contains('#', StringComparison.Ordinal);
-
-    // The messages are published to the actual topic, not to the '$share/{group}/{topic}' filter
-    private static string GetTopicWithoutSharedSubscriptionGroup(string topic) =>
-        ParsedTopic.TrySplitSharedSubscription(topic, out _, out string? actualTopic) ? actualTopic : topic;
 
     private static void MapConfiguration(
         MqttClientConfigurationBuilder builder,
@@ -147,20 +106,17 @@ public partial class MqttTestingHelper
         string endpointName)
     {
         string? concreteTopic = endpointConfiguration.Topics
-            .Select(GetTopicWithoutSharedSubscriptionGroup)
-            .FirstOrDefault(topic => !IsWildcardFilter(topic));
+            .Select(ParsedTopic.RemoveSharedSubscriptionPrefix)
+            .FirstOrDefault(topic => !ParsedTopic.IsWildcardFilter(topic));
 
         if (concreteTopic != null)
             return CreateProducer(clientConfiguration, endpointConfiguration, concreteTopic);
 
         // The friendly name can be a topic matching the endpoint's own wildcard filters, but it must not be resolved to another endpoint
-        if (!IsWildcardFilter(endpointName))
-        {
-            string topic = GetTopicWithoutSharedSubscriptionGroup(endpointName);
+        string topicName = ParsedTopic.RemoveSharedSubscriptionPrefix(endpointName);
 
-            if (endpointConfiguration.Topics.Any(topicFilter => new ParsedTopic(topicFilter).IsMatch(topic)))
-                return CreateProducer(clientConfiguration, endpointConfiguration, topic);
-        }
+        if (MqttConsumerEndpointLookup.IsMatchingPattern(endpointConfiguration, topicName))
+            return CreateProducer(clientConfiguration, endpointConfiguration, topicName);
 
         throw new InvalidOperationException(
             $"Cannot produce to the endpoint '{endpointConfiguration.DisplayName}', since it only subscribes wildcard topic " +

@@ -130,14 +130,8 @@ public abstract class ConfluentAdminClientFactoryBase : IConfluentAdminClientFac
     {
         Check.NotNull(endpointName);
 
-        List<IKafkaConsumer> kafkaConsumers = [.. _consumers.OfType<IKafkaConsumer>()];
-
         IKafkaConsumer consumer =
-            kafkaConsumers.FirstOrDefault(kafkaConsumer =>
-                kafkaConsumer.EndpointsConfiguration.Any(endpoint => endpoint.FriendlyName == endpointName)) ??
-            kafkaConsumers.FirstOrDefault(kafkaConsumer =>
-                kafkaConsumer.EndpointsConfiguration.Any(endpoint => IsConsumingFrom(endpoint, endpointName))) ??
-            kafkaConsumers.FirstOrDefault(kafkaConsumer => IsConsumingByPattern(kafkaConsumer, endpointName)) ??
+            KafkaConsumerEndpointLookup.Find(_consumers, endpointName)?.Consumer ??
             throw new InvalidOperationException($"No Kafka consumer has been configured for endpoint '{endpointName}'.");
 
         return GetClient(consumer);
@@ -150,16 +144,6 @@ public abstract class ConfluentAdminClientFactoryBase : IConfluentAdminClientFac
     private static bool IsProducingTo(ProducerEndpointConfiguration endpoint, string name) =>
         endpoint.RawName == name ||
         endpoint.EndpointResolver is KafkaStaticProducerEndpointResolver resolver && resolver.TopicPartition.Topic == name;
-
-    private static bool IsConsumingFrom(KafkaConsumerEndpointConfiguration endpoint, string name) =>
-        endpoint.RawName == name || endpoint.TopicPartitions.Any(topicPartition => topicPartition.Topic == name);
-
-    // A pattern can't be a topic name
-    private static bool IsConsumingByPattern(IKafkaConsumer consumer, string topic) =>
-        !KafkaTopicPattern.IsPattern(topic) &&
-        consumer.EndpointsConfiguration.Any(endpoint => endpoint.TopicPartitions.Any(topicPartition =>
-            KafkaTopicPattern.IsPattern(topicPartition.Topic) &&
-            KafkaTopicPattern.IsMatch(topicPartition.Topic, topic, KafkaTopicPattern.IsFullMatchRequired(consumer.Configuration.GroupProtocol))));
 
     private List<IProducer> GetKafkaProducers() =>
         [.. _producers.Where(producer => producer is KafkaProducer or KafkaTransactionalProducer)];

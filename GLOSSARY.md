@@ -50,6 +50,10 @@ _Avoid_: Bound callback, per-consumer callback
 
 ### Consuming
 
+**Topic pattern**:
+A subscription that covers every topic matching it: a regular expression in Kafka or a filter with wildcards in MQTT.
+_Avoid_: Regex subscription, wildcard subscription
+
 **Broker message**:
 One message as the broker transmits it: a Kafka record or an MQTT publish. Each chunk is its own broker message.
 
