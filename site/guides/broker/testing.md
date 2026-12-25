@@ -116,6 +116,20 @@ The most commonly used helpers are:
 - <xref:Silverback.Testing.IKafkaTestingHelper.WaitUntilAllMessagesAreCommittedAsync(System.String[])> – wait until Kafka message offsets have been committed (**mocked Kafka only**).
 - <xref:Silverback.Testing.ITestingHelper.WaitUntilOutboxIsEmptyAsync(System.Nullable{System.TimeSpan})> – wait until the outbox has been drained (if you’re using the outbox).
 
+### Endpoint Names
+
+The methods taking the name of a consumer endpoint, such as <xref:Silverback.Testing.ITestingHelper.GetConsumerForEndpoint(System.String)>, accept its friendly name or the name of any topic it consumes. They look for, in this order:
+
+1. The endpoint with that friendly name.
+2. An endpoint subscribing that topic.
+3. An endpoint subscribing a Kafka topic pattern or an MQTT wildcard topic filter that matches the topic.
+
+The name can also be the list of all the topics of an endpoint, separated by commas (e.g. `topic1,topic2`), which is looked for right after the friendly name.
+
+If several endpoints subscribe the topic, any one of them is returned: use the friendly name to choose one. A pattern or wildcard filter is found only if an endpoint subscribes exactly that one. The `$share/{group}/` prefix of the MQTT shared subscriptions can be omitted, and the group isn't compared.
+
+The waits and <xref:Silverback.Testing.ITestingHelper.GetProducerForEndpoint(System.String)> look for a producer endpoint with that name first. If the application uses both Kafka and MQTT, get the helper of the broker the topic belongs to: the waits of the other one don't wait for its messages. If both brokers use the same topic name, specify the friendly name, since <xref:Silverback.Testing.ITestingHelper.GetConsumerForEndpoint(System.String)> of either helper can return the consumer of the other broker.
+
 ### Example: Publish and Wait
 
 This pattern is used extensively in our end-to-end tests (see `tests/Silverback.Integration.Tests.E2E`).

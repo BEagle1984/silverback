@@ -64,6 +64,10 @@ public class KafkaConsumerEndpointLookupTests
     }
 
     [Fact]
+    public void Find_ShouldReturnNull_WhenEndpointNameIsEmpty() =>
+        KafkaConsumerEndpointLookup.Find([CreateConsumer(null, CreateEndpoint("^.*", "topic"))], "").ShouldBeNull();
+
+    [Fact]
     public void Find_ShouldIgnoreConsumersOfOtherBrokers()
     {
         IConsumer otherConsumer = Substitute.For<IConsumer>();

@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging;
 using MQTTnet;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Broker.Mqtt.Mocks;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Configuration.Mqtt;
@@ -65,6 +66,9 @@ public partial class MqttTestingHelper : TestingHelper, IMqttTestingHelper
         return _inMemoryMqttBroker.GetMessages(topic);
     }
 
+    internal override IConsumer? GetConsumerForTopic(IReadOnlyCollection<IConsumer> consumers, string topic) =>
+        MqttConsumerEndpointLookup.Find(consumers, topic)?.Consumer;
+
     /// <inheritdoc cref="TestingHelper.WaitUntilAllMessagesAreConsumedCoreAsync(IReadOnlyCollection{string},CancellationToken)" />
     protected override async Task WaitUntilAllMessagesAreConsumedCoreAsync(
         IReadOnlyCollection<string> endpointNames,
@@ -117,7 +121,8 @@ public partial class MqttTestingHelper : TestingHelper, IMqttTestingHelper
             return isTopicDynamic ? null : producerEndpointConfigurations.Select(configuration => configuration.RawName).Distinct();
         }
 
-        ConsumerEndpointConfiguration? consumerEndpointConfiguration = GetConsumerEndpointConfiguration(endpointName);
+        ConsumerEndpointConfiguration? consumerEndpointConfiguration =
+            GetConsumerEndpointConfiguration(endpointName, out bool isSubscribedTopic);
 
         // The endpoint of another broker doesn't match any MQTT topic
         if (consumerEndpointConfiguration != null)
@@ -127,16 +132,9 @@ public partial class MqttTestingHelper : TestingHelper, IMqttTestingHelper
                 : [consumerEndpointConfiguration.RawName];
         }
 
-        if (IsSubscribedTopic(endpointName))
+        if (isSubscribedTopic)
             return [endpointName];
 
         throw new InvalidOperationException($"Endpoint '{endpointName}' not found.");
     }
-
-    // The topic (or filter) is subscribed by one of the consumers, or the topic matches one of the subscribed filters
-    private bool IsSubscribedTopic(string topic) =>
-        _serviceProvider.GetService<IConsumerCollection>()?
-            .OfType<MqttConsumer>()
-            .Any(consumer => consumer.EndpointsConfiguration.Any(endpoint => endpoint.Topics.Any(subscribedTopic =>
-                subscribedTopic == topic || new ParsedTopic(subscribedTopic).IsMatch(topic)))) ?? false;
 }

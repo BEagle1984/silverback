@@ -11,7 +11,7 @@ namespace Silverback.Messaging.Broker;
 // Finds the endpoint by, in order of precedence: friendly name, raw name, subscribed topic, matching topic pattern
 internal static class ConsumerEndpointLookup
 {
-    // The functions receive the consumer too, since the way a topic pattern is matched can depend on its configuration
+    // The way a topic pattern is matched can depend on the consumer configuration, so isMatchingPattern receives the consumer too
     public static ConsumerEndpointMatch<TConsumer, TEndpointConfiguration>? Find<TConsumer, TEndpointConfiguration>(
         IEnumerable<TConsumer> consumers,
         Func<TConsumer, IEnumerable<TEndpointConfiguration>> getEndpointConfigurations,

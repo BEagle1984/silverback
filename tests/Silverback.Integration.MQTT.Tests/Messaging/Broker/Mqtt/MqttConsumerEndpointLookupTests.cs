@@ -6,6 +6,7 @@ using System.Linq;
 using MQTTnet;
 using NSubstitute;
 using Shouldly;
+using Silverback.Collections;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
@@ -59,6 +60,19 @@ public class MqttConsumerEndpointLookupTests
         otherConsumer.EndpointsConfiguration.Returns([new TestConsumerEndpointConfiguration("topic")]);
 
         MqttConsumerEndpointLookup.Find([otherConsumer], "topic").ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData("topic", true)]
+    [InlineData("", false)]
+    public void IsMatchingPattern_ShouldIgnoreEmptyTopic(string topic, bool expected)
+    {
+        MqttConsumerEndpointConfiguration endpointConfiguration = new()
+        {
+            Topics = new ValueReadOnlyCollection<string>(["#", "+"])
+        };
+
+        MqttConsumerEndpointLookup.IsMatchingPattern(endpointConfiguration, topic).ShouldBe(expected);
     }
 
     private static MqttConsumer CreateConsumer()

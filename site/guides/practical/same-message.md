@@ -108,7 +108,7 @@ With Kafka, `envelope.GetKafkaOffset()` additionally returns the topic, partitio
 
 - **Ordering**: Kafka guarantees ordering only within a partition and MQTT only within a topic. There is no ordering guarantee across the different topics.
 - **Duplicates**: if the producer publishes the same message to several topics (e.g., while migrating from a legacy topic), it will be processed once per topic. Make the subscriber idempotent, for example by storing the IDs of the processed messages.
-- **Overlapping MQTT topic filters**: avoid subscribing to overlapping topic filters in the same client (e.g., `orders/#` and `orders/eu`). Depending on the broker, the message may be delivered once per matching subscription. Silverback maps each message to a single endpoint, giving precedence to the endpoint with the exact topic name and otherwise using the first matching wildcard subscription.
+- **Overlapping MQTT topic filters**: avoid subscribing to overlapping topic filters in the same client (e.g., `orders/#` and `orders/eu`). Depending on the broker, the message may be delivered once per matching subscription. Silverback maps each message to a single endpoint, giving precedence to the endpoint with the exact topic name and otherwise using the first matching wildcard topic filter.
 - **Kafka parallelism**: each partition of each topic is processed independently, unless `ProcessAllPartitionsTogether()` is set or the parallelism is limited via `LimitParallelism(...)`. See <xref:consuming>.
 
 ## Additional Resources

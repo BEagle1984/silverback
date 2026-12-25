@@ -85,11 +85,10 @@ public partial class TestingHelperTests
     {
         IConsumer friendlyNameConsumer = CreateConsumer("consumer1", "topic1", "shared");
         IConsumer rawNameConsumer = CreateConsumer("consumer2", "shared", "endpoint2");
-        TestTestingHelper testingHelper = CreateTestingHelper(
-            services => services.AddSingleton<IConsumerCollection>(
-                registerFriendlyNameMatchFirst
-                    ? new TestConsumerCollection { friendlyNameConsumer, rawNameConsumer }
-                    : new TestConsumerCollection { rawNameConsumer, friendlyNameConsumer }));
+        TestConsumerCollection consumers = registerFriendlyNameMatchFirst
+            ? [friendlyNameConsumer, rawNameConsumer]
+            : [rawNameConsumer, friendlyNameConsumer];
+        TestTestingHelper testingHelper = CreateTestingHelper(services => services.AddSingleton<IConsumerCollection>(consumers));
 
         string rawName = testingHelper.GetRawName("shared");
 
@@ -111,6 +110,17 @@ public partial class TestingHelperTests
         InvalidOperationException exception = Should.Throw<InvalidOperationException>(() => testingHelper.GetRawName("unknown"));
 
         exception.Message.ShouldBe("Endpoint 'unknown' not found.");
+    }
+
+    [Fact]
+    public void GetEndpointRawName_ShouldThrow_WhenNameIsOneOfTheTopicsOfConsumerEndpoint()
+    {
+        TestTestingHelper testingHelper = CreateTestingHelper(
+            services => services.AddSingleton<IConsumerCollection>(
+                new ConsumerCollection { CreateConsumer("consumer", new TestConsumerEndpointConfiguration("topic1", "topic2")) }));
+
+        testingHelper.GetRawName("topic1,topic2").ShouldBe("topic1,topic2");
+        Should.Throw<InvalidOperationException>(() => testingHelper.GetRawName("topic1"));
     }
 
     private static TestTestingHelper CreateTestingHelper(ConsumerStatus consumerStatus)
@@ -185,12 +195,6 @@ public partial class TestingHelperTests
         public override DistributedLockSettings? GetCompatibleLockSettings() => null;
     }
 
-    // Enumerates the consumers in the order they are added, unlike the ConsumerCollection
-    private sealed class TestConsumerCollection : List<IConsumer>, IConsumerCollection
-    {
-        public IConsumer this[string name] => this.First(consumer => consumer.Name == name);
-    }
-
     private sealed class TestProducerCollection : List<IProducer>, IProducerCollection
     {
         public IProducer GetProducerForEndpoint(string endpointName) => throw new NotSupportedException();
@@ -209,7 +213,16 @@ public partial class TestingHelperTests
 
         public Func<IReadOnlyCollection<string>, CancellationToken, Task> WaitAction { get; set; } = (_, _) => Task.CompletedTask;
 
+        public bool ResolveTopics { get; set; } = true;
+
         public string GetRawName(string endpointName) => GetEndpointRawName(endpointName);
+
+        internal override IConsumer? GetConsumerForTopic(IReadOnlyCollection<IConsumer> consumers, string topic) =>
+            ResolveTopics
+                ? consumers.FirstOrDefault(consumer => consumer.EndpointsConfiguration
+                    .Cast<TestConsumerEndpointConfiguration>()
+                    .Any(endpoint => endpoint.TopicNames.Contains(topic)))
+                : base.GetConsumerForTopic(consumers, topic);
 
         protected override IProducer? GetProducerForConsumer(IConsumerCollection consumers, string endpointName) =>
             ProducerForConsumerFactory(consumers, endpointName);

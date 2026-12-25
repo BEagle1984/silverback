@@ -60,6 +60,7 @@ public partial class MqttTestingHelperTests
     [InlineData("$share/other/shared", "shared")]
     [InlineData("wildcard/a", "wildcard/a")]
     [InlineData("sensors/a", "sensors/a")]
+    [InlineData("$share/group/devices/a", "devices/a")]
     public async Task GetProducerForEndpoint_ShouldProduceToTopicSubscribedByConsumerEndpoint(string endpointName, string expectedTopic)
     {
         await using ServiceProvider serviceProvider = CreateServiceProviderWithClients(ConfigureEndpointsToResolve);
@@ -150,6 +151,7 @@ public partial class MqttTestingHelperTests
             .Consume(endpoint => endpoint.ConsumeFrom("$share/group/shared"))
             .Consume(endpoint => endpoint.ConsumeFrom("wildcard/+"))
             .Consume("sensors/a", endpoint => endpoint.ConsumeFrom("sensors/+"))
+            .Consume("$share/group/devices/a", endpoint => endpoint.ConsumeFrom("devices/+"))
             .Consume("only-wildcards", endpoint => endpoint.ConsumeFrom("x/+"))
             .Consume("y/#", endpoint => endpoint.ConsumeFrom("y/+")));
 }

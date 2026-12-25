@@ -78,15 +78,38 @@ public partial class TestingHelperTests
     {
         IConsumer friendlyNameConsumer = CreateConsumer("consumer1", "topic1", "shared");
         IConsumer rawNameConsumer = CreateConsumer("consumer2", "shared", "endpoint2");
-        TestTestingHelper testingHelper = CreateTestingHelper(
-            services => services.AddSingleton<IConsumerCollection>(
-                registerFriendlyNameMatchFirst
-                    ? new TestConsumerCollection { friendlyNameConsumer, rawNameConsumer }
-                    : new TestConsumerCollection { rawNameConsumer, friendlyNameConsumer }));
+        TestConsumerCollection consumers = registerFriendlyNameMatchFirst
+            ? [friendlyNameConsumer, rawNameConsumer]
+            : [rawNameConsumer, friendlyNameConsumer];
+        TestTestingHelper testingHelper = CreateTestingHelper(services => services.AddSingleton<IConsumerCollection>(consumers));
 
         IConsumer consumer = testingHelper.GetConsumerForEndpoint("shared");
 
         consumer.ShouldBeSameAs(friendlyNameConsumer);
+    }
+
+    [Fact]
+    public void GetConsumerForEndpoint_ShouldPreferNameOverSubscribedTopic()
+    {
+        IConsumer topicConsumer = CreateConsumer("consumer1", new TestConsumerEndpointConfiguration("shared", "topic1"));
+        IConsumer friendlyNameConsumer = CreateConsumer("consumer2", "topic2", "shared");
+        TestTestingHelper testingHelper = CreateTestingHelper(
+            services => services.AddSingleton<IConsumerCollection>(new TestConsumerCollection { topicConsumer, friendlyNameConsumer }));
+
+        testingHelper.GetConsumerForEndpoint("shared").ShouldBeSameAs(friendlyNameConsumer);
+        testingHelper.GetConsumerForEndpoint("topic1").ShouldBeSameAs(topicConsumer);
+    }
+
+    [Fact]
+    public void GetConsumerForEndpoint_ShouldResolveOnlyNames_WhenHelperDoesNotResolveTopics()
+    {
+        IConsumer consumer = CreateConsumer("consumer1", new TestConsumerEndpointConfiguration("topic1", "topic2"));
+        TestTestingHelper testingHelper = CreateTestingHelper(
+            services => services.AddSingleton<IConsumerCollection>(new TestConsumerCollection { consumer }));
+        testingHelper.ResolveTopics = false;
+
+        testingHelper.GetConsumerForEndpoint("topic1,topic2").ShouldBeSameAs(consumer);
+        Should.Throw<InvalidOperationException>(() => testingHelper.GetConsumerForEndpoint("topic1"));
     }
 
     [Theory]
@@ -103,5 +126,14 @@ public partial class TestingHelperTests
         InvalidOperationException exception = Should.Throw<InvalidOperationException>(() => testingHelper.GetConsumerForEndpoint("topic2"));
 
         exception.Message.ShouldBe("No consumer found for endpoint 'topic2'.");
+    }
+
+    [Fact]
+    public void GetConsumerForEndpoint_ShouldThrow_WhenEndpointNameIsNull()
+    {
+        TestTestingHelper testingHelper = CreateTestingHelper(
+            services => services.AddSingleton<IConsumerCollection>(new ConsumerCollection { CreateConsumer("consumer1", "topic1", null) }));
+
+        Should.Throw<ArgumentNullException>(() => testingHelper.GetConsumerForEndpoint(null!));
     }
 }

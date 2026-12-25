@@ -21,8 +21,10 @@ internal static class MqttConsumerEndpointLookup
             IsSubscribed,
             (_, endpointConfiguration, topic) => IsMatchingPattern(endpointConfiguration, topic));
 
-    // A wildcard filter can't be a topic name, so it isn't matched against the other filters
+    // A wildcard filter or an empty string (e.g. from an incomplete '$share/{group}') can't be a topic name, so they aren't matched
+    // against the filters
     public static bool IsMatchingPattern(MqttConsumerEndpointConfiguration endpointConfiguration, string topic) =>
+        topic.Length > 0 &&
         !ParsedTopic.IsWildcardFilter(topic) &&
         endpointConfiguration.Topics.Any(subscribedTopic =>
             ParsedTopic.IsWildcardFilter(subscribedTopic) && new ParsedTopic(subscribedTopic).IsMatch(topic));

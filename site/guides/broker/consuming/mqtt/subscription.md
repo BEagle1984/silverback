@@ -22,7 +22,7 @@ Each wildcard must occupy an entire level: Silverback rejects an invalid filter 
     .WithAtLeastOnceQoS())
 ```
 
-Each received message is matched to the endpoint whose topic filters match its topic. The actual topic of a message consumed through a wildcard subscription is available via the envelope endpoint:
+Each received message is matched to the endpoint whose topic filters match its topic. The actual topic of a message consumed through a wildcard topic filter is available via the envelope endpoint:
 
 ```csharp
 public Task HandleAsync(IInboundEnvelope<SensorReading> envelope)
