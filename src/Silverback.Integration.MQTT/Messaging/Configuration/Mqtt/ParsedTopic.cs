@@ -30,6 +30,12 @@ internal class ParsedTopic
 
     public string? SharedSubscriptionGroup { get; }
 
+    public static bool IsWildcardFilter(string topic) =>
+        topic.Contains('+', StringComparison.Ordinal) || topic.Contains('#', StringComparison.Ordinal);
+
+    public static string RemoveSharedSubscriptionPrefix(string topic) =>
+        TrySplitSharedSubscription(topic, out _, out string? actualTopic) ? actualTopic : topic;
+
     // Splits '$share/{ShareName}/{TopicFilter}', returning an empty filter if the separator is missing
     public static bool TrySplitSharedSubscription(
         string topic,
@@ -63,7 +69,7 @@ internal class ParsedTopic
     [SuppressMessage("Security", "S6444:Not specifying a timeout for regular expressions is security-sensitive", Justification = "The levels are escaped and the wildcards can't cause catastrophic backtracking")]
     private static Regex? GetRegex(string topic)
     {
-        if (!topic.Contains('+', StringComparison.Ordinal) && !topic.Contains('#', StringComparison.Ordinal))
+        if (!IsWildcardFilter(topic))
             return null;
 
         string[] levels = topic.Split('/');

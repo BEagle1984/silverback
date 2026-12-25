@@ -2,11 +2,11 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using Confluent.Kafka;
 using Microsoft.Extensions.DependencyInjection;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Util;
 
@@ -42,40 +42,11 @@ public partial class KafkaTestingHelper
     /// <inheritdoc cref="TestingHelper.GetProducerForConsumer" />
     protected override IProducer? GetProducerForConsumer(IConsumerCollection consumers, string endpointName)
     {
-        List<ConsumerEndpoint> endpoints =
-        [
-            .. consumers
-                .OfType<IKafkaConsumer>()
-                .SelectMany(consumer => consumer.Configuration.Endpoints
-                    .Select(endpoint => new ConsumerEndpoint(consumer.Configuration, endpoint)))
-        ];
+        ConsumerEndpointMatch<IKafkaConsumer, KafkaConsumerEndpointConfiguration>? match =
+            KafkaConsumerEndpointLookup.Find(consumers, endpointName);
 
-        // The friendly name takes precedence over the topic name
-        ConsumerEndpoint? namedEndpoint =
-            endpoints.FirstOrDefault(consumerEndpoint => consumerEndpoint.EndpointConfiguration.FriendlyName == endpointName) ??
-            endpoints.FirstOrDefault(consumerEndpoint => consumerEndpoint.EndpointConfiguration.RawName == endpointName);
-
-        if (namedEndpoint != null)
-            return CreateProducerForNamedEndpoint(namedEndpoint.ConsumerConfiguration, namedEndpoint.EndpointConfiguration, endpointName);
-
-        // A topic name is resolved to the endpoint subscribing it, giving precedence to the names over the patterns (a pattern can't be a
-        // topic name)
-        ConsumerEndpoint? subscribingEndpoint =
-            endpoints.FirstOrDefault(consumerEndpoint => IsSubscribing(consumerEndpoint, endpointName, false));
-
-        if (subscribingEndpoint == null && !KafkaTopicPattern.IsPattern(endpointName))
-            subscribingEndpoint = endpoints.FirstOrDefault(consumerEndpoint => IsSubscribing(consumerEndpoint, endpointName, true));
-
-        if (subscribingEndpoint != null)
-        {
-            // Produce to the configured partition, if the topic is statically assigned
-            TopicPartition topicPartition =
-                subscribingEndpoint.EndpointConfiguration.TopicPartitions
-                    .FirstOrDefault(topicPartition => topicPartition.Topic == endpointName)?.TopicPartition ??
-                new TopicPartition(endpointName, Partition.Any);
-
-            return CreateProducer(subscribingEndpoint.ConsumerConfiguration, subscribingEndpoint.EndpointConfiguration, topicPartition);
-        }
+        if (match is { Topic: null })
+            return CreateProducerForNamedEndpoint(match.Consumer, match.EndpointConfiguration, endpointName);
 
         if (KafkaTopicPattern.IsPattern(endpointName))
         {
@@ -84,20 +55,17 @@ public partial class KafkaTestingHelper
                 "Get a producer for one of the matching topics instead, specifying its name.");
         }
 
-        return null;
+        if (match == null)
+            return null;
+
+        // Produce to the configured partition, if the topic is statically assigned
+        TopicPartition topicPartition =
+            match.EndpointConfiguration.TopicPartitions
+                .FirstOrDefault(topicPartition => topicPartition.Topic == match.Topic)?.TopicPartition ??
+            new TopicPartition(match.Topic, Partition.Any);
+
+        return CreateProducer(match.Consumer, match.EndpointConfiguration, topicPartition);
     }
-
-    private static bool IsSubscribing(ConsumerEndpoint consumerEndpoint, string topic, bool isPattern) =>
-        IsSubscribing(consumerEndpoint.ConsumerConfiguration, consumerEndpoint.EndpointConfiguration, topic, isPattern);
-
-    private static bool IsSubscribing(
-        KafkaConsumerConfiguration consumerConfiguration,
-        KafkaConsumerEndpointConfiguration endpointConfiguration,
-        string topic,
-        bool isPattern) =>
-        endpointConfiguration.TopicPartitions.Any(topicPartition =>
-            KafkaTopicPattern.IsPattern(topicPartition.Topic) == isPattern &&
-            KafkaTopicPattern.IsMatch(topicPartition.Topic, topic, KafkaTopicPattern.IsFullMatchRequired(consumerConfiguration.GroupProtocol)));
 
     private static void MapEndpoint(
         KafkaProducerEndpointConfigurationBuilder<object> endpoint,
@@ -109,7 +77,7 @@ public partial class KafkaTestingHelper
     }
 
     private IProducer CreateProducerForNamedEndpoint(
-        KafkaConsumerConfiguration consumerConfiguration,
+        IKafkaConsumer consumer,
         KafkaConsumerEndpointConfiguration endpointConfiguration,
         string endpointName)
     {
@@ -117,11 +85,11 @@ public partial class KafkaTestingHelper
             endpointConfiguration.TopicPartitions.FirstOrDefault(topicPartition => !KafkaTopicPattern.IsPattern(topicPartition.Topic));
 
         if (topicPartition != null)
-            return CreateProducer(consumerConfiguration, endpointConfiguration, topicPartition.TopicPartition);
+            return CreateProducer(consumer, endpointConfiguration, topicPartition.TopicPartition);
 
         // The friendly name can be a topic matching the endpoint's own patterns, but it must not be resolved to another endpoint
-        if (!KafkaTopicPattern.IsPattern(endpointName) && IsSubscribing(consumerConfiguration, endpointConfiguration, endpointName, true))
-            return CreateProducer(consumerConfiguration, endpointConfiguration, new TopicPartition(endpointName, Partition.Any));
+        if (KafkaConsumerEndpointLookup.IsMatchingPattern(consumer, endpointConfiguration, endpointName))
+            return CreateProducer(consumer, endpointConfiguration, new TopicPartition(endpointName, Partition.Any));
 
         throw new InvalidOperationException(
             $"Cannot produce to the endpoint '{endpointConfiguration.DisplayName}', since it only subscribes topic patterns. " +
@@ -129,14 +97,10 @@ public partial class KafkaTestingHelper
     }
 
     private IProducer CreateProducer(
-        KafkaConsumerConfiguration consumerConfiguration,
+        IKafkaConsumer consumer,
         KafkaConsumerEndpointConfiguration endpointConfiguration,
         TopicPartition topicPartition) =>
         GetProducer(producer => producer
-            .WithBootstrapServers(consumerConfiguration.BootstrapServers)
+            .WithBootstrapServers(consumer.Configuration.BootstrapServers)
             .Produce<object>(endpoint => MapEndpoint(endpoint, endpointConfiguration, topicPartition)));
-
-    private sealed record ConsumerEndpoint(
-        KafkaConsumerConfiguration ConsumerConfiguration,
-        KafkaConsumerEndpointConfiguration EndpointConfiguration);
 }

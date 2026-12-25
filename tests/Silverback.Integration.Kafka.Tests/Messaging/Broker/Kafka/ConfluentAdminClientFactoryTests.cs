@@ -2,7 +2,9 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections;
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading.Tasks;
 using Confluent.Kafka;
@@ -435,6 +437,28 @@ public class ConfluentAdminClientFactoryTests
             GetConsumer("client2", GetConsumerEndpoint("orders-eu")));
 
         using IAdminClient client = _factory.GetClientForConsumerEndpoint("orders-eu");
+
+        client.Name.ShouldStartWith("client2");
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "NotDisposedResource", Justification = "The enumerator is consumed by the factory")]
+    public void GetClientForConsumerEndpoint_ShouldPreferRawName_WhenMatchingBothRawNameAndSubscribedTopic()
+    {
+        IKafkaConsumer topicConsumer = GetConsumer(
+            "client1",
+            GetConsumerEndpoint(
+                "friendly",
+                new TopicPartitionOffset("topic1", Partition.Any, Offset.Unset),
+                new TopicPartitionOffset("topic2", Partition.Any, Offset.Unset)));
+        IKafkaConsumer rawNameConsumer = GetConsumer("client2", GetConsumerEndpoint("topic1"));
+
+        // Unlike the ConsumerCollection, enumerate the consumers in a fixed order
+        IConsumerCollection consumers = Substitute.For<IConsumerCollection>();
+        ((IEnumerable)consumers).GetEnumerator().Returns(_ => new IConsumer[] { topicConsumer, rawNameConsumer }.GetEnumerator());
+        FakeAdminClientFactory factory = new(_producers, consumers);
+
+        using IAdminClient client = factory.GetClientForConsumerEndpoint("topic1");
 
         client.Name.ShouldStartWith("client2");
     }

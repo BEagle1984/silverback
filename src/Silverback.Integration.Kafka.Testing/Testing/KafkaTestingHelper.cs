@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Broker.Kafka.Mocks;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Configuration.Kafka;
@@ -195,16 +196,6 @@ public partial class KafkaTestingHelper : TestingHelper, IKafkaTestingHelper
         throw new InvalidOperationException($"Endpoint '{endpointName}' not found.");
     }
 
-    // The topic (or pattern) is subscribed by one of the consumers, or the topic matches one of the subscribed patterns (a pattern can't
-    // be a topic name)
     private bool IsSubscribedTopic(string topic) =>
-        _serviceProvider.GetService<IConsumerCollection>()?
-            .OfType<IKafkaConsumer>()
-            .Any(consumer => consumer.Configuration.Endpoints.Any(endpoint => endpoint.TopicPartitions.Any(topicPartition =>
-                topicPartition.Topic == topic ||
-                !KafkaTopicPattern.IsPattern(topic) &&
-                KafkaTopicPattern.IsMatch(
-                    topicPartition.Topic,
-                    topic,
-                    KafkaTopicPattern.IsFullMatchRequired(consumer.Configuration.GroupProtocol))))) ?? false;
+        _serviceProvider.GetService<IConsumerCollection>() is { } consumers && KafkaConsumerEndpointLookup.Find(consumers, topic) != null;
 }
