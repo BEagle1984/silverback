@@ -15,6 +15,22 @@ The data of a message that only one broker defines and that is neither its paylo
 Kafka or the response topic in MQTT.
 _Avoid_: Internal headers, extensions, broker properties
 
+### Publishing
+
+**Result**:
+A value that a subscriber returns to the publisher of the message.
+_Avoid_: Response, reply
+
+**Returned message**:
+A message that a subscriber returns to have it published in turn. It's never a result.
+_Avoid_: Forwarded message
+
+**Republish**:
+To publish a returned message through the publisher that published the original one.
+
+**Forwarded result**:
+A result of a returned message's subscriber, which becomes a result of the subscriber that returned the message.
+
 ### Broker callbacks
 
 **Broker callback**:
