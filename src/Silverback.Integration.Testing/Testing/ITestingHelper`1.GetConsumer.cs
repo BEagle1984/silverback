@@ -28,8 +28,10 @@ public partial interface ITestingHelper
     ///     Gets the existing consumer connected to specified endpoint.
     /// </summary>
     /// <param name="endpointName">
-    ///     The endpoint name. It could be either the topic/queue name or the friendly name. An endpoint with the specified friendly name
-    ///     takes precedence over an endpoint with the specified topic/queue name.
+    ///     The endpoint name. It could be either the friendly name or the name of one of the consumed topics, including the topics matching
+    ///     a subscribed topic pattern or wildcard filter. An endpoint with the specified friendly name takes precedence over the ones
+    ///     subscribing the topic, which take precedence over the ones subscribing a matching pattern or filter. It could also be the list
+    ///     of all the topics of the endpoint, separated by commas, which is looked for right after the friendly name.
     /// </param>
     /// <returns>
     ///     The <see cref="IConsumer" />.

@@ -15,7 +15,8 @@ namespace Silverback.Tests.Integration.Messaging.Broker;
 
 public class ConsumerEndpointLookupTests
 {
-    private readonly IConsumer _friendlyNameConsumer = CreateConsumer(new TestConsumerEndpointConfiguration("other1") { FriendlyName = "orders" });
+    private readonly IConsumer _friendlyNameConsumer =
+        CreateConsumer(new TestConsumerEndpointConfiguration("other1") { FriendlyName = "orders" });
 
     private readonly IConsumer _rawNameConsumer = CreateConsumer(new TestConsumerEndpointConfiguration("orders"));
 

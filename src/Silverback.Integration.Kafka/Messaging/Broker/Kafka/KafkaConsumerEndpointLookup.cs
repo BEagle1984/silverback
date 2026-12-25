@@ -20,11 +20,12 @@ internal static class KafkaConsumerEndpointLookup
             IsSubscribed,
             IsMatchingPattern);
 
-    // A pattern can't be a topic name, so it isn't matched against the other patterns
+    // A pattern or an empty string can't be a topic name, so they aren't matched against the patterns
     public static bool IsMatchingPattern(
         IKafkaConsumer consumer,
         KafkaConsumerEndpointConfiguration endpointConfiguration,
         string topic) =>
+        topic.Length > 0 &&
         !KafkaTopicPattern.IsPattern(topic) &&
         endpointConfiguration.TopicPartitions.Any(topicPartition =>
             KafkaTopicPattern.IsPattern(topicPartition.Topic) &&

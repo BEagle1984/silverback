@@ -267,10 +267,12 @@ public sealed partial record MqttClientConfiguration : IValidatableSettings
     // not even through different share groups (the exact same topic repeated in an endpoint is a single subscription)
     private void CheckDuplicateConsumerTopics()
     {
-        static string GetTopicFilter(string topic) =>
-            ParsedTopic.TrySplitSharedSubscription(topic, out _, out string? filter) ? filter : topic;
-
-        List<string> topics = [.. ConsumerEndpoints.SelectMany(endpoint => endpoint.Topics.Distinct()).Select(GetTopicFilter)];
+        List<string> topics =
+        [
+            .. ConsumerEndpoints
+                .SelectMany(endpoint => endpoint.Topics.Distinct())
+                .Select(ParsedTopic.RemoveSharedSubscriptionPrefix)
+        ];
 
         if (topics.Count != topics.Distinct().Count())
         {

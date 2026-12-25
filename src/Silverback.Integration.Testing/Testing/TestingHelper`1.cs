@@ -55,7 +55,8 @@ public abstract partial class TestingHelper : ITestingHelper
     ///     configurations an <see cref="InvalidOperationException" /> is thrown.
     /// </summary>
     /// <param name="endpointName">
-    ///     The endpoint name. It could be either the topic/queue name or the friendly name.
+    ///     The endpoint name. It could be either the friendly name or the raw name, which isn't the topic name if the endpoint has a static
+    ///     partition or, for a consumer endpoint, subscribes multiple topics or a shared subscription.
     /// </param>
     /// <returns>
     ///     The raw name (topic/queue).

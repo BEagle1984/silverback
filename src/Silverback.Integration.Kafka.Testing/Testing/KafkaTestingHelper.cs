@@ -109,6 +109,9 @@ public partial class KafkaTestingHelper : TestingHelper, IKafkaTestingHelper
         }
     }
 
+    internal override IConsumer? GetConsumerForTopic(IReadOnlyCollection<IConsumer> consumers, string topic) =>
+        KafkaConsumerEndpointLookup.Find(consumers, topic)?.Consumer;
+
     /// <inheritdoc cref="TestingHelper.WaitUntilAllMessagesAreConsumedCoreAsync(IReadOnlyCollection{string},CancellationToken)" />
     protected override Task WaitUntilAllMessagesAreConsumedCoreAsync(IReadOnlyCollection<string> endpointNames, CancellationToken cancellationToken)
     {
@@ -180,7 +183,8 @@ public partial class KafkaTestingHelper : TestingHelper, IKafkaTestingHelper
             return producerTopicNames.Distinct();
         }
 
-        ConsumerEndpointConfiguration? consumerEndpointConfiguration = GetConsumerEndpointConfiguration(endpointName);
+        ConsumerEndpointConfiguration? consumerEndpointConfiguration =
+            GetConsumerEndpointConfiguration(endpointName, out bool isSubscribedTopic);
 
         // The endpoint of another broker doesn't match any Kafka topic
         if (consumerEndpointConfiguration != null)
@@ -190,12 +194,9 @@ public partial class KafkaTestingHelper : TestingHelper, IKafkaTestingHelper
                 : [consumerEndpointConfiguration.RawName];
         }
 
-        if (IsSubscribedTopic(endpointName))
+        if (isSubscribedTopic)
             return [endpointName];
 
         throw new InvalidOperationException($"Endpoint '{endpointName}' not found.");
     }
-
-    private bool IsSubscribedTopic(string topic) =>
-        _serviceProvider.GetService<IConsumerCollection>() is { } consumers && KafkaConsumerEndpointLookup.Find(consumers, topic) != null;
 }

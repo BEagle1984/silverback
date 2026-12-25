@@ -461,6 +461,87 @@ public partial class KafkaTestingHelperTests
         await Should.NotThrowAsync(helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, "unknown").AsTask().WaitAsync(TestTimeout));
     }
 
+    [Theory]
+    [InlineData("topic1", "multiple")]
+    [InlineData("topic2", "multiple")]
+    [InlineData("static1", "static")]
+    [InlineData("orders-eu", "pattern")]
+    [InlineData("^orders-.*", "pattern")]
+    public async Task GetConsumerForEndpoint_ShouldReturnConsumerSubscribingTopic(string topic, string expectedConsumerName)
+    {
+        await using StartedServiceProvider serviceProvider = await CreateServiceProviderAsync(clients => clients
+            .AddConsumer("multiple", consumer => consumer
+                .WithGroupId("group1")
+                .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom("topic1", "topic2")))
+            .AddConsumer("static", consumer => consumer
+                .WithGroupId("group2")
+                .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(new TopicPartition("static1", 0))))
+            .AddConsumer("pattern", consumer => consumer
+                .WithGroupId("group3")
+                .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom("^orders-.*", "topic3"))));
+
+        IConsumer consumer = serviceProvider.GetRequiredService<IKafkaTestingHelper>().GetConsumerForEndpoint(topic);
+
+        consumer.Name.ShouldBe(expectedConsumerName);
+    }
+
+    [Theory]
+    [InlineData("topic3")]
+    [InlineData("^orders")]
+    public async Task GetConsumerForEndpoint_ShouldThrow_WhenNoConsumerSubscribesTopic(string endpointName)
+    {
+        await using StartedServiceProvider serviceProvider = await CreateServiceProviderAsync(clients => clients
+            .AddConsumer("consumer1", consumer => consumer
+                .WithGroupId("group1")
+                .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom("topic1", "topic2", "^orders-.*"))));
+        IKafkaTestingHelper helper = serviceProvider.GetRequiredService<IKafkaTestingHelper>();
+
+        Action act = () => helper.GetConsumerForEndpoint(endpointName);
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe($"No consumer found for endpoint '{endpointName}'.");
+    }
+
+    [Fact]
+    public async Task GetConsumerForEndpointAndWait_ShouldResolveOnlyNames_WhenConsumerIsNotKafka()
+    {
+        IMockedConsumerGroup group = Substitute.For<IMockedConsumerGroup>();
+        IConsumer otherConsumer = Substitute.For<IConsumer>();
+        otherConsumer.EndpointsConfiguration.Returns([new TestConsumerEndpointConfiguration("topic1", "topic2") { FriendlyName = "other" }]);
+        await using ServiceProvider serviceProvider = new ServiceCollection()
+            .AddSingleton(CreateConsumerGroupsSubstitute(group))
+            .AddSingleton<IConsumerCollection>(new TestConsumerCollection { otherConsumer })
+            .BuildServiceProvider();
+        KafkaTestingHelper helper = CreateHelper(serviceProvider);
+
+        helper.GetConsumerForEndpoint("other").ShouldBeSameAs(otherConsumer);
+        helper.GetConsumerForEndpoint("topic1,topic2").ShouldBeSameAs(otherConsumer);
+        Should.Throw<InvalidOperationException>(() => helper.GetConsumerForEndpoint("topic1"));
+        await Should.ThrowAsync<InvalidOperationException>(helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, "topic1").AsTask());
+    }
+
+    [Fact]
+    public async Task GetConsumerForEndpointAndWait_ShouldPreferNameOfOtherBrokerOverSubscribedTopic()
+    {
+        IMockedConsumerGroup group = Substitute.For<IMockedConsumerGroup>();
+        await using StartedServiceProvider startedServiceProvider = await CreateServiceProviderAsync(clients => clients
+            .AddConsumer(consumer => consumer
+                .WithGroupId("group1")
+                .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom("orders", "topic1"))));
+        IConsumer kafkaConsumer = startedServiceProvider.GetRequiredService<IKafkaTestingHelper>().GetConsumerForEndpoint("orders");
+        IConsumer otherConsumer = Substitute.For<IConsumer>();
+        otherConsumer.EndpointsConfiguration.Returns([new TestConsumerEndpointConfiguration("topic2") { FriendlyName = "orders" }]);
+        await using ServiceProvider serviceProvider = new ServiceCollection()
+            .AddSingleton(CreateConsumerGroupsSubstitute(group))
+            .AddSingleton<IConsumerCollection>(new TestConsumerCollection { kafkaConsumer, otherConsumer })
+            .BuildServiceProvider();
+        KafkaTestingHelper helper = CreateHelper(serviceProvider);
+
+        helper.GetConsumerForEndpoint("orders").ShouldBeSameAs(otherConsumer);
+        await helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, "orders");
+
+        GetWaitedTopicNames(group, nameof(IMockedConsumerGroup.WaitUntilAllMessagesAreConsumedAsync)).ShouldBe(["topic2"]);
+    }
+
     private static async Task<StartedServiceProvider> CreateServiceProviderAsync(
         Action<KafkaClientsConfigurationBuilder>? configureClients = null,
         Action<IServiceCollection>? configureServices = null)

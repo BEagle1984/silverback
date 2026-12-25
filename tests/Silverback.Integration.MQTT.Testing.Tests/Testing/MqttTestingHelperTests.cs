@@ -173,7 +173,10 @@ public partial class MqttTestingHelperTests
     [Theory]
     [InlineData("in/topic")]
     [InlineData("$share/group/shared")]
+    [InlineData("$share/other/shared")]
+    [InlineData("shared")]
     [InlineData("sensors/temperature")]
+    [InlineData("sensors/+")]
     public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldWaitTopic_WhenTopicIsSubscribedByConsumerEndpoint(string topic)
     {
         IInMemoryMqttBroker broker = CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics);
@@ -221,16 +224,18 @@ public partial class MqttTestingHelperTests
         waitedTopics.ShouldHaveSingleItem().ShouldBe(["topic1,topic2"]);
     }
 
-    [Fact]
-    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldThrow_WhenEndpointIsNotFound()
+    [Theory]
+    [InlineData("in/other")]
+    [InlineData("sensors/#")] // Isn't subscribed, even if the plus sign of a subscribed filter could match the hash sign as a character
+    public async Task WaitUntilAllMessagesAreConsumedAsync_ShouldThrow_WhenEndpointIsNotFound(string endpointName)
     {
         IInMemoryMqttBroker broker = CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics);
         await using ServiceProvider serviceProvider = CreateServiceProviderWithClients(ConfigureEndpoints, broker);
         IMqttTestingHelper helper = serviceProvider.GetRequiredService<IMqttTestingHelper>();
 
-        Func<Task> act = () => helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, "in/other").AsTask();
+        Func<Task> act = () => helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, endpointName).AsTask();
 
-        (await act.ShouldThrowAsync<InvalidOperationException>()).Message.ShouldBe("Endpoint 'in/other' not found.");
+        (await act.ShouldThrowAsync<InvalidOperationException>()).Message.ShouldBe($"Endpoint '{endpointName}' not found.");
         waitedTopics.ShouldBeEmpty();
     }
 
@@ -244,6 +249,115 @@ public partial class MqttTestingHelperTests
 
         (await act.ShouldThrowAsync<InvalidOperationException>()).Message.ShouldBe("Endpoint 'topic' not found.");
         waitedTopics.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData("in/topic", "consumer")]
+    [InlineData("shared", "consumer")]
+    [InlineData("$share/group/shared", "consumer")]
+    [InlineData("$share/other/shared", "consumer")]
+    [InlineData("sensors/temperature", "consumer")]
+    [InlineData("sensors/+", "consumer")]
+    [InlineData("other/topic", "other")]
+    public async Task GetConsumerForEndpoint_ShouldReturnConsumerSubscribingTopic(string topic, string expectedClientId)
+    {
+        await using ServiceProvider serviceProvider = CreateServiceProviderWithClients(clients =>
+        {
+            ConfigureEndpoints(clients);
+            clients.AddClient(client => client.WithClientId("other").Consume(endpoint => endpoint.ConsumeFrom("other/topic", "other/+")));
+        });
+
+        IConsumer consumer = serviceProvider.GetRequiredService<IMqttTestingHelper>().GetConsumerForEndpoint(topic);
+
+        consumer.ShouldBeOfType<MqttConsumer>().Configuration.ClientId.ShouldBe(expectedClientId);
+    }
+
+    [Theory]
+    [InlineData("in/other")]
+    [InlineData("sensors/#")]
+    public async Task GetConsumerForEndpoint_ShouldThrow_WhenNoConsumerSubscribesTopic(string endpointName)
+    {
+        await using ServiceProvider serviceProvider = CreateServiceProviderWithClients(ConfigureEndpoints);
+        IMqttTestingHelper helper = serviceProvider.GetRequiredService<IMqttTestingHelper>();
+
+        Action act = () => helper.GetConsumerForEndpoint(endpointName);
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe($"No consumer found for endpoint '{endpointName}'.");
+    }
+
+    [Fact]
+    public async Task GetConsumerForEndpointAndWait_ShouldResolveOnlyNames_WhenConsumerIsNotMqtt()
+    {
+        IInMemoryMqttBroker broker = CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics);
+        IConsumer otherConsumer = Substitute.For<IConsumer>();
+        otherConsumer.EndpointsConfiguration.Returns([new TestConsumerEndpointConfiguration("topic1", "topic2") { FriendlyName = "other" }]);
+        MqttTestingHelper helper = CreateHelper(services => services
+            .AddSingleton(broker)
+            .AddSingleton<IConsumerCollection>(new TestConsumerCollection { otherConsumer }));
+
+        helper.GetConsumerForEndpoint("other").ShouldBeSameAs(otherConsumer);
+        helper.GetConsumerForEndpoint("topic1,topic2").ShouldBeSameAs(otherConsumer);
+        Should.Throw<InvalidOperationException>(() => helper.GetConsumerForEndpoint("topic1"));
+        await Should.ThrowAsync<InvalidOperationException>(helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, "topic1").AsTask());
+        waitedTopics.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GetConsumerForEndpointAndWait_ShouldPreferNameOfOtherBrokerOverSubscribedTopic()
+    {
+        IInMemoryMqttBroker broker = CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics);
+        await using ServiceProvider serviceProvider = CreateServiceProviderWithClients(clients => clients
+            .ConnectViaTcp("server")
+            .AddClient(client => client
+                .WithClientId("client")
+                .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom("orders", "topic1"))));
+        IConsumer mqttConsumer = serviceProvider.GetRequiredService<IMqttTestingHelper>().GetConsumerForEndpoint("orders");
+        IConsumer otherConsumer = Substitute.For<IConsumer>();
+        otherConsumer.EndpointsConfiguration.Returns([new TestConsumerEndpointConfiguration("topic2") { FriendlyName = "orders" }]);
+        MqttTestingHelper helper = CreateHelper(services => services
+            .AddSingleton(broker)
+            .AddSingleton<IConsumerCollection>(new TestConsumerCollection { mqttConsumer, otherConsumer }));
+
+        helper.GetConsumerForEndpoint("orders").ShouldBeSameAs(otherConsumer);
+        await helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, "orders");
+
+        waitedTopics.ShouldHaveSingleItem().ShouldBe(["topic2"]);
+    }
+
+    [Theory]
+    [InlineData("$share/topic")]
+    [InlineData("$share/group/")]
+    [InlineData("$share/")]
+    public async Task GetConsumerForEndpointAndWait_ShouldThrow_WhenSharedSubscriptionHasNoTopic(string endpointName)
+    {
+        IInMemoryMqttBroker broker = CreateBrokerCapturingWaitedTopics(out List<IReadOnlyCollection<string>> waitedTopics);
+        await using ServiceProvider serviceProvider = CreateServiceProviderWithClients(
+            clients => clients
+                .ConnectViaTcp("server")
+                .AddClient(client => client.WithClientId("consumer").Consume(endpoint => endpoint.ConsumeFrom("#")))
+                .AddClient(client => client.WithClientId("consumer2").Consume(endpoint => endpoint.ConsumeFrom("+"))),
+            broker);
+        IMqttTestingHelper helper = serviceProvider.GetRequiredService<IMqttTestingHelper>();
+
+        Should.Throw<InvalidOperationException>(() => helper.GetConsumerForEndpoint(endpointName));
+        Should.Throw<InvalidOperationException>(() => helper.GetProducerForEndpoint(endpointName));
+        await Should.ThrowAsync<InvalidOperationException>(helper.WaitUntilAllMessagesAreConsumedAsync(TestTimeout, endpointName).AsTask());
+        waitedTopics.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task GetProducerForEndpoint_ShouldThrow_WhenFriendlyNameIsSharedSubscriptionWithoutTopic()
+    {
+        await using ServiceProvider serviceProvider = CreateServiceProviderWithClients(clients => clients
+            .ConnectViaTcp("server")
+            .AddClient(client => client
+                .WithClientId("client")
+                .Consume<TestEventOne>("$share/group", endpoint => endpoint.ConsumeFrom("#"))));
+        IMqttTestingHelper helper = serviceProvider.GetRequiredService<IMqttTestingHelper>();
+
+        InvalidOperationException exception = Should.Throw<InvalidOperationException>(() => helper.GetProducerForEndpoint("$share/group"));
+
+        exception.Message.ShouldContain("since it only subscribes wildcard topic filters");
     }
 
     private static void ConfigureEndpoints(MqttClientsConfigurationBuilder clients) => clients

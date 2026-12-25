@@ -2,9 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Collections;
 using System.Collections.Concurrent;
-using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading.Tasks;
 using Confluent.Kafka;
@@ -21,6 +19,7 @@ using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Producing.EndpointResolvers;
 using Silverback.Tests.Integration.Kafka.TestTypes;
 using Silverback.Tests.Logging;
+using Silverback.Tests.Types;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Broker.Kafka;
@@ -442,7 +441,6 @@ public class ConfluentAdminClientFactoryTests
     }
 
     [Fact]
-    [SuppressMessage("ReSharper", "NotDisposedResource", Justification = "The enumerator is consumed by the factory")]
     public void GetClientForConsumerEndpoint_ShouldPreferRawName_WhenMatchingBothRawNameAndSubscribedTopic()
     {
         IKafkaConsumer topicConsumer = GetConsumer(
@@ -452,11 +450,7 @@ public class ConfluentAdminClientFactoryTests
                 new TopicPartitionOffset("topic1", Partition.Any, Offset.Unset),
                 new TopicPartitionOffset("topic2", Partition.Any, Offset.Unset)));
         IKafkaConsumer rawNameConsumer = GetConsumer("client2", GetConsumerEndpoint("topic1"));
-
-        // Unlike the ConsumerCollection, enumerate the consumers in a fixed order
-        IConsumerCollection consumers = Substitute.For<IConsumerCollection>();
-        ((IEnumerable)consumers).GetEnumerator().Returns(_ => new IConsumer[] { topicConsumer, rawNameConsumer }.GetEnumerator());
-        FakeAdminClientFactory factory = new(_producers, consumers);
+        FakeAdminClientFactory factory = new(_producers, new TestConsumerCollection { topicConsumer, rawNameConsumer });
 
         using IAdminClient client = factory.GetClientForConsumerEndpoint("topic1");
 
