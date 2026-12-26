@@ -103,14 +103,11 @@ public async Task HandleAsync(IAsyncEnumerable<IInboundEnvelope<MyMessage>> enve
 > While the batch is enumerated, the current `Activity` continues the trace of the message being processed. Avoid buffering the batch (e.g. with `ToList()`) if the trace of each message must be preserved. See <xref:consuming-tracing> for details.
 
 > [!Note]
-> A subscriber that consumes the batch synchronously, through an `IEnumerable<T>`, an `IMessageStreamEnumerable<T>` enumerated with `foreach` or an `IObservable<T>` (after calling `AsObservable()` from the [Silverback.Core.Rx](https://www.nuget.org/packages/Silverback.Core.Rx) package), blocks its thread until the batch is complete. Each batch being processed at the same time (e.g. one per Kafka partition) would block a thread pool thread and, with many of them, starve the thread pool. Every subscriber to one of these types is therefore invoked on a dedicated thread, created for each batch.
+> A subscriber that consumes the batch synchronously, through an `IEnumerable<T>` or an `IMessageStreamEnumerable<T>` enumerated with `foreach`, blocks its thread until the batch is complete. Each batch being processed at the same time (e.g. one per Kafka partition) would block a thread pool thread and, with many of them, starve the thread pool. Every subscriber to one of these types is therefore invoked on a dedicated thread, created for each batch.
 >
 > Prefer `IAsyncEnumerable<T>`, especially with many partitions: it doesn't block any thread while waiting for the next message and needs no dedicated thread. An `async` subscriber leaves the dedicated thread at its first `await`: if it then enumerates an `IEnumerable<T>` (or an `IMessageStreamEnumerable<T>` with `foreach`), it blocks a thread pool thread from then on.
 
-> [!Important]
-> An exception thrown by the observer of an `IObservable<T>` (or `IMessageStreamObservable<T>`) always fails the batch or stream as if the subscriber threw it, also behind an Rx operator (e.g. `ToList()`) and even if the subscriber catches it around `Subscribe`. Handle the exception inside the observer callback if it must not fail the processing.
->
-> The operators that move the observer to another thread (e.g. `ObserveOn`, `SubscribeOn` or the time-based `Buffer`, `Throttle`, `Delay` and `Sample`) hide its exceptions from Silverback: with these operators, the observer must handle its own exceptions.
+The batches can also be processed with Rx.NET, see <xref:rx>.
 
 ## Multiple Subscribers
 
@@ -169,12 +166,12 @@ public async Task HandleAsync(IAsyncEnumerable<MyMessage> messages)
 }
 ```
 
-The subscriber is invoked when the first message is consumed and receives all the following messages through the same stream. It can subscribe to the same types as for the batches, or to an `IMessageStreamObservable<T>` after calling `AsObservable()` from the [Silverback.Core.Rx](https://www.nuget.org/packages/Silverback.Core.Rx) package. As with the batches, a subscriber that consumes the stream synchronously is invoked on a dedicated thread, which it keeps for the whole stream (see [Subscribing to Batches](#subscribing-to-batches)).
+The subscriber is invoked when the first message is consumed and receives all the following messages through the same stream. It can subscribe to the same types as for the batches. As with the batches, a subscriber that consumes the stream synchronously is invoked on a dedicated thread, which it keeps for the whole stream (see [Subscribing to Batches](#subscribing-to-batches)).
 
 - With Kafka, a stream per partition is created by default, or a single one for all the partitions with `ProcessAllPartitionsTogether`, in which case the streaming endpoint must be the only endpoint of the consumer. With MQTT, all the streaming endpoints of the client share a stream per parallel execution (a single one by default).
 - Each message is committed as soon as the subscriber requests the next one.
-- When the consumer is stopped or disconnected, or the partitions are revoked, the enumeration throws an `OperationCanceledException` (an `IMessageStreamObservable<T>` completes, and `Subscribe` then throws it). A new stream is published, invoking the subscriber again, when the consumption resumes.
-- If the subscriber throws while processing a message (including the observer of an `IMessageStreamObservable<T>`, see [Subscribing to Batches](#subscribing-to-batches)), that message isn't committed and the consumer is stopped and disconnected, as with the default stop policy (see <xref:error-policies>). If it throws while the stream is waiting for the next message, the consumer is stopped and disconnected as well, and the stop callbacks receive the message that started the stream (or the message being added to it at that moment). The other error policies can't be used with streaming.
+- When the consumer is stopped or disconnected, or the partitions are revoked, the enumeration throws an `OperationCanceledException`. A new stream is published, invoking the subscriber again, when the consumption resumes.
+- If the subscriber throws while processing a message, that message isn't committed and the consumer is stopped and disconnected, as with the default stop policy (see <xref:error-policies>). If it throws while the stream is waiting for the next message, the consumer is stopped and disconnected as well, and the stop callbacks receive the message that started the stream (or the message being added to it at that moment). The other error policies can't be used with streaming.
 - If the subscriber stops enumerating the stream (for example with a `break` or an early `return`), the stream ends and the last message it received is committed, unlike when it throws. The next message, including one it stopped waiting for, starts a new stream, invoking the subscriber again. If the subscriber returns without receiving any message, the message that started the stream is committed as well. If it returns because the consumer is stopping (for example when the cancellation token passed to it is canceled), the message is rolled back instead, as if it threw the cancellation, without applying the stop policy.
 - If a subscriber stops enumerating while another stream subscriber is still enumerating, it doesn't receive any further message from the stream, while the other subscribers keep enumerating it. The last message it received and the next ones, including one it stopped waiting for, are committed once the other subscribers processed them, or right away if no other subscriber handles them (for example a message type that only the stopped subscriber subscribes to). The stream ends only once all the subscribers stopped enumerating, and the next message then starts a new stream, invoking all of them again. Since a stream can last as long as the consumption, the subscriber that stopped might not be invoked again until the consumer is stopped or disconnected, or the partitions are revoked. If it returns or throws the `OperationCanceledException` because the consumer is stopping, the stream ends for all the subscribers instead, and the message is rolled back as described above.
 
@@ -182,7 +179,7 @@ The subscriber is invoked when the first message is consumed and receives all th
 > The stream ends as soon as the subscriber returns (or, while other subscribers are still enumerating it, stops delivering the messages to that subscriber). Don't hand it over to a background task: the messages would be committed without being processed.
 
 > [!Warning]
-> Process the messages one at a time. Since each message is committed as soon as the next one is requested, consuming the stream concurrently (for example with `Parallel.ForEachAsync`) commits the messages before they're processed, and those whose processing fails aren't consumed again.
+> Process the messages one at a time. Since each message is committed as soon as the next one is requested, consuming the stream concurrently (for example with `Parallel.ForEachAsync`) commits the messages before they're processed, and those whose processing fails aren't consumed again. The same applies to many Rx operators, see [Operators](xref:rx#operators).
 
 > [!Warning]
 > Use a single stream subscriber per streaming endpoint, and with MQTT a single streaming endpoint per client: only one subscriber per stream is supported reliably. All the stream subscribers matching the consumed messages share the same stream, including the subscribers of a different message type once they received a message. If a subscriber stops enumerating the stream right when another subscriber receives its first message, the stream can end while that message is still being processed: it might be committed anyway, even without being processed by every subscriber, and a failure processing it isn't handled. Similarly, if the last subscriber still enumerating stops waiting for a message (for example canceling the enumeration with its own token) that a subscriber which stopped in the meantime received, that message is committed without being pushed to a new stream.
@@ -194,4 +191,5 @@ The subscriber is invoked when the first message is consumed and receives all th
 
 - [API Reference](xref:Silverback)
 - <xref:consuming-tracing> guide
+- <xref:rx> guide
 - <xref:sample-kafka-batch> sample

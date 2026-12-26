@@ -1,7 +1,6 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
-using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -222,48 +221,6 @@ public partial class StreamingTests : KafkaTests
                 receivedMessages.Add(message);
             }
         }
-
-        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
-
-        for (int i = 1; i <= 15; i++)
-        {
-            await producer.ProduceAsync(new TestEventOne { ContentEventOne = $"{i}" });
-        }
-
-        await Helper.WaitUntilAllMessagesAreCommittedAsync();
-
-        receivedMessages.Count.ShouldBe(15);
-        receivedMessages.Select(message => message.ContentEventOne)
-            .ShouldBe(Enumerable.Range(1, 15).Select(i => $"{i}"));
-
-        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(15);
-    }
-
-    [Fact]
-    public async Task Streaming_ShouldConsumeAndCommit_WhenSubscribingToObservable()
-    {
-        TestingCollection<TestEventOne> receivedMessages = [];
-
-        await Host.ConfigureServicesAndRunAsync(services => services
-            .AddLogging()
-            .AddSilverback()
-            .AsObservable()
-            .WithConnectionToMessageBroker(options => options
-                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
-            .AddKafkaClients(clients => clients
-                .WithBootstrapServers("PLAINTEXT://e2e")
-                .AddConsumer(consumer => consumer
-                    .WithGroupId(DefaultGroupId)
-                    .CommitOffsetEach(1)
-                    .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName).AllowStreaming())))
-            .AddDelegateSubscriber<IMessageStreamObservable<TestEventOne>>(HandleUnboundedStream));
-
-        void HandleUnboundedStream(IMessageStreamObservable<TestEventOne> stream) =>
-            stream.Subscribe(message =>
-            {
-                DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(receivedMessages.Count);
-                receivedMessages.Add(message);
-            });
 
         IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
 

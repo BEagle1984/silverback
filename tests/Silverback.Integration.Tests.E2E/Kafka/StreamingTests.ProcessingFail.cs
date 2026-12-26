@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Reactive.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -52,56 +51,6 @@ public partial class StreamingTests
                     throw new InvalidOperationException("Test");
             }
         }
-
-        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
-
-        for (int i = 1; i <= 3; i++)
-        {
-            await producer.ProduceAsync(new TestEventOne { ContentEventOne = $"{i}" });
-        }
-
-        await Helper.WaitUntilAllMessagesAreCommittedAsync();
-        await AsyncTestingUtil.WaitAsync(() => receivedMessages.Count >= 2);
-
-        receivedMessages.Count.ShouldBe(2);
-        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(1);
-
-        KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
-        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
-
-        await AsyncTestingUtil.WaitAsync(() => consumer.Client.Status == ClientStatus.Disconnected);
-        consumer.Client.Status.ShouldBe(ClientStatus.Disconnected);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Streaming_ShouldDisconnect_WhenObservableProcessingFails(bool isBehindOperator)
-    {
-        TestingCollection<TestEventOne> receivedMessages = [];
-
-        await Host.ConfigureServicesAndRunAsync(services => services
-            .AddLogging()
-            .AddSilverback()
-            .AsObservable()
-            .WithConnectionToMessageBroker(options => options
-                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
-            .AddKafkaClients(clients => clients
-                .WithBootstrapServers("PLAINTEXT://e2e")
-                .AddConsumer(consumer => consumer
-                    .WithGroupId(DefaultGroupId)
-                    .CommitOffsetEach(1)
-                    .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName).AllowStreaming())))
-            .AddDelegateSubscriber<IMessageStreamObservable<TestEventOne>>(HandleUnboundedStream));
-
-        void HandleUnboundedStream(IMessageStreamObservable<TestEventOne> observable) =>
-            (isBehindOperator ? observable.Select(message => message) : observable).Subscribe(message =>
-            {
-                receivedMessages.Add(message);
-
-                if (receivedMessages.Count == 2)
-                    throw new InvalidOperationException("Test");
-            });
 
         IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
 

@@ -11,7 +11,6 @@ using Shouldly;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
 using Silverback.Messaging.Subscribers;
-using Silverback.Messaging.Subscribers.ArgumentResolvers;
 using Silverback.Util;
 using Xunit;
 
@@ -718,9 +717,9 @@ public class MessageStreamProviderTests
 
         Task pushTask = provider.PushAsync(new TestEventOne());
 
-        ((ILazyStreamArgumentValue)lazyStream1).NotifySubscriberCompleted(false, false);
+        ((ILazyMessageStreamEnumerable)lazyStream1).NotifySubscriberCompleted(false, false);
         bool isCompletedBeforeAllReturned = provider.SubscribersReturnedTask.IsCompleted;
-        ((ILazyStreamArgumentValue)lazyStream2).NotifySubscriberCompleted(false, false);
+        ((ILazyMessageStreamEnumerable)lazyStream2).NotifySubscriberCompleted(false, false);
 
         isCompletedBeforeAllReturned.ShouldBeFalse();
         await provider.SubscribersReturnedTask.WaitAsync(Timeout);
@@ -735,7 +734,7 @@ public class MessageStreamProviderTests
 
         Task pushTask = provider.PushAsync(new TestEventOne());
 
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(true, false);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(true, false);
         bool isCompleted = provider.SubscribersReturnedTask.IsCompleted;
         await AbortAndWaitForPendingPushAsync(provider, pushTask);
 
@@ -748,7 +747,7 @@ public class MessageStreamProviderTests
         MessageStreamProvider<IMessage> provider = new();
         ILazyMessageStreamEnumerable<TestEventOne> lazyStream = provider.CreateLazyStream<TestEventOne>();
 
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(false, false);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(false, false);
 
         provider.SubscribersReturnedTask.IsCompleted.ShouldBeFalse();
     }
@@ -765,7 +764,7 @@ public class MessageStreamProviderTests
         await using IAsyncEnumerator<TestEventOne> enumerator = lazyStream.Stream!.GetAsyncEnumerator();
         (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
 
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(false, false);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(false, false);
 
         (await pushTask.WaitAsync(Timeout)).ShouldBe(1);
 
@@ -799,7 +798,7 @@ public class MessageStreamProviderTests
         await Task.WhenAny(pushTask, Task.Delay(100));
         pushTask.IsCompleted.ShouldBeFalse();
 
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(false, false);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(false, false);
 
         (await pushTask.WaitAsync(Timeout)).ShouldBe(1);
         provider.SubscribersReturnedTask.IsCompleted.ShouldBeFalse();
@@ -821,7 +820,7 @@ public class MessageStreamProviderTests
         (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
         (await otherEnumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
 
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(false, false);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(false, false);
 
         // The detached stream acknowledges the message, but the other subscriber is still processing it
         await Task.WhenAny(pushTask, Task.Delay(100));
@@ -843,13 +842,13 @@ public class MessageStreamProviderTests
         Task<int> pushTask2 = provider.PushAsync(new TestEventTwo());
         Task<int> pushTask1 = provider.PushAsync(new TestEventOne());
 
-        ((ILazyStreamArgumentValue)lazyStream1).NotifySubscriberCompleted(false, false);
+        ((ILazyMessageStreamEnumerable)lazyStream1).NotifySubscriberCompleted(false, false);
 
         // The subscriber was invoked for the first message, which is acknowledged without being received
         (await pushTask1.WaitAsync(Timeout)).ShouldBe(1);
         provider.SubscribersReturnedTask.IsCompleted.ShouldBeFalse();
 
-        ((ILazyStreamArgumentValue)lazyStream2).NotifySubscriberCompleted(false, false);
+        ((ILazyMessageStreamEnumerable)lazyStream2).NotifySubscriberCompleted(false, false);
 
         // No subscriber is enumerating anymore: the pending push is left to the abort
         await provider.SubscribersReturnedTask.WaitAsync(Timeout);
@@ -866,7 +865,7 @@ public class MessageStreamProviderTests
         Task<int> otherPushTask = provider.PushAsync(new TestEventTwo());
         Task<int> pushTask = provider.PushAsync(new TestEventOne());
 
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(false, false);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(false, false);
 
         await Task.WhenAny(pushTask, Task.Delay(100));
         pushTask.IsCompleted.ShouldBeFalse();
@@ -883,7 +882,7 @@ public class MessageStreamProviderTests
         Task<int> otherPushTask = provider.PushAsync(new TestEventTwo());
         Task<int> pushTask = provider.PushAsync(new TestEventOne());
 
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(false, true);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(false, true);
 
         // The pending push is left to the abort, which ends the streams of all the subscribers
         await provider.SubscribersReturnedTask.WaitAsync(Timeout);
@@ -900,9 +899,9 @@ public class MessageStreamProviderTests
         ILazyMessageStreamEnumerable<TestEventTwo> otherLazyStream = provider.CreateLazyStream<TestEventTwo>();
         Task<int> otherPushTask = provider.PushAsync(new TestEventTwo());
         Task<int> pushTask = provider.PushAsync(new TestEventOne());
-        ((ILazyStreamArgumentValue)otherLazyStream).NotifySubscriberCompleted(true, false);
+        ((ILazyMessageStreamEnumerable)otherLazyStream).NotifySubscriberCompleted(true, false);
 
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(false, false);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(false, false);
 
         // The pending push is left to the abort caused by the failure
         await Task.WhenAny(pushTask, Task.Delay(100));
@@ -921,7 +920,7 @@ public class MessageStreamProviderTests
         Task<int> otherPushTask = provider.PushAsync(new TestEventTwo());
         Task<int> pushTask = provider.PushAsync(new TestEventOne());
 
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(true, true);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(true, true);
 
         // The pending push is left to the abort, which ends the streams of all the subscribers
         await provider.SubscribersReturnedTask.WaitAsync(Timeout);
@@ -937,7 +936,7 @@ public class MessageStreamProviderTests
         ILazyMessageStreamEnumerable<TestEventOne> lazyStream = provider.CreateLazyStream<TestEventOne>();
         Task<int> pushTask = provider.PushAsync(new TestEventOne());
 
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(true, true);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(true, true);
 
         // The pending push is left to the abort caused by the cancellation, as for a failure
         provider.SubscribersReturnedTask.IsCompleted.ShouldBeFalse();
@@ -952,9 +951,9 @@ public class MessageStreamProviderTests
         ILazyMessageStreamEnumerable<TestEventTwo> otherLazyStream = provider.CreateLazyStream<TestEventTwo>();
         Task<int> otherPushTask = provider.PushAsync(new TestEventTwo());
         Task<int> pushTask = provider.PushAsync(new TestEventOne());
-        ((ILazyStreamArgumentValue)otherLazyStream).NotifySubscriberCompleted(true, false);
+        ((ILazyMessageStreamEnumerable)otherLazyStream).NotifySubscriberCompleted(true, false);
 
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(true, true);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(true, true);
 
         // The pending push is left to the abort caused by the failure, which applies the error policies
         provider.SubscribersReturnedTask.IsCompleted.ShouldBeFalse();
@@ -972,9 +971,9 @@ public class MessageStreamProviderTests
         Task<int> otherPushTask = provider.PushAsync(new TestCommandOne());
         Task<int> failedPushTask = provider.PushAsync(new TestEventTwo());
         Task<int> pushTask = provider.PushAsync(new TestEventOne());
-        ((ILazyStreamArgumentValue)failedLazyStream).NotifySubscriberCompleted(true, false);
+        ((ILazyMessageStreamEnumerable)failedLazyStream).NotifySubscriberCompleted(true, false);
 
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(false, true);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(false, true);
 
         // The pending push is left to the abort caused by the failure, which applies the error policies
         provider.SubscribersReturnedTask.IsCompleted.ShouldBeFalse();
@@ -993,10 +992,10 @@ public class MessageStreamProviderTests
         Task<int> otherPushTask = provider.PushAsync(new TestCommandOne());
         Task<int> canceledPushTask = provider.PushAsync(new TestEventTwo());
         Task<int> pushTask = provider.PushAsync(new TestEventOne());
-        ((ILazyStreamArgumentValue)canceledLazyStream).NotifySubscriberCompleted(true, true);
+        ((ILazyMessageStreamEnumerable)canceledLazyStream).NotifySubscriberCompleted(true, true);
         await provider.SubscribersReturnedTask.WaitAsync(Timeout);
 
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(false, false);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(false, false);
 
         // The pending push is left to the abort, which ends the streams of all the subscribers
         await Task.WhenAny(pushTask, Task.Delay(100));
@@ -1016,7 +1015,7 @@ public class MessageStreamProviderTests
         Task<int> pushTask = provider.PushAsync(new TestEventOne());
         await AbortAndWaitForPendingPushAsync(provider, pushTask);
 
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(false, false);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(false, false);
 
         // The streams are already aborted: the subscriber isn't detached and doesn't end the streams again
         provider.SubscribersReturnedTask.IsCompleted.ShouldBeFalse();
@@ -1031,7 +1030,7 @@ public class MessageStreamProviderTests
         provider.CreateLazyStream<TestEventTwo>();
         Task<int> otherPushTask = provider.PushAsync(new TestEventTwo());
         Task<int> pushTask = provider.PushAsync(new TestEventOne());
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(false, false);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(false, false);
         await pushTask.WaitAsync(Timeout);
 
         await AbortAndWaitForPendingPushAsync(provider, otherPushTask);
@@ -1048,7 +1047,7 @@ public class MessageStreamProviderTests
         Task otherSubscriberTask = EnumerateAsync(provider.CreateLazyStream<TestEventTwo>());
         await provider.PushAsync(new TestEventTwo()).WaitAsync(Timeout);
         Task<int> pushTask = provider.PushAsync(new TestEventOne());
-        ((ILazyStreamArgumentValue)lazyStream).NotifySubscriberCompleted(false, false);
+        ((ILazyMessageStreamEnumerable)lazyStream).NotifySubscriberCompleted(false, false);
         await pushTask.WaitAsync(Timeout);
 
         await provider.CompleteAsync().AsTask().WaitAsync(Timeout);

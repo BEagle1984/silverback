@@ -71,54 +71,6 @@ public partial class StreamingTests
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(2);
     }
 
-    [Fact]
-    public async Task Streaming_ShouldDisconnect_WhenObservableProcessingFails()
-    {
-        TestingCollection<TestEventOne> receivedMessages = [];
-
-        await Host.ConfigureServicesAndRunAsync(services => services
-            .AddLogging()
-            .AddSilverback()
-            .AsObservable()
-            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
-            .AddMqttClients(clients => clients
-                .ConnectViaTcp("e2e-mqtt-broker")
-                .AddClient(client => client
-                    .WithClientId(DefaultClientId)
-                    .RequestPersistentSession()
-                    .Consume<TestEventOne>(endpoint => endpoint
-                        .ConsumeFrom(DefaultTopicName)
-                        .WithAtLeastOnceQoS()
-                        .AllowStreaming())))
-            .AddDelegateSubscriber<IMessageStreamObservable<TestEventOne>>(HandleUnboundedStream));
-
-        void HandleUnboundedStream(IMessageStreamObservable<TestEventOne> observable) =>
-            observable.Subscribe(message =>
-            {
-                receivedMessages.Add(message);
-
-                if (receivedMessages.Count == 2)
-                    throw new InvalidOperationException("Test");
-            });
-
-        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
-
-        for (int i = 1; i <= 3; i++)
-        {
-            await producer.ProduceAsync(new TestEventOne { ContentEventOne = $"{i}" });
-        }
-
-        MqttConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<MqttConsumer>().Single();
-        await AsyncTestingUtil.WaitAsync(() => consumer.Client.Status == ClientStatus.Disconnected);
-
-        consumer.Client.Status.ShouldBe(ClientStatus.Disconnected);
-        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
-        receivedMessages.Count.ShouldBe(2);
-
-        // Only the first message is acknowledged
-        DefaultClientSession.GetPendingMessagesCount().ShouldBe(2);
-    }
-
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

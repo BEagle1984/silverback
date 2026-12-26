@@ -275,7 +275,7 @@ Ideally, you should use the specialized interfaces <xref:Silverback.Messaging.Me
 
 ### Return New Messages (Republishing)
 
-The subscriber method can also return a message or a collection of messages (either [IEnumerable<T>](https://docs.microsoft.com/en-us/dotnet/api/system.collections.generic.ienumerable-1), [IReadOnlyCollection<T>](https://docs.microsoft.com/en-us/dotnet/api/system.collections.generic.ireadonlycollection-1) or [IObservable<T>](https://docs.microsoft.com/en-us/dotnet/api/system.iobservable-1), after calling `AsObservable()` from the [Silverback.Core.Rx](https://www.nuget.org/packages/Silverback.Core.Rx) package) that will be automatically republished to the internal bus. Without `AsObservable()`, a returned `IObservable<T>` is a plain result, like any other value.
+The subscriber method can also return a message or a collection of messages (either [IEnumerable<T>](https://docs.microsoft.com/en-us/dotnet/api/system.collections.generic.ienumerable-1) or [IReadOnlyCollection<T>](https://docs.microsoft.com/en-us/dotnet/api/system.collections.generic.ireadonlycollection-1)) that will be automatically republished to the internal bus. A returned `IObservable<T>` is a plain result, like any other value (see [Returning Messages](xref:rx#returning-messages) to republish its messages).
 
 ```csharp
 public class SubscribingService

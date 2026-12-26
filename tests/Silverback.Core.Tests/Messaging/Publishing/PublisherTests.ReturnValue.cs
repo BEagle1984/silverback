@@ -1338,7 +1338,7 @@ public partial class PublisherTests
     }
 
     [Fact]
-    public async Task PublishAndPublishAsync_ShouldReturnNullResult_WhenSubscriberReturnsNullObservableWithoutRx()
+    public async Task PublishAndPublishAsync_ShouldReturnNullResult_WhenSubscriberReturnsNullObservable()
     {
         IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
             .AddFakeLogger()
@@ -1346,7 +1346,7 @@ public partial class PublisherTests
             .AddDelegateSubscriber<TestQueryOne, IObservable<IMessage>?>(Handle1)
             .AddDelegateSubscriber<TestQueryOne, IObservable<TestEventOne>?>(Handle2));
 
-        // Without AsObservable (Silverback.Core.Rx), the returned IObservable<T> isn't republished: it's a plain result
+        // The returned IObservable<T> isn't republished: it's a plain result
         static IObservable<IMessage>? Handle1(TestQueryOne message) => null;
         static Task<IObservable<TestEventOne>?> Handle2(TestQueryOne message) => Task.FromResult<IObservable<TestEventOne>?>(null);
 
