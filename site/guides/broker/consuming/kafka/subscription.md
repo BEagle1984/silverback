@@ -151,6 +151,32 @@ services.AddSilverback()
                 .ConsumeFrom("my-topic"))));
 ```
 
+## Pause, Resume and Seek
+
+The <xref:Silverback.Messaging.Broker.IKafkaConsumer>, retrieved from the <xref:Silverback.Messaging.Broker.IConsumerCollection>, can pause and resume its partitions, or move them to another position.
+
+```csharp
+IKafkaConsumer consumer = (IKafkaConsumer)consumers["consumer1"];
+
+consumer.Pause([new TopicPartition("my-topic", 0)]);
+consumer.Resume([new TopicPartition("my-topic", 0)]);
+consumer.Seek(new TopicPartitionOffset("my-topic", 0, 42));
+```
+
+- A paused partition stays paused until it's resumed or the client reconnects, also if a message has to be retried. The messages already fetched are still processed.
+- `Seek` cancels the processing in progress, like a stop of the consumer, and drops the messages already fetched. The message at the new offset is the next one to be processed, once the subscribers returned. Only a message that was about to be passed to its subscriber can still reach it right after `Seek` returned, with its `CancellationToken` already canceled. A pending retry doesn't undo the seek.
+- `Offset.Beginning` and `Offset.End` can be used as well. The client looks up the actual offset in the background, so with `Offset.End` the messages produced right after the seek can be skipped. Until the next message is consumed, avoid pausing and resuming the partition or seeking it again: the client would repeat the lookup half a second later, skipping the messages produced in the meantime or overriding the new offset. A rebalance has the same effect.
+- An offset that doesn't exist (anymore) is reset according to the `AutoOffsetReset`, but only once the subscribers returned: with `Latest`, the messages produced until then are skipped.
+- The messages of a batch or chunked message that isn't completed yet aren't committed by a seek. A message of a stream is committed only if the subscriber completes it and asks for the next one. After seeking forward, the messages that weren't committed aren't consumed again.
+- With `ProcessAllPartitionsTogether`, seeking a partition also cancels the processing of the other ones, which restart from their first uncommitted message.
+- A message that is skipped or moved by the [error policies](xref:error-policies) after the seek isn't committed. It's processed again if the client reconnects or the partition is reassigned before a later message of its partition is committed, or in any case if another partition was sought with `ProcessAllPartitionsTogether`.
+- The new offset is lost if the client reconnects or the partition is reassigned: the partition is then consumed from the committed offset or, with a static assignment, from the configured one (unless a [client-side offset store](xref:kafka-offset) is used). After seeking back, the broker keeps the previous committed offset until the messages up to it are processed again.
+
+> [!Important]
+> Throw the `OperationCanceledException` caused by the seek as is. If a subscriber wraps it in another exception (e.g. the `RpcException` of a gRPC client), it's handled as a failure by the error policies and can stop the consumer. Only if the subscriber was waiting for the next message of a batch or stream, or for the next chunk of a message processed [incrementally](xref:consuming-chunking), its failure is ignored and not logged.
+>
+> The other way round, any `OperationCanceledException` thrown after the seek counts as its cancellation, even if it has another cause (e.g. a timed out HTTP request): the error policies aren't applied, and after seeking forward the message isn't consumed again. If the subscriber must fail in that case, throw another exception.
+
 ## Callbacks
 
 Use broker callbacks to react to partition assignment/revocation events. See <xref:broker-callbacks>.

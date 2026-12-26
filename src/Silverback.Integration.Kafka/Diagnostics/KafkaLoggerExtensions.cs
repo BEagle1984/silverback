@@ -25,6 +25,9 @@ internal static partial class KafkaLoggerExtensions
     public static void LogCaughtUpConsumerDisconnectError(this ISilverbackLogger logger, KafkaConsumer consumer, Exception exception) =>
         CaughtUpConsumerDisconnectError(logger.InnerLogger, consumer.DisplayName, exception);
 
+    public static void LogSubscribersCancellationError(this ISilverbackLogger logger, KafkaConsumer consumer, Exception exception) =>
+        SubscribersCancellationError(logger.InnerLogger, consumer.DisplayName, exception);
+
     public static void LogKafkaExceptionAutoRecovery(this ISilverbackLogger logger, KafkaConsumer consumer, Exception exception) =>
         KafkaExceptionAutoRecovery(logger.InnerLogger, consumer.DisplayName, exception);
 
@@ -761,6 +764,17 @@ internal static partial class KafkaLoggerExtensions
         "Failed to disconnect the caught-up consumer | ConsumerName: {ConsumerName}",
         EventName = "Silverback.Integration.Kafka_CaughtUpConsumerDisconnectError")]
     private static partial void CaughtUpConsumerDisconnectError(ILogger logger, string consumerName, Exception exception);
+
+    /// <summary>
+    ///     Gets the <see cref="LogEvent" /> representing the log that is written when a callback registered on the
+    ///     <see cref="System.Threading.CancellationToken" /> of the subscribers fails, after their partition was sought.
+    /// </summary>
+    [LoggerMessage(
+        2077,
+        LogLevel.Error,
+        "Error occurred canceling the subscribers of the sought partition | ConsumerName: {ConsumerName}",
+        EventName = "Silverback.Integration.Kafka_SubscribersCancellationError")]
+    private static partial void SubscribersCancellationError(ILogger logger, string consumerName, Exception exception);
 
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when a non-fatal error is reported

@@ -29,11 +29,9 @@ public interface IKafkaConsumer : IConsumer
     ///     Pauses the consumption of the specified partitions.
     /// </summary>
     /// <remarks>
-    ///     The consumer pauses a partition itself while rolling back its processing (for example to retry a failed message) and
-    ///     resumes it once sought back to the first message to be processed again: this also resumes a partition that was paused
-    ///     through this method before the rollback. A partition paused during the rollback stays paused instead, and the failed message is
-    ///     retried only after <see cref="Resume" />, unless another message or the end of the partition is received
-    ///     in the meantime.
+    ///     A partition stays paused until <see cref="Resume" /> is called or the client is reconnected, also if the consumer is stopped and
+    ///     started, if the partition is sought or if a message has to be consumed again (e.g. to retry it): in these cases, its messages are
+    ///     consumed only once it's resumed. The messages already fetched when the partition is paused are still processed.
     /// </remarks>
     /// <param name="partitions">
     ///     The list of <see cref="TopicPartition" /> to be paused.
@@ -46,8 +44,12 @@ public interface IKafkaConsumer : IConsumer
     /// <summary>
     ///     Resumes the consumption of the specified partitions.
     /// </summary>
+    /// <remarks>
+    ///     If a partition is being restarted (e.g. by <see cref="Seek" /> or to retry a message), its messages are consumed as soon as the
+    ///     messages being processed are completed.
+    /// </remarks>
     /// <param name="partitions">
-    ///     The list of <see cref="TopicPartition" /> to be paused.
+    ///     The list of <see cref="TopicPartition" /> to be resumed.
     /// </param>
     /// <exception cref="InvalidOperationException">
     ///     The consumer isn't connected.
@@ -55,21 +57,41 @@ public interface IKafkaConsumer : IConsumer
     void Resume(IEnumerable<TopicPartition> partitions);
 
     /// <summary>
-    ///     Seeks the specified partition to the specified offset.
+    ///     Seeks the specified partition to the specified offset, which is consumed next.
     /// </summary>
     /// <remarks>
     ///     <para>
-    ///         The new position also becomes the position from which the partition is consumed again when the consumer is restarted and,
-    ///         if the partitions are processed together (see <see cref="KafkaConsumerConfiguration.ProcessPartitionsIndependently" />), when
-    ///         the processing is rolled back. The records already fetched before the seek may still be processed.
+    ///         The messages already fetched are dropped and the processing in progress is canceled, via the <see cref="CancellationToken" />
+    ///         of the subscribers. The partition is consumed from the new position once they returned, unless it's paused. The method doesn't
+    ///         wait for it and can therefore be called by a subscriber as well, also of the same partition. The callbacks registered on the
+    ///         token might still be running when the method returns, or even when the consumer is stopped afterwards. A message that was
+    ///         about to be passed to its subscriber can still reach it, with its token already canceled.
     ///     </para>
     ///     <para>
-    ///         Seeking back while a chunked message is being received commits the chunks already received once the message starts again from
-    ///         its first chunk. If the consumer is restarted before the message is complete, that message is lost.
+    ///         A single message that is processed successfully anyway is committed, and so is the message of a stream if its subscriber
+    ///         completes it and asks for the next one. The batches and the chunked messages that aren't completed yet aren't: they are
+    ///         consumed again only if they follow the new position.
+    ///     </para>
+    ///     <para>
+    ///         If the consumer is stopped, the new position is used by the next start. If the client reconnects or the partition is reassigned
+    ///         instead, the partition is consumed from the committed offset or, with a static assignment, from the configured one (unless a
+    ///         client side offset store is used). After seeking back, the broker keeps the previous committed offset until the messages up to
+    ///         it are processed again.
+    ///     </para>
+    ///     <para>
+    ///         If the partitions are processed together (see <see cref="KafkaConsumerConfiguration.ProcessPartitionsIndependently" />), the
+    ///         processing of all of them is canceled. The other partitions are consumed again from their first uncommitted message.
+    ///     </para>
+    ///     <para>
+    ///         <see cref="Offset.Beginning" />, <see cref="Offset.End" /> and the offsets relative to the end are looked up by the client in
+    ///         the background. The messages produced before the broker responded can be skipped, if seeking to the end. The lookup starts
+    ///         over, half a second later, if the partition is paused and resumed, or sought again, or if the partitions are rebalanced, in the
+    ///         meantime: another seek can then be overridden.
     ///     </para>
     /// </remarks>
     /// <param name="topicPartitionOffset">
-    ///     The offset.
+    ///     The partition and the offset, which can also be <see cref="Offset.Beginning" />, <see cref="Offset.End" /> or relative to the end
+    ///     (less than or equal to -2000, e.g. -2005 for the fifth last message).
     /// </param>
     /// <exception cref="InvalidOperationException">
     ///     The consumer isn't connected.

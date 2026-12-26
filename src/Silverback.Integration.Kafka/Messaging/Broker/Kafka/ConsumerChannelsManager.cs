@@ -68,10 +68,16 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
     /// <param name="topicPartition">
     ///     The partition.
     /// </param>
+    /// <param name="subscribersCancellation">
+    ///     The cancellation of the subscribers, in the current start of the consumer.
+    /// </param>
     /// <param name="processingToken">
     ///     The processing token of the current start of the consumer.
     /// </param>
-    public void StartReading(TopicPartition topicPartition, CancellationToken processingToken)
+    public void StartReading(
+        TopicPartition topicPartition,
+        SubscribersCancellation subscribersCancellation,
+        CancellationToken processingToken)
     {
         Check.ThrowObjectDisposedIf(_isDisposed, this);
 
@@ -82,7 +88,12 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
         _channels[channel.TopicPartition] = channel;
 
         // Even if a stop was requested in the meantime: the reader exits at once, but a registered channel must be able to die
-        StartReading(channel, new ChannelIncarnation(_consumer, processingToken));
+        StartReading(
+            channel,
+            new ChannelIncarnation(
+                _consumer,
+                processingToken,
+                subscribersCancellation.GetChannelTokenSource(channel.TopicPartition)));
     }
 
     public void Unregister(PartitionChannel channel) =>
@@ -144,6 +155,9 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
 
         if (consumeResult.IsPartitionEOF)
         {
+            // Not if it's reported again meanwhile
+            channel.UnreadEnds.TryRemove(KeyValuePair.Create(consumeResult.TopicPartition, consumeResult));
+
             _logger.LogEndOfPartition(consumeResult, _consumer);
             _callbacksInvoker.Invoke<IKafkaPartitionEofCallback>(handler => handler.OnEndOfTopicPartitionReached(
                 consumeResult.TopicPartition,

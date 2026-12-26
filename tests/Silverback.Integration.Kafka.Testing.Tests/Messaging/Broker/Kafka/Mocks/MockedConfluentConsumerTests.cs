@@ -37,7 +37,6 @@ public class MockedConfluentConsumerTests
         ["Commit(ConsumeResult)"] = consumer => consumer.Commit(new ConsumeResult<byte[]?, byte[]?>()),
         ["Committed"] = consumer => consumer.Committed(TimeSpan.Zero),
         ["Committed(TopicPartition)"] = consumer => consumer.Committed([Partition0], TimeSpan.Zero),
-        ["Position"] = consumer => consumer.Position(Partition0),
         ["GetWatermarkOffsets"] = consumer => consumer.GetWatermarkOffsets(Partition0),
         ["QueryWatermarkOffsets"] = consumer => consumer.QueryWatermarkOffsets(Partition0, TimeSpan.Zero),
         ["SetSaslCredentials"] = consumer => consumer.SetSaslCredentials("user", "test")
@@ -50,6 +49,9 @@ public class MockedConfluentConsumerTests
         { 1, null, 1 },
         { 1, 2, 1 },
         { Offset.Beginning.Value, 2, 0 },
+        { -2001, 2, 2 }, // Relative to the end: the last record
+        { -2003, 2, 0 },
+        { -2005, 2, 0 }, // Before the first record
         { Offset.Stored.Value, 2, 2 },
         { Offset.Stored.Value, null, 0 },
         { Offset.Unset.Value, 2, 2 },
@@ -171,6 +173,42 @@ public class MockedConfluentConsumerTests
         List<TopicPartitionOffset> offsets = consumer.OffsetsForTimes([new TopicPartitionTimestamp(Partition0, timestamp)], TimeSpan.FromSeconds(1));
 
         offsets.ShouldBe([new TopicPartitionOffset(Partition0, Offset.End)]);
+    }
+
+    [Fact]
+    public void Position_ShouldFollowLastReturnedRecordAndBeUnset_WhenPartitionIsSought()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
+        PushMessages(topics, Partition0, 3);
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
+        consumer.Assign(new TopicPartitionOffset(Partition0, 1));
+
+        consumer.Position(Partition0).ShouldBe(Offset.Unset);
+
+        consumer.Consume(TimeSpan.FromSeconds(5)).ShouldNotBeNull();
+        consumer.Position(Partition0).ShouldBe(new Offset(2));
+
+        consumer.Seek(new TopicPartitionOffset(Partition0, 0));
+        consumer.Position(Partition0).ShouldBe(Offset.Unset);
+
+        consumer.Consume(TimeSpan.FromSeconds(5)).ShouldNotBeNull();
+        consumer.Position(Partition0).ShouldBe(new Offset(1));
+    }
+
+    [Fact]
+    public void Position_ShouldBeUnset_WhenPartitionIsRevoked()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
+        PushMessages(topics, Partition0, 1);
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup { Assignment = [Partition0] }, topics: topics);
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.Consume(TimeSpan.FromSeconds(5)).ShouldNotBeNull();
+        consumer.Position(Partition0).ShouldBe(new Offset(1));
+
+        consumer.OnPartitionsRevoked([Partition0]);
+
+        consumer.Assignment.ShouldBeEmpty();
+        consumer.Position(Partition0).ShouldBe(Offset.Unset);
     }
 
     [Theory]
@@ -346,6 +384,42 @@ public class MockedConfluentConsumerTests
         result.ShouldBeNull();
         pulls.ShouldBe(1);
         consumer.Assignment.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by Consume, before the disposal")]
+    public void Consume_ShouldNotReturnPulledRecord_WhenPartitionIsPausedMeanwhile(bool isSought)
+    {
+        IInMemoryPartition partition = Substitute.For<IInMemoryPartition>();
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: GetTopics(partition));
+        bool isPausedOnce = false;
+        partition.TryPull(Arg.Any<Offset>(), out Arg.Any<ConsumeResult<byte[]?, byte[]?>?>()).Returns(callInfo =>
+        {
+            callInfo[1] = new ConsumeResult<byte[]?, byte[]?> { TopicPartitionOffset = new TopicPartitionOffset(Partition0, 0) };
+
+            if (isPausedOnce)
+                return true;
+
+            isPausedOnce = true;
+            consumer.Pause([Partition0]);
+
+            // To the same offset, which can't be told from the previous position
+            if (isSought)
+                consumer.Seek(new TopicPartitionOffset(Partition0, 0));
+
+            return true;
+        });
+        consumer.Assign([new TopicPartitionOffset(Partition0, 0)]);
+
+        ConsumeResult<byte[]?, byte[]?>? result = consumer.Consume(TimeSpan.FromMilliseconds(50));
+
+        // The position isn't moved
+        isPausedOnce.ShouldBeTrue();
+        result.ShouldBeNull();
+        consumer.Resume([Partition0]);
+        consumer.Consume(TimeSpan.FromSeconds(10)).ShouldNotBeNull().Offset.ShouldBe(new Offset(0));
     }
 
     [Fact]
@@ -547,6 +621,26 @@ public class MockedConfluentConsumerTests
         noResult.ShouldBeNull();
         result.ShouldNotBeNull();
         result.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 2));
+    }
+
+    [Theory]
+    [InlineData(-2000, 3)]
+    [InlineData(-2002, 1)]
+    [InlineData(-2004, 0)]
+    public void Seek_ShouldMoveToOffsetRelativeToEnd(long offset, long expectedOffset)
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
+        PushMessages(topics, Partition0, 3);
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), topics: topics);
+        consumer.Assign(new TopicPartitionOffset(Partition0, 0));
+        consumer.Consume(TimeSpan.FromSeconds(5)).ShouldNotBeNull();
+
+        consumer.Seek(new TopicPartitionOffset(Partition0, offset));
+        PushMessages(topics, Partition0, 1);
+        ConsumeResult<byte[]?, byte[]?>? result = consumer.Consume(TimeSpan.FromSeconds(5));
+
+        result.ShouldNotBeNull();
+        result.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, expectedOffset));
     }
 
     [Fact]

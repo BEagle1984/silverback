@@ -64,6 +64,8 @@ public partial class KafkaConsumerTests
     {
         private readonly ScriptedPolls _polls = new();
 
+        private readonly ScriptedPositions _positions = new();
+
         private readonly ConcurrentDictionary<(int Partition, long Offset), TaskCompletionSource<bool>> _blocked = new();
 
         private readonly ConcurrentDictionary<(int Partition, long Offset), byte> _uncommitted = new();
@@ -89,7 +91,10 @@ public partial class KafkaConsumerTests
             Client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
             Client.Status.Returns(ClientStatus.Initialized);
             Client.Assignment.Returns(_ => throw new InvalidOperationException("The native assignment must not be read."));
-            Client.Consume(Arg.Any<TimeSpan>()).Returns(call => _polls.Consume(call.Arg<TimeSpan>()));
+            Client.Consume(Arg.Any<TimeSpan>()).Returns(call => _positions.Track(_polls.Consume(call.Arg<TimeSpan>())));
+            Client.GetPosition(Arg.Any<TopicPartition>()).Returns(call => _positions.Get(call.Arg<TopicPartition>()));
+            Client.When(client => client.Seek(Arg.Any<TopicPartitionOffset>()))
+                .Do(call => _positions.Reset(call.Arg<TopicPartitionOffset>().TopicPartition));
 
             Client.When(client => client.StoreOffset(Arg.Any<TopicPartitionOffset>())).Do(call =>
             {

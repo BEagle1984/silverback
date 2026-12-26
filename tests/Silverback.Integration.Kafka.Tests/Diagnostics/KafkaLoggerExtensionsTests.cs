@@ -624,6 +624,18 @@ public sealed class KafkaLoggerExtensionsTests : IDisposable
     }
 
     [Fact]
+    public void LogSubscribersCancellationError_ShouldLog()
+    {
+        _silverbackLogger.LogSubscribersCancellationError(_consumer, new InvalidOperationException());
+
+        _loggerSubstitute.Received(
+            LogLevel.Error,
+            typeof(InvalidOperationException),
+            "Error occurred canceling the subscribers of the sought partition | ConsumerName: consumer1",
+            2077);
+    }
+
+    [Fact]
     public void LogConfluentAdminClientError_ShouldLog()
     {
         _silverbackLogger.LogConfluentAdminClientError(new Error(ErrorCode.IllegalGeneration));

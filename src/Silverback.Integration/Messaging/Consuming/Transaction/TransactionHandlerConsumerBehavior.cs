@@ -136,8 +136,10 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
         context.CurrentStepIndex >= context.Pipeline.Count ||
         context.Pipeline[context.CurrentStepIndex].SortIndex >= BrokerBehaviorsSortIndexes.Consumer.Publisher;
 
-    // Check IsCompleting first, since it's reset only after the state is switched to complete
-    private static bool IsCompletingOrComplete(ISequence sequence) => sequence.IsCompleting || sequence.IsComplete;
+    // Check IsCompleting first, since it's reset only after the state is switched to complete. If the incarnation was repositioned in the
+    // meantime, the completion in progress leaves the sequence pending.
+    private static bool IsCompletingOrComplete(ISequence sequence) =>
+        sequence.IsCompleting && !sequence.Context.Incarnation.IsRepositioned || sequence.IsComplete;
 
     // When streaming, the exception might come from the unbounded sequence processing: rely on its abort reason, like for the other
     // sequences, since the token might have been canceled in the meantime by a stop that didn't cause the exception. Rely on the token

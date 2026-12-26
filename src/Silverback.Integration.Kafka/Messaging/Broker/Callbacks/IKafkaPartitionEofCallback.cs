@@ -27,9 +27,15 @@ public interface IKafkaPartitionEofCallback : IBrokerClientCallback
     ///     The related consumer.
     /// </param>
     /// <remarks>
-    ///     The <see cref="KafkaConsumerConfiguration.EnablePartitionEof" /> must be set to <c>true</c> in the
-    ///     <see cref="KafkaConsumerConfiguration" /> (or the <see cref="KafkaConsumerConfiguration.CatchUpMode" /> must be set),
-    ///     otherwise the underlying library will not emit this event.
+    ///     <para>
+    ///         The <see cref="KafkaConsumerConfiguration.EnablePartitionEof" /> must be set to <c>true</c> in the
+    ///         <see cref="KafkaConsumerConfiguration" /> (or the <see cref="KafkaConsumerConfiguration.CatchUpMode" /> must be set),
+    ///         otherwise the underlying library will not emit this event.
+    ///     </para>
+    ///     <para>
+    ///         It can be called again for the same end, for example after the partition is sought, or paused and resumed. If the partitions
+    ///         are processed together, a retry or a seek of one of them can cause it for the others too.
+    ///     </para>
     /// </remarks>
     void OnEndOfTopicPartitionReached(TopicPartition topicPartition, IKafkaConsumer consumer);
 }

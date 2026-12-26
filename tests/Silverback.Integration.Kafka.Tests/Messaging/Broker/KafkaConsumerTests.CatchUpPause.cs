@@ -221,16 +221,19 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
-    public async Task ReadingLastRecord_ShouldMoveEndBeforeIncompleteSequence_WhenNothingIsCommittedOrInFlight()
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
+    public async Task ReadingLastRecord_ShouldNotMoveEndBeforeIncompleteSequence_WhenPartitionIsSoughtInTheMeantime()
     {
         await using LifecycleHarness harness = CreateLifecycleHarnessWithHeldReader();
         await harness.StartAsync(0);
         await PollLifecycleRecordsAndEndAsync(harness, 6);
 
-        // No position is known after seeking to a special offset
-        harness.Consumer.Seek(new TopicPartitionOffset("topic", 0, Offset.Beginning));
-
         PartitionChannel channel = harness.GetChannel(0);
+
+        // The previous reader might still be checking the last record
+        await Task.Run(() => harness.Consumer.Seek(ToOffset(0, 0))).WaitAsync(Timeout);
+        await harness.WaitUntilRestartedAsync();
+
         await channel.SequenceStore.AddAsync(
             CreateLifecycleSequence(
                 isPending: true,
@@ -238,14 +241,9 @@ public partial class KafkaConsumerTests
                 commitOffsets: []));
 
         await harness.Consumer.OnRecordReadAsync(channel, LifecycleHarness.ToTopicPartition(0), 5);
-        await harness.Consumer.CommitAsync(new KafkaOffset("topic", 0, 1));
-
-        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
-
         await harness.Consumer.CommitAsync(new KafkaOffset("topic", 0, 2));
 
-        harness.IsPartitionCaughtUp(0).ShouldBeTrue();
-        await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
+        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
     }
 
     [Fact]

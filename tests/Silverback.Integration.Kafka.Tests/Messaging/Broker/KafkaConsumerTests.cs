@@ -472,6 +472,7 @@ public partial class KafkaConsumerTests
 
         ProcessingGate active = harness.Block(0, 0);
         active.SkipCommit = true;
+        active.IgnoreCancellation = true; // Or the seek could restart the channel before the rollback
         await harness.DeliverAsync((0, 0), (0, 1));
         await active.Started.Task.WaitAsync(Timeout);
 
@@ -1561,16 +1562,21 @@ public partial class KafkaConsumerTests
 
         ProcessingGate active = harness.Block(0, 0);
         active.SkipCommit = true;
+        active.IgnoreCancellation = true; // Or the seek could restart the channel before the stop
         await harness.DeliverAsync((0, 0), (0, 1));
         await active.Started.Task.WaitAsync(Timeout);
 
         // The uncommitted records are skipped on purpose: the restart must not seek back to them
         harness.Consumer.Seek(new TopicPartitionOffset("topic", 0, 10));
 
-        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        Task stop = harness.Consumer.StopAsync().AsTask();
+        active.Release.TrySetResult(true);
+        await stop.WaitAsync(Timeout);
         await harness.StartAgainAsync();
 
-        harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 10), new TopicPartitionOffset("topic", 0, 10)]);
+        // The number of seeks depends on whether the channel is started by its restart or by the consume loop
+        harness.Seeks.Count.ShouldBeGreaterThan(1);
+        harness.Seeks.ShouldAllBe(offset => offset == new TopicPartitionOffset("topic", 0, 10));
 
         await harness.DeliverAsync((0, 10), (0, 11));
         await harness.WaitForCommitAsync(0, 12);
@@ -1582,6 +1588,7 @@ public partial class KafkaConsumerTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
     public async Task Restart_ShouldNotSeek_WhenUserSoughtToSpecialOffset(bool independent)
     {
         await using PollHarness harness = new(independent);
@@ -1593,7 +1600,7 @@ public partial class KafkaConsumerTests
         await active.Started.Task.WaitAsync(Timeout);
 
         // The actual position is unknown until a record is polled: the restart keeps the position set by the user seek
-        harness.Consumer.Seek(new TopicPartitionOffset("topic", 0, Offset.End));
+        await Task.Run(() => harness.Consumer.Seek(new TopicPartitionOffset("topic", 0, Offset.End))).WaitAsync(Timeout);
 
         await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
         await harness.StartAgainAsync();
@@ -2235,6 +2242,8 @@ public partial class KafkaConsumerTests
     {
         private readonly ScriptedPolls _polls = new();
 
+        private readonly ScriptedPositions _positions = new();
+
         private readonly ConcurrentDictionary<(int Partition, long Offset), ProcessingGate> _blocked = new();
 
         private readonly ConcurrentBag<ProcessingGate> _gates = [];
@@ -2273,7 +2282,10 @@ public partial class KafkaConsumerTests
             Client.DisconnectAsync().Returns(_ => RaiseClientDisconnectingAsync(Disconnected));
             Client.ReconnectAsync().Returns(_ => RaiseClientDisconnectingAsync(Reconnected));
             Client.Assignment.Returns(_ => throw new InvalidOperationException("The native assignment must not be read."));
-            Client.Consume(Arg.Any<TimeSpan>()).Returns(call => _polls.Consume(call.Arg<TimeSpan>()));
+            Client.Consume(Arg.Any<TimeSpan>()).Returns(call => _positions.Track(_polls.Consume(call.Arg<TimeSpan>())));
+            Client.GetPosition(Arg.Any<TopicPartition>()).Returns(call => _positions.Get(call.Arg<TopicPartition>()));
+            Client.When(client => client.Seek(Arg.Any<TopicPartitionOffset>()))
+                .Do(call => _positions.Reset(call.Arg<TopicPartitionOffset>().TopicPartition));
 
             Client.When(client => client.StoreOffset(Arg.Any<TopicPartitionOffset>())).Do(call =>
             {

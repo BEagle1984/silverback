@@ -75,7 +75,10 @@ public partial class KafkaConsumerTests
             Client.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
             Client.Status.Returns(_ => Status);
             Client.Assignment.Returns(_ => throw new InvalidOperationException("The native assignment must not be read."));
-            Client.Consume(Arg.Any<TimeSpan>()).Returns(call => _polls.Consume(call.Arg<TimeSpan>()));
+            Client.Consume(Arg.Any<TimeSpan>()).Returns(call => Positions.Track(_polls.Consume(call.Arg<TimeSpan>())));
+            Client.GetPosition(Arg.Any<TopicPartition>()).Returns(call => Positions.Get(call.Arg<TopicPartition>()));
+            Client.When(client => client.Seek(Arg.Any<TopicPartitionOffset>()))
+                .Do(call => Positions.Reset(call.Arg<TopicPartitionOffset>().TopicPartition));
 
             Client.When(client => client.StoreOffset(Arg.Any<TopicPartitionOffset>())).Do(call =>
             {
@@ -180,6 +183,8 @@ public partial class KafkaConsumerTests
         public IKafkaOffsetStore OffsetStore { get; }
 
         public ClientStatus Status { get; set; } = ClientStatus.Initialized;
+
+        public ScriptedPositions Positions { get; } = new();
 
         public ConsumerChannelsManager Channels => typeof(KafkaConsumer)
             .GetField("_channelsManager", BindingFlags.Instance | BindingFlags.NonPublic)
@@ -287,6 +292,10 @@ public partial class KafkaConsumerTests
             await WaitUntilAsync(() => CountConsumeLoops() > loopsCount);
             await WaitUntilRestartedAsync();
         }
+
+        // Bounded, for the test to fail instead of blocking if the seek waits for the processing
+        public void Seek(TopicPartitionOffset offset) =>
+            Task.Run(() => Consumer.Seek(offset)).WaitAsync(Timeout).GetAwaiter().GetResult();
 
         // Every ended channel is replaced, either by its restart or by the new consume loop, and the seeks are followed by another poll
         public async Task WaitUntilRestartedAsync()
@@ -410,7 +419,7 @@ public partial class KafkaConsumerTests
 
             if (!_isConsumerDisposed)
             {
-                await Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+                await Task.Run(() => Consumer.StopAsync().AsTask()).WaitAsync(Timeout);
                 await Task.Run(Consumer.Dispose).WaitAsync(Timeout);
             }
 

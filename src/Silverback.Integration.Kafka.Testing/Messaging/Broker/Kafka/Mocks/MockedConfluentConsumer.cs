@@ -18,6 +18,9 @@ namespace Silverback.Messaging.Broker.Kafka.Mocks;
 // otherwise be assigned any partition, consume or commit in a test whose fake clock is frozen
 internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 {
+    // Like in librdkafka, -2000 is the end of the partition and -2005 the fifth last offset
+    private const long EndRelativeOffsetsBase = -2000;
+
     private readonly IInMemoryTopicCollection _topics;
 
     private readonly IInternalMockedConsumerGroup _consumerGroup;
@@ -28,6 +31,9 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
     private readonly System.Threading.Lock _assignmentStateLock = new();
 
     private readonly Dictionary<TopicPartition, TopicPartitionOffset> _currentOffsets = [];
+
+    // The offsets following the last returned records. Like in librdkafka, a seek unsets them.
+    private readonly Dictionary<TopicPartition, Offset> _positions = [];
 
     // Guards the stored and the pending commit offsets
     private readonly System.Threading.Lock _offsetsLock = new();
@@ -360,6 +366,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         lock (_assignmentStateLock)
         {
             _currentOffsets[offset.TopicPartition] = offset;
+            _positions.Remove(offset.TopicPartition);
 
             // Like librdkafka, which reports the end of the partition again after a seek
             _lastEofOffsets.Remove(offset.TopicPartition);
@@ -406,7 +413,13 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         TimeSpan timeout) =>
         throw new NotSupportedException();
 
-    public Offset Position(TopicPartition partition) => throw new NotSupportedException();
+    public Offset Position(TopicPartition partition)
+    {
+        lock (_assignmentStateLock)
+        {
+            return _positions.GetValueOrDefault(partition, Offset.Unset);
+        }
+    }
 
     public List<TopicPartitionOffset> OffsetsForTimes(IEnumerable<TopicPartitionTimestamp> timestampsToSearch, TimeSpan timeout) =>
         [
@@ -677,6 +690,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
                     _assignment.Remove(topicPartition);
                     _currentOffsets.Remove(topicPartition);
+                    _positions.Remove(topicPartition);
                 }
             }
         }
@@ -721,13 +735,14 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
             lock (_assignmentStateLock)
             {
-                // Like librdkafka discarding the fetched messages, skip the partition revoked or sought (e.g. rolled back) meanwhile
-                if (!IsCurrentOffset(topicPartitionOffset))
+                // Like librdkafka discarding the fetched messages, skip the partition revoked, paused or sought (e.g. rolled back) meanwhile
+                if (!IsCurrentOffset(topicPartitionOffset) || IsPaused(topicPartitionOffset.Topic, topicPartitionOffset.Partition))
                     continue;
 
                 if (pulled)
                 {
                     _currentOffsets[result!.TopicPartition] = new TopicPartitionOffset(result.TopicPartition, result.Offset + 1);
+                    _positions[result.TopicPartition] = result.Offset + 1;
                     return true;
                 }
 
@@ -933,10 +948,13 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
     private TopicPartitionOffset GetStartingOffset(TopicPartitionOffset topicPartitionOffset)
     {
-        if (!topicPartitionOffset.Offset.IsSpecial)
-            return topicPartitionOffset;
-
         Offset offset = topicPartitionOffset.Offset;
+
+        // Not considered special by the Confluent client
+        bool isRelativeToEnd = offset <= EndRelativeOffsetsBase;
+
+        if (!offset.IsSpecial && !isRelativeToEnd)
+            return topicPartitionOffset;
 
         if (offset == Offset.Stored || offset == Offset.Unset)
             offset = _consumerGroup.GetCommittedOffset(topicPartitionOffset.TopicPartition)?.Offset ?? Offset.Unset;
@@ -944,9 +962,19 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         IInMemoryTopic topic = _topics.Get(topicPartitionOffset.Topic, Config);
 
         if (offset == Offset.End)
+        {
             offset = GetEndOffset(topic, topicPartitionOffset.Partition);
+        }
+        else if (isRelativeToEnd)
+        {
+            offset = Math.Max(
+                topic.GetFirstOffset(topicPartitionOffset.Partition),
+                GetEndOffset(topic, topicPartitionOffset.Partition) + (offset - EndRelativeOffsetsBase));
+        }
         else if (offset.IsSpecial)
+        {
             offset = topic.GetFirstOffset(topicPartitionOffset.Partition);
+        }
 
         return new TopicPartitionOffset(topicPartitionOffset.TopicPartition, offset);
     }

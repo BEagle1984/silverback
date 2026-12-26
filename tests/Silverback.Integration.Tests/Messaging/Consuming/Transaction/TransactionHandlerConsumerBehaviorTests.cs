@@ -102,20 +102,27 @@ public partial class TransactionHandlerConsumerBehaviorTests
     }
 
     [Theory]
-    [InlineData(true, false, false, false, false)]
-    [InlineData(false, false, false, true, false)]
-    [InlineData(true, true, false, false, true)]
-    [InlineData(false, false, true, false, true)]
-    [InlineData(false, true, false, true, false)]
+    [InlineData(true, false, false, false, false, false)]
+    [InlineData(false, false, false, true, false, false)]
+    [InlineData(true, true, false, false, false, true)]
+    [InlineData(true, true, false, false, true, false)]
+    [InlineData(false, false, true, false, false, true)]
+    [InlineData(false, false, true, false, true, true)]
+    [InlineData(false, true, false, true, false, false)]
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     public async Task HandleAsync_ShouldCommitOrAbort_WhenProcessingCompleted(
         bool isPending,
         bool isCompleting,
         bool isComplete,
         bool isAborted,
+        bool isRepositioned,
         bool shouldCommit)
     {
         using ConsumerPipelineContext context = CreateContext(new TestOffset());
+
+        if (isRepositioned)
+            context.Incarnation.NotifyRepositioned();
+
         ISequence sequence = Substitute.For<ISequence>();
         sequence.Context.Returns(context);
         sequence.IsPending.Returns(isPending);
