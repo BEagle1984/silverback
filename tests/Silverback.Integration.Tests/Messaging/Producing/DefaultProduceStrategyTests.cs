@@ -147,6 +147,37 @@ public class DefaultProduceStrategyTests
     [InlineData(false)]
     [InlineData(true)]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the test completes")]
+    public async Task ProduceAsync_ShouldThrow_WhenCanceledWhileEnumeratingBatch(bool asyncEnumerable)
+    {
+        using CancellationTokenSource cancellationTokenSource = new();
+        IProducer producer = Substitute.For<IProducer>();
+        producer
+            .When(mock => mock.Produce(
+                Arg.Any<IOutboundEnvelope>(),
+                Arg.Any<Action<IBrokerMessageIdentifier?>>(),
+                Arg.Any<Action<Exception>>()))
+            .Do(call =>
+            {
+                call.ArgAt<Action<IBrokerMessageIdentifier?>>(1).Invoke(null);
+                cancellationTokenSource.Cancel();
+            });
+        IProduceStrategyImplementation strategy = new DefaultProduceStrategy().Build(
+            Substitute.For<ISilverbackContext>(),
+            EndpointConfiguration);
+        OutboundEnvelope<TestEventOne>[] envelopes = [CreateEnvelope(producer), CreateEnvelope(producer)];
+
+        Task produceTask = asyncEnumerable
+            ? strategy.ProduceAsync(envelopes.ToAsyncEnumerable(), cancellationTokenSource.Token)
+            : strategy.ProduceAsync(envelopes, cancellationTokenSource.Token);
+
+        await Should.ThrowAsync<OperationCanceledException>(produceTask.WaitAsync(Timeout));
+        producer.ReceivedCalls().Count().ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the test completes")]
     public async Task ProduceAsync_ShouldNotContinueOnBrokerClientThread_WhenProducingBatch(bool asyncEnumerable)
     {
         using CallbackThread callbackThread = new();

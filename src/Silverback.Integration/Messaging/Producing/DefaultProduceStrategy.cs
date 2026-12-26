@@ -54,9 +54,6 @@ public sealed class DefaultProduceStrategy : IProduceStrategy
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (taskCompletionSource.Task.IsCompleted)
-                    break;
-
                 Interlocked.Increment(ref pending);
 
                 envelope.Producer.Produce(
@@ -99,9 +96,6 @@ public sealed class DefaultProduceStrategy : IProduceStrategy
             await foreach (IOutboundEnvelope envelope in envelopes.WithCancellation(cancellationToken).ConfigureAwait(false))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-
-                if (taskCompletionSource.Task.IsCompleted)
-                    break;
 
                 Interlocked.Increment(ref pending);
 
