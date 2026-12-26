@@ -9,6 +9,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
@@ -104,11 +105,14 @@ public partial class BatchProcessingTests
     [Fact]
     public async Task Batch_ShouldCompletePendingBatchAfterTimeout()
     {
+        TimeSpan maxWaitTime = TimeSpan.FromMinutes(1);
+        FakeTimeProvider timeProvider = new();
         TestingCollection<List<TestEventOne>> receivedBatches = [];
         int completedBatches = 0;
 
         await Host.ConfigureServicesAndRunAsync(services => services
             .AddLogging()
+            .AddSingleton<TimeProvider>(timeProvider)
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options
                 .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
@@ -119,7 +123,7 @@ public partial class BatchProcessingTests
                     .CommitOffsetEach(1)
                     .Consume<TestEventOne>(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
-                        .EnableBatchProcessing(10, TimeSpan.FromMilliseconds(500)))))
+                        .EnableBatchProcessing(10, maxWaitTime))))
             .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatch));
 
         async ValueTask HandleBatch(IAsyncEnumerable<TestEventOne> batch)
@@ -151,6 +155,7 @@ public partial class BatchProcessingTests
 
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(10);
 
+        timeProvider.Advance(maxWaitTime);
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
         receivedBatches.Count.ShouldBe(2);

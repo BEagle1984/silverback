@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Configuration;
@@ -24,11 +25,14 @@ public partial class BatchProcessingTests
     [Fact]
     public async Task Batch_ShouldCompletePendingBatchAfterTimeout()
     {
+        TimeSpan maxWaitTime = TimeSpan.FromMinutes(1);
+        FakeTimeProvider timeProvider = new();
         TestingCollection<List<TestEventOne>> receivedBatches = [];
         int completedBatches = 0;
 
         await Host.ConfigureServicesAndRunAsync(services => services
             .AddLogging()
+            .AddSingleton<TimeProvider>(timeProvider)
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
             .AddMqttClients(clients => clients
@@ -41,7 +45,7 @@ public partial class BatchProcessingTests
                     .Consume<TestEventOne>(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
                         .WithAtLeastOnceQoS()
-                        .EnableBatchProcessing(10, TimeSpan.FromMilliseconds(200)))))
+                        .EnableBatchProcessing(10, maxWaitTime))))
             .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync));
 
         async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch)
@@ -64,10 +68,18 @@ public partial class BatchProcessingTests
             await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = $"{i}" });
         }
 
-        await AsyncTestingUtil.WaitAsync(() => completedBatches == 2);
+        await AsyncTestingUtil.WaitAsync(() => receivedBatches.Sum(batch => batch.Count) == 15);
 
         receivedBatches.Count.ShouldBe(2);
         receivedBatches[0].Count.ShouldBe(10);
+        receivedBatches[1].Count.ShouldBe(5);
+        completedBatches.ShouldBe(1);
+
+        timeProvider.Advance(maxWaitTime);
+        await AsyncTestingUtil.WaitAsync(() => completedBatches == 2);
+
+        completedBatches.ShouldBe(2);
+        receivedBatches.Count.ShouldBe(2);
         receivedBatches[1].Count.ShouldBe(5);
         await Helper.WaitUntilAllMessagesAreConsumedAsync();
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
