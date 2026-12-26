@@ -26,6 +26,8 @@ internal sealed class AssignedKafkaConsumer : IAsyncDisposable
     // Never set: the native poll waits until its timeout and returns nothing
     private readonly ManualResetEventSlim _pollWaitHandle = new();
 
+    private readonly TaskCompletionSource _firstPoll = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     private bool _isStarted;
 
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
@@ -38,6 +40,7 @@ internal sealed class AssignedKafkaConsumer : IAsyncDisposable
         client.Status.Returns(ClientStatus.Initialized);
         client.Consume(Arg.Any<TimeSpan>()).Returns(call =>
         {
+            _firstPoll.TrySetResult();
             _pollWaitHandle.Wait(call.Arg<TimeSpan>());
 
             return null;
@@ -66,6 +69,9 @@ internal sealed class AssignedKafkaConsumer : IAsyncDisposable
     {
         await Consumer.StartAsync().AsTask().WaitAsync(Timeout);
         _isStarted = true;
+
+        // The consume loop starts reading the assigned partitions, and therefore owns them, right before its first poll
+        await _firstPoll.Task.WaitAsync(Timeout);
     }
 
     public async ValueTask DisposeAsync()
