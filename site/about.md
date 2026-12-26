@@ -44,7 +44,6 @@ Silverback is built on top of several outstanding open-source libraries.
 
 ### Optional Integrations
 
-- [Rx.NET](https://github.com/dotnet/reactive) – The reactive extensions used by `Silverback.Core.Rx` to expose the message bus as an observable stream.
 - [Json.NET](https://github.com/JamesNK/Newtonsoft.Json) – The JSON serializer used by `Silverback.Integration.Newtonsoft`.
 
 ### Documentation

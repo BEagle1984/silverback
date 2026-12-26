@@ -22,11 +22,11 @@
     <PackageReference Include="NSubstitute"/>
     <PackageReference Include="SharpCompress"/>
     <PackageReference Include="Shouldly"/>
+    <PackageReference Include="System.Reactive"/>
     <PackageReference Include="Testcontainers.PostgreSql"/>
     <PackageReference Include="xunit.v3"/>
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Silverback.Core.Rx\Silverback.Core.Rx.csproj"/>
     <ProjectReference Include="..\..\src\Silverback.Integration.Kafka.SchemaRegistry\Silverback.Integration.Kafka.SchemaRegistry.csproj"/>
     <ProjectReference Include="..\Silverback.Tests.Common\Silverback.Tests.Common.csproj"/>
     <ProjectReference Include="..\..\src\Silverback.Core.Model\Silverback.Core.Model.csproj"/>

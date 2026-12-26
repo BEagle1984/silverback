@@ -182,7 +182,7 @@ internal static class SubscribedMethodInvoker
                 finally
                 {
                     // The subscriber will not pull any further message: don't let the stream completion wait for it
-                    (lazyStream as ILazyStreamArgumentValue)?.NotifySubscriberCompleted(
+                    (lazyStream as ILazyMessageStreamEnumerable)?.NotifySubscriberCompleted(
                         hasThrown,
                         hasThrown ? hasThrownCancellation : cancellationToken.IsCancellationRequested);
                 }

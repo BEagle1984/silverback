@@ -87,4 +87,16 @@ internal interface ILazyMessageStreamEnumerable
     ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
     Task CompleteAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    ///     Notifies that the subscriber method returned or threw, meaning that it will not pull any further message from the stream.
+    /// </summary>
+    /// <param name="hasThrown">
+    ///     A value indicating whether the subscriber method threw.
+    /// </param>
+    /// <param name="isCanceled">
+    ///     A value indicating whether the subscriber method returned, or threw an <see cref="OperationCanceledException" />, after the
+    ///     cancellation token passed to it was canceled (e.g., because the consumer is stopping).
+    /// </param>
+    void NotifySubscriberCompleted(bool hasThrown, bool isCanceled);
 }

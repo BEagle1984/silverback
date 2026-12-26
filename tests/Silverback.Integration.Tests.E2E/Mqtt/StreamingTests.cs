@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
-using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -242,52 +241,6 @@ public partial class StreamingTests : MqttTests
                 receivedMessages.Add(message);
             }
         }
-
-        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
-
-        for (int i = 1; i <= 15; i++)
-        {
-            await producer.ProduceAsync(new TestEventOne { ContentEventOne = $"{i}" });
-        }
-
-        holdMessageBehavior.Release();
-        await Helper.WaitUntilAllMessagesAreConsumedAsync();
-
-        receivedMessages.Count.ShouldBe(15);
-        receivedMessages.Select(message => message.ContentEventOne)
-            .ShouldBe(Enumerable.Range(1, 15).Select(i => $"{i}"));
-
-        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
-    }
-
-    [Fact]
-    public async Task Streaming_ShouldConsumeAndAcknowledge_WhenSubscribingToObservable()
-    {
-        TestingCollection<TestEventOne> receivedMessages = [];
-        HoldMessageBehavior holdMessageBehavior = new("1");
-
-        await Host.ConfigureServicesAndRunAsync(services => services
-            .AddLogging()
-            .AddSilverback()
-            .AsObservable()
-            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
-            .AddMqttClients(clients => clients
-                .ConnectViaTcp("e2e-mqtt-broker")
-                .AddClient(client => client
-                    .WithClientId(DefaultClientId)
-                    .Consume<TestEventOne>(endpoint => endpoint
-                        .ConsumeFrom(DefaultTopicName)
-                        .WithAtLeastOnceQoS()
-                        .AllowStreaming())))
-            .AddSingletonBrokerBehavior(holdMessageBehavior)
-            .AddDelegateSubscriber<IMessageStreamObservable<TestEventOne>>(HandleUnboundedStream));
-
-        void HandleUnboundedStream(IMessageStreamObservable<TestEventOne> stream) =>
-            stream.Subscribe(message =>
-            {
-                DefaultClientSession.GetPendingMessagesCount().ShouldBe(15 - receivedMessages.Count);
-                receivedMessages.Add(message);
-            });
 
         IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
 

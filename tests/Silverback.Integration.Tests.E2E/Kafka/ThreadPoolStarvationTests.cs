@@ -5,6 +5,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Linq;
+using System.Reactive.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -27,8 +29,9 @@ public class ThreadPoolStarvationTests : KafkaTests
     private const int BatchSize = 5;
 
     // The thread pool quickly compensates for the threads blocked waiting on a task (as the enumerables do), so only the
-    // observable, which blocks on a semaphore, reliably starves it without the dedicated threads (with more partitions than
-    // the thread pool grows to in time, hence the scaling with the cores). The other tests cover the same path end to end.
+    // blocking wait of the observable, which isn't a wait on a task, reliably starves it without the dedicated threads (with more
+    // partitions than the thread pool grows to in time, hence the scaling with the cores). The other tests cover the same path
+    // end to end.
     private static readonly int PartitionsCount = 8 * Environment.ProcessorCount;
 
     private static readonly int MessagesCount = PartitionsCount * BatchSize;
@@ -51,10 +54,9 @@ public class ThreadPoolStarvationTests : KafkaTests
             .AddDelegateSubscriber<IMessageStreamEnumerable<TestEventOne>>(HandleMessageStreamEnumerable));
 
     [Fact]
-    public Task Batch_ShouldNotStarveThreadPool_WhenSubscribingToObservable() =>
+    public Task Batch_ShouldNotStarveThreadPool_WhenBlockingOnObservable() =>
         ConsumeBatchesWithConstrainedThreadPoolAsync(silverback => silverback
-            .AsObservable()
-            .AddDelegateSubscriber<IObservable<TestEventOne>>(HandleObservable));
+            .AddDelegateSubscriber<IMessageStreamEnumerable<TestEventOne>>(HandleObservable));
 
     [Fact]
     public Task Batch_ShouldNotStarveThreadPool_WhenSubscribingToAsyncEnumerable() =>
@@ -127,7 +129,8 @@ public class ThreadPoolStarvationTests : KafkaTests
         }
     }
 
-    private void HandleObservable(IObservable<TestEventOne> batch) => batch.Subscribe(_receivedMessages.Add);
+    private void HandleObservable(IMessageStreamEnumerable<TestEventOne> batch) =>
+        ((IAsyncEnumerable<TestEventOne>)batch).ToObservable().Do(_receivedMessages.Add).Wait();
 
     private async Task HandleAsyncEnumerableAsync(IAsyncEnumerable<TestEventOne> batch)
     {

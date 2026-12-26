@@ -698,6 +698,62 @@ public class StreamPublisherTests
     }
 
     [Fact]
+    public async Task PublishAsync_ShouldNotStall_WhenSubscriberReturnsWithoutEnumeratingStream()
+    {
+        int receivedStreams = 0;
+
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .AddDelegateSubscriber<IEnumerable<IEvent>>(Handle));
+
+        void Handle(IEnumerable<IEvent> enumerable) => Interlocked.Increment(ref receivedStreams);
+
+        IStreamPublisher streamPublisher = serviceProvider.GetRequiredService<IStreamPublisher>();
+
+        MessageStreamProvider<IEvent> streamProvider = new();
+
+        IReadOnlyCollection<Task> tasks = await streamPublisher.PublishAsync(streamProvider);
+
+        Task<int> pushTask = streamProvider.PushAsync(new TestEventOne());
+
+        await Task.WhenAll(tasks).WaitAsync(Timeout);
+        await streamProvider.SubscribersReturnedTask.WaitAsync(Timeout);
+        receivedStreams.ShouldBe(1);
+
+        await streamProvider.CompleteAsync().AsTask().WaitAsync(Timeout);
+        (await pushTask.WaitAsync(Timeout)).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task PublishAsync_ShouldRethrowAndLeavePushToAbort_WhenSubscriberThrowsWithoutEnumeratingStream()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .AddDelegateSubscriber<IEnumerable<IEvent>>(Handle));
+
+        static void Handle(IEnumerable<IEvent> enumerable) => throw new TestException();
+
+        IStreamPublisher streamPublisher = serviceProvider.GetRequiredService<IStreamPublisher>();
+
+        MessageStreamProvider<IEvent> streamProvider = new();
+
+        IReadOnlyCollection<Task> tasks = await streamPublisher.PublishAsync(streamProvider);
+
+        Task<int> pushTask = streamProvider.PushAsync(new TestEventOne());
+
+        Exception? processingException = await Record.ExceptionAsync(() => tasks.Single().WaitAsync(Timeout));
+        processingException.ShouldBeOfType<TestException>();
+        pushTask.IsCompleted.ShouldBeFalse();
+
+        streamProvider.Abort();
+
+        Exception? pushException = await Record.ExceptionAsync(() => pushTask.WaitAsync(Timeout));
+        pushException.ShouldNotBeNull().ShouldBeAssignableTo<OperationCanceledException>();
+    }
+
+    [Fact]
     public async Task PublishAsync_ShouldInvokeSubscribers_WhenStreamProviderOfEnvelopesIsPublished()
     {
         int receivedStreams = 0;

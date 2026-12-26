@@ -12,7 +12,7 @@ using Silverback.Util;
 namespace Silverback.Messaging.Messages;
 
 internal sealed class LazyMessageStreamEnumerable<TMessage>
-    : ILazyMessageStreamEnumerable<TMessage>, ILazyMessageStreamEnumerable, ILazyStreamArgumentValue, IDisposable
+    : ILazyMessageStreamEnumerable<TMessage>, ILazyMessageStreamEnumerable, ILazyArgumentValue, IDisposable
 {
     private readonly TaskCompletionSource<IMessageStreamEnumerable> _taskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -153,7 +153,7 @@ internal sealed class LazyMessageStreamEnumerable<TMessage>
         return stream.CompleteAsync(cancellationToken);
     }
 
-    /// <inheritdoc cref="ILazyStreamArgumentValue.NotifySubscriberCompleted" />
+    /// <inheritdoc cref="ILazyMessageStreamEnumerable.NotifySubscriberCompleted" />
     public void NotifySubscriberCompleted(bool hasThrown, bool isCanceled)
     {
         MessageStreamEnumerable<TMessage>? stream;

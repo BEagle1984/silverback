@@ -352,67 +352,6 @@ public partial class BatchProcessingTests : KafkaTests
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(20);
     }
 
-    [Fact]
-    public async Task Batch_ShouldConsumeAndCommitInBatch_WhenSubscribingToObservable()
-    {
-        TestingCollection<List<TestEventOne>> receivedBatches = [];
-        int completedBatches = 0;
-
-        await Host.ConfigureServicesAndRunAsync(services => services
-            .AddLogging()
-            .AddSilverback()
-            .AsObservable()
-            .WithConnectionToMessageBroker(options => options
-                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
-            .AddKafkaClients(clients => clients
-                .WithBootstrapServers("PLAINTEXT://e2e")
-                .AddConsumer(consumer => consumer
-                    .WithGroupId(DefaultGroupId)
-                    .CommitOffsetEach(1)
-                    .Consume<TestEventOne>(endpoint => endpoint
-                        .ConsumeFrom(DefaultTopicName)
-                        .EnableBatchProcessing(10))))
-            .AddDelegateSubscriber<IObservable<TestEventOne>>(HandleBatch));
-
-        void HandleBatch(IObservable<TestEventOne> batch)
-        {
-            List<TestEventOne> list = [];
-            receivedBatches.Add(list);
-
-            batch.Subscribe(list.Add, () => Interlocked.Increment(ref completedBatches));
-        }
-
-        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
-
-        for (int i = 1; i <= 15; i++)
-        {
-            await producer.ProduceAsync(new TestEventOne { ContentEventOne = $"{i}" });
-        }
-
-        await AsyncTestingUtil.WaitAsync(() => receivedBatches.Sum(batch => batch.Count) == 15);
-
-        receivedBatches.Count.ShouldBe(2);
-        receivedBatches[0].Count.ShouldBe(10);
-        receivedBatches[1].Count.ShouldBe(5);
-        completedBatches.ShouldBe(1);
-
-        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(10);
-
-        for (int i = 16; i <= 20; i++)
-        {
-            await producer.ProduceAsync(new TestEventOne { ContentEventOne = $"{i}" });
-        }
-
-        await Helper.WaitUntilAllMessagesAreCommittedAsync();
-
-        receivedBatches.Count.ShouldBe(2);
-        receivedBatches[0].Count.ShouldBe(10);
-        receivedBatches[1].Count.ShouldBe(10);
-        completedBatches.ShouldBe(2);
-
-        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(20);
-    }
-
     // This is to reproduce an issue that caused a deadlock, since the SubscribedMethodInvoker wasn't
     // properly forcing the asynchronous run of the async methods (with an additional Task.Run).
     [Fact]

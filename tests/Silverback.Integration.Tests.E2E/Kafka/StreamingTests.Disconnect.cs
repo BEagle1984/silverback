@@ -71,42 +71,6 @@ public partial class StreamingTests
     }
 
     [Fact]
-    public async Task Streaming_ShouldCompleteObservable_WhenDisconnecting()
-    {
-        bool completed = false;
-        TestingCollection<TestEventOne> receivedMessages = [];
-
-        await Host.ConfigureServicesAndRunAsync(services => services
-            .AddLogging()
-            .AddSilverback()
-            .AsObservable()
-            .WithConnectionToMessageBroker(options => options
-                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
-            .AddKafkaClients(clients => clients
-                .WithBootstrapServers("PLAINTEXT://e2e")
-                .AddConsumer(consumer => consumer
-                    .WithGroupId(DefaultGroupId)
-                    .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName).AllowStreaming())))
-            .AddDelegateSubscriber<IMessageStreamObservable<TestEventOne>>(HandleUnboundedStream));
-
-        void HandleUnboundedStream(IMessageStreamObservable<TestEventOne> observable) =>
-            observable.Subscribe(receivedMessages.Add, () => completed = true);
-
-        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
-        await producer.ProduceAsync(new TestEventOne());
-        await producer.ProduceAsync(new TestEventOne());
-
-        await Helper.WaitUntilAllMessagesAreCommittedAsync();
-        receivedMessages.Count.ShouldBe(2);
-
-        await Helper.GetConsumerForEndpoint(DefaultTopicName).Client.DisconnectAsync();
-        await AsyncTestingUtil.WaitAsync(() => completed);
-
-        completed.ShouldBeTrue();
-        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(2);
-    }
-
-    [Fact]
     public async Task Streaming_ShouldPublishNewStream_WhenReconnecting()
     {
         int invocationsCount = 0;

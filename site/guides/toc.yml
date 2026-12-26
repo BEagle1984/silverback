@@ -54,6 +54,8 @@
           href: broker/consuming/headers.md
         - name: Batch Processing
           href: broker/consuming/batch-processing.md
+        - name: Reactive Extensions (Rx)
+          href: broker/consuming/rx.md
         - name: Chunking
           href: broker/consuming/chunking.md
         - name: Decryption

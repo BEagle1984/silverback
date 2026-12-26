@@ -76,47 +76,6 @@ public partial class StreamingTests
     }
 
     [Fact]
-    public async Task Streaming_ShouldCompleteObservable_WhenDisconnecting()
-    {
-        bool completed = false;
-        TestingCollection<TestEventOne> receivedMessages = [];
-
-        await Host.ConfigureServicesAndRunAsync(services => services
-            .AddLogging()
-            .AddSilverback()
-            .AsObservable()
-            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
-            .AddMqttClients(clients => clients
-                .ConnectViaTcp("e2e-mqtt-broker")
-                .AddClient(client => client
-                    .WithClientId(DefaultClientId)
-                    .RequestPersistentSession()
-                    .Consume<TestEventOne>(endpoint => endpoint
-                        .ConsumeFrom(DefaultTopicName)
-                        .WithAtLeastOnceQoS()
-                        .AllowStreaming())))
-            .AddDelegateSubscriber<IMessageStreamObservable<TestEventOne>>(HandleUnboundedStream));
-
-        void HandleUnboundedStream(IMessageStreamObservable<TestEventOne> observable) =>
-            observable.Subscribe(receivedMessages.Add, () => completed = true);
-
-        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
-        await producer.ProduceAsync(new TestEventOne());
-        await producer.ProduceAsync(new TestEventOne());
-
-        await Helper.WaitUntilAllMessagesAreConsumedAsync();
-
-        receivedMessages.Count.ShouldBe(2);
-        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
-
-        await Helper.GetConsumerForEndpoint(DefaultTopicName).Client.DisconnectAsync();
-        await AsyncTestingUtil.WaitAsync(() => completed);
-
-        completed.ShouldBeTrue();
-        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
-    }
-
-    [Fact]
     public async Task Streaming_ShouldPublishNewStream_WhenReconnecting()
     {
         int invocationsCount = 0;

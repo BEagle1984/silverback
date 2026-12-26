@@ -100,17 +100,16 @@ public class SubscribedMethod
 
     /// <summary>
     ///     Gets a value indicating whether the method subscribes a stream that it may consume synchronously, blocking its thread
-    ///     until the stream completes (e.g. an <see cref="IEnumerable{T}" /> or an <see cref="IObservable{T}" />). Only an
-    ///     <see cref="IAsyncEnumerable{T}" /> is known to be consumed without blocking.
+    ///     until the stream completes (e.g. an <see cref="IEnumerable{T}" />). Only an <see cref="IAsyncEnumerable{T}" /> is known to
+    ///     be consumed without blocking.
     /// </summary>
     internal bool MayBlockOnStream { get; private set; }
 
     /// <summary>
     ///     Gets a value indicating whether the method is declared to return the messages to be republished by one of the registered
     ///     built-in return value handlers, i.e. a message type or an <see cref="IEnumerable{T}" /> or an
-    ///     <see cref="IAsyncEnumerable{T}" /> of a message type, or an <see cref="IObservable{T}" /> of a message type when the
-    ///     Silverback.Core.Rx handler is registered. A <c>null</c> returned by such a method means that there is nothing to republish,
-    ///     not a result.
+    ///     <see cref="IAsyncEnumerable{T}" /> of a message type. A <c>null</c> returned by such a method means that there is nothing to
+    ///     republish, not a result.
     /// </summary>
     internal bool ReturnsMessages { get; private set; }
 

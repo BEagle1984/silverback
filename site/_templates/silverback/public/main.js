@@ -3,7 +3,6 @@
     'Silverback.Integration.MQTT',
     'Silverback.Core',
     'Silverback.Core.Model',
-    'Silverback.Core.Rx',
     'Silverback.Integration',
     'Silverback.Integration.Kafka.SchemaRegistry',
     'Silverback.Integration.Newtonsoft',

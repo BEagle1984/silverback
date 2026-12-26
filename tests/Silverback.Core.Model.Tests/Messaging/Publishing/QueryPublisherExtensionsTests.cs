@@ -140,14 +140,14 @@ public class QueryPublisherExtensionsTests
     }
 
     [Fact]
-    public async Task ExecuteQueryAndExecuteQueryAsync_ShouldReturnNullResult_WhenSubscriberReturnsNullObservableWithoutRx()
+    public async Task ExecuteQueryAndExecuteQueryAsync_ShouldReturnNullResult_WhenSubscriberReturnsNullObservable()
     {
         IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
             .AddFakeLogger()
             .AddSilverback()
             .AddDelegateSubscriber<TestWithNullableObservableResult, IObservable<IMessage>?>(Handle));
 
-        // Without AsObservable (Silverback.Core.Rx), the returned IObservable<T> isn't republished: it's a plain result
+        // The returned IObservable<T> isn't republished: it's a plain result
         static IObservable<IMessage>? Handle(TestWithNullableObservableResult message) => null;
 
         IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
