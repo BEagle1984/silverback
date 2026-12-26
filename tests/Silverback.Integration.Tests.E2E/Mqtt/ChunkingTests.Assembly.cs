@@ -13,6 +13,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 using MQTTnet;
 using MQTTnet.Protocol;
@@ -26,8 +27,10 @@ using Silverback.Messaging.Broker.Mqtt.Mocks;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Messaging.Consuming.ErrorHandling;
+using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
 using Silverback.Tests.Integration.E2E.TestTypes;
+using Silverback.Tests.Integration.E2E.TestTypes.Logging;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
 using Silverback.Util;
 using Xunit;
@@ -617,6 +620,77 @@ public partial class ChunkingTests
         await Helper.WaitUntilAllMessagesAreConsumedAsync();
 
         receivedSequences.ShouldBe([$"{expectedMessages[0]},{expectedMessages[1]},last"]);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
+    }
+
+    // The incomplete sequence is acknowledged once its rollback is completed, which happens after the consumer is started again
+    [Fact]
+    public async Task Chunking_ShouldNotReplayMessage_WhenConsumerIsRestartedWhileAbortingItsTimedOutCustomSequence()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        FakeTimeProvider timeProvider = new();
+        TaskCompletionSource aborting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TestingCollection<string?> streamedMessages = [];
+        LogEventsCollector logEventsCollector = new();
+
+        await RunConsumerAsync(
+            _ =>
+            {
+            },
+            builder => builder
+                .AddTransientSequenceReader<TripletSequenceReader>()
+                .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>, ISilverbackContext>(HandleSequenceAsync)
+                .Services
+                .AddSingleton<TimeProvider>(timeProvider)
+                .AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace)));
+
+        async Task HandleSequenceAsync(IAsyncEnumerable<TestEventOne> sequence, ISilverbackContext context)
+        {
+            context.GetConsumerPipelineContext().TransactionManager.Aborting.AddHandler(async _ =>
+            {
+                aborting.TrySetResult();
+                await released.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            });
+
+            await foreach (TestEventOne message in sequence)
+            {
+                streamedMessages.Add(message.ContentEventOne);
+            }
+        }
+
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        await ProduceChunkAsync("chunked", 0, 2);
+        await ProduceChunkAsync("chunked", 1, 2);
+        await AsyncTestingUtil.WaitAsync(() => streamedMessages.Count == 1, timeout);
+
+        // The reader must be waiting for the message after the two chunks: it would otherwise wait for the sequence to be aborted, and the
+        // restart would wait for it anyway
+        await AsyncTestingUtil.WaitAsync(() => logEventsCollector.CountChannelReadings() == 3, timeout);
+        logEventsCollector.CountChannelReadings().ShouldBe(3);
+
+        // Advanced until elapsed, since the timeout might not be started yet
+        await AsyncTestingUtil.WaitAsync(
+            () =>
+            {
+                timeProvider.Advance(TimeSpan.FromHours(1));
+                return aborting.Task.IsCompleted;
+            },
+            timeout);
+        aborting.Task.IsCompleted.ShouldBeTrue();
+
+        await consumer.StopAsync(false).AsTask().WaitAsync(timeout);
+        await consumer.StartAsync().AsTask().WaitAsync(timeout);
+
+        // Leave the time to consume the message again
+        await AsyncTestingUtil.WaitAsync(() => streamedMessages.Count > 1, TimeSpan.FromMilliseconds(300));
+        streamedMessages.ShouldBe(["chunked"]);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(2);
+
+        released.SetResult();
+        await Helper.WaitUntilAllMessagesAreConsumedAsync(timeout);
+
+        streamedMessages.ShouldBe(["chunked"]);
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
     }
 

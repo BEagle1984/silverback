@@ -736,8 +736,9 @@ public class InMemoryMqttBrokerTests
 
         await consumer.ConnectAsync(options);
         await AsyncTestingUtil.WaitAsync(() => received.Count >= 3);
-        await consumer.DisconnectAsync();
+        Task disconnectTask = consumer.DisconnectAsync();
         releaseRedelivery.SetResult(true);
+        await disconnectTask;
 
         await consumer.ConnectAsync(options);
         await AsyncTestingUtil.WaitAsync(() => received.Count >= 5);

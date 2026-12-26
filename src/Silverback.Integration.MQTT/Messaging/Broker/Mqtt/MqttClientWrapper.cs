@@ -94,6 +94,8 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
     public AsyncEvent<BrokerClient> Subscribed { get; } = new();
 
+    public AsyncEvent<BrokerClient> ConnectionClosing { get; } = new();
+
     public AsyncEvent<MqttApplicationMessageReceivedEventArgs> MessageReceived { get; } = new();
 
     public bool IsConnected => _mqttClient.IsConnected;
@@ -205,6 +207,8 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
         _publishCancellationTokenSource?.Dispose();
         _publishCancellationTokenSource = null;
+
+        await ConnectionClosing.InvokeAsync(this).ConfigureAwait(false);
 
         // The connection loop was canceled above: its native connect, if any, ends promptly, and no other one starts afterward
         await _nativeConnectionSemaphore.WaitAsync().ConfigureAwait(false);

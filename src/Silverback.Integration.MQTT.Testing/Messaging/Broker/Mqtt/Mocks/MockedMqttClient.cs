@@ -113,8 +113,8 @@ public sealed class MockedMqttClient : IMqttClient
 
         try
         {
-            // Like MQTTnet, which waits for them when disconnecting, let the handlers of the previous connection return before beginning
-            // the new one
+            // Like MQTTnet, let the handlers of the previous connection return before beginning the new one. The disconnection waited for
+            // them already, unless the connection was closed by the broker.
             await _readTask.WaitAsync(connectCancellationTokenSource.Token).ConfigureAwait(false);
             connectCancellationTokenSource.Token.ThrowIfCancellationRequested();
 
@@ -149,6 +149,10 @@ public sealed class MockedMqttClient : IMqttClient
     }
 
     /// <inheritdoc cref="IMqttClient.DisconnectAsync" />
+    /// <remarks>
+    ///     Like MQTTnet, it waits for the handlers of <see cref="ApplicationMessageReceivedAsync" /> to return, so they must not wait for
+    ///     the client to be disconnected.
+    /// </remarks>
     /// <exception cref="InvalidOperationException">
     ///     <see cref="ConnectAsync" /> has never been called.
     /// </exception>
@@ -156,13 +160,18 @@ public sealed class MockedMqttClient : IMqttClient
     {
         Check.ThrowObjectDisposedIf(_isDisposed, this);
 
+        Task readTask;
+
         lock (_connectionLock)
         {
             _broker.Disconnect(this);
             AbortConnectionAttempt();
+
+            // Read before another connection can replace it
+            readTask = _readTask;
         }
 
-        return Task.CompletedTask;
+        return readTask.WaitAsync(cancellationToken);
     }
 
     /// <inheritdoc cref="IMqttClient.SendEnhancedAuthenticationExchangeDataAsync" />

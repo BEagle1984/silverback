@@ -2,7 +2,6 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,12 +29,12 @@ internal sealed class ChannelIncarnation
 
     private readonly System.Threading.Lock _tasksLock = new();
 
-    private readonly HashSet<Task> _pendingTasks = [];
-
     private readonly TaskCompletionSource _deadTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     [SuppressMessage("Blocker Bug", "S2930:\"IDisposables\" should be disposed", Justification = "Can be canceled after the processing completed and holds no resources")]
     private readonly CancellationTokenSource _delaysCancellationTokenSource = new();
+
+    private int _pendingTasksCount; // Guarded by the tasks lock
 
     public ChannelIncarnation(IConsumer consumer)
         : this(consumer, (consumer as IConsumerRequestHandler)?.ProcessingToken ?? CancellationToken.None)
@@ -64,7 +63,7 @@ internal sealed class ChannelIncarnation
         {
             lock (_tasksLock)
             {
-                return _pendingTasks.Count > 0;
+                return _pendingTasksCount > 0;
             }
         }
     }
@@ -83,7 +82,7 @@ internal sealed class ChannelIncarnation
     public bool IsStopRequested => _processingToken.IsCancellationRequested;
 
     /// <summary>
-    ///     Gets a value indicating whether the reading was stopped (e.g. by a stop, a rollback or a revocation) or exited on its own. The
+    ///     Gets a value indicating whether the reading was canceled (e.g. by a stop, a rollback or a revocation, or by the reader exiting). The
     ///     messages that aren't processed yet are consumed again by the next incarnation. Unlike <see cref="IsStopRequested" />, it isn't
     ///     set by a request alone and it doesn't imply that the consumer is stopping.
     /// </summary>
@@ -91,7 +90,14 @@ internal sealed class ChannelIncarnation
     ///     It's the same signal that stops the reader, so that it never processes another message after a cancellation was attributed to
     ///     the ending and the canceled message rolled back.
     /// </remarks>
-    public bool IsEnding => ReadCancellationToken.IsCancellationRequested || IsReadingStopped;
+    public bool IsEnding => ReadCancellationToken.IsCancellationRequested;
+
+    /// <summary>
+    ///     Gets or sets a value indicating whether the incarnation was ended by the rollback of a message, instead of by a stop or by the end
+    ///     of the connection. Set before the reading is canceled, only with MQTT: with Kafka a rollback never ends the stream of another
+    ///     endpoint.
+    /// </summary>
+    public bool IsEndedByRollback { get; set; }
 
     /// <summary>
     ///     Gets or sets the <see cref="CancellationToken" /> that stops the reader of the channel. Set before the reader is started.
@@ -105,17 +111,9 @@ internal sealed class ChannelIncarnation
     public CancellationToken DelaysCancellationToken => _delaysCancellationTokenSource.Token;
 
     /// <summary>
-    ///     Gets a value indicating whether the processing disconnected or reconnected the client. The state that it uses must then be left
-    ///     untouched until all the tracked tasks are completed, since it didn't wait for the disconnection.
-    /// </summary>
-    public bool IsDisconnectRequested { get; private set; } // Set before the disconnection begins: read later by its handlers
-
-    /// <summary>
     ///     Gets the chunked messages that are being collected in memory. Used only by the reading loop.
     /// </summary>
     public BufferedChunkedMessages ChunkedMessages { get; } = new();
-
-    private bool IsReadingStopped { get; set; }
 
     /// <summary>
     ///     Gets the incarnation that the calling code belongs to (see <see cref="Current" />), if it's one of the consumer that uses the
@@ -161,20 +159,6 @@ internal sealed class ChannelIncarnation
     }
 
     /// <summary>
-    ///     Gets the background tasks that aren't completed yet.
-    /// </summary>
-    /// <returns>
-    ///     A copy of the pending tasks.
-    /// </returns>
-    public IReadOnlyCollection<Task> GetPendingTasks()
-    {
-        lock (_tasksLock)
-        {
-            return [.. _pendingTasks];
-        }
-    }
-
-    /// <summary>
     ///     Tracks a background task and starts it on another thread, as part of this incarnation (see <see cref="Current" />).
     /// </summary>
     /// <param name="function">
@@ -193,11 +177,6 @@ internal sealed class ChannelIncarnation
 
         return task;
     }
-
-    /// <summary>
-    ///     Marks the incarnation as ending (see <see cref="IsEnding" />) because the reader exited, even if it wasn't stopped.
-    /// </summary>
-    public void NotifyReadingStopped() => IsReadingStopped = true;
 
     /// <summary>
     ///     Interrupts the delays of the processing (e.g. of the retry policy), for the thread revoking the partitions not to wait for them.
@@ -222,20 +201,10 @@ internal sealed class ChannelIncarnation
     public void RequestReconnect() => GetRequestHandler().RequestReconnect(_processingToken);
 
     /// <summary>
-    ///     Prevents any further message from being processed, before the processing stops the consumer (see
-    ///     <see cref="IConsumerRequestHandler.CancelProcessing" />).
+    ///     Prevents any further message from being processed, before the processing stops the consumer, or disconnects or
+    ///     reconnects its client (see <see cref="IConsumerRequestHandler.CancelProcessing" />).
     /// </summary>
     public void CancelProcessing() => _requestHandler?.CancelProcessing(_processingToken);
-
-    /// <summary>
-    ///     Prevents any further message from being processed, before the processing disconnects or reconnects the client (see
-    ///     <see cref="IsDisconnectRequested" />).
-    /// </summary>
-    public void PrepareToDisconnect()
-    {
-        IsDisconnectRequested = true;
-        CancelProcessing();
-    }
 
     [SuppressMessage("Usage", "VSTHRD202:Return Task directly instead of awaiting", Justification = "The async method restores the current incarnation of the caller")]
     private static async Task ExecuteAsync(ChannelIncarnation? incarnation, Func<Task> function)
@@ -254,23 +223,23 @@ internal sealed class ChannelIncarnation
     {
         lock (_tasksLock)
         {
-            _pendingTasks.Add(task);
+            _pendingTasksCount++;
         }
 
         _ = task.ContinueWith(
-            Untrack,
+            _ => Untrack(),
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
     }
 
-    private void Untrack(Task task)
+    private void Untrack()
     {
         lock (_tasksLock)
         {
-            _pendingTasks.Remove(task);
+            _pendingTasksCount--;
 
-            if (_pendingTasks.Count == 0)
+            if (_pendingTasksCount == 0)
                 _deadTaskCompletionSource.TrySetResult();
         }
     }

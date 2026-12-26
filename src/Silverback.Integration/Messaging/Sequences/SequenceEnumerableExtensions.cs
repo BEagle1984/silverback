@@ -18,9 +18,6 @@ internal static class SequenceEnumerableExtensions
             await sequence.AwaitProcessingAsync(false).ConfigureAwait(false);
         });
 
-    public static ValueTask AwaitAllProcessingAsync(this IEnumerable<ISequence> sequences) =>
-        sequences.ParallelForEachAsync(async sequence => await sequence.AwaitProcessingAsync(false).ConfigureAwait(false));
-
     // Executed as part of the incarnation that processes the sequence, whoever aborts it (e.g. the thread stopping the consumer): the
     // abort invokes the user code handling the rollback, which must be able to stop or disconnect the consumer without waiting for itself
     private static Task AbortAsync(ISequence sequence, SequenceAbortReason abortReason) =>

@@ -327,6 +327,26 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     }
 
     /// <summary>
+    ///     Checks whether a channel can be started: the consumer is started (or will start), isn't being stopped, and no stop or reconnection
+    ///     was requested since that start.
+    /// </summary>
+    /// <param name="processingToken">
+    ///     The processing token of the current start, to be passed to the <see cref="ChannelIncarnation" />.
+    /// </param>
+    /// <returns>
+    ///     <c>true</c> if a channel can be started, otherwise <c>false</c>.
+    /// </returns>
+    internal bool TryGetStartToken(out CancellationToken processingToken)
+    {
+        lock (_stateLock)
+        {
+            processingToken = _processingTokenSource.Token;
+
+            return IsStartedAndNotStopping() && !processingToken.IsCancellationRequested;
+        }
+    }
+
+    /// <summary>
     ///     Starts consuming. Called to resume consuming after <see cref="StopAsync(bool)" /> has been called.
     /// </summary>
     /// <returns>
@@ -497,26 +517,6 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     /// </returns>
     protected bool IsStartedAndNotStopping() =>
         Client.Status == ClientStatus.Initialized && !IsStopping && (IsStarting || IsStarted);
-
-    /// <summary>
-    ///     Checks whether a channel can be started: the consumer is started (or will start), isn't being stopped, and no stop or reconnection
-    ///     was requested since that start.
-    /// </summary>
-    /// <param name="processingToken">
-    ///     The processing token of the current start, to be passed to the <see cref="ChannelIncarnation" />.
-    /// </param>
-    /// <returns>
-    ///     <c>true</c> if a channel can be started, otherwise <c>false</c>.
-    /// </returns>
-    private protected bool TryGetStartToken(out CancellationToken processingToken)
-    {
-        lock (_stateLock)
-        {
-            processingToken = _processingTokenSource.Token;
-
-            return IsStartedAndNotStopping() && !processingToken.IsCancellationRequested;
-        }
-    }
 
     /// <summary>
     ///     Cancels the processing without notifying the subscribers yet: its requests are ignored and no further message is processed. The

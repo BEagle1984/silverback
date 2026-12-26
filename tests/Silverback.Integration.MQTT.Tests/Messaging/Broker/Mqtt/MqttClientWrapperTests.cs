@@ -164,6 +164,86 @@ public class MqttClientWrapperTests
         harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
     }
 
+    [Fact]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the disconnection, before the harness is disposed")]
+    public async Task DisconnectAsync_ShouldRaiseConnectionClosing_BetweenDisconnectingCallbacksAndNativeDisconnect()
+    {
+        IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
+        await using SubscriberHarness harness = new(callbacksInvoker: callbacksInvoker);
+        callbacksInvoker
+            .InvokeAsync(Arg.Any<Func<IMqttClientDisconnectingCallback, Task>>(), Arg.Any<IServiceProvider?>(), Arg.Any<bool>())
+            .Returns(_ =>
+            {
+                harness.NativeCalls.Enqueue("Callback");
+                return ValueTask.CompletedTask;
+            });
+        harness.Client.ConnectionClosing.AddHandler(_ =>
+        {
+            harness.NativeCalls.Enqueue("Closing");
+            return ValueTask.CompletedTask;
+        });
+        await harness.ConnectAsync();
+
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        harness.NativeCalls.ToArray().ShouldBe(["Subscribe", "Callback", "Closing", "Unsubscribe", "Disconnect"]);
+    }
+
+    [Fact]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Modified for the following disconnection to succeed")]
+    public async Task DisconnectAsync_ShouldNotRaiseConnectionClosing_WhenDisconnectingCallbackFails()
+    {
+        IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
+        await using SubscriberHarness harness = new(callbacksInvoker: callbacksInvoker);
+        bool isFailing = true;
+        int closingCount = 0;
+        callbacksInvoker
+            .InvokeAsync(Arg.Any<Func<IMqttClientDisconnectingCallback, Task>>(), Arg.Any<IServiceProvider?>(), Arg.Any<bool>())
+            .Returns(_ => isFailing
+                ? ValueTask.FromException(new InvalidOperationException("The callback failed."))
+                : ValueTask.CompletedTask);
+        harness.Client.ConnectionClosing.AddHandler(_ =>
+        {
+            closingCount++;
+            return ValueTask.CompletedTask;
+        });
+        await harness.ConnectAsync();
+
+        await Should.ThrowAsync<InvalidOperationException>(() => harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout));
+
+        closingCount.ShouldBe(0);
+        harness.Client.IsConnected.ShouldBeTrue();
+
+        isFailing = false;
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+        closingCount.ShouldBe(1);
+    }
+
+    // The consumer completes its channels when the event is raised: with a new connection nobody would read the messages received
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the disconnection, before the harness is disposed")]
+    public async Task DisconnectAsync_ShouldNotConnectAgain_WhenConnectionIsLostWhileRaisingConnectionClosing()
+    {
+        await using SubscriberHarness harness = new();
+        harness.Client.ConnectionClosing.AddHandler(async _ =>
+        {
+            harness.DropConnection();
+            harness.TimeProvider.Advance(ConnectionMonitorInterval);
+
+            // Leaves a connection attempt made by mistake the time to run
+            await Task.Delay(50);
+        });
+        await harness.ConnectAsync();
+        await harness.TimeProvider.WaitForStartedTimersAsync(1);
+
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        harness.ConnectionAttempts.ShouldBe(1);
+        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
     [Theory]
     [InlineData(MqttProtocolVersion.V500, true, 0U, true)]
     [InlineData(MqttProtocolVersion.V500, false, 0U, true)]

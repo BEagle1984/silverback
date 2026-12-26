@@ -44,7 +44,7 @@ private void Process(MyMessage message)
 
 - A batch is committed as a whole, once `Subscribe` returned. With [`AllowStreaming`](xref:batch-processing#streaming), each message is committed as soon as the next one is requested.
 - If the handler or an operator throws, `Subscribe` rethrows the exception. A batch is then handled by the [error policies](xref:error-policies), while an unbounded stream stops the consumer without committing the message.
-- When the consumer is stopped or disconnected, or the partitions are revoked, `Subscribe` throws an `OperationCanceledException`, without invoking the `onCompleted` callback. If you pass an `onError` callback, it receives the exception instead.
+- When the consumer is stopped or disconnected, the partitions are revoked, or (with MQTT) the retry of another endpoint's message interrupts the batch or stream, `Subscribe` throws an `OperationCanceledException`, without invoking the `onCompleted` callback. If you pass an `onError` callback, it receives the exception instead.
 - The subscriber keeps a dedicated thread until the batch or the stream ends (see [Subscribing to Batches](xref:batch-processing#subscribing-to-batches)).
 
 > [!Note]

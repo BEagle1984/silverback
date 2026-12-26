@@ -105,7 +105,7 @@ public class SequencerConsumerBehaviorTests
             await cancellationTokenSource.CancelAsync();
 
         if (isIncarnationEnding)
-            context.Incarnation.NotifyReadingStopped();
+            context.Incarnation.ReadCancellationToken = new CancellationToken(true);
 
         processingTaskCompletionSource.SetException(new OperationCanceledException());
 
@@ -552,7 +552,7 @@ public class SequencerConsumerBehaviorTests
         processingTaskCompletionSource.SetResult();
 
         await completionCheckedTaskCompletionSource.Task.WaitAsync(Timeout);
-        await Task.WhenAll(context.Incarnation.GetPendingTasks()).WaitAsync(Timeout);
+        await context.Incarnation.Dead.WaitAsync(Timeout);
         await sequence.DidNotReceive().AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>());
     }
 
@@ -582,7 +582,7 @@ public class SequencerConsumerBehaviorTests
         processingTaskCompletionSource.SetException(new InvalidOperationException("test"));
 
         await stateCheckedTaskCompletionSource.Task.WaitAsync(Timeout);
-        await Task.WhenAll(context.Incarnation.GetPendingTasks()).WaitAsync(Timeout);
+        await context.Incarnation.Dead.WaitAsync(Timeout);
         await sequence.DidNotReceive().AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>());
     }
 

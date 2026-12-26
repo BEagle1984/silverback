@@ -336,7 +336,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
             context,
             (pipelineContext, _) =>
             {
-                pipelineContext.Incarnation.NotifyReadingStopped();
+                pipelineContext.Incarnation.ReadCancellationToken = new CancellationToken(true);
                 throw new OperationCanceledException();
             },
             CancellationToken.None).AsTask().WaitAsync(Timeout);
@@ -363,7 +363,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
             (pipelineContext, _) =>
             {
                 pipelineContext.SetSequence(sequence, true);
-                pipelineContext.Incarnation.NotifyReadingStopped();
+                pipelineContext.Incarnation.ReadCancellationToken = new CancellationToken(true);
 
                 if (isAddFailing)
                     throw new OperationCanceledException();
@@ -397,7 +397,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
             {
                 pipelineContext.TransactionManager.Committed.AddHandler(_ =>
                 {
-                    pipelineContext.Incarnation.NotifyReadingStopped();
+                    pipelineContext.Incarnation.ReadCancellationToken = new CancellationToken(true);
                     throw exception;
                 });
 
@@ -758,7 +758,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
             cancellationTokenSource.Token).AsTask().WaitAsync(Timeout);
 
         // The awaiter of the sequence is running in the background
-        context.Incarnation.GetPendingTasks().Count.ShouldBe(1);
+        context.Incarnation.HasPendingTasks.ShouldBeTrue();
 
         // The subscriber fails while no message is being added (e.g., after the batch was completed by its max wait time), or the sequence
         // is aborted by an error while the subscriber returns (e.g., when the max wait time elapses, see BatchSequence): the stop error
@@ -821,7 +821,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
             CancellationToken.None).AsTask().WaitAsync(Timeout);
 
         await aborting.Task.WaitAsync(Timeout);
-        context.Incarnation.GetPendingTasks().Count.ShouldBe(1);
+        context.Incarnation.HasPendingTasks.ShouldBeTrue();
 
         releaseAbort.SetResult(true);
         await WaitPendingTasksAsync(context);
@@ -1394,7 +1394,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
 
     // The awaiter of the sequence runs in the background, tracked by the incarnation of the channel
     private static Task WaitPendingTasksAsync(ConsumerPipelineContext context) =>
-        Task.WhenAll(context.Incarnation.GetPendingTasks()).WaitAsync(Timeout);
+        context.Incarnation.Dead.WaitAsync(Timeout);
 
     private static InboundEnvelope CreateEnvelope(IBrokerMessageIdentifier identifier, IErrorPolicy? errorPolicy = null)
     {

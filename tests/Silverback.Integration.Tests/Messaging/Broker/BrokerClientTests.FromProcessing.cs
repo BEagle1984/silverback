@@ -40,7 +40,6 @@ public partial class BrokerClientTests
 
         await harness.WaitForAsync(isReconnect ? ClientStatus.Initialized : ClientStatus.Disconnected, isReconnect ? 2 : 1);
         harness.Client.DisconnectCount.ShouldBe(1);
-        harness.Incarnation.IsDisconnectRequested.ShouldBeTrue();
     }
 
     [Theory]
@@ -207,7 +206,6 @@ public partial class BrokerClientTests
 
         statuses.ShouldBe([ClientStatus.Disconnected, ClientStatus.Initialized, ClientStatus.Initialized, ClientStatus.Disconnected]);
         harness.Consumer.DidNotReceive().CancelProcessing(Arg.Any<CancellationToken>());
-        harness.Incarnation.IsDisconnectRequested.ShouldBeFalse();
     }
 
     [Fact]

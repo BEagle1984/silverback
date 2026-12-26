@@ -188,20 +188,50 @@ public class MockedMqttClientTests
 
         await publisher.PublishAsync(CreateMessage("1"));
         await handlerStarted.Task.WaitAsync(TestTimeout);
-        await client.DisconnectAsync().WaitAsync(TestTimeout);
 
+        Task disconnectTask = client.DisconnectAsync();
         Task connectTask = client.ConnectAsync(options);
         await Task.Delay(50);
 
+        disconnectTask.IsCompleted.ShouldBeFalse();
         connectTask.IsCompleted.ShouldBeFalse();
         client.IsConnected.ShouldBeFalse();
         events.ShouldBeEmpty();
 
         handlerReleased.SetResult();
+        await disconnectTask.WaitAsync(TestTimeout);
         await connectTask.WaitAsync(TestTimeout);
         await AsyncTestingUtil.WaitAsync(() => events.Count >= 3);
 
         events.ShouldBe(["handled False", "connecting", "handled True"]);
+    }
+
+    [Fact]
+    public async Task DisconnectAsync_ShouldDisconnectWithoutWaitingForMessageHandlers_WhenCanceled()
+    {
+        using InMemoryMqttBroker broker = new();
+        using MockedMqttClient publisher = await CreateConnectedClientAsync(broker, "publisher");
+        using MockedMqttClient client = await CreateSubscribedClientAsync(broker);
+        using CancellationTokenSource cancellationTokenSource = new();
+        TaskCompletionSource handlerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource handlerReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        client.ApplicationMessageReceivedAsync += async _ =>
+        {
+            handlerStarted.TrySetResult();
+            await handlerReleased.Task;
+        };
+
+        await publisher.PublishAsync(CreateMessage("1"));
+        await handlerStarted.Task.WaitAsync(TestTimeout);
+
+        Task disconnectTask = client.DisconnectAsync(new MqttClientDisconnectOptions(), cancellationTokenSource.Token);
+        disconnectTask.IsCompleted.ShouldBeFalse();
+        await cancellationTokenSource.CancelAsync();
+
+        await Should.ThrowAsync<OperationCanceledException>(disconnectTask.WaitAsync(TestTimeout));
+        client.IsConnected.ShouldBeFalse();
+        handlerReleased.SetResult();
     }
 
     [Fact]
@@ -305,16 +335,19 @@ public class MockedMqttClientTests
 
         await publisher.PublishAsync(CreateMessage("1"));
         await handlerStarted.Task.WaitAsync(TestTimeout);
-        await client.DisconnectAsync();
+        Task firstDisconnectTask = client.DisconnectAsync();
 
         Task connectTask = client.ConnectAsync(client.Options!);
-        await client.DisconnectAsync();
+        Task secondDisconnectTask = client.DisconnectAsync();
 
         // Fails without waiting for the handler
         await Should.ThrowAsync<OperationCanceledException>(connectTask.WaitAsync(TestTimeout));
         connectingCount.ShouldBe(0);
+        firstDisconnectTask.IsCompleted.ShouldBeFalse();
+        secondDisconnectTask.IsCompleted.ShouldBeFalse();
 
         handlerReleased.SetResult();
+        await Task.WhenAll(firstDisconnectTask, secondDisconnectTask).WaitAsync(TestTimeout);
         await client.ConnectAsync(client.Options!).WaitAsync(TestTimeout);
         connectingCount.ShouldBe(1);
         client.IsConnected.ShouldBeTrue();

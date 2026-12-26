@@ -967,14 +967,15 @@ public partial class MqttConsumerTests
         harness.PendingReceive = writing;
 
         Task disconnecting = harness.Client.DisconnectAsync().AsTask();
-        await writing.WaitAsync(BackpressureTimeout);
-
         disconnecting.IsCompleted.ShouldBeFalse();
-        harness.Received.Last().ProcessingFailed.ShouldBeTrue();
-        harness.Received.Last().AutoAcknowledge.ShouldBeFalse();
+        writing.IsCompleted.ShouldBeFalse();
         harness.Acknowledged.ShouldBeEmpty();
 
         harness.Behavior.ReleaseAll();
+        await writing.WaitAsync(BackpressureTimeout);
+
+        harness.Received.Last().ProcessingFailed.ShouldBeTrue();
+        harness.Received.Last().AutoAcknowledge.ShouldBeFalse();
         await disconnecting.WaitAsync(BackpressureTimeout);
 
         harness.Behavior.Processed.Order().ShouldBe(Enumerable.Range(0, degreeOfParallelism));
@@ -1154,7 +1155,7 @@ public partial class MqttConsumerTests
 
             _nativeClient.DisconnectAsync(Arg.Any<MqttClientDisconnectOptions>(), Arg.Any<CancellationToken>()).Returns(async _ =>
             {
-                await PendingReceive;
+                await PendingReceive.WaitAsync(BackpressureTimeout);
                 _isConnected = false;
             });
 
@@ -1352,7 +1353,7 @@ public partial class MqttConsumerTests
                 if (BeforeConnected != null)
                     await _initialized.Task;
 
-                await PendingReceive;
+                await PendingReceive.WaitAsync(ReconnectTimeout);
                 Interlocked.Increment(ref _connection);
                 _isConnected = true;
 
@@ -1365,7 +1366,7 @@ public partial class MqttConsumerTests
             _nativeClient.DisconnectAsync(Arg.Any<MqttClientDisconnectOptions>(), Arg.Any<CancellationToken>()).Returns(async _ =>
             {
                 _isConnected = false;
-                await PendingReceive;
+                await PendingReceive.WaitAsync(ReconnectTimeout);
             });
 
             _nativeClient.SubscribeAsync(Arg.Any<MqttClientSubscribeOptions>(), Arg.Any<CancellationToken>()).Returns(async _ =>

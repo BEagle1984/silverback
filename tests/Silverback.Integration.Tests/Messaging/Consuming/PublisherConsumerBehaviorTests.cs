@@ -141,7 +141,7 @@ public class PublisherConsumerBehaviorTests
 
         // The revocation ends the incarnation without canceling the token of the consumer
         await processingStarted.Task.WaitAsync(Timeout);
-        context.Incarnation.NotifyReadingStopped();
+        context.Incarnation.ReadCancellationToken = new CancellationToken(true);
         processingReleased.TrySetResult();
 
         await Should.ThrowAsync<OperationCanceledException>(handling.WaitAsync(Timeout));
@@ -837,7 +837,7 @@ public class PublisherConsumerBehaviorTests
         PublisherConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<PublisherConsumerBehavior>>());
 
         if (isEnding)
-            context.Incarnation.NotifyReadingStopped();
+            context.Incarnation.ReadCancellationToken = new CancellationToken(true);
 
         Task handling = behavior.HandleAsync(context, (_, _) => default, CancellationToken.None).AsTask();
 
@@ -900,14 +900,14 @@ public class PublisherConsumerBehaviorTests
         await behavior.HandleAsync(context, (_, _) => default, CancellationToken.None).AsTask().WaitAsync(Timeout);
 
         // The subscriber and the task closing the sequence once processed
-        context.Incarnation.GetPendingTasks().Count.ShouldBe(2);
+        context.Incarnation.HasPendingTasks.ShouldBeTrue();
 
         // The subscriber fails while waiting for the next message: no pipeline rethrows the error, which is handled by the abort,
         // applying the error policies to the message that started the sequence and stopping the consumer
         await failureCancellationTokenSource.CancelAsync();
         Exception? loggedException = await logger.WaitForLogAsync(IntegrationLogEvents.ProcessingConsumedMessageFatalError);
         loggedException.ShouldBeOfType<InvalidOperationException>().Message.ShouldBe("Subscriber failed");
-        await Task.WhenAll(context.Incarnation.GetPendingTasks()).WaitAsync(Timeout);
+        await context.Incarnation.Dead.WaitAsync(Timeout);
 
         // Not requested for a specific message, since the failure of the stream must stop the consumer in any case
         consumer.ShouldHaveReceivedStopRequest(null);
@@ -1021,8 +1021,113 @@ public class PublisherConsumerBehaviorTests
         context.Incarnation.IsStopRequested.ShouldBeFalse();
     }
 
-    // The stream subscriber fails while waiting for the next message, once the token is canceled
-    private static IServiceProvider GetServiceProviderWithFailingStreamSubscriber(CancellationToken failureCancellationToken)
+    [Fact]
+    public async Task HandleAsync_ShouldRequestStop_WhenStreamSubscriberFailsAfterRollbackInterruptedItsStream()
+    {
+        IServiceProvider serviceProvider = GetServiceProviderWithFailingStreamSubscriber(CancellationToken.None);
+        await using SequenceStore sequenceStore = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        RequestHandlingConsumer consumer = RequestHandlingConsumer.CreateSubstitute();
+        using ConsumerPipelineContext context = CreateStreamingContext(serviceProvider, sequenceStore, consumer: consumer);
+        RecordingLogger logger = new();
+        PublisherConsumerBehavior behavior = new(logger);
+
+        await behavior.HandleAsync(context, (_, _) => default, CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        context.Incarnation.IsEndedByRollback = true;
+        context.Incarnation.ReadCancellationToken = new CancellationToken(true);
+        await sequenceStore.AbortAllAsync(SequenceAbortReason.ConsumerAborted).AsTask().WaitAsync(Timeout);
+
+        Exception? loggedException = await logger.WaitForLogAsync(IntegrationLogEvents.ProcessingConsumedMessageFatalError);
+        loggedException.ShouldBeOfType<InvalidOperationException>().Message.ShouldBe("Subscriber failed");
+
+        // Requested before the incarnation is dead, for the channel not to be started again
+        await context.Incarnation.Dead.WaitAsync(Timeout);
+        consumer.ShouldHaveReceivedStopRequest(null);
+        sequenceStore.Count.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(false, false, typeof(InvalidOperationException))] // Ended by a stop, a revocation or a lost connection
+    [InlineData(true, true, typeof(InvalidOperationException))] // Requested to stop after the rollback
+    [InlineData(true, false, typeof(OperationCanceledException))] // Just interrupted, without failing
+    [InlineData(true, false, typeof(AggregateException))]
+    public async Task HandleAsync_ShouldNotRequestStop_WhenInterruptedStreamSubscriberDoesNotHaveToStopConsumer(
+        bool isEndedByRollback,
+        bool isStopRequested,
+        Type exceptionType)
+    {
+        IServiceProvider serviceProvider = GetServiceProviderWithStreamSubscriber(GetExceptionToThrow, CancellationToken.None);
+        await using SequenceStore sequenceStore = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        using CancellationTokenSource processingTokenSource = new();
+        RequestHandlingConsumer consumer = Substitute.For<RequestHandlingConsumer>();
+        consumer.ProcessingToken.Returns(processingTokenSource.Token);
+        using ConsumerPipelineContext context = CreateStreamingContext(serviceProvider, sequenceStore, consumer: consumer);
+        PublisherConsumerBehavior behavior = new(new RecordingLogger());
+
+        await behavior.HandleAsync(context, (_, _) => default, CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        context.Incarnation.IsEndedByRollback = isEndedByRollback;
+        context.Incarnation.ReadCancellationToken = new CancellationToken(true);
+
+        if (isStopRequested)
+            await processingTokenSource.CancelAsync();
+
+        await sequenceStore.AbortAllAsync(SequenceAbortReason.ConsumerAborted).AsTask().WaitAsync(Timeout);
+        await context.Incarnation.Dead.WaitAsync(Timeout);
+
+        consumer.ShouldNotHaveReceivedStopRequest();
+        consumer.DidNotReceive().IncrementFailedAttempts(Arg.Any<IInboundEnvelope>());
+        sequenceStore.Count.ShouldBe(0);
+
+        Exception GetExceptionToThrow(OperationCanceledException cancellation) =>
+            exceptionType == typeof(OperationCanceledException) ? cancellation :
+            exceptionType == typeof(AggregateException) ? new AggregateException(cancellation) :
+            new InvalidOperationException("Subscriber failed");
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Assigned before the subscriber is invoked")]
+    public async Task HandleAsync_ShouldLeaveFailureToPipeline_WhenItIsRolledBackAfterStreamSubscriberFailedProcessingMessage()
+    {
+        ChannelIncarnation? incarnation = null;
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton(Substitute.For<IHostApplicationLifetime>())
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker()
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleStreamAsync));
+        await using SequenceStore sequenceStore = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        RequestHandlingConsumer consumer = RequestHandlingConsumer.CreateSubstitute();
+        using ConsumerPipelineContext context = CreateStreamingContext(serviceProvider, sequenceStore, consumer: consumer);
+        PublisherConsumerBehavior behavior = new(new RecordingLogger());
+
+        async Task HandleStreamAsync(IAsyncEnumerable<TestEventOne> stream)
+        {
+            await foreach (TestEventOne dummy in stream)
+            {
+                // As if the pipeline rolled the message back before the failed sequence is released
+                incarnation!.IsEndedByRollback = true;
+                throw new InvalidOperationException("Subscriber failed");
+            }
+        }
+
+        incarnation = context.Incarnation;
+        await Should.ThrowAsync<InvalidOperationException>(
+            behavior.HandleAsync(context, (_, _) => default, CancellationToken.None).AsTask().WaitAsync(Timeout));
+        await context.Incarnation.Dead.WaitAsync(Timeout);
+
+        context.UnboundedSequence.ShouldNotBeNull().AbortReason.ShouldBe(SequenceAbortReason.Error);
+        consumer.ShouldNotHaveReceivedStopRequest();
+        consumer.DidNotReceive().IncrementFailedAttempts(Arg.Any<IInboundEnvelope>());
+    }
+
+    // The stream subscriber fails while waiting for the next message, once the token is canceled or the stream is interrupted
+    private static IServiceProvider GetServiceProviderWithFailingStreamSubscriber(CancellationToken failureCancellationToken) =>
+        GetServiceProviderWithStreamSubscriber(_ => new InvalidOperationException("Subscriber failed"), failureCancellationToken);
+
+    private static IServiceProvider GetServiceProviderWithStreamSubscriber(
+        Func<OperationCanceledException, Exception> getExceptionToThrow,
+        CancellationToken cancellationToken)
     {
         return ServiceProviderHelper.GetScopedServiceProvider(services => services
             .AddSingleton(Substitute.For<IHostApplicationLifetime>())
@@ -1035,14 +1140,14 @@ public class PublisherConsumerBehaviorTests
         {
             try
             {
-                await foreach (TestEventOne dummy in stream.WithCancellation(failureCancellationToken))
+                await foreach (TestEventOne dummy in stream.WithCancellation(cancellationToken))
                 {
                     // Just enumerate
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException exception)
             {
-                throw new InvalidOperationException("Subscriber failed");
+                throw getExceptionToThrow.Invoke(exception);
             }
         }
     }

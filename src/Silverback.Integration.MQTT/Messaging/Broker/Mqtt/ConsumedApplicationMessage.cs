@@ -43,34 +43,29 @@ internal sealed class ConsumedApplicationMessage
     public TaskCompletionSource<bool> TaskCompletionSource { get; private set; } = CreateTaskCompletionSource();
 
     /// <summary>
-    ///     Gets or sets a value indicating whether the message was rolled back or put back by a stopping reader and must be read again.
-    ///     Guarded by the channel lock.
+    ///     Gets or sets a value indicating whether the message must be read again: it was rolled back, or the next incarnation is about
+    ///     to replay it. It can't be acknowledged until then. Guarded by the messages lock.
     /// </summary>
     public bool IsReplayPending { get; set; }
 
     /// <summary>
-    ///     Gets or sets a value indicating whether the reader moved on while the message is still pending, because its commit or
-    ///     rollback is left to the sequence it was added to (e.g. a batch). Guarded by the channel lock.
+    ///     Gets or sets a value indicating whether the reader moved on while the message is still pending, so that no reader observes the
+    ///     outcome of its acknowledgment: its commit or rollback is left to the sequence it was added to (e.g. a batch) or to the last
+    ///     chunk of its message, or it was still being acknowledged when its incarnation ended. Guarded by the messages lock.
     /// </summary>
     public bool IsDeferred { get; set; }
 
     /// <summary>
     ///     Gets or sets a value indicating whether the message was added to a sequence, which tracks its identifier and therefore commits
-    ///     or rolls it back. Guarded by the channel lock.
+    ///     or rolls it back. Guarded by the messages lock.
     /// </summary>
     public bool IsTracked { get; set; }
 
     /// <summary>
     ///     Gets or sets a value indicating whether the message is being acknowledged, after being committed with its sequence. It's still
-    ///     pending until acknowledged, but must not be replayed anymore. Guarded by the channel lock.
+    ///     pending until acknowledged, but must not be replayed anymore. Guarded by the messages lock.
     /// </summary>
     public bool IsAcknowledging { get; set; }
-
-    /// <summary>
-    ///     Gets or sets a value indicating whether the message is a chunk that was read but whose message isn't complete yet. It must be
-    ///     consumed again if the reading ends. Guarded by the channel lock.
-    /// </summary>
-    public bool IsBuffered { get; set; }
 
     /// <summary>
     ///     Gets or sets the chunks of the same message, in the order they were received, which are committed or rolled back together. It
@@ -87,31 +82,24 @@ internal sealed class ConsumedApplicationMessage
 
     /// <summary>
     ///     Gets or sets the node of the message in the list of the pending messages of its channel, or <c>null</c> if it was acknowledged
-    ///     or discarded. Guarded by the channel lock.
+    ///     or discarded. Guarded by the messages lock.
     /// </summary>
     public LinkedListNode<ConsumedApplicationMessage>? PendingNode { get; set; }
-
-    /// <summary>
-    ///     Gets the number of times the message was read again to be replayed. Guarded by the channel lock.
-    /// </summary>
-    public int ReplayCount { get; private set; }
 
     public Task AcknowledgeAsync(CancellationToken cancellationToken) => _eventArgs.AcknowledgeAsync(cancellationToken);
 
     /// <summary>
-    ///     Prepares the message to be processed again. Called under the channel lock.
+    ///     Prepares the message to be processed again. Called under the messages lock.
     /// </summary>
     public void ResetForReplay()
     {
         IsReplayPending = false;
         IsDeferred = false;
         IsTracked = false;
-        ReplayCount++;
-        IsBuffered = false;
         Chunks = [this];
         TaskCompletionSource = CreateTaskCompletionSource();
     }
 
-    // The continuations must never run under the channel lock, which is held while completing the task
+    // The continuations must never run under the messages lock, which is held while completing the task
     private static TaskCompletionSource<bool> CreateTaskCompletionSource() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
