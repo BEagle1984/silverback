@@ -7,6 +7,7 @@ using Shouldly;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Producing.EndpointResolvers;
 using Silverback.Messaging.Producing.TransactionalOutbox;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Tests.Types;
 using Xunit;
 
@@ -72,6 +73,28 @@ public class ProducerEndpointConfigurationTests
             .Message.ShouldBe("EndpointResolver is required. Call ProduceTo or UseEndpointResolver to set it.");
     }
 
+    [Theory]
+    [InlineData(typeof(string), "dynamic-topic for String")]
+    [InlineData(typeof(object), "dynamic-topic")]
+    [InlineData(null, "dynamic-topic")]
+    public void Validate_ShouldThrowNamingMessageType_WhenTopicIsDynamic(Type? messageType, string expectedName)
+    {
+        IDynamicProducerEndpointResolver<TestProducerEndpoint> endpointResolver =
+            Substitute.For<IDynamicProducerEndpointResolver<TestProducerEndpoint>>();
+        endpointResolver.RawName.Returns("dynamic-topic");
+        TestProducerEndpointConfiguration configuration = new()
+        {
+            EndpointResolver = endpointResolver,
+            MessageType = messageType!,
+            Serializer = null!
+        };
+
+        Action act = configuration.Validate;
+
+        act.ShouldThrow<BrokerConfigurationException>().Message
+            .ShouldBe($"Invalid configuration for endpoint '{expectedName}'. Serializer is required.");
+    }
+
     [Fact]
     public void Validate_ShouldThrow_WhenMessageTypeIsNull()
     {
@@ -80,7 +103,7 @@ public class ProducerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         Exception exception = act.ShouldThrow<BrokerConfigurationException>();
-        exception.Message.ShouldBe("MessageType is required.");
+        exception.Message.ShouldEndWith("MessageType is required.");
     }
 
     [Fact]
@@ -91,6 +114,16 @@ public class ProducerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         act.ShouldThrow<BrokerConfigurationException>();
+    }
+
+    [Fact]
+    public void Validate_ShouldThrow_WhenChunkIsNotValid()
+    {
+        TestProducerEndpointConfiguration configuration = GetValidConfiguration() with { Chunk = new ProducerChunkSettings { Size = 0 } };
+
+        Action act = configuration.Validate;
+
+        act.ShouldThrow<BrokerConfigurationException>().Message.ShouldEndWith("Chunk.Size must be greater than or equal to 1.");
     }
 
     [Theory]
@@ -107,7 +140,7 @@ public class ProducerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         Exception exception = act.ShouldThrow<BrokerConfigurationException>();
-        exception.Message.ShouldBe("FriendlyName is required when Strategy is OutboxProduceStrategy.");
+        exception.Message.ShouldEndWith("FriendlyName is required when Strategy is OutboxProduceStrategy.");
     }
 
     private static TestProducerEndpointConfiguration GetValidConfiguration() => new("test");

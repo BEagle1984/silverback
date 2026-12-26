@@ -15,6 +15,7 @@ using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
+using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
@@ -44,6 +45,74 @@ public class RetryErrorPolicyTests
             .AddSingletonErrorPolicyCallback(_callback);
 
         _serviceProvider = services.BuildServiceProvider();
+    }
+
+    [Theory]
+    [InlineData(0, 0, 1.0, null)]
+    [InlineData(1, 1, 0.5, 1)]
+    public void Validate_ShouldNotThrow_WhenPolicyIsValid(int initialDelay, int delayIncrement, double delayFactor, int? maxDelay)
+    {
+        RetryErrorPolicy policy = new()
+        {
+            InitialDelay = TimeSpan.FromTicks(initialDelay),
+            DelayIncrement = TimeSpan.FromTicks(delayIncrement),
+            DelayFactor = delayFactor,
+            MaxDelay = maxDelay == null ? null : TimeSpan.FromTicks(maxDelay.Value),
+            MaxFailedAttempts = 1
+        };
+
+        Action act = policy.Validate;
+
+        act.ShouldNotThrow();
+    }
+
+    [Fact]
+    public void Validate_ShouldThrow_WhenInitialDelayIsNegative()
+    {
+        RetryErrorPolicy policy = new() { InitialDelay = TimeSpan.FromTicks(-1) };
+
+        Action act = policy.Validate;
+
+        act.ShouldThrow<BrokerConfigurationException>().Message
+            .ShouldBe("RetryErrorPolicy.InitialDelay must be greater than or equal to zero.");
+    }
+
+    [Fact]
+    public void Validate_ShouldThrow_WhenDelayIncrementIsNegative()
+    {
+        RetryErrorPolicy policy = new() { DelayIncrement = TimeSpan.FromTicks(-1) };
+
+        Action act = policy.Validate;
+
+        act.ShouldThrow<BrokerConfigurationException>().Message
+            .ShouldBe("RetryErrorPolicy.DelayIncrement must be greater than or equal to zero.");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(double.NaN)]
+    public void Validate_ShouldThrow_WhenDelayFactorIsNotPositive(double delayFactor)
+    {
+        RetryErrorPolicy policy = new() { DelayFactor = delayFactor };
+
+        Action act = policy.Validate;
+
+        act.ShouldThrow<BrokerConfigurationException>().Message
+            .ShouldBe("RetryErrorPolicy.DelayFactor must be greater than zero.");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Validate_ShouldThrow_WhenMaxDelayIsNotPositive(int maxDelay)
+    {
+        RetryErrorPolicy policy = new() { MaxDelay = TimeSpan.FromTicks(maxDelay) };
+
+        Action act = policy.Validate;
+
+        act.ShouldThrow<BrokerConfigurationException>().Message
+            .ShouldBe("RetryErrorPolicy.MaxDelay must be greater than zero.");
     }
 
     [Theory]

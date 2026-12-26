@@ -32,6 +32,21 @@ public class KafkaConsumersInitializerTests
         consumer.Client.ShouldBeSameAs(client);
     }
 
+    [Fact]
+    public async Task Initialize_ShouldThrowNamingClientAndEndpoints_WhenConfigurationIsNotValid()
+    {
+        IServiceProvider serviceProvider = GetServiceProvider(consumer => consumer
+            .Consume("friendly", endpoint => endpoint.ConsumeFrom("topic2"))
+            .LimitBackpressure(0));
+
+        BrokerConfigurationException exception = await Should.ThrowAsync<BrokerConfigurationException>(async () =>
+            await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InitializeAllAsync());
+
+        exception.Message.ShouldBe(
+            "Invalid configuration for client 'consumer1' (endpoints: topic1, friendly (topic2)). " +
+            "BackpressureLimit must be greater than or equal to 1.");
+    }
+
     [Theory]
     [InlineData("batch")]
     [InlineData("streaming")]

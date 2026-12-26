@@ -166,7 +166,7 @@ public abstract class ErrorPolicyBaseBuilder<TBuilder>
     }
 
     /// <summary>
-    ///     Builds the error policy instance.
+    ///     Builds the error policy instance. The policy is validated when the consumer endpoint using it is built.
     /// </summary>
     /// <returns>
     ///     The error policy.

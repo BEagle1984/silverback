@@ -3,7 +3,6 @@
 
 using System;
 using Silverback.Messaging.Consuming.ErrorHandling;
-using Silverback.Util;
 
 namespace Silverback.Messaging.Configuration;
 
@@ -29,14 +28,14 @@ public class RetryErrorPolicyBuilder : ErrorPolicyBaseBuilder<RetryErrorPolicyBu
     ///     Specifies the interval between retries.
     /// </summary>
     /// <param name="interval">
-    ///     The interval between retries. Must be greater than <see cref="TimeSpan.Zero" />.
+    ///     The interval between retries. Must be greater than or equal to <see cref="TimeSpan.Zero" />.
     /// </param>
     /// <returns>
     ///     The policy builder so that additional calls can be chained.
     /// </returns>
     public RetryErrorPolicyBuilder WithInterval(TimeSpan interval)
     {
-        _initialDelay = Check.GreaterThan(interval, TimeSpan.Zero);
+        _initialDelay = interval;
         _delayIncrement = TimeSpan.Zero;
         _delayFactor = 1.0;
         return this;
@@ -46,10 +45,10 @@ public class RetryErrorPolicyBuilder : ErrorPolicyBaseBuilder<RetryErrorPolicyBu
     ///     Specifies an initial delay before the first retry and an increment to be added at each subsequent retry.
     /// </summary>
     /// <param name="initialDelay">
-    ///     The initial delay before the first retry. Must be greater than <see cref="TimeSpan.Zero" />.
+    ///     The initial delay before the first retry. Must be greater than or equal to <see cref="TimeSpan.Zero" />.
     /// </param>
     /// <param name="delayIncrement">
-    ///     The increment to be added at each subsequent retry. Must be greater than <see cref="TimeSpan.Zero" />.
+    ///     The increment to be added at each subsequent retry. Must be greater than or equal to <see cref="TimeSpan.Zero" />.
     /// </param>
     /// <param name="maxDelay">
     ///     The maximum delay to be applied. If specified, must be greater than <see cref="TimeSpan.Zero" />.
@@ -59,10 +58,10 @@ public class RetryErrorPolicyBuilder : ErrorPolicyBaseBuilder<RetryErrorPolicyBu
     /// </returns>
     public RetryErrorPolicyBuilder WithIncrementalDelay(TimeSpan initialDelay, TimeSpan delayIncrement, TimeSpan? maxDelay = null)
     {
-        _initialDelay = Check.GreaterThan(initialDelay, TimeSpan.Zero);
-        _delayIncrement = Check.GreaterThan(delayIncrement, TimeSpan.Zero);
+        _initialDelay = initialDelay;
+        _delayIncrement = delayIncrement;
         _delayFactor = 1.0;
-        _maxDelay = Check.GreaterThan(maxDelay, TimeSpan.Zero);
+        _maxDelay = maxDelay;
         return this;
     }
 
@@ -70,7 +69,7 @@ public class RetryErrorPolicyBuilder : ErrorPolicyBaseBuilder<RetryErrorPolicyBu
     ///     Specifies an initial delay before the first retry and a factor to be applied to the delay at each retry.
     /// </summary>
     /// <param name="initialDelay">
-    ///     The initial delay before the first retry. Must be greater than <see cref="TimeSpan.Zero" />.
+    ///     The initial delay before the first retry. Must be greater than or equal to <see cref="TimeSpan.Zero" />.
     /// </param>
     /// <param name="delayFactor">
     ///     The factor to be applied at each retry. Must be greater than zero.
@@ -83,10 +82,10 @@ public class RetryErrorPolicyBuilder : ErrorPolicyBaseBuilder<RetryErrorPolicyBu
     /// </returns>
     public RetryErrorPolicyBuilder WithExponentialDelay(TimeSpan initialDelay, double delayFactor, TimeSpan? maxDelay = null)
     {
-        _initialDelay = Check.GreaterThan(initialDelay, TimeSpan.Zero);
+        _initialDelay = initialDelay;
         _delayIncrement = TimeSpan.Zero;
-        _delayFactor = Check.GreaterThan(delayFactor, 0);
-        _maxDelay = Check.GreaterThan(maxDelay, TimeSpan.Zero);
+        _delayFactor = delayFactor;
+        _maxDelay = maxDelay;
         return this;
     }
 
@@ -101,7 +100,7 @@ public class RetryErrorPolicyBuilder : ErrorPolicyBaseBuilder<RetryErrorPolicyBu
     /// </returns>
     public RetryErrorPolicyBuilder WithMaxRetries(int retries)
     {
-        _maxFailedAttempts = Check.GreaterOrEqualTo(retries, 1);
+        _maxFailedAttempts = retries;
         return this;
     }
 

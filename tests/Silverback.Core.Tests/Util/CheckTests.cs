@@ -270,64 +270,6 @@ public class CheckTests
     }
 
     [Theory]
-    [InlineData(1, 0)]
-    [InlineData(-9, -10)]
-    public void GreaterThan_ShouldReturnInt_WhenInputIsGreaterThanMin(int value, int min)
-    {
-        int result = Check.GreaterThan(value, min);
-
-        result.ShouldBe(value);
-    }
-
-    [Theory]
-    [InlineData(0, 0)]
-    [InlineData(-11, -10)]
-    public void GreaterThan_ShouldThrow_WhenInputIsNotGreaterThanMin(int value, int min)
-    {
-        Action act = () => Check.GreaterThan(value, min);
-
-        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("value");
-    }
-
-    [Fact]
-    public void GreaterThan_ShouldReturnNull_WhenNullableInputIsNull()
-    {
-        int? value = null;
-
-        int? result = Check.GreaterThan(value, 0);
-
-        result.ShouldBeNull();
-    }
-
-    [Fact]
-    public void GreaterThan_ShouldReturnValue_WhenNullableInputIsGreaterThanMin()
-    {
-        int? value = 1;
-
-        int? result = Check.GreaterThan(value, 0);
-
-        result.ShouldBe(1);
-    }
-
-    [Fact]
-    public void GreaterThan_ShouldThrow_WhenNullableInputIsNotGreaterThanMin()
-    {
-        int? value = 0;
-
-        Action act = () => Check.GreaterThan(value, 0);
-
-        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("value");
-    }
-
-    [Fact]
-    public void GreaterThan_ShouldSetExplicitParamName()
-    {
-        Action act = () => Check.GreaterThan(0, 0, "other");
-
-        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("other");
-    }
-
-    [Theory]
     [InlineData(0, 0)]
     [InlineData(1, 0)]
     public void GreaterOrEqualTo_ShouldReturnInt_WhenInputIsGreaterOrEqualToMin(int value, int min)

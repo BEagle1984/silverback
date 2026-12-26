@@ -54,7 +54,7 @@ internal class KafkaProducersInitializer : BrokerClientsInitializer
         {
             KafkaProducerConfigurationBuilder builder = new(ServiceProvider);
             mergedAction.Action.Invoke(builder);
-            KafkaProducerConfiguration configuration = builder.Build();
+            KafkaProducerConfiguration configuration = BuildConfiguration(mergedAction.Key, builder.Endpoints, builder.Build);
 
             InitializeProducers(mergedAction.Key, configuration);
         }

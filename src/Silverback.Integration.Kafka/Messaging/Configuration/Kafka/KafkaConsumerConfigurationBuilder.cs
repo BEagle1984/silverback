@@ -64,6 +64,8 @@ public partial class KafkaConsumerConfigurationBuilder
     /// <inheritdoc cref="KafkaClientConfigurationBuilder{TConfig,TConfluentConfig,TBuilder}.This" />
     protected override KafkaConsumerConfigurationBuilder This => this;
 
+    internal IEnumerable<KafkaConsumerEndpointConfiguration> Endpoints => _endpoints.Values;
+
     /// <summary>
     ///     Adds a consumer endpoint, which is a topic, a partition, or a group of topics/partitions that share the same configuration
     ///     (deserializer, error policies, etc.).
@@ -463,7 +465,7 @@ public partial class KafkaConsumerConfigurationBuilder
     /// </returns>
     public KafkaConsumerConfigurationBuilder WithPollingTimeout(TimeSpan pollingTimeout)
     {
-        _pollingTimeout = Check.GreaterThan(pollingTimeout, TimeSpan.Zero);
+        _pollingTimeout = pollingTimeout;
         return this;
     }
 
@@ -481,7 +483,7 @@ public partial class KafkaConsumerConfigurationBuilder
     /// </returns>
     public KafkaConsumerConfigurationBuilder WithStallDetectionThreshold(TimeSpan? stallDetectionThreshold)
     {
-        _stallDetectionThreshold = Check.GreaterThan(stallDetectionThreshold, TimeSpan.Zero);
+        _stallDetectionThreshold = stallDetectionThreshold;
         return this;
     }
 

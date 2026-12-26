@@ -51,27 +51,13 @@ public class SqliteOutboxSettingsBuilderTests
         settings.ShouldBeOfType<SqliteOutboxSettings>().CreateTableTimeout.ShouldBe(TimeSpan.FromSeconds(40));
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    public void WithDbCommandTimeout_ShouldThrow_WhenTimeoutIsNotPositive(int seconds)
+    [Fact]
+    public void Build_ShouldThrow_WhenSettingsAreNotValid()
     {
         SqliteOutboxSettingsBuilder builder = new("connection-string");
 
-        Action act = () => builder.WithDbCommandTimeout(TimeSpan.FromSeconds(seconds));
+        Action act = () => builder.WithDbCommandTimeout(TimeSpan.Zero).Build();
 
-        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("dbCommandTimeout");
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    public void WithCreateTableTimeout_ShouldThrow_WhenTimeoutIsNotPositive(int seconds)
-    {
-        SqliteOutboxSettingsBuilder builder = new("connection-string");
-
-        Action act = () => builder.WithCreateTableTimeout(TimeSpan.FromSeconds(seconds));
-
-        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("createTableTimeout");
+        act.ShouldThrow<SilverbackConfigurationException>().Message.ShouldBe("DbCommandTimeout must be greater than zero.");
     }
 }

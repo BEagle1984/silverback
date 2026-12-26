@@ -164,6 +164,9 @@ public sealed partial record MqttClientConfiguration : IValidatableSettings
         if (Timeout <= TimeSpan.Zero)
             throw new BrokerConfigurationException($"{nameof(Timeout)} must be greater than zero.");
 
+        if (KeepAlivePeriod < TimeSpan.Zero)
+            throw new BrokerConfigurationException($"{nameof(KeepAlivePeriod)} must be greater than or equal to zero.");
+
         if (AcknowledgmentTimeout <= TimeSpan.Zero)
             throw new BrokerConfigurationException($"{nameof(AcknowledgmentTimeout)} must be greater than zero.");
 

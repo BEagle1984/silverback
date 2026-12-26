@@ -60,7 +60,7 @@ public class OutboxWorkerSettingsBuilder
     /// </returns>
     public OutboxWorkerSettingsBuilder WithInterval(TimeSpan interval)
     {
-        _interval = Check.Range(interval, TimeSpan.Zero, TimeSpan.MaxValue);
+        _interval = interval;
         return this;
     }
 
@@ -70,10 +70,10 @@ public class OutboxWorkerSettingsBuilder
     ///     interval.
     /// </summary>
     /// <param name="initialDelay">
-    ///     The initial delay before the first retry. Must be greater than <see cref="TimeSpan.Zero" />.
+    ///     The initial delay before the first retry. Must be greater than or equal to <see cref="TimeSpan.Zero" />.
     /// </param>
     /// <param name="delayIncrement">
-    ///     The increment to be added at each subsequent retry. Must be greater than <see cref="TimeSpan.Zero" />.
+    ///     The increment to be added at each subsequent retry. Must be greater than or equal to <see cref="TimeSpan.Zero" />.
     /// </param>
     /// <param name="maxDelay">
     ///     The maximum delay to be applied. If specified, must be greater than <see cref="TimeSpan.Zero" />.
@@ -83,10 +83,6 @@ public class OutboxWorkerSettingsBuilder
     /// </returns>
     public OutboxWorkerSettingsBuilder WithIncrementalRetryDelay(TimeSpan initialDelay, TimeSpan delayIncrement, TimeSpan? maxDelay = null)
     {
-        Check.GreaterThan(initialDelay, TimeSpan.Zero);
-        Check.GreaterThan(delayIncrement, TimeSpan.Zero);
-        Check.GreaterThan(maxDelay, TimeSpan.Zero);
-
         _initialRetryDelay = initialDelay;
         _retryDelayIncrement = delayIncrement;
         _retryDelayFactor = 1.0;
@@ -101,7 +97,7 @@ public class OutboxWorkerSettingsBuilder
     ///     interval.
     /// </summary>
     /// <param name="initialDelay">
-    ///     The initial delay before the first retry. Must be greater than <see cref="TimeSpan.Zero" />.
+    ///     The initial delay before the first retry. Must be greater than or equal to <see cref="TimeSpan.Zero" />.
     /// </param>
     /// <param name="delayFactor">
     ///     The factor to be applied at each retry. Must be greater than zero.
@@ -114,10 +110,6 @@ public class OutboxWorkerSettingsBuilder
     /// </returns>
     public OutboxWorkerSettingsBuilder WithExponentialRetryDelay(TimeSpan initialDelay, double delayFactor, TimeSpan? maxDelay = null)
     {
-        Check.GreaterThan(initialDelay, TimeSpan.Zero);
-        Check.GreaterThan(delayFactor, 0);
-        Check.GreaterThan(maxDelay, TimeSpan.Zero);
-
         _initialRetryDelay = initialDelay;
         _retryDelayIncrement = TimeSpan.Zero;
         _retryDelayFactor = delayFactor;
@@ -164,7 +156,7 @@ public class OutboxWorkerSettingsBuilder
     /// </returns>
     public OutboxWorkerSettingsBuilder WithBatchSize(int batchSize)
     {
-        _batchSize = Check.Range(batchSize, 1, int.MaxValue);
+        _batchSize = batchSize;
         return this;
     }
 

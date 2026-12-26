@@ -47,6 +47,8 @@ public partial class KafkaProducerConfigurationBuilder
     /// <inheritdoc cref="KafkaClientConfigurationBuilder{TConfig,TConfluentConfig,TBuilder}.This" />
     protected override KafkaProducerConfigurationBuilder This => this;
 
+    internal IEnumerable<KafkaProducerEndpointConfiguration> Endpoints => _endpoints.Values;
+
     /// <summary>
     ///     Adds a producer endpoint, which is a topic or partition and its related configuration (serializer, etc.).
     /// </summary>
@@ -193,7 +195,7 @@ public partial class KafkaProducerConfigurationBuilder
     /// </returns>
     public KafkaProducerConfigurationBuilder WithFlushTimeout(TimeSpan timeout)
     {
-        _flushTimeout = Check.Range(timeout, TimeSpan.FromTicks(1), TimeSpan.FromMilliseconds(int.MaxValue));
+        _flushTimeout = timeout;
         return this;
     }
 
@@ -208,7 +210,7 @@ public partial class KafkaProducerConfigurationBuilder
     /// </returns>
     public KafkaProducerConfigurationBuilder WithTransactionsInitTimeout(TimeSpan timeout)
     {
-        _transactionsInitTimeout = Check.GreaterThan(timeout, TimeSpan.Zero);
+        _transactionsInitTimeout = timeout;
         return this;
     }
 
@@ -223,7 +225,7 @@ public partial class KafkaProducerConfigurationBuilder
     /// </returns>
     public KafkaProducerConfigurationBuilder WithTransactionCommitTimeout(TimeSpan timeout)
     {
-        _transactionCommitTimeout = Check.GreaterThan(timeout, TimeSpan.Zero);
+        _transactionCommitTimeout = timeout;
         return this;
     }
 
@@ -238,7 +240,7 @@ public partial class KafkaProducerConfigurationBuilder
     /// </returns>
     public KafkaProducerConfigurationBuilder WithTransactionAbortTimeout(TimeSpan timeout)
     {
-        _transactionAbortTimeout = Check.GreaterThan(timeout, TimeSpan.Zero);
+        _transactionAbortTimeout = timeout;
         return this;
     }
 
@@ -358,7 +360,7 @@ public partial class KafkaProducerConfigurationBuilder
     /// </returns>
     public KafkaProducerConfigurationBuilder WithSendOffsetToTransactionTimeout(TimeSpan timeout)
     {
-        _sendOffsetToTransactionTimeout = Check.GreaterThan(timeout, TimeSpan.Zero);
+        _sendOffsetToTransactionTimeout = timeout;
         return this;
     }
 

@@ -458,18 +458,6 @@ public class KafkaConsumerConfigurationBuilderTests
         configuration.PollingTimeout.ShouldBe(TimeSpan.FromSeconds(42));
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    public void WithPollingTimeout_ShouldThrow_WhenTimeoutIsZeroOrNegative(int seconds)
-    {
-        KafkaConsumerConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
-
-        Action act = () => builder.WithPollingTimeout(TimeSpan.FromSeconds(seconds));
-
-        act.ShouldThrow<ArgumentOutOfRangeException>();
-    }
-
     [Fact]
     public void WithStallDetectionThreshold_ShouldSetStallDetectionThreshold()
     {
@@ -479,18 +467,6 @@ public class KafkaConsumerConfigurationBuilderTests
 
         KafkaConsumerConfiguration configuration = builder.Build();
         configuration.StallDetectionThreshold.ShouldBe(TimeSpan.FromSeconds(42));
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    public void WithStallDetectionThreshold_ShouldThrow_WhenTimeoutIsZeroOrNegative(int seconds)
-    {
-        KafkaConsumerConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
-
-        Action act = () => builder.WithStallDetectionThreshold(TimeSpan.FromSeconds(seconds));
-
-        act.ShouldThrow<ArgumentOutOfRangeException>();
     }
 
     [Fact]

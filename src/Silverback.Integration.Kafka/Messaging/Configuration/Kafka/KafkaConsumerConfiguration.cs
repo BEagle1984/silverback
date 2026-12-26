@@ -199,6 +199,12 @@ public sealed partial record KafkaConsumerConfiguration : KafkaClientConfigurati
         if (GetMetadataTimeout <= TimeSpan.Zero)
             throw new BrokerConfigurationException($"{nameof(GetMetadataTimeout)} must be greater than zero.");
 
+        if (PollingTimeout <= TimeSpan.Zero)
+            throw new BrokerConfigurationException($"{nameof(PollingTimeout)} must be greater than zero.");
+
+        if (StallDetectionThreshold <= TimeSpan.Zero)
+            throw new BrokerConfigurationException($"{nameof(StallDetectionThreshold)} must be greater than zero.");
+
         if (!ProcessPartitionsIndependently)
             ValidateSharedSequences();
     }

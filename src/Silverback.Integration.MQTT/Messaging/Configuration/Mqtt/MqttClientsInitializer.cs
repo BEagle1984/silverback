@@ -66,9 +66,12 @@ internal class MqttClientsInitializer : BrokerClientsInitializer
         {
             MqttClientConfigurationBuilder configurationBuilder = new(ServiceProvider);
             mergedAction.Action.Invoke(configurationBuilder);
-            MqttClientConfiguration configuration = configurationBuilder.Build();
+            MqttClientConfiguration configuration = BuildConfiguration(
+                mergedAction.Key,
+                configurationBuilder.Endpoints,
+                configurationBuilder.Build);
 
-            IMqttClientWrapper mqttClientWrapper = _clientWrapperFactory.Create(mergedAction.Key, configurationBuilder.Build());
+            IMqttClientWrapper mqttClientWrapper = _clientWrapperFactory.Create(mergedAction.Key, configuration);
 
             AddClient(mqttClientWrapper);
 

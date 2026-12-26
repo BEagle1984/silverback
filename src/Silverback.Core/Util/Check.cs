@@ -103,19 +103,6 @@ internal static class Check
         return value;
     }
 
-    public static T GreaterThan<T>(T value, T min, [CallerArgumentExpression(nameof(value))] string parameterName = "")
-        where T : struct, IComparable
-    {
-        if (value.CompareTo(min) <= 0)
-            throw new ArgumentOutOfRangeException(parameterName, $"The value must be greater than {min}.");
-
-        return value;
-    }
-
-    public static T? GreaterThan<T>(T? value, T min, [CallerArgumentExpression(nameof(value))] string parameterName = "")
-        where T : struct, IComparable =>
-        value.HasValue ? GreaterThan(value.Value, min, parameterName) : null;
-
     public static T GreaterOrEqualTo<T>(T value, T min, [CallerArgumentExpression(nameof(value))] string parameterName = "")
         where T : struct, IComparable
     {

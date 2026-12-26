@@ -57,9 +57,6 @@ public class SqliteOutboxSettingsBuilder : IOutboxSettingsImplementationBuilder
     /// </returns>
     public SqliteOutboxSettingsBuilder WithDbCommandTimeout(TimeSpan dbCommandTimeout)
     {
-        if (dbCommandTimeout <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(dbCommandTimeout), dbCommandTimeout, "The timeout must be greater than zero.");
-
         _dbCommandTimeout = dbCommandTimeout;
         return this;
     }
@@ -75,9 +72,6 @@ public class SqliteOutboxSettingsBuilder : IOutboxSettingsImplementationBuilder
     /// </returns>
     public SqliteOutboxSettingsBuilder WithCreateTableTimeout(TimeSpan createTableTimeout)
     {
-        if (createTableTimeout <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(createTableTimeout), createTableTimeout, "The timeout must be greater than zero.");
-
         _createTableTimeout = createTableTimeout;
         return this;
     }

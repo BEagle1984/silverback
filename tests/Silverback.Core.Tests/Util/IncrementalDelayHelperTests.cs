@@ -118,4 +118,64 @@ public class IncrementalDelayHelperTests
 
         delay.ShouldBe(TimeSpan.FromSeconds(142));
     }
+
+    [Fact]
+    public void Compute_ShouldRoundToNearestTick()
+    {
+        TimeSpan delay = IncrementalDelayHelper.Compute(
+            2,
+            TimeSpan.FromTicks(5),
+            TimeSpan.Zero,
+            1.5,
+            null);
+
+        delay.ShouldBe(TimeSpan.FromTicks(8));
+    }
+
+    [Theory]
+    [InlineData(2.0)]
+    [InlineData(3.0)]
+    [InlineData(10.0)]
+    public void Compute_ShouldReturnZero_WhenDelayIsZeroAndFactorOverflows(double delayFactor)
+    {
+        TimeSpan delay = IncrementalDelayHelper.Compute(
+            2000,
+            TimeSpan.Zero,
+            TimeSpan.Zero,
+            delayFactor,
+            null);
+
+        delay.ShouldBe(TimeSpan.Zero);
+    }
+
+    [Theory]
+    [InlineData(50)]
+    [InlineData(2000)]
+    [InlineData(int.MaxValue)]
+    public void Compute_ShouldReturnMaxDelay_WhenDelayOverflows(int failedAttempts)
+    {
+        TimeSpan maxDelay = TimeSpan.FromSeconds(30);
+
+        TimeSpan delay = IncrementalDelayHelper.Compute(
+            failedAttempts,
+            TimeSpan.FromMilliseconds(100),
+            TimeSpan.FromDays(1),
+            2.0,
+            maxDelay);
+
+        delay.ShouldBe(maxDelay);
+    }
+
+    [Fact]
+    public void Compute_ShouldReturnMaxValue_WhenDelayOverflowsAndMaxDelayIsNull()
+    {
+        TimeSpan delay = IncrementalDelayHelper.Compute(
+            2000,
+            TimeSpan.FromMilliseconds(100),
+            TimeSpan.Zero,
+            2.0,
+            null);
+
+        delay.ShouldBe(TimeSpan.MaxValue);
+    }
 }

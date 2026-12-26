@@ -75,7 +75,7 @@ public interface IErrorPolicyBuilder
     IErrorPolicyChainBuilder MoveTo(string endpointName, Action<MoveMessageErrorPolicyBuilder>? policyBuilderAction = null);
 
     /// <summary>
-    ///     Builds the <see cref="IErrorPolicy" /> instance.
+    ///     Builds the <see cref="IErrorPolicy" /> instance. The policy is validated when the consumer endpoint using it is built.
     /// </summary>
     /// <returns>
     ///     The <see cref="IMessageSerializer" />.

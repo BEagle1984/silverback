@@ -58,9 +58,6 @@ public class SqliteKafkaOffsetStoreSettingsBuilder : IKafkaOffsetStoreSettingsIm
     /// </returns>
     public SqliteKafkaOffsetStoreSettingsBuilder WithDbCommandTimeout(TimeSpan dbCommandTimeout)
     {
-        if (dbCommandTimeout <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(dbCommandTimeout), dbCommandTimeout, "The timeout must be greater than zero.");
-
         _dbCommandTimeout = dbCommandTimeout;
         return this;
     }
@@ -76,9 +73,6 @@ public class SqliteKafkaOffsetStoreSettingsBuilder : IKafkaOffsetStoreSettingsIm
     /// </returns>
     public SqliteKafkaOffsetStoreSettingsBuilder WithCreateTableTimeout(TimeSpan createTableTimeout)
     {
-        if (createTableTimeout <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(createTableTimeout), createTableTimeout, "The timeout must be greater than zero.");
-
         _createTableTimeout = createTableTimeout;
         return this;
     }

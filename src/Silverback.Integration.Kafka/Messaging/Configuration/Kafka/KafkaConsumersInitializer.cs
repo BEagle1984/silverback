@@ -56,7 +56,7 @@ internal class KafkaConsumersInitializer : BrokerClientsInitializer
         {
             KafkaConsumerConfigurationBuilder builder = new(ServiceProvider);
             mergedAction.Action.Invoke(builder);
-            KafkaConsumerConfiguration configuration = builder.Build();
+            KafkaConsumerConfiguration configuration = BuildConfiguration(mergedAction.Key, builder.Endpoints, builder.Build);
 
             CheckSequenceReaders(configuration);
 

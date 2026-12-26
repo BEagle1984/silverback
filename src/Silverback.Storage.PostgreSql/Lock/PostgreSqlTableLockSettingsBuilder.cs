@@ -69,9 +69,6 @@ public class PostgreSqlTableLockSettingsBuilder : IDistributedLockSettingsImplem
     /// </returns>
     public PostgreSqlTableLockSettingsBuilder WithDbCommandTimeout(TimeSpan dbCommandTimeout)
     {
-        if (dbCommandTimeout <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(dbCommandTimeout), dbCommandTimeout, "The timeout must be greater than zero.");
-
         _dbCommandTimeout = dbCommandTimeout;
         return this;
     }
@@ -87,9 +84,6 @@ public class PostgreSqlTableLockSettingsBuilder : IDistributedLockSettingsImplem
     /// </returns>
     public PostgreSqlTableLockSettingsBuilder WithCreateTableTimeout(TimeSpan createTableTimeout)
     {
-        if (createTableTimeout <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(createTableTimeout), createTableTimeout, "The timeout must be greater than zero.");
-
         _createTableTimeout = createTableTimeout;
         return this;
     }
@@ -106,9 +100,6 @@ public class PostgreSqlTableLockSettingsBuilder : IDistributedLockSettingsImplem
     /// </returns>
     public PostgreSqlTableLockSettingsBuilder WithAcquireInterval(TimeSpan acquireInterval)
     {
-        if (acquireInterval <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(acquireInterval), acquireInterval, "The interval must be greater than zero.");
-
         _acquireInterval = acquireInterval;
         return this;
     }
@@ -124,9 +115,6 @@ public class PostgreSqlTableLockSettingsBuilder : IDistributedLockSettingsImplem
     /// </returns>
     public PostgreSqlTableLockSettingsBuilder WithHeartbeatInterval(TimeSpan heartbeatInterval)
     {
-        if (heartbeatInterval <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(heartbeatInterval), heartbeatInterval, "The interval must be greater than zero.");
-
         _heartbeatInterval = heartbeatInterval;
         return this;
     }
@@ -143,9 +131,6 @@ public class PostgreSqlTableLockSettingsBuilder : IDistributedLockSettingsImplem
     /// </returns>
     public PostgreSqlTableLockSettingsBuilder WithLockTimeout(TimeSpan lockTimeout)
     {
-        if (lockTimeout <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(lockTimeout), lockTimeout, "The timeout must be greater than zero.");
-
         _lockTimeout = lockTimeout;
         return this;
     }

@@ -902,6 +902,17 @@ public class MqttClientConfigurationBuilderTests
     }
 
     [Fact]
+    public void ConnectTo_ShouldThrow_WhenUriIsRelative()
+    {
+        MqttClientConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();
+
+        Action act = () => builder.ConnectTo(new Uri("test", UriKind.RelativeOrAbsolute));
+
+        Exception exception = act.ShouldThrow<ArgumentException>();
+        exception.Message.ShouldBe("The URI must be absolute. (Parameter 'serverUri')");
+    }
+
+    [Fact]
     public void ConnectTo_ShouldSetEmptyPassword_WhenUriContainsUsernameOnly()
     {
         MqttClientConfigurationBuilder builder = GetBuilderWithValidConfigurationAndEndpoint();

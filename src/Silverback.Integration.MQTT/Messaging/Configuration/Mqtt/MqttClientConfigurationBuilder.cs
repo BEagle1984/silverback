@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Net;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
@@ -53,6 +54,9 @@ public partial class MqttClientConfigurationBuilder
     ///     Gets the <see cref="IServiceProvider" /> instance to be used to resolve the required services.
     /// </summary>
     public IServiceProvider ServiceProvider { get; }
+
+    internal IEnumerable<EndpointConfiguration> Endpoints =>
+        _producerEndpoints.Values.Concat<EndpointConfiguration>(_consumerEndpoints.Values);
 
     /// <summary>
     ///     Adds a producer endpoint, which is a topic and its related configuration (serializer, etc.).
@@ -239,8 +243,6 @@ public partial class MqttClientConfigurationBuilder
     /// </returns>
     public partial MqttClientConfigurationBuilder WithTimeout(TimeSpan value)
     {
-        Check.GreaterThan(value, TimeSpan.Zero);
-
         _configuration = _configuration with { Timeout = value };
         return this;
     }
@@ -357,8 +359,6 @@ public partial class MqttClientConfigurationBuilder
     /// </returns>
     public MqttClientConfigurationBuilder SendKeepAlive(TimeSpan interval)
     {
-        Check.Range(interval, TimeSpan.Zero, TimeSpan.MaxValue);
-
         _configuration = _configuration with { KeepAlivePeriod = interval };
         return this;
     }
@@ -700,7 +700,7 @@ public partial class MqttClientConfigurationBuilder
     ///     Specifies the URI of the MQTT server.
     /// </summary>
     /// <param name="serverUri">
-    ///     The URI of the MQTT server. Must not be empty and must use one of the <c>tcp</c>, <c>mqtt</c>, <c>mqtts</c>, <c>ws</c> or
+    ///     The URI of the MQTT server. Must be absolute and must use one of the <c>tcp</c>, <c>mqtt</c>, <c>mqtts</c>, <c>ws</c> or
     ///     <c>wss</c> schemes.
     /// </param>
     /// <returns>
@@ -716,7 +716,8 @@ public partial class MqttClientConfigurationBuilder
     ///     Specifies the URI of the MQTT server.
     /// </summary>
     /// <param name="serverUri">
-    ///     The URI of the MQTT server. Must use one of the <c>tcp</c>, <c>mqtt</c>, <c>mqtts</c>, <c>ws</c> or <c>wss</c> schemes.
+    ///     The URI of the MQTT server. Must be absolute and must use one of the <c>tcp</c>, <c>mqtt</c>, <c>mqtts</c>, <c>ws</c> or
+    ///     <c>wss</c> schemes.
     /// </param>
     /// <returns>
     ///     The <see cref="MqttClientConfigurationBuilder" /> so that additional calls can be chained.
@@ -724,6 +725,9 @@ public partial class MqttClientConfigurationBuilder
     public MqttClientConfigurationBuilder ConnectTo(Uri serverUri)
     {
         Check.NotNull(serverUri);
+
+        if (!serverUri.IsAbsoluteUri)
+            throw new ArgumentException("The URI must be absolute.", nameof(serverUri));
 
         int port = serverUri.IsDefaultPort ? 0 : serverUri.Port;
         switch (serverUri.Scheme.ToUpperInvariant())
@@ -1013,7 +1017,7 @@ public partial class MqttClientConfigurationBuilder
     /// </returns>
     public MqttClientConfigurationBuilder WithAcknowledgmentTimeout(TimeSpan timeout)
     {
-        _acknowledgmentTimeout = Check.GreaterThan(timeout, TimeSpan.Zero);
+        _acknowledgmentTimeout = timeout;
         return this;
     }
 

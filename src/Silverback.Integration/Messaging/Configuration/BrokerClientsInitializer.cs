@@ -2,6 +2,8 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using Microsoft.Extensions.DependencyInjection;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
@@ -47,6 +49,28 @@ public abstract class BrokerClientsInitializer : IBrokerClientsInitializer
 
     /// <inheritdoc cref="IBrokerClientsInitializer.Initialize" />
     public void Initialize() => InitializeCore();
+
+    // The configuration is built after the user's configuration action returned, so the stack trace doesn't tell which client is not valid
+    internal static TConfiguration BuildConfiguration<TConfiguration>(
+        string clientName,
+        IEnumerable<EndpointConfiguration> endpoints,
+        Func<TConfiguration> buildFunction)
+    {
+        try
+        {
+            return buildFunction.Invoke();
+        }
+        catch (BrokerConfigurationException ex)
+        {
+            string endpointNames = string.Join(", ", endpoints.Select(endpoint => endpoint.NameForErrors).Distinct());
+
+            throw new BrokerConfigurationException(
+                $"Invalid configuration for client '{clientName}'" +
+                (endpointNames.Length > 0 ? $" (endpoints: {endpointNames})" : "") +
+                $". {ex.Message}",
+                ex);
+        }
+    }
 
     /// <inheritdoc cref="IBrokerClientsInitializer.Initialize" />
     protected abstract void InitializeCore();

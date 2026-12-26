@@ -218,25 +218,6 @@ public class MqttClientsConfigurationBuilderTests
         configuration.TopicAliasMaximum.ShouldBe((ushort)42);
     }
 
-    [Theory]
-    [InlineData(0, true)]
-    [InlineData(42, true)]
-    [InlineData(ushort.MaxValue, true)]
-    [InlineData(ushort.MaxValue + 1, false)]
-    [InlineData(int.MaxValue, false)]
-    [InlineData(-1, false)]
-    public void LimitTopicAlias_ShouldValidateRange(int value, bool isValid)
-    {
-        MqttClientsConfigurationBuilder builder = GetBuilder();
-
-        Action act = () => builder.LimitTopicAlias(value);
-
-        if (isValid)
-            act.ShouldNotThrow();
-        else
-            act.ShouldThrow<ArgumentOutOfRangeException>();
-    }
-
     [Fact]
     public void LimitPacketSize_ShouldSetMaximumPacketSize()
     {
@@ -251,26 +232,6 @@ public class MqttClientsConfigurationBuilderTests
         configuration.MaximumPacketSize.ShouldBe(42U);
     }
 
-    [Theory]
-    [InlineData(1, true)]
-    [InlineData(42, true)]
-    [InlineData(uint.MaxValue, true)]
-    [InlineData((long)uint.MaxValue + 1, false)]
-    [InlineData(long.MaxValue, false)]
-    [InlineData(0, false)]
-    [InlineData(-1, false)]
-    public void LimitPacketSize_ShouldValidateRange(long value, bool isValid)
-    {
-        MqttClientsConfigurationBuilder builder = GetBuilder();
-
-        Action act = () => builder.LimitPacketSize(value);
-
-        if (isValid)
-            act.ShouldNotThrow();
-        else
-            act.ShouldThrow<ArgumentOutOfRangeException>();
-    }
-
     [Fact]
     public void LimitUnacknowledgedPublications_ShouldSetReceiveMaximum()
     {
@@ -283,26 +244,6 @@ public class MqttClientsConfigurationBuilderTests
         MqttClientConfiguration configuration = clientConfigurationBuilder.Build();
 
         configuration.ReceiveMaximum.ShouldBe((ushort)42);
-    }
-
-    [Theory]
-    [InlineData(1, true)]
-    [InlineData(42, true)]
-    [InlineData(ushort.MaxValue, true)]
-    [InlineData(ushort.MaxValue + 1, false)]
-    [InlineData(int.MaxValue, false)]
-    [InlineData(0, false)]
-    [InlineData(-1, false)]
-    public void LimitUnacknowledgedPublications_ShouldValidateRange(int value, bool isValid)
-    {
-        MqttClientsConfigurationBuilder builder = GetBuilder();
-
-        Action act = () => builder.LimitUnacknowledgedPublications(value);
-
-        if (isValid)
-            act.ShouldNotThrow();
-        else
-            act.ShouldThrow<ArgumentOutOfRangeException>();
     }
 
     [Fact]

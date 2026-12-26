@@ -2,8 +2,10 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Configuration;
+using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Sequences.Batch;
 using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Tests.Types;
@@ -55,7 +57,7 @@ public class ConsumerEndpointConfigurationTests
 
         Action act = configuration.Validate;
 
-        act.ShouldThrow<BrokerConfigurationException>().Message.ShouldBe("Chunk.Timeout must be greater than zero.");
+        act.ShouldThrow<BrokerConfigurationException>().Message.ShouldEndWith("Chunk.Timeout must be greater than zero.");
     }
 
     [Fact]
@@ -69,7 +71,17 @@ public class ConsumerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         act.ShouldThrow<BrokerConfigurationException>().Message
-            .ShouldBe("Chunk.Timeout must be less than or equal to Int32.MaxValue milliseconds.");
+            .ShouldEndWith("Chunk.Timeout must be less than or equal to Int32.MaxValue milliseconds.");
+    }
+
+    [Fact]
+    public void Validate_ShouldThrow_WhenBatchIsNotValid()
+    {
+        TestConsumerEndpointConfiguration configuration = GetValidConfiguration() with { Batch = new BatchSettings { Size = 0 } };
+
+        Action act = configuration.Validate;
+
+        act.ShouldThrow<BrokerConfigurationException>().Message.ShouldEndWith("Batch.Size must be greater than or equal to 1.");
     }
 
     [Fact]
@@ -80,6 +92,49 @@ public class ConsumerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         act.ShouldThrow<BrokerConfigurationException>();
+    }
+
+    [Fact]
+    public void Validate_ShouldThrow_WhenErrorPolicyIsNotValid()
+    {
+        TestConsumerEndpointConfiguration configuration = GetValidConfiguration() with
+        {
+            ErrorPolicy = new RetryErrorPolicyBuilder().WithInterval(TimeSpan.FromSeconds(-1)).Build()
+        };
+
+        Action act = configuration.Validate;
+
+        act.ShouldThrow<BrokerConfigurationException>().Message
+            .ShouldEndWith("RetryErrorPolicy.InitialDelay must be greater than or equal to zero.");
+    }
+
+    [Fact]
+    public void Validate_ShouldThrow_WhenChainedErrorPolicyIsNotValid()
+    {
+        TestConsumerEndpointConfiguration configuration = GetValidConfiguration() with
+        {
+            ErrorPolicy = new ErrorPolicyChain(
+                new SkipMessageErrorPolicyBuilder().Build(),
+                new RetryErrorPolicyBuilder().WithInterval(TimeSpan.FromSeconds(-1)).Build())
+        };
+
+        Action act = configuration.Validate;
+
+        act.ShouldThrow<BrokerConfigurationException>().Message
+            .ShouldEndWith("RetryErrorPolicy.InitialDelay must be greater than or equal to zero.");
+    }
+
+    [Fact]
+    public void Validate_ShouldNotThrow_WhenCustomErrorPolicyCannotBeValidated()
+    {
+        TestConsumerEndpointConfiguration configuration = GetValidConfiguration() with
+        {
+            ErrorPolicy = Substitute.For<IErrorPolicy>()
+        };
+
+        Action act = configuration.Validate;
+
+        act.ShouldNotThrow();
     }
 
     [Fact]

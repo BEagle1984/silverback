@@ -101,6 +101,18 @@ public record OutboxWorkerSettings : IValidatableSettings
         if (Interval < TimeSpan.Zero)
             throw new SilverbackConfigurationException($"{nameof(Interval)} must be greater than or equal to zero.");
 
+        if (InitialRetryDelay < TimeSpan.Zero)
+            throw new SilverbackConfigurationException($"{nameof(InitialRetryDelay)} must be greater than or equal to zero.");
+
+        if (RetryDelayIncrement < TimeSpan.Zero)
+            throw new SilverbackConfigurationException($"{nameof(RetryDelayIncrement)} must be greater than or equal to zero.");
+
+        if (RetryDelayFactor is not > 0)
+            throw new SilverbackConfigurationException($"{nameof(RetryDelayFactor)} must be greater than zero.");
+
+        if (MaxRetryDelay <= TimeSpan.Zero)
+            throw new SilverbackConfigurationException($"{nameof(MaxRetryDelay)} must be greater than zero.");
+
         if (BatchSize < 1)
             throw new SilverbackConfigurationException($"{nameof(BatchSize)} must be greater than or equal to 1.");
     }

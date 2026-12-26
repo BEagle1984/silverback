@@ -81,8 +81,6 @@ public sealed partial class MqttClientsConfigurationBuilder
     /// </returns>
     public partial MqttClientsConfigurationBuilder WithTimeout(TimeSpan value)
     {
-        Check.Range(value, TimeSpan.Zero, TimeSpan.MaxValue);
-
         _sharedConfigurationActions.Add(builder => builder.WithTimeout(value));
         return this;
     }
@@ -187,8 +185,6 @@ public sealed partial class MqttClientsConfigurationBuilder
     /// </returns>
     public MqttClientsConfigurationBuilder SendKeepAlive(TimeSpan interval)
     {
-        Check.Range(interval, TimeSpan.Zero, TimeSpan.MaxValue);
-
         _sharedConfigurationActions.Add(builder => builder.SendKeepAlive(interval));
         return this;
     }
@@ -244,8 +240,6 @@ public sealed partial class MqttClientsConfigurationBuilder
     /// </returns>
     public MqttClientsConfigurationBuilder LimitTopicAlias(int topicAliasMaximum)
     {
-        Check.Range(topicAliasMaximum, 0, ushort.MaxValue);
-
         _sharedConfigurationActions.Add(builder => builder.LimitTopicAlias(topicAliasMaximum));
         return this;
     }
@@ -262,8 +256,6 @@ public sealed partial class MqttClientsConfigurationBuilder
     /// </returns>
     public MqttClientsConfigurationBuilder LimitPacketSize(long maximumPacketSize)
     {
-        Check.Range(maximumPacketSize, 1, uint.MaxValue);
-
         _sharedConfigurationActions.Add(builder => builder.LimitPacketSize(maximumPacketSize));
         return this;
     }
@@ -284,8 +276,6 @@ public sealed partial class MqttClientsConfigurationBuilder
     /// </returns>
     public MqttClientsConfigurationBuilder LimitUnacknowledgedPublications(int receiveMaximum)
     {
-        Check.Range(receiveMaximum, 1, ushort.MaxValue);
-
         _sharedConfigurationActions.Add(builder => builder.LimitUnacknowledgedPublications(receiveMaximum));
         return this;
     }
@@ -356,8 +346,6 @@ public sealed partial class MqttClientsConfigurationBuilder
     /// </returns>
     public MqttClientsConfigurationBuilder WithSessionExpiration(TimeSpan sessionExpiryInterval)
     {
-        Check.Range(sessionExpiryInterval, TimeSpan.Zero, TimeSpan.MaxValue);
-
         _sharedConfigurationActions.Add(builder => builder.WithSessionExpiration(sessionExpiryInterval));
         return this;
     }
@@ -494,7 +482,7 @@ public sealed partial class MqttClientsConfigurationBuilder
     ///     Specifies the URI of the MQTT server.
     /// </summary>
     /// <param name="serverUri">
-    ///     The URI of the MQTT server. Must not be empty and must use one of the <c>tcp</c>, <c>mqtt</c>, <c>mqtts</c>, <c>ws</c> or
+    ///     The URI of the MQTT server. Must be absolute and must use one of the <c>tcp</c>, <c>mqtt</c>, <c>mqtts</c>, <c>ws</c> or
     ///     <c>wss</c> schemes.
     /// </param>
     /// <returns>
@@ -510,7 +498,8 @@ public sealed partial class MqttClientsConfigurationBuilder
     ///     Specifies the URI of the MQTT server.
     /// </summary>
     /// <param name="serverUri">
-    ///     The URI of the MQTT server. Must use one of the <c>tcp</c>, <c>mqtt</c>, <c>mqtts</c>, <c>ws</c> or <c>wss</c> schemes.
+    ///     The URI of the MQTT server. Must be absolute and must use one of the <c>tcp</c>, <c>mqtt</c>, <c>mqtts</c>, <c>ws</c> or
+    ///     <c>wss</c> schemes.
     /// </param>
     /// <returns>
     ///     The <see cref="MqttClientsConfigurationBuilder" /> so that additional calls can be chained.
@@ -767,9 +756,23 @@ public sealed partial class MqttClientsConfigurationBuilder
         // Prepending in reverse preserves the order in which shared settings were configured
         for (int index = _sharedConfigurationActions.Count - 1; index >= 0; index--)
         {
-            _configurationActions.PrependToAll(_sharedConfigurationActions[index].Invoke);
+            Action<MqttClientConfigurationBuilder> sharedAction = _sharedConfigurationActions[index];
+            _configurationActions.PrependToAll(builder => InvokeSharedAction(sharedAction, builder));
         }
 
         return _configurationActions;
+    }
+
+    // The shared actions are invoked after the user's configuration action returned, so the stack trace doesn't lead to the wrong value
+    private static void InvokeSharedAction(Action<MqttClientConfigurationBuilder> sharedAction, MqttClientConfigurationBuilder builder)
+    {
+        try
+        {
+            sharedAction.Invoke(builder);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new BrokerConfigurationException($"Invalid configuration shared by the MQTT clients. {ex.Message}", ex);
+        }
     }
 }

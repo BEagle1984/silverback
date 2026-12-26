@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using Silverback.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Consuming.Filter;
 using Silverback.Messaging.Encryption;
@@ -119,6 +120,7 @@ public abstract record ConsumerEndpointConfiguration : EndpointConfiguration
         Chunk.Validate();
         Batch?.Validate();
         Encryption?.Validate();
+        (ErrorPolicy as IValidatableSettings)?.Validate();
 
         if (AllowStreaming && Batch != null)
             throw new BrokerConfigurationException($"{nameof(Batch)} cannot be set when {nameof(AllowStreaming)} is true.");
