@@ -275,7 +275,7 @@ public partial class ChunkingTests
     public async Task Chunking_ShouldLogErrorAndNotCommit_WhenSubscriberFailsAfterEndingBeganWhileBatchIsCompleting(string trigger)
     {
         TimeSpan timeout = TimeSpan.FromSeconds(10);
-        LogEventsCollector logEventsCollector = new();
+        LogEventsCollector logEventsCollector = new(OnLogged);
         TestingCollection<string> receivedMessages = [];
         TaskCompletionSource messageReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource endingBegan = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -288,6 +288,14 @@ public partial class ChunkingTests
                 builder.Services.AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace));
                 builder.AddDelegateSubscriber<IAsyncEnumerable<BinaryMessage>>(HandleBatchAsync);
             });
+
+        // The failure of the subscriber also releases the reader, which aborts the batch when it exits. Hold the reader until the error is
+        // logged: if it aborts the batch first, the batch is rolled back without logging the error.
+        void OnLogged(LogEventsCollector collector, string message)
+        {
+            if (message.StartsWith("Exited processing loop of channel", StringComparison.Ordinal))
+                SpinWait.SpinUntil(() => CountErrors(collector) == 1, timeout);
+        }
 
         async Task HandleBatchAsync(IAsyncEnumerable<BinaryMessage> batch)
         {
@@ -326,8 +334,8 @@ public partial class ChunkingTests
         endingBegan.SetResult();
         await ending.WaitAsync(timeout);
 
-        await AsyncTestingUtil.WaitAsync(() => CountErrors() == 1);
-        CountErrors().ShouldBe(1);
+        await AsyncTestingUtil.WaitAsync(() => CountErrors(logEventsCollector) == 1);
+        CountErrors(logEventsCollector).ShouldBe(1);
 
         if (trigger == "rebalance")
         {
@@ -357,8 +365,8 @@ public partial class ChunkingTests
 
         bool IsDisconnectedOrConsumingAgain() => consumer.Client.Status == ClientStatus.Disconnected || receivedMessages.Count > 0;
 
-        int CountErrors() =>
-            logEventsCollector.Count(IntegrationLogEvents.SequenceProcessingError.EventId, exception => exception?.Message == "Failed!");
+        static int CountErrors(LogEventsCollector collector) =>
+            collector.Count(IntegrationLogEvents.SequenceProcessingError.EventId, exception => exception?.Message == "Failed!");
     }
 
     [Theory]
