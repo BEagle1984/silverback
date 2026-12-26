@@ -162,6 +162,10 @@ public partial class KafkaConsumerTests
             await EnterPhaseAsync("stopped");
 
             await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+            // Only the new loop can poll once the previous one stopped, and it reads the assignment before its first poll
+            await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
+            await harness.PollAsync(() => null);
             await EnterPhaseAsync("restarted");
 
             harness.Stored.ShouldBe([ToOffset(0, 1)]);
@@ -172,7 +176,6 @@ public partial class KafkaConsumerTests
             release.TrySetResult(true);
         }
 
-        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
         await harness.WaitUntilRestartedAsync();
 
         harness.Seeks.ShouldBe([ToOffset(0, 1)]);

@@ -624,6 +624,10 @@ public partial class KafkaConsumerTests
         await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
 
+        // Only the new loop can poll once the previous one stopped, and it reads the assignment before its first poll
+        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
+        await harness.PollAsync(() => null);
+
         // Replaced only once the processing is completed
         harness.GetChannel(0).ShouldBeSameAs(channel);
         harness.Seeks.ShouldBeEmpty();
@@ -672,6 +676,9 @@ public partial class KafkaConsumerTests
         await harness.Consumer.RollbackAsync(failedOffset);
         await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+        // Only the new loop can poll once the previous one stopped, and it reads the assignment before its first poll
+        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
         await harness.PollAsync(() => null);
 
         // Left to its restart by the new consume loop
@@ -1145,6 +1152,10 @@ public partial class KafkaConsumerTests
 
         await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+        // Only the new loop can poll once the previous one stopped, and it reads the assignment before its first poll
+        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
+        await harness.PollAsync(() => null);
 
         bool isRevoked = false;
         bool isRevokedWhileProcessing = false;
