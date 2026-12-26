@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -42,6 +43,9 @@ public static class QueryPublisherExtensions
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
     /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
+    /// </exception>
     /// <exception cref="InvalidOperationException">
     ///     The query wasn't handled by exactly one subscriber returning a result.
     /// </exception>
@@ -74,6 +78,9 @@ public static class QueryPublisherExtensions
     /// </exception>
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
     /// </exception>
     /// <exception cref="InvalidOperationException">
     ///     The query wasn't handled by exactly one subscriber returning a result.
@@ -114,6 +121,9 @@ public static class QueryPublisherExtensions
     /// </exception>
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
     /// </exception>
     /// <exception cref="InvalidOperationException">
     ///     The query wasn't handled by exactly one subscriber returning a result.

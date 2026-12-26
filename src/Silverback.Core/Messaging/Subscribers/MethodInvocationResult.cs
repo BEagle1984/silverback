@@ -35,7 +35,7 @@ internal sealed class MethodInvocationResult
     /// <summary>
     ///     Gets the result of a method that was invoked but has no return value to be forwarded to the publisher, either because it
     ///     doesn't return a value (void, <see cref="System.Threading.Tasks.Task" />, or <see cref="System.Threading.Tasks.ValueTask" />)
-    ///     or because it returns a value consumed by a return value handler, without any forwarded result.
+    ///     or because it returns the messages to be republished, without any forwarded result.
     /// </summary>
     public static MethodInvocationResult Invoked { get; } =
         new(true);
@@ -58,9 +58,8 @@ internal sealed class MethodInvocationResult
     public Type? DeclaredResultType { get; }
 
     /// <summary>
-    ///     Gets the results of the subscribers of the messages returned by the method and republished by a built-in return value handler.
-    ///     They are forwarded to the publisher as-is, since they were already matched against the expected result type when they were
-    ///     republished, discarding the incompatible ones.
+    ///     Gets the results of the subscribers of the messages returned by the method and republished. Their <c>null</c> results were
+    ///     already matched against the expected result type when the messages were republished.
     /// </summary>
     public IReadOnlyCollection<object?> ForwardedResults { get; }
 

@@ -1,6 +1,8 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Silverback.Messaging.Messages;
@@ -30,6 +32,9 @@ public partial interface IApplicationPublisher
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
     /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
+    /// </exception>
     void PublishEvent(IEvent eventMessage, bool throwIfUnhandled = false);
 
     /// <summary>
@@ -48,6 +53,9 @@ public partial interface IApplicationPublisher
     /// </returns>
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
     /// </exception>
     Task PublishEventAsync(IEvent eventMessage, CancellationToken cancellationToken = default);
 
@@ -73,6 +81,9 @@ public partial interface IApplicationPublisher
     /// </exception>
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
     /// </exception>
     Task PublishEventAsync(IEvent eventMessage, bool throwIfUnhandled, CancellationToken cancellationToken = default);
 }

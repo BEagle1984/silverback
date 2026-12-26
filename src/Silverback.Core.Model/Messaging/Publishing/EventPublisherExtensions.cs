@@ -1,6 +1,8 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Silverback.Messaging.Messages;
@@ -34,6 +36,9 @@ public static class EventPublisherExtensions
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
     /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
+    /// </exception>
     public static void PublishEvent(this IPublisher publisher, IEvent eventMessage, bool throwIfUnhandled = false) =>
         Check.NotNull(publisher).Publish(eventMessage, throwIfUnhandled);
 
@@ -56,6 +61,9 @@ public static class EventPublisherExtensions
     /// </returns>
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
     /// </exception>
     public static Task PublishEventAsync(this IPublisher publisher, IEvent eventMessage, CancellationToken cancellationToken = default) =>
         Check.NotNull(publisher).PublishAsync(eventMessage, false, cancellationToken);
@@ -85,6 +93,9 @@ public static class EventPublisherExtensions
     /// </exception>
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
     /// </exception>
     public static Task PublishEventAsync(
         this IPublisher publisher,

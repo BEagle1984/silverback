@@ -10,8 +10,6 @@ namespace Silverback.Tests.Core.Messaging.Publishing;
 
 public partial class PublisherTests
 {
-    private delegate T InvariantFactory<T>();
-
     private interface IEvent : IMessage;
 
     private interface ICommand : IMessage;

@@ -20,6 +20,7 @@ using Silverback.Messaging.Messages;
 using Silverback.Tests.Integration.E2E.TestHost;
 using Silverback.Tests.Integration.E2E.TestTypes.Logging;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
+using Silverback.Tests.Integration.E2E.Util;
 using Silverback.Util;
 using Xunit;
 
@@ -659,6 +660,62 @@ public class ConsumerTests : KafkaTests
 
         receivedMessages.ShouldBe([0, 1, 2, 3, 4, 5]);
         DefaultConsumerGroup.GetCommittedOffset(new TopicPartition(DefaultTopicName, 0))!.Offset.Value.ShouldBe(6);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopAsync_ShouldProduceReturnedMessagesAndCommit_WhenStoppedWhileProcessing(bool asyncEnumerable)
+    {
+        int invocationsCount = 0;
+        TaskCompletionSource<bool> processingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await Host.ConfigureServicesAndRunAsync(services =>
+        {
+            SilverbackBuilder builder = services
+                .AddLogging()
+                .AddSilverback()
+                .WithConnectionToMessageBroker(options => options
+                    .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+                .AddKafkaClients(clients => clients
+                    .WithBootstrapServers("PLAINTEXT://e2e")
+                    .AddProducer(producer => producer
+                        .Produce<TestEventTwo>(endpoint => endpoint.ProduceTo("output")))
+                    .AddConsumer(consumer => consumer
+                        .WithGroupId(DefaultGroupId)
+                        .CommitOffsetEach(1)
+                        .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))));
+
+            if (asyncEnumerable)
+                builder.AddDelegateSubscriber<TestEventOne, CancellationToken, IAsyncEnumerable<TestEventTwo>>(HandleAsync);
+            else
+                builder.AddDelegateSubscriber<TestEventOne, CancellationToken, IEnumerable<TestEventTwo>>(Handle);
+        });
+
+        IEnumerable<TestEventTwo> Handle(TestEventOne message, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref invocationsCount);
+            processingStarted.TrySetResult(true);
+            cancellationToken.WaitHandle.WaitOne(TimeSpan.FromSeconds(10));
+
+            return Enumerable.Range(1, 3)
+                .Select(i => new TestEventTwo { ContentEventTwo = i.ToString(CultureInfo.InvariantCulture) });
+        }
+
+        IAsyncEnumerable<TestEventTwo> HandleAsync(TestEventOne message, CancellationToken cancellationToken) =>
+            Handle(message, cancellationToken).ToAsyncEnumerable();
+
+        KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+
+        await Helper.GetProducerForEndpoint(DefaultTopicName).ProduceAsync(new TestEventOne());
+        await processingStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await consumer.StopAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        invocationsCount.ShouldBe(1);
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(1);
+        Helper.GetTopic("output").GetAllMessages().GetContentAsString().ShouldBe(
+            new[] { 1, 2, 3 }.Select(number => $"{{\"ContentEventTwo\":\"{number}\"}}"));
     }
 
     [Theory]

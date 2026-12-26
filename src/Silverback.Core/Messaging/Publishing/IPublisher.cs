@@ -1,6 +1,7 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -39,6 +40,9 @@ public interface IPublisher
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
     /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
+    /// </exception>
     void Publish(object message, bool throwIfUnhandled = false);
 
     /// <summary>
@@ -65,6 +69,9 @@ public interface IPublisher
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
     /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
+    /// </exception>
     IReadOnlyCollection<TResult> Publish<TResult>(object message, bool throwIfUnhandled = false);
 
     /// <summary>
@@ -82,6 +89,9 @@ public interface IPublisher
     /// </returns>
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
     /// </exception>
     Task PublishAsync(object message, CancellationToken cancellationToken = default);
 
@@ -108,6 +118,9 @@ public interface IPublisher
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
     /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
+    /// </exception>
     Task PublishAsync(object message, bool throwIfUnhandled, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -130,6 +143,9 @@ public interface IPublisher
     /// </returns>
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
     /// </exception>
     Task<IReadOnlyCollection<TResult>> PublishAsync<TResult>(object message, CancellationToken cancellationToken = default);
 
@@ -160,6 +176,9 @@ public interface IPublisher
     /// </exception>
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
     /// </exception>
     Task<IReadOnlyCollection<TResult>> PublishAsync<TResult>(object message, bool throwIfUnhandled, CancellationToken cancellationToken = default);
 }

@@ -131,6 +131,45 @@ public class StreamPublisherTests
     }
 
     [Fact]
+    public async Task PublishAndPublishAsync_ShouldReturnStreamSubscribersTasks_WhenObjectIsHandledAsMessage()
+    {
+        int receivedEvents = 0;
+
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .HandleMessagesOfType<object>()
+            .AddDelegateSubscriber<IMessageStreamEnumerable<IEvent>>(HandleAsync));
+
+        async Task HandleAsync(IMessageStreamEnumerable<IEvent> enumerable)
+        {
+            await foreach (IEvent dummy in enumerable)
+            {
+                Interlocked.Increment(ref receivedEvents);
+            }
+        }
+
+        IStreamPublisher streamPublisher = serviceProvider.GetRequiredService<IStreamPublisher>();
+
+        MessageStreamProvider<IEvent> streamProvider1 = new();
+        MessageStreamProvider<IEvent> streamProvider2 = new();
+
+        IReadOnlyCollection<Task> tasks1 = streamPublisher.Publish(streamProvider1);
+        IReadOnlyCollection<Task> tasks2 = await streamPublisher.PublishAsync(streamProvider2);
+
+        tasks1.Count.ShouldBe(1);
+        tasks2.Count.ShouldBe(1);
+
+        await streamProvider1.PushAsync(new TestEventOne());
+        await streamProvider2.PushAsync(new TestEventOne());
+
+        await CompleteAndWaitForSubscribersAsync(streamProvider1, tasks1);
+        await CompleteAndWaitForSubscribersAsync(streamProvider2, tasks2);
+
+        receivedEvents.ShouldBe(2);
+    }
+
+    [Fact]
     public async Task PublishAndPublishAsync_ShouldInvokeSubscribersExpectingEnumerable_WhenMessageStreamProviderIsPushedWithMessages()
     {
         int receivedStreams = 0;
@@ -256,14 +295,29 @@ public class StreamPublisherTests
                 HandleRejected,
                 new DelegateSubscriptionOptions { Filters = [new TypeFilter(typeof(TestCommandOne))] }));
 
-        async Task HandleUnfiltered(IAsyncEnumerable<IEvent> enumerable) =>
-            await enumerable.ForEachAsync(_ => Interlocked.Increment(ref receivedUnfiltered));
+        async Task HandleUnfiltered(IAsyncEnumerable<IEvent> enumerable)
+        {
+            await foreach (IEvent dummy in enumerable)
+            {
+                Interlocked.Increment(ref receivedUnfiltered);
+            }
+        }
 
-        async Task HandleFiltered(IAsyncEnumerable<IEvent> enumerable) =>
-            await enumerable.ForEachAsync(_ => Interlocked.Increment(ref receivedFiltered));
+        async Task HandleFiltered(IAsyncEnumerable<IEvent> enumerable)
+        {
+            await foreach (IEvent dummy in enumerable)
+            {
+                Interlocked.Increment(ref receivedFiltered);
+            }
+        }
 
-        async Task HandleRejected(IAsyncEnumerable<IEvent> enumerable) =>
-            await enumerable.ForEachAsync(_ => Interlocked.Increment(ref receivedRejected));
+        async Task HandleRejected(IAsyncEnumerable<IEvent> enumerable)
+        {
+            await foreach (IEvent dummy in enumerable)
+            {
+                Interlocked.Increment(ref receivedRejected);
+            }
+        }
 
         IStreamPublisher streamPublisher = serviceProvider.GetRequiredService<IStreamPublisher>();
 

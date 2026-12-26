@@ -7,8 +7,9 @@ extends the one below it through DI registrations and pipeline behaviors.
 
 `IPublisher` runs each message through the sorted `IBehavior` pipeline (`BehaviorsProvider`), then invokes the matching subscribed
 methods. `SubscribedMethodsCache` finds these in the registered subscriber types. Argument resolvers allow a subscriber to take a single
-message, a collection or a stream (`IMessageStreamEnumerable`/`IAsyncEnumerable`). Return-value handlers republish the messages a
-subscriber returns. Core also contains distributed locks, distributed background services and the `ExtensibleFactories` used for
+message, a collection or a stream (`IMessageStreamEnumerable`/`IAsyncEnumerable`). `ReturnedMessagesRepublisher` tells the messages
+returned by a subscriber from its results and republishes them, and `SubscriberResultsCollector` decides which results match the type
+expected by the publisher. Core also contains distributed locks, distributed background services and the `ExtensibleFactories` used for
 pluggable serializers, storage and similar components.
 
 ## Silverback.Integration: broker-agnostic bridge

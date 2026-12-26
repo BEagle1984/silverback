@@ -13,7 +13,6 @@ using Silverback.Diagnostics;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
 using Silverback.Messaging.Subscribers.ArgumentResolvers;
-using Silverback.Messaging.Subscribers.ReturnValueHandlers;
 
 namespace Silverback.Messaging.Subscribers;
 
@@ -68,7 +67,7 @@ internal static class SubscribedMethodInvoker
 
                 break;
             case IStreamEnumerableMessageArgumentResolver streamEnumerableResolver:
-                returnValue = InvokeWithStreamEnumerableAsync(
+                Task processingTask = InvokeWithStreamEnumerableAsync(
                     (IMessageStreamProvider)message,
                     subscribedMethod,
                     arguments,
@@ -76,16 +75,16 @@ internal static class SubscribedMethodInvoker
                     serviceProvider,
                     cancellationToken);
 
-                break;
+                return MethodInvocationResult.WithReturnValue(processingTask);
             default:
                 throw new SubscribedMethodInvocationException($"The message argument resolver ({subscribedMethod.MessageArgumentResolver}) " + "must implement either ISingleMessageArgumentResolver, IEnumerableMessageArgumentResolver " + "or IStreamEnumerableMessageArgumentResolver.");
         }
 
-        // The results of the messages republished by the return value handlers become the results of the subscriber
+        // The results of the republished messages become the results of the subscriber that returned them
         IReadOnlyCollection<object?>? forwardedResults =
             await serviceProvider
-                .GetRequiredService<ReturnValueHandlerService>()
-                .HandleReturnValuesAsync(publisher, returnValue, resultType, executionFlow)
+                .GetRequiredService<ReturnedMessagesRepublisher>()
+                .RepublishAsync(publisher, returnValue, resultType, executionFlow)
                 .ConfigureAwait(false);
 
         return forwardedResults != null

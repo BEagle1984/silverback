@@ -11,12 +11,10 @@ using System.Transactions;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Silverback.Configuration;
-using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
 using Silverback.Messaging.Subscribers;
 using Silverback.Messaging.Subscribers.ArgumentResolvers;
-using Silverback.Messaging.Subscribers.ReturnValueHandlers;
 using Silverback.Messaging.Subscribers.Subscriptions;
 using Silverback.Tests.Logging;
 using Silverback.Util;
@@ -785,27 +783,73 @@ public partial class PublisherTests
     }
 
     [Fact]
-    public async Task RepublishAndRepublishAsync_ShouldDiscardResultsOfWrongType()
+    public async Task PublishAndPublishAsync_ShouldPassWrongTypeResultsOfRepublishedMessageToBehaviorsOnly()
     {
+        ResultsCapturingBehavior behavior = new();
         IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
             .AddFakeLogger()
             .AddSilverback()
-            .AddDelegateSubscriber<TestCommandOne, object>(Handle1)
-            .AddDelegateSubscriber<TestCommandOne, int?>(Handle2)
-            .AddDelegateSubscriber<TestCommandOne, int?>(Handle3));
+            .AddSingletonBehavior(behavior)
+            .AddDelegateSubscriber<TestQueryOne, TestCommandOne>(Handle1)
+            .AddDelegateSubscriber<TestCommandOne, string>(Handle2));
 
-        static object Handle1(TestCommandOne message) => "one";
-        static int? Handle2(TestCommandOne message) => 2;
-        static int? Handle3(TestCommandOne message) => null;
+        static TestCommandOne Handle1(TestQueryOne message) => new();
+        static string Handle2(TestCommandOne message) => "forwarded";
 
-        // The results that can't be cast to the expected type are discarded right away, without being forwarded to the original publish
-        Publisher publisher = (Publisher)serviceProvider.GetRequiredService<IPublisher>();
+        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
 
-        IReadOnlyCollection<object?> syncResults = publisher.Republish(new TestCommandOne(), typeof(int?));
-        IReadOnlyCollection<object?> asyncResults = await publisher.RepublishAsync(new TestCommandOne(), typeof(int?));
+        IReadOnlyCollection<int> syncResults = publisher.Publish<int>(new TestQueryOne());
+        IReadOnlyCollection<int> asyncResults = await publisher.PublishAsync<int>(new TestQueryOne());
 
-        syncResults.ShouldBe([2, null], ignoreOrder: true);
-        asyncResults.ShouldBe([2, null], ignoreOrder: true);
+        syncResults.ShouldBeEmpty();
+        asyncResults.ShouldBeEmpty();
+        behavior.CapturedResults
+            .Where(capturedResults => capturedResults.Message is TestQueryOne)
+            .Select(capturedResults => capturedResults.Results)
+            .ShouldAllBe(results => results.Single()!.Equals("forwarded"));
+    }
+
+    // The message being processed when a consumer stops isn't always consumed again
+    [Theory]
+    [InlineData("message")]
+    [InlineData("enumerable")]
+    [InlineData("async enumerable")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposed after the messages are published")]
+    public async Task PublishAsync_ShouldRepublishAllMessages_WhenTokenIsCanceled(string returnValueKind)
+    {
+        using CancellationTokenSource cancellationTokenSource = new();
+        TestingCollection<TestCommandOne> received = [];
+        TestCommandOne[] returnedMessages = [.. Enumerable.Range(0, returnValueKind == "message" ? 1 : 3).Select(_ => new TestCommandOne())];
+
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .AddDelegateSubscriber<TestQueryOne, object>(HandleQueryAsync)
+            .AddDelegateSubscriber<TestCommandOne, CancellationToken>(HandleCommand));
+
+        async Task<object> HandleQueryAsync(TestQueryOne message)
+        {
+            await cancellationTokenSource.CancelAsync();
+
+            return returnValueKind switch
+            {
+                "message" => returnedMessages[0],
+                "enumerable" => returnedMessages,
+                _ => returnedMessages.ToAsyncEnumerable()
+            };
+        }
+
+        void HandleCommand(TestCommandOne message, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            received.Add(message);
+        }
+
+        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
+
+        await publisher.PublishAsync(new TestQueryOne(), cancellationTokenSource.Token);
+
+        received.ShouldBe(returnedMessages);
     }
 
     [Fact]
@@ -887,99 +931,6 @@ public partial class PublisherTests
 
         syncResults.ShouldBe(["direct", "forwarded"], ignoreOrder: true);
         asyncResults.ShouldBe(["direct", "forwarded"], ignoreOrder: true);
-    }
-
-    [Fact]
-    public async Task PublishAndPublishAsync_ShouldNotReturnResults_WhenCustomReturnValueHandlerHandlesReturnValue()
-    {
-        int callsCount = 0;
-
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
-            .AddFakeLogger()
-            .AddSilverback()
-            .AddDelegateSubscriber<TestQueryOne, TestCommandOne>(Handle1)
-            .AddDelegateSubscriber<TestCommandOne, string>(Handle2)
-            .Services
-            .AddSingleton<IReturnValueHandler, RepublishingReturnValueHandler>());
-
-        static TestCommandOne Handle1(TestQueryOne message) => new();
-
-        string Handle2(TestCommandOne message)
-        {
-            Interlocked.Increment(ref callsCount);
-            return "forwarded";
-        }
-
-        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
-        RepublishingReturnValueHandler returnValueHandler = serviceProvider.GetServices<IReturnValueHandler>()
-            .OfType<RepublishingReturnValueHandler>()
-            .Single();
-
-        IReadOnlyCollection<string> syncResults = publisher.Publish<string>(new TestQueryOne());
-        IReadOnlyCollection<string> asyncResults = await publisher.PublishAsync<string>(new TestQueryOne());
-
-        syncResults.ShouldBeEmpty();
-        asyncResults.ShouldBeEmpty();
-        returnValueHandler.CallsCount.ShouldBe(2);
-        callsCount.ShouldBe(2);
-    }
-
-    [Fact]
-    public async Task PublishAndPublishAsync_ShouldNotReturnResults_WhenSubclassReimplementsBuiltInReturnValueHandler()
-    {
-        int callsCount = 0;
-
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
-            .AddFakeLogger()
-            .AddSilverback()
-            .AddDelegateSubscriber<TestQueryOne, TestCommandOne>(Handle1)
-            .AddDelegateSubscriber<TestCommandOne, string>(Handle2)
-            .Services
-            .AddSingleton<IReturnValueHandler, ReimplementingReturnValueHandler>());
-
-        static TestCommandOne Handle1(TestQueryOne message) => new();
-
-        string Handle2(TestCommandOne message)
-        {
-            Interlocked.Increment(ref callsCount);
-            return "forwarded";
-        }
-
-        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
-        ReimplementingReturnValueHandler returnValueHandler = serviceProvider.GetServices<IReturnValueHandler>()
-            .OfType<ReimplementingReturnValueHandler>()
-            .Single();
-
-        IReadOnlyCollection<string> syncResults = publisher.Publish<string>(new TestQueryOne());
-        IReadOnlyCollection<string> asyncResults = await publisher.PublishAsync<string>(new TestQueryOne());
-
-        syncResults.ShouldBeEmpty();
-        asyncResults.ShouldBeEmpty();
-        returnValueHandler.CallsCount.ShouldBe(2);
-        callsCount.ShouldBe(2);
-    }
-
-    [Fact]
-    public async Task PublishAndPublishAsync_ShouldReturnResultsOfRepublishedMessage_WhenSubclassInheritsBuiltInReturnValueHandler()
-    {
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
-            .AddFakeLogger()
-            .AddSilverback()
-            .AddDelegateSubscriber<TestQueryOne, TestCommandOne>(Handle1)
-            .AddDelegateSubscriber<TestCommandOne, string>(Handle2)
-            .Services
-            .AddSingleton<IReturnValueHandler, InheritingReturnValueHandler>());
-
-        static TestCommandOne Handle1(TestQueryOne message) => new();
-        static string Handle2(TestCommandOne message) => "forwarded";
-
-        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
-
-        IReadOnlyCollection<string> syncResults = publisher.Publish<string>(new TestQueryOne());
-        IReadOnlyCollection<string> asyncResults = await publisher.PublishAsync<string>(new TestQueryOne());
-
-        syncResults.ShouldBe(["forwarded"]);
-        asyncResults.ShouldBe(syncResults);
     }
 
     [Fact]
@@ -1114,227 +1065,6 @@ public partial class PublisherTests
         asyncNullableIntResults.ShouldBe([null, null, null]);
         syncUriResults.ShouldBe([null, null, null, null]);
         asyncUriResults.ShouldBe([null, null, null, null]);
-    }
-
-    [Fact]
-    public async Task PublishAndPublishAsync_ShouldReturnNullResults_WhenDeclaredArrayTypeMayHoldCovariantArray()
-    {
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
-            .AddFakeLogger()
-            .AddSilverback()
-            .AddDelegateSubscriber<TestQueryOne, object[]?>(Handle1)
-            .AddDelegateSubscriber<TestQueryOne, IComparable[]?>(Handle2));
-
-        // An object[] may be a string[] (array covariance), which is an IEnumerable<string>
-        static object[]? Handle1(TestQueryOne message) => null;
-        static Task<IComparable[]?> Handle2(TestQueryOne message) => Task.FromResult<IComparable[]?>(null);
-
-        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
-
-        IReadOnlyCollection<IEnumerable<string>?> syncEnumerableResults = publisher.Publish<IEnumerable<string>?>(new TestQueryOne());
-        IReadOnlyCollection<IEnumerable<string>?> asyncEnumerableResults =
-            await publisher.PublishAsync<IEnumerable<string>?>(new TestQueryOne());
-        IReadOnlyCollection<IReadOnlyList<string>?> syncReadOnlyListResults = publisher.Publish<IReadOnlyList<string>?>(new TestQueryOne());
-        IReadOnlyCollection<IReadOnlyList<string>?> asyncReadOnlyListResults =
-            await publisher.PublishAsync<IReadOnlyList<string>?>(new TestQueryOne());
-        IReadOnlyCollection<Uri[]?> syncArrayResults = publisher.Publish<Uri[]?>(new TestQueryOne());
-        IReadOnlyCollection<Uri[]?> asyncArrayResults = await publisher.PublishAsync<Uri[]?>(new TestQueryOne());
-
-        syncEnumerableResults.ShouldBe([null, null]);
-        asyncEnumerableResults.ShouldBe([null, null]);
-        syncReadOnlyListResults.ShouldBe([null, null]);
-        asyncReadOnlyListResults.ShouldBe([null, null]);
-        syncArrayResults.ShouldBe([null, null]); // An IComparable[] may hold an array of a type derived from Uri implementing IComparable
-        asyncArrayResults.ShouldBe([null, null]);
-    }
-
-    [Fact]
-    public async Task PublishAndPublishAsync_ShouldDiscardNullResults_WhenDeclaredArrayTypeCannotHoldExpectedType()
-    {
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
-            .AddFakeLogger()
-            .AddSilverback()
-            .AddDelegateSubscriber<TestQueryOne, int[]?>(Handle1)
-            .AddDelegateSubscriber<TestQueryOne, Uri[]?>(Handle2));
-
-        // An int[] is never covariant (value type elements) and a Uri[] may only hold arrays of types derived from Uri
-        static int[]? Handle1(TestQueryOne message) => null;
-        static Task<Uri[]?> Handle2(TestQueryOne message) => Task.FromResult<Uri[]?>(null);
-
-        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
-
-        IReadOnlyCollection<IEnumerable<string>?> syncEnumerableResults = publisher.Publish<IEnumerable<string>?>(new TestQueryOne());
-        IReadOnlyCollection<IEnumerable<string>?> asyncEnumerableResults =
-            await publisher.PublishAsync<IEnumerable<string>?>(new TestQueryOne());
-        IReadOnlyCollection<string[]?> syncArrayResults = publisher.Publish<string[]?>(new TestQueryOne());
-        IReadOnlyCollection<string[]?> asyncArrayResults = await publisher.PublishAsync<string[]?>(new TestQueryOne());
-        IReadOnlyCollection<object?> syncObjectResults = publisher.Publish<object?>(new TestQueryOne());
-        IReadOnlyCollection<object?> asyncObjectResults = await publisher.PublishAsync<object?>(new TestQueryOne());
-
-        syncEnumerableResults.ShouldBeEmpty();
-        asyncEnumerableResults.ShouldBeEmpty();
-        syncArrayResults.ShouldBeEmpty();
-        asyncArrayResults.ShouldBeEmpty();
-        syncObjectResults.ShouldBe([null, null]);
-        asyncObjectResults.ShouldBe([null, null]);
-    }
-
-    [Fact]
-    public async Task PublishAndPublishAsync_ShouldReturnNullResults_WhenDeclaredDelegateTypeMayHoldVariantDelegate()
-    {
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
-            .AddFakeLogger()
-            .AddSilverback()
-            .AddDelegateSubscriber<TestQueryOne, Func<IComparable>?>(Handle1)
-            .AddDelegateSubscriber<TestQueryOne, Action<Uri>?>(Handle2));
-
-        // A Func<IComparable> may be a Func<string> (covariance), which is a Func<IConvertible>, and an Action<Uri> may be an
-        // Action<object> (contravariance), which is an Action<string>
-        static Func<IComparable>? Handle1(TestQueryOne message) => null;
-        static Task<Action<Uri>?> Handle2(TestQueryOne message) => Task.FromResult<Action<Uri>?>(null);
-
-        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
-
-        IReadOnlyCollection<Func<IConvertible>?> syncFuncResults = publisher.Publish<Func<IConvertible>?>(new TestQueryOne());
-        IReadOnlyCollection<Func<IConvertible>?> asyncFuncResults = await publisher.PublishAsync<Func<IConvertible>?>(new TestQueryOne());
-        IReadOnlyCollection<Action<string>?> syncActionResults = publisher.Publish<Action<string>?>(new TestQueryOne());
-        IReadOnlyCollection<Action<string>?> asyncActionResults = await publisher.PublishAsync<Action<string>?>(new TestQueryOne());
-
-        syncFuncResults.ShouldBe([null]);
-        asyncFuncResults.ShouldBe([null]);
-        syncActionResults.ShouldBe([null]);
-        asyncActionResults.ShouldBe([null]);
-    }
-
-    [Fact]
-    public async Task PublishAndPublishAsync_ShouldReturnNullResults_WhenDeclaredDelegateTypeMayHoldVariantDelegateWithSameTypeArguments()
-    {
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
-            .AddFakeLogger()
-            .AddSilverback()
-            .AddDelegateSubscriber<TestQueryOne, Func<int, IComparable>?>(Handle));
-
-        // A Func<int, IComparable> may be a Func<int, string> (covariance), which is a Func<int, IConvertible>
-        static Func<int, IComparable>? Handle(TestQueryOne message) => null;
-
-        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
-
-        IReadOnlyCollection<Func<int, IConvertible>?> syncResults = publisher.Publish<Func<int, IConvertible>?>(new TestQueryOne());
-        IReadOnlyCollection<Func<int, IConvertible>?> asyncResults =
-            await publisher.PublishAsync<Func<int, IConvertible>?>(new TestQueryOne());
-
-        syncResults.ShouldBe([null]);
-        asyncResults.ShouldBe([null]);
-    }
-
-    [Fact]
-    public async Task PublishAndPublishAsync_ShouldDiscardNullResults_WhenDeclaredDelegateTypeCannotHoldExpectedType()
-    {
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
-            .AddFakeLogger()
-            .AddSilverback()
-            .AddDelegateSubscriber<TestQueryOne, Func<int>?>(Handle1)
-            .AddDelegateSubscriber<TestQueryOne, Func<Uri>?>(Handle2)
-            .AddDelegateSubscriber<TestQueryOne, InvariantFactory<object>?>(Handle3));
-
-        // Variance doesn't apply to value type arguments, a Func<Uri> may only hold a Func<T> of a type derived from Uri, and an invariant
-        // type argument must be identical
-        static Func<int>? Handle1(TestQueryOne message) => null;
-        static Task<Func<Uri>?> Handle2(TestQueryOne message) => Task.FromResult<Func<Uri>?>(null);
-        static InvariantFactory<object>? Handle3(TestQueryOne message) => null;
-
-        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
-
-        IReadOnlyCollection<Func<long>?> syncLongFuncResults = publisher.Publish<Func<long>?>(new TestQueryOne());
-        IReadOnlyCollection<Func<long>?> asyncLongFuncResults = await publisher.PublishAsync<Func<long>?>(new TestQueryOne());
-        IReadOnlyCollection<Func<string>?> syncStringFuncResults = publisher.Publish<Func<string>?>(new TestQueryOne());
-        IReadOnlyCollection<Func<string>?> asyncStringFuncResults = await publisher.PublishAsync<Func<string>?>(new TestQueryOne());
-        IReadOnlyCollection<Func<object>?> syncObjectFuncResults = publisher.Publish<Func<object>?>(new TestQueryOne());
-        IReadOnlyCollection<Func<object>?> asyncObjectFuncResults = await publisher.PublishAsync<Func<object>?>(new TestQueryOne());
-        IReadOnlyCollection<InvariantFactory<string>?> syncFactoryResults =
-            publisher.Publish<InvariantFactory<string>?>(new TestQueryOne());
-        IReadOnlyCollection<InvariantFactory<string>?> asyncFactoryResults =
-            await publisher.PublishAsync<InvariantFactory<string>?>(new TestQueryOne());
-
-        syncLongFuncResults.ShouldBeEmpty();
-        asyncLongFuncResults.ShouldBeEmpty();
-        syncStringFuncResults.ShouldBeEmpty();
-        asyncStringFuncResults.ShouldBeEmpty();
-        syncObjectFuncResults.ShouldBe([null]); // Only the Func<Uri>: a Func<int> is never a Func<object>
-        asyncObjectFuncResults.ShouldBe([null]);
-        syncFactoryResults.ShouldBeEmpty();
-        asyncFactoryResults.ShouldBeEmpty();
-    }
-
-    [Fact]
-    public async Task PublishAndPublishAsync_ShouldDiscardNullResults_WhenDeclaredArrayTypeCannotBeOfExpectedNonArrayType()
-    {
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
-            .AddFakeLogger()
-            .AddSilverback()
-            .AddDelegateSubscriber<TestQueryOne, object[]?>(Handle));
-
-        // Even through array covariance, an object[] is never a string, nor implements IComparable, IComparable<string> or IEnumerable<int>
-        static object[]? Handle(TestQueryOne message) => null;
-
-        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
-
-        IReadOnlyCollection<string?> syncStringResults = publisher.Publish<string?>(new TestQueryOne());
-        IReadOnlyCollection<string?> asyncStringResults = await publisher.PublishAsync<string?>(new TestQueryOne());
-        IReadOnlyCollection<IComparable?> syncComparableResults = publisher.Publish<IComparable?>(new TestQueryOne());
-        IReadOnlyCollection<IComparable?> asyncComparableResults = await publisher.PublishAsync<IComparable?>(new TestQueryOne());
-        IReadOnlyCollection<IComparable<string>?> syncGenericComparableResults =
-            publisher.Publish<IComparable<string>?>(new TestQueryOne());
-        IReadOnlyCollection<IComparable<string>?> asyncGenericComparableResults =
-            await publisher.PublishAsync<IComparable<string>?>(new TestQueryOne());
-        IReadOnlyCollection<IEnumerable<int>?> syncIntEnumerableResults = publisher.Publish<IEnumerable<int>?>(new TestQueryOne());
-        IReadOnlyCollection<IEnumerable<int>?> asyncIntEnumerableResults =
-            await publisher.PublishAsync<IEnumerable<int>?>(new TestQueryOne());
-        IReadOnlyCollection<IEnumerable<string>?> syncStringEnumerableResults =
-            publisher.Publish<IEnumerable<string>?>(new TestQueryOne());
-
-        syncStringResults.ShouldBeEmpty();
-        asyncStringResults.ShouldBeEmpty();
-        syncComparableResults.ShouldBeEmpty();
-        asyncComparableResults.ShouldBeEmpty();
-        syncGenericComparableResults.ShouldBeEmpty();
-        asyncGenericComparableResults.ShouldBeEmpty();
-        syncIntEnumerableResults.ShouldBeEmpty();
-        asyncIntEnumerableResults.ShouldBeEmpty();
-        syncStringEnumerableResults.ShouldBe([null]); // An object[] may be a string[]
-    }
-
-    [Fact]
-    public async Task PublishAndPublishAsync_ShouldDiscardNullResults_WhenDeclaredGenericTypeCannotBeOfExpectedType()
-    {
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
-            .AddFakeLogger()
-            .AddSilverback()
-            .AddDelegateSubscriber<TestQueryOne, Lazy<object>?>(Handle1)
-            .AddDelegateSubscriber<TestQueryOne, Func<string>?>(Handle2));
-
-        // A Lazy<object> is never a delegate or a Uri, and a Func<string> is never another generic delegate (Action<string>), a delegate
-        // of a value type (Func<int>) or a Uri
-        static Lazy<object>? Handle1(TestQueryOne message) => null;
-        static Func<string>? Handle2(TestQueryOne message) => null;
-
-        IPublisher publisher = serviceProvider.GetRequiredService<IPublisher>();
-
-        IReadOnlyCollection<Action<string>?> syncActionResults = publisher.Publish<Action<string>?>(new TestQueryOne());
-        IReadOnlyCollection<Action<string>?> asyncActionResults = await publisher.PublishAsync<Action<string>?>(new TestQueryOne());
-        IReadOnlyCollection<Func<int>?> syncIntFuncResults = publisher.Publish<Func<int>?>(new TestQueryOne());
-        IReadOnlyCollection<Func<int>?> asyncIntFuncResults = await publisher.PublishAsync<Func<int>?>(new TestQueryOne());
-        IReadOnlyCollection<Uri?> syncUriResults = publisher.Publish<Uri?>(new TestQueryOne());
-        IReadOnlyCollection<Uri?> asyncUriResults = await publisher.PublishAsync<Uri?>(new TestQueryOne());
-        IReadOnlyCollection<object?> syncObjectResults = publisher.Publish<object?>(new TestQueryOne());
-
-        syncActionResults.ShouldBeEmpty();
-        asyncActionResults.ShouldBeEmpty();
-        syncIntFuncResults.ShouldBeEmpty();
-        asyncIntFuncResults.ShouldBeEmpty();
-        syncUriResults.ShouldBeEmpty();
-        asyncUriResults.ShouldBeEmpty();
-        syncObjectResults.ShouldBe([null, null]);
     }
 
     [Fact]
@@ -1910,61 +1640,6 @@ public partial class PublisherTests
     }
 
     private class UnhandledMessage;
-
-    // Republishes the TestCommandOne, discarding the results of its subscribers
-    private sealed class RepublishingReturnValueHandler : IReturnValueHandler
-    {
-        private int _callsCount;
-
-        public int CallsCount => _callsCount;
-
-        public bool CanHandle(object returnValue) => returnValue is TestCommandOne;
-
-        public void Handle(IPublisher publisher, object returnValue)
-        {
-            Interlocked.Increment(ref _callsCount);
-            publisher.Publish<string>(returnValue);
-        }
-
-        public async ValueTask HandleAsync(IPublisher publisher, object returnValue)
-        {
-            Interlocked.Increment(ref _callsCount);
-            await publisher.PublishAsync<string>(returnValue);
-        }
-    }
-
-    // Re-implements the IReturnValueHandler on top of the built-in handler, which makes it a custom handler
-    private sealed class ReimplementingReturnValueHandler : SingleMessageReturnValueHandler, IReturnValueHandler
-    {
-        private int _callsCount;
-
-        public ReimplementingReturnValueHandler(BusOptions busOptions)
-            : base(busOptions)
-        {
-        }
-
-        public int CallsCount => _callsCount;
-
-        public new void Handle(IPublisher publisher, object returnValue)
-        {
-            Interlocked.Increment(ref _callsCount);
-            base.Handle(publisher, returnValue);
-        }
-
-        public new ValueTask HandleAsync(IPublisher publisher, object returnValue)
-        {
-            Interlocked.Increment(ref _callsCount);
-            return base.HandleAsync(publisher, returnValue);
-        }
-    }
-
-    private sealed class InheritingReturnValueHandler : SingleMessageReturnValueHandler
-    {
-        public InheritingReturnValueHandler(BusOptions busOptions)
-            : base(busOptions)
-        {
-        }
-    }
 
     // Captures the results returned by the subscribers of each published or republished message
     private sealed class ResultsCapturingBehavior : IBehavior

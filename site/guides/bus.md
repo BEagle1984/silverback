@@ -62,6 +62,9 @@ public class MyPublishingService
 
 The publisher provides both synchronous and asynchronous versions of each method.
 
+> [!Note]
+> Prefer the asynchronous methods on a thread with a `SynchronizationContext` (e.g. a UI thread), or call the synchronous ones from another thread. The synchronous methods block the thread and hang if anything they wait for has to resume on it, for example when a collection of messages is routed to a producer endpoint configured with `EnableSubscribing`, or an `IAsyncEnumerable<T>` to any producer endpoint.
+
 > [!Important]
 > The publisher is a transient service, meaning it can be resolved from the root provider and injected into singleton services, but it will throw an exception if the published message has to be handled by a scoped subscriber.
 > Producing to a message broker does *not* require a scope and is therefore safe to be done from a singleton service.
@@ -269,13 +272,13 @@ public class SubscribingService
 }
 ```
 
-A `null` returned by a subscriber is collected as a result as well, as long as the expected `TResult` accepts it (a reference type or a nullable value type) and the return type declared by the subscriber is compatible with `TResult`, meaning that a value of that type may be a `TResult` (e.g. the same type, a derived type or a base type such as `object`). The `null` returned by a subscriber declaring an unrelated return type (e.g. `int?` when expecting a `string`) is discarded, like any value it may return. The subscribers without a return value (`void`, `Task` or `ValueTask`) don't contribute any result. The ones returning messages to be republished (see [Return New Messages](#return-new-messages-republishing)) don't contribute the returned messages, not even when they return `null`, but the results of the republished messages.
+A `null` returned by a subscriber is collected as a result as well, as long as the expected `TResult` accepts it (a reference type or a nullable value type) and the return type declared by the subscriber is compatible with `TResult`: either one of the two types can be assigned to the other (e.g. the same type, a derived type or a base type such as `object`), or one of them is an interface and a class deriving from the other could implement it. The `null` returned by a subscriber declaring any other return type (e.g. `int?` when expecting a `string`) is discarded. The subscribers without a return value (`void`, `Task` or `ValueTask`) don't contribute any result. The ones returning messages (see [Return New Messages](#return-new-messages-republishing)) contribute the results of the republished messages instead, and nothing when they return `null`.
 
 Ideally, you should use the specialized interfaces <xref:Silverback.Messaging.Messages.ICommand`1> and <xref:Silverback.Messaging.Messages.IQuery`1> to define the return type and make it easier to handle the result.
 
 ### Return New Messages (Republishing)
 
-The subscriber method can also return a message or a collection of messages (either [IEnumerable<T>](https://docs.microsoft.com/en-us/dotnet/api/system.collections.generic.ienumerable-1) or [IReadOnlyCollection<T>](https://docs.microsoft.com/en-us/dotnet/api/system.collections.generic.ireadonlycollection-1)) that will be automatically republished to the internal bus. A returned `IObservable<T>` is a plain result, like any other value (see [Returning Messages](xref:rx#returning-messages) to republish its messages).
+The subscriber method can also return a message or a collection of messages (an [IEnumerable<T>](https://learn.microsoft.com/dotnet/api/system.collections.generic.ienumerable-1), including any type implementing it, or an [IAsyncEnumerable<T>](https://learn.microsoft.com/dotnet/api/system.collections.generic.iasyncenumerable-1)) that will be automatically republished to the internal bus. A returned `IObservable<T>` is a plain result, like any other value (see [Returning Messages](xref:rx#returning-messages) to republish its messages).
 
 ```csharp
 public class SubscribingService
@@ -325,7 +328,20 @@ public class Startup
 }
 ```
 
-The results of the republished messages become the results of the subscriber that returned them. A subscriber can therefore forward a query or a command to another subscriber, and `ExecuteQuery`/`ExecuteCommand` return the result of the subscriber handling the forwarded message. The forwarded message can be forwarded again, and when several messages are returned, the results of all of them are collected, in order.
+The returned messages are republished one after the other, in order:
+
+- The next message of an `IEnumerable<T>` or `IAsyncEnumerable<T>` is requested only once the previous one was processed by its subscribers.
+- The `null` elements are skipped.
+- A message that is also a collection of messages is published whole, like when passing it to the publisher.
+- The messages can be structs (but a struct cannot be produced to a message broker), except in an `IAsyncEnumerable<T>`, which causes a `NotSupportedException`: return an `IEnumerable<T>`, or use as `T` a message interface implemented by the struct (<xref:Silverback.Messaging.Messages.IMessage> or an interface registered with `HandleMessagesOfType`). A collection of nullable structs isn't republished.
+- The `CancellationToken` passed to `PublishAsync` isn't passed to the subscribers of the returned messages, nor to the `IAsyncEnumerable<T>`. Once a subscriber completed, the messages it returned are published, even if the consumer of the original message is being stopped. If the returned enumerable observes the token of the subscriber, it must throw when it's canceled: if it just ends, the original message is considered processed and the missing messages are lost.
+- The synchronous `Publish` republishes them on the thread that invoked the subscriber. With an `IAsyncEnumerable<T>`, that thread is blocked while retrieving the next message, and the subscribers of the returned messages don't see its `SynchronizationContext` (e.g. of a UI thread) nor its `TaskScheduler`.
+- With `HandleMessagesOfType<object>()`, every returned value is a message, and a collection of structs is published whole unless the struct is also a message type (it implements <xref:Silverback.Messaging.Messages.IMessage> or is registered). A subscriber of `object` must not return any value, since it would receive it in turn, endlessly.
+
+> [!Note]
+> A returned message is never a result, not even when it's of the expected type: `PublishAsync<OrderDto>` returns nothing if `OrderDto` is itself a message. To return it as a result, the type must neither implement <xref:Silverback.Messaging.Messages.IMessage> nor match a type registered with `HandleMessagesOfType`.
+
+The results of the republished messages become the results of the subscriber that returned them. A subscriber can therefore return a query or a command to be handled by another subscriber, and `ExecuteQuery`/`ExecuteCommand` return the result of that subscriber. The subscriber of a returned message can return another message in turn, and when several messages are returned, the results of all of them are collected, in order.
 
 ```csharp
 public class DocumentQueriesRouter
@@ -337,9 +353,9 @@ public class DocumentQueriesRouter
 }
 ```
 
-The `null` returned by the subscriber of the forwarded message is matched against the expected result type as described in [Subscriber Return Values](#subscriber-return-values), according to the return type declared by that subscriber.
+The `null` returned by the subscriber of the returned message is matched against the expected result type as described in [Subscriber Return Values](#subscriber-return-values), according to the return type declared by that subscriber.
 
-A forwarded message that no subscriber handles, or that is routed to a message broker, contributes no result. It doesn't cause an <xref:Silverback.Messaging.Publishing.UnhandledMessageException>, even when `throwIfUnhandled` is set. `ExecuteQuery` and the `ExecuteCommand` overloads returning a result (for an <xref:Silverback.Messaging.Messages.ICommand`1>) throw an `InvalidOperationException` because there's no result to return, while a forwarded command without a result (an <xref:Silverback.Messaging.Messages.ICommand>) is silently ignored. The results are forwarded only by the built-in republishing: a subscriber whose return value is handled by a custom <xref:Silverback.Messaging.Subscribers.ReturnValueHandlers.IReturnValueHandler> contributes no result, not even the results of the messages that the handler republishes.
+A returned message that no subscriber handles, or that is routed to a message broker, contributes no result. It doesn't cause an <xref:Silverback.Messaging.Publishing.UnhandledMessageException>, even when `throwIfUnhandled` is set. `ExecuteQuery` and the `ExecuteCommand` overloads returning a result (for an <xref:Silverback.Messaging.Messages.ICommand`1>) throw an `InvalidOperationException` because there's no result to return, while a returned command without a result (an <xref:Silverback.Messaging.Messages.ICommand>) is silently ignored.
 
 ### Filtering
 
