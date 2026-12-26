@@ -15,7 +15,6 @@ using Silverback.Messaging.Subscribers;
 using Silverback.Messaging.Subscribers.Subscriptions;
 using Silverback.Tests.Integration.E2E.TestHost;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
-using Silverback.Util;
 using Xunit;
 
 namespace Silverback.Tests.Integration.E2E.Mqtt;
@@ -222,12 +221,22 @@ public class ClientIdFilterTests : MqttTests
 
         [MqttClientIdFilter("client1")]
         [SuppressMessage("ReSharper", "UnusedMember.Local", Justification = "Invoked via reflection")]
-        public Task OnConsumer1Received(IAsyncEnumerable<IMessage> messages) =>
-            messages.ForEachAsync(_ => Interlocked.Increment(ref _receivedConsumer1));
+        public async Task OnConsumer1Received(IAsyncEnumerable<IMessage> messages)
+        {
+            await foreach (IMessage _ in messages)
+            {
+                Interlocked.Increment(ref _receivedConsumer1);
+            }
+        }
 
         [MqttClientIdFilter("client2")]
         [SuppressMessage("ReSharper", "UnusedMember.Local", Justification = "Invoked via reflection")]
-        public Task OnConsumer2Received(IAsyncEnumerable<IMessage> messages) =>
-            messages.ForEachAsync(_ => Interlocked.Increment(ref _receivedConsumer2));
+        public async Task OnConsumer2Received(IAsyncEnumerable<IMessage> messages)
+        {
+            await foreach (IMessage _ in messages)
+            {
+                Interlocked.Increment(ref _receivedConsumer2);
+            }
+        }
     }
 }

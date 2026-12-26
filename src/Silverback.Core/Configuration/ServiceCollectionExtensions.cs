@@ -11,7 +11,6 @@ using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Publishing;
 using Silverback.Messaging.Subscribers;
 using Silverback.Messaging.Subscribers.ArgumentResolvers;
-using Silverback.Messaging.Subscribers.ReturnValueHandlers;
 using Silverback.Util;
 
 namespace Silverback.Configuration;
@@ -41,12 +40,13 @@ public static class ServiceCollectionExtensions
                 .AddTransient<IStreamPublisher, StreamPublisher>()
                 .AddTransient<IBehaviorsProvider, BehaviorsProvider>()
                 .AddSingleton<SubscribedMethodsCache>()
+                .AddSingleton<SubscriberResultsCollector>()
+                .AddSingleton<ReturnedMessagesRepublisher>()
                 .AddScoped<ISilverbackContext>(serviceProvider => serviceProvider.GetRequiredService<SilverbackContext>())
                 .AddScoped<SilverbackContext>()
                 .AddSingleton<RootServiceProvider>()
                 .AddLogger()
                 .AddArgumentResolvers()
-                .AddReturnValueHandlers()
                 .AddSingleton<IHostedService, SubscribedMethodsLoaderService>()
                 .TryAddSingleton(TimeProvider.System);
         }
@@ -72,18 +72,11 @@ public static class ServiceCollectionExtensions
         .AddSingleton(typeof(IMappedLevelsLogger<>), typeof(MappedLevelsLogger<>))
         .AddSingleton<LogLevelDictionary>();
 
-    // Note: resolvers and handlers will be evaluated in reverse order
+    // Note: resolvers will be evaluated in reverse order
     private static IServiceCollection AddArgumentResolvers(this IServiceCollection services) => services
         .AddSingleton<ArgumentsResolversRepository>()
         .AddSingleton<IArgumentResolver, DefaultAdditionalArgumentResolver>()
         .AddSingleton<IArgumentResolver, CancellationTokenArgumentResolver>()
         .AddSingleton<IArgumentResolver, SingleMessageArgumentResolver>()
         .AddSingleton<IArgumentResolver, StreamEnumerableMessageArgumentResolver>();
-
-    // Note: resolvers and handlers will be evaluated in reverse order
-    private static IServiceCollection AddReturnValueHandlers(this IServiceCollection services) => services
-        .AddSingleton<ReturnValueHandlerService>()
-        .AddSingleton<IReturnValueHandler, SingleMessageReturnValueHandler>()
-        .AddSingleton<IReturnValueHandler, EnumerableMessagesReturnValueHandler>()
-        .AddSingleton<IReturnValueHandler, AsyncEnumerableMessagesReturnValueHandler>();
 }

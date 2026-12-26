@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Silverback.Messaging.Subscribers.ArgumentResolvers;
-using Silverback.Messaging.Subscribers.ReturnValueHandlers;
 using Silverback.Messaging.Subscribers.Subscriptions;
 using Silverback.Util;
 
@@ -106,10 +105,9 @@ public class SubscribedMethod
     internal bool MayBlockOnStream { get; private set; }
 
     /// <summary>
-    ///     Gets a value indicating whether the method is declared to return the messages to be republished by one of the registered
-    ///     built-in return value handlers, i.e. a message type or an <see cref="IEnumerable{T}" /> or an
-    ///     <see cref="IAsyncEnumerable{T}" /> of a message type. A <c>null</c> returned by such a method means that there is nothing to
-    ///     republish, not a result.
+    ///     Gets a value indicating whether the method is declared to return the messages to be republished, i.e. a message type or an
+    ///     <see cref="IEnumerable{T}" /> or an <see cref="IAsyncEnumerable{T}" /> of a message type. A <c>null</c> returned by such a
+    ///     method means that there is nothing to republish, not a result.
     /// </summary>
     internal bool ReturnsMessages { get; private set; }
 
@@ -136,7 +134,7 @@ public class SubscribedMethod
                            !IsAsyncEnumerable(MessageParameter.ParameterType);
 
         ReturnsMessages = ReturnType.ResultType != null &&
-                          serviceProvider.GetRequiredService<ReturnValueHandlerService>().IsMessagesReturnType(ReturnType.ResultType);
+                          serviceProvider.GetRequiredService<ReturnedMessagesRepublisher>().IsReturnedMessage(ReturnType.ResultType);
 
         return this;
     }

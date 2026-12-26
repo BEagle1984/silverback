@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -36,6 +37,9 @@ public static class CommandPublisherExtensions
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
     /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
+    /// </exception>
     public static void ExecuteCommand(this IPublisher publisher, ICommand commandMessage, bool throwIfUnhandled = true) =>
         Check.NotNull(publisher).Publish(commandMessage, throwIfUnhandled);
 
@@ -65,6 +69,9 @@ public static class CommandPublisherExtensions
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
     /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
+    /// </exception>
     /// <exception cref="InvalidOperationException">
     ///     The command wasn't handled by exactly one subscriber returning a result.
     /// </exception>
@@ -93,6 +100,9 @@ public static class CommandPublisherExtensions
     /// </exception>
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
     /// </exception>
     public static Task ExecuteCommandAsync(
         this IPublisher publisher,
@@ -125,6 +135,9 @@ public static class CommandPublisherExtensions
     /// </exception>
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
     /// </exception>
     public static Task ExecuteCommandAsync(
         this IPublisher publisher,
@@ -159,6 +172,9 @@ public static class CommandPublisherExtensions
     /// </exception>
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
     /// </exception>
     /// <exception cref="InvalidOperationException">
     ///     The command wasn't handled by exactly one subscriber returning a result.
@@ -199,6 +215,9 @@ public static class CommandPublisherExtensions
     /// </exception>
     /// <exception cref="SubscribedMethodInvocationException">
     ///     A subscribed method has an invalid signature, for example no argument resolver can be found for one of its parameters.
+    /// </exception>
+    /// <exception cref="NotSupportedException">
+    ///     A subscriber returned an <see cref="IAsyncEnumerable{T}" /> of a message type that is a struct.
     /// </exception>
     /// <exception cref="InvalidOperationException">
     ///     The command wasn't handled by exactly one subscriber returning a result.
