@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using NSubstitute;
 using Shouldly;
 using Silverback.Diagnostics;
+using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
@@ -64,6 +65,7 @@ public partial class RawSequencerConsumerBehaviorTests
         using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
         TaskCompletionSource nextCalledTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource releaseNextTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ChannelIncarnation? processingIncarnation = null;
 
         ISequence sequence = CreateSequence();
         sequence.IsNew.Returns(true);
@@ -76,6 +78,7 @@ public partial class RawSequencerConsumerBehaviorTests
             context,
             async (_, _) =>
             {
+                processingIncarnation = ChannelIncarnation.Current;
                 nextCalledTaskCompletionSource.TrySetResult();
                 await releaseNextTaskCompletionSource.Task;
             },
@@ -88,12 +91,12 @@ public partial class RawSequencerConsumerBehaviorTests
         await sequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<bool>());
 
         // The processing and the task monitoring its premature completion
-        context.Incarnation.GetPendingTasks().Count.ShouldBe(2);
-        context.Incarnation.GetPendingTasks().ShouldContain(processingTask);
+        context.Incarnation.HasPendingTasks.ShouldBeTrue();
+        processingIncarnation.ShouldBeSameAs(context.Incarnation);
 
         releaseNextTaskCompletionSource.SetResult();
         await processingTask.WaitAsync(Timeout);
-        await Task.WhenAll(context.Incarnation.GetPendingTasks()).WaitAsync(Timeout);
+        await context.Incarnation.Dead.WaitAsync(Timeout);
     }
 
     [Theory]

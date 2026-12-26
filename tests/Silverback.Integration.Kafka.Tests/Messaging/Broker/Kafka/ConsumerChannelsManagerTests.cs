@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
@@ -18,6 +20,7 @@ using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Consuming.KafkaOffsetStore;
 using Silverback.Tests.Types;
+using Silverback.Util;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Broker.Kafka;
@@ -54,7 +57,7 @@ public class ConsumerChannelsManagerTests
             manager.Write(channel, CreateRecord(partition, 1)).ShouldBeTrue();
             manager.Write(channel, CreateRecord(partition, 2)).ShouldBeTrue();
 
-            Task stopping = manager.StopReadingAsync();
+            Task stopping = EndChannelsAsync(consumer, manager);
 
             // The channel is registered until it's dead
             stopping.IsCompleted.ShouldBeFalse();
@@ -87,7 +90,7 @@ public class ConsumerChannelsManagerTests
         finally
         {
             behavior.ReleaseFirst.TrySetResult(true);
-            await manager.StopReadingAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await EndChannelsAsync(consumer, manager).WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
 
@@ -127,13 +130,13 @@ public class ConsumerChannelsManagerTests
 
         // The reader ends without waiting for the consumer to be stopped. Not awaited, since its continuations run in the reader itself and
         // a failed assertion would dispose the manager from there, waiting forever.
-        await AsyncTestingUtil.WaitAsync(() => channel.ReadTask.IsCompleted, TimeSpan.FromSeconds(5));
-        channel.ReadTask.IsCompleted.ShouldBeTrue();
+        await AsyncTestingUtil.WaitAsync(() => channel.Incarnation.Dead.IsCompleted, TimeSpan.FromSeconds(5));
+        channel.Incarnation.Dead.IsCompleted.ShouldBeTrue();
 
         behavior.Offsets.ShouldBeEmpty();
         callbacksInvoker.DidNotReceiveWithAnyArgs().Invoke<IKafkaPartitionEofCallback>(null!);
 
-        await manager.StopReadingAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await EndChannelsAsync(consumer, manager).WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     [Theory]
@@ -172,7 +175,7 @@ public class ConsumerChannelsManagerTests
         finally
         {
             behavior.ReleaseFirst.TrySetResult(true);
-            await manager.StopReadingAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await EndChannelsAsync(consumer, manager).WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
 
@@ -214,6 +217,14 @@ public class ConsumerChannelsManagerTests
         using PartitionChannel channel = new(4, partition, Substitute.For<ISilverbackLogger>());
         Should.Throw<ObjectDisposedException>(() => manager.StartReading(partition, CancellationToken.None));
         Should.Throw<ObjectDisposedException>(() => manager.Write(channel, CreateRecord(partition, 0)));
+    }
+
+    private static Task EndChannelsAsync(KafkaConsumer consumer, ConsumerChannelsManager manager)
+    {
+        IReadOnlyCollection<PartitionChannel> channels = manager.GetRegisteredChannels();
+        channels.ForEach(consumer.EndChannel);
+
+        return Task.WhenAll(channels.Select(channel => channel.Incarnation.ShouldNotBeNull().Dead));
     }
 
     // The channels process the messages only while the consumer is started

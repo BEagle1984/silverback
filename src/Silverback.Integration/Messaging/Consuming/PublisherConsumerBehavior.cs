@@ -111,6 +111,15 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
         return sequence.AbortReason == SequenceAbortReason.EnumerationAborted;
     }
 
+    // Checks whether the subscriber failed after its stream was interrupted by the rollback of a message of another endpoint, instead of
+    // just throwing the resulting cancellation. The sequence was aborted before the subscriber failed, so it doesn't report the failure,
+    // which would be lost, since the consumer keeps running.
+    private static bool IsFailedAfterRollback(UnboundedSequence sequence, Task processingTask) =>
+        processingTask.IsFaulted &&
+        sequence.AbortReason == SequenceAbortReason.ConsumerAborted &&
+        sequence.Context.Incarnation is { IsEndedByRollback: true, IsStopRequested: false } &&
+        !StopCancellationHelper.IsStopCancellation(processingTask.Exception.InnerException!, sequence);
+
     private static void EndAdd(UnboundedSequence sequence)
     {
         if (sequence.EndAdd())
@@ -254,7 +263,9 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
             // No pipeline rethrows the error if no message was being added (e.g., when the subscriber consumes the stream concurrently
             // and fails while waiting for the next message)
             if (sequence.TryClaimErrorForAbort())
-                await HandleUnboundedSequenceErrorAsync(sequence).ConfigureAwait(false);
+                await HandleUnboundedSequenceErrorAsync(sequence, sequence.AbortException!).ConfigureAwait(false);
+            else if (IsFailedAfterRollback(sequence, processingTask))
+                await HandleUnboundedSequenceErrorAsync(sequence, processingTask.Exception!.InnerException!).ConfigureAwait(false);
         }
         finally
         {
@@ -279,10 +290,9 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
     // Handles the error as the pipeline would do, applying the error policies to the message that started the sequence (as for the
     // other sequences, since the message being processed isn't known), then stopping the consumer and disconnecting the client
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    private async Task HandleUnboundedSequenceErrorAsync(UnboundedSequence sequence)
+    private async Task HandleUnboundedSequenceErrorAsync(UnboundedSequence sequence, Exception exception)
     {
         ConsumerPipelineContext context = sequence.Context;
-        Exception exception = sequence.AbortException!;
 
         try
         {

@@ -274,17 +274,14 @@ public partial class MqttConsumerTests
         await secondMessageProcessing.Task.WaitAsync(BatchTimeout);
         ConsumerChannel channel = harness.GetChannel();
 
-        // The first message is tracked by the pending batch: its rollback requests the restart, which stops the reader and waits
-        // for the processing of the second message
+        // The first message is tracked by the pending batch: its rollback ends the reading, and the restart waits for the processing of
+        // the second message
         await harness.Consumer.RollbackAsync([harness.Behavior.Identifiers[0]]);
-        await AsyncTestingUtil.WaitAsync(() => channel.IsReadCanceled, BatchTimeout);
         channel.IsReadCanceled.ShouldBeTrue();
-        channel.GetRestartRequestsCount().ShouldBe(1);
 
-        // The stop takes over the pending restart request, while the processing of the second message is still blocked
         Task stopTask = harness.Consumer.StopAsync().AsTask();
-        await AsyncTestingUtil.WaitAsync(() => channel.GetRestartRequestsCount() == 0, BatchTimeout);
-        channel.GetRestartRequestsCount().ShouldBe(0);
+        await Task.Delay(10);
+        stopTask.IsCompleted.ShouldBeFalse();
 
         releaseSecondMessage.TrySetResult(true);
         await stopTask.WaitAsync(BatchTimeout);
@@ -294,13 +291,11 @@ public partial class MqttConsumerTests
         channel.IsReadCanceled.ShouldBeTrue();
         harness.Behavior.Processed.ShouldBe([0, 1]);
 
-        // Both messages are replayed in order once started again, and the restart overtaken by the stop didn't touch the requests
+        // Both messages are replayed in order once started again
         await harness.Consumer.StartAsync().AsTask().WaitAsync(BatchTimeout);
         await AsyncTestingUtil.WaitAsync(() => harness.Behavior.Processed.Count >= 4, BatchTimeout);
 
         harness.Behavior.Processed.ShouldBe([0, 1, 0, 1]);
-        channel.GetRestartRequestsCount().ShouldBe(0);
-        channel.IsRestartPending.ShouldBeFalse();
     }
 
     private static MqttClientWrapper CreateBatchLoggingClient(ISilverbackLogger logger) =>

@@ -1325,7 +1325,7 @@ public partial class KafkaConsumerTests
         {
             await cancellationStarted.Task.WaitAsync(Timeout);
             gate.Release.TrySetResult(true);
-            await LifecycleHarness.WaitUntilAsync(() => channel.ReadTask.IsCompleted);
+            await LifecycleHarness.WaitUntilAsync(() => channel.Incarnation!.Dead.IsCompleted);
         }
         finally
         {

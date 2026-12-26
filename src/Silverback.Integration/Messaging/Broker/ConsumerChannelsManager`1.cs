@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
@@ -22,10 +21,6 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
 
     private readonly ISilverbackLogger _logger;
 
-    private readonly System.Threading.Lock _stopGenerationLock = new();
-
-    private int _stopGeneration; // Incremented by every stop, to skip the restarts deferred before it
-
     private bool _isDisposed;
 
     protected ConsumerChannelsManager(IConsumer consumer, ISilverbackLogger logger)
@@ -33,10 +28,6 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
         _consumer = Check.NotNull(consumer);
         _logger = Check.NotNull(logger);
     }
-
-    public Task Stopping => Task.WhenAll(GetChannels().Select(channel => channel.ReadTask));
-
-    public Task StopReadingAsync() => Task.WhenAll(GetChannels().Select(StopReadingAsync));
 
     public void Dispose()
     {
@@ -46,52 +37,28 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
 
     protected abstract IEnumerable<TChannel> GetChannels();
 
-    protected void StartReading(TChannel channel)
-    {
-        Check.ThrowObjectDisposedIf(_isDisposed, this);
-
-        // Clear the current activity to ensure we don't propagate the previous traceId (e.g. when restarting because of a rollback)
-        Activity.Current = null;
-
-        // Captured before checking the reading state, so that any stop requested after this call skips the deferred restart
-        int stopGeneration = GetStopGeneration();
-
-        if (channel.ReadCancellationToken.IsCancellationRequested && !channel.ReadTask.IsCompleted)
-        {
-            _logger.LogChannelProcessingLoopStartupDeferred(_consumer, channel);
-
-            // If the cancellation is still pending, await it and restart after successful stop. Like the loop below, the restart must not
-            // inherit the async context of the caller.
-            DetachedTask.RunAsync(() => StartReadingAfterStopAsync(channel, stopGeneration)).FireAndForget();
-
-            return;
-        }
-
-        ChannelIncarnation incarnation = new(_consumer);
-
-        // The consumer was requested to stop or reconnect: reading the next messages would skip the failed one. The channels are read
-        // again when the consumer is started again, with another processing token.
-        if (incarnation.IsStopRequested)
-        {
-            _logger.LogChannelProcessingLoopStartupIgnored(_consumer, channel);
-
-            return;
-        }
-
-        StartReading(channel, incarnation);
-    }
+    /// <summary>
+    ///     Ends the current incarnation of the channel, if it isn't ending yet, without waiting for its processing. Called when the consumer
+    ///     is disposed and when the reader exits for any reason, before the pending sequences and the incomplete chunked messages are
+    ///     aborted. In this case the stop is already requested, if the reader failed.
+    /// </summary>
+    /// <param name="channel">
+    ///     The channel.
+    /// </param>
+    protected abstract void EndChannel(TChannel channel);
 
     /// <summary>
     ///     Starts the reader even if the specified incarnation was already requested to stop: it then exits at once.
     /// </summary>
+    /// <param name="channel">
+    ///     The channel, whose previous incarnation must be dead.
+    /// </param>
+    /// <param name="incarnation">
+    ///     The new incarnation.
+    /// </param>
     protected void StartReading(TChannel channel, ChannelIncarnation incarnation)
     {
-        if (!channel.StartReading(incarnation))
-        {
-            _logger.LogChannelProcessingLoopStartupIgnored(_consumer, channel);
-
-            return;
-        }
+        channel.StartReading(incarnation);
 
         // The loop outlives the caller, which may be processing the message being rolled back: it must not inherit its async context,
         // or the objects stored in the SilverbackContext would leak into the messages read by the new loop
@@ -101,27 +68,15 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
         }
     }
 
-    [SuppressMessage("Usage", "VSTHRD202:Return Task directly instead of awaiting", Justification = "The disposed check must fault the returned task instead of throwing synchronously")]
-    protected virtual async Task StopReadingAsync(TChannel channel)
-    {
-        Check.ThrowObjectDisposedIf(_isDisposed, this);
-
-        // Incremented before canceling the reading, to skip the restarts deferred until now
-        lock (_stopGenerationLock)
-            _stopGeneration++;
-
-        _logger.LogChannelProcessingLoopStopping(_consumer, channel);
-
-        await channel.StopReadingAsync().ConfigureAwait(false);
-    }
-
     protected virtual void Dispose(bool disposing)
     {
         if (_isDisposed)
             return;
 
-        StopReadingAsync().SafeWait();
-        GetChannels().OfType<IDisposable>().ForEach(channel => channel.Dispose());
+        TChannel[] channels = [.. GetChannels()];
+        channels.ForEach(EndChannel);
+        Task.WhenAll(channels.Select(channel => channel.Incarnation?.Dead ?? Task.CompletedTask)).SafeWait();
+        channels.OfType<IDisposable>().ForEach(channel => channel.Dispose());
 
         _logger.LogAllChannelsDisposed(_consumer);
 
@@ -129,14 +84,6 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
     }
 
     protected abstract Task ReadChannelOnceAsync(TChannel channel);
-
-    /// <summary>
-    ///     Called when the reader is exiting for any reason, before the pending sequences and the incomplete chunked messages are aborted.
-    ///     The stop is already requested, if the reader failed.
-    /// </summary>
-    protected virtual void OnReaderExiting(TChannel channel)
-    {
-    }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
     private async Task ReadChannelAsync(TChannel channel, ChannelIncarnation incarnation)
@@ -174,40 +121,12 @@ internal abstract class ConsumerChannelsManager<TChannel> : IDisposable
 
         _logger.LogChannelProcessingLoopExited(_consumer, channel);
 
-        // Request the stop before notifying, for the channel not to be restarted (e.g. by the rollback of the sequences being aborted)
+        // Request the stop before ending the channel, for it not to be started again
         if (hasThrown)
             incarnation.RequestStop();
 
-        OnReaderExiting(channel);
+        EndChannel(channel);
 
-        // Notify exactly once, since the channel can be restarted as soon as it's notified and the new loop must not be notified by this
-        // one
-        await channel.NotifyReadingStoppedAsync(hasThrown).ConfigureAwait(false);
-    }
-
-    private int GetStopGeneration()
-    {
-        lock (_stopGenerationLock)
-            return _stopGeneration;
-    }
-
-    // Not tracked by any incarnation, since it waits for the current one to end before starting the next
-    private async Task StartReadingAfterStopAsync(TChannel channel, int stopGeneration)
-    {
-        await channel.ReadTask.ConfigureAwait(false);
-
-        // A stop requested while the restart was pending wins, otherwise the restarted loop would keep reading while stopped. The
-        // check and the restart are atomic with respect to the stops, since a later stop must find the new read token to cancel it.
-        lock (_stopGenerationLock)
-        {
-            if (_stopGeneration != stopGeneration)
-            {
-                _logger.LogChannelProcessingLoopStartupSkipped(_consumer, channel);
-
-                return;
-            }
-
-            StartReading(channel);
-        }
+        await channel.AbortPendingAsync().ConfigureAwait(false);
     }
 }

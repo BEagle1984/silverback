@@ -80,7 +80,7 @@ Both settings apply to the whole client, not to a single endpoint. Use `DisableP
 
 A message is acknowledged only once it has been successfully processed, skipped or moved. The broker redelivers the unacknowledged messages after a reconnection only with QoS 1 or 2 and a [persistent session](xref:mqtt#persistent-sessions), so the subscribers must tolerate processing the same message more than once.
 
-The error policies work with MQTT as with Kafka, with some differences: MQTT can't re-read a message from the broker, so the retry policy reprocesses the message held locally. While a message is being retried, the processing channel it belongs to is blocked. With the default sequential processing, the whole client stops processing messages. With parallel processing, the other channels keep processing only until the buffer of the blocked channel is full, since the messages are distributed round-robin, or until the *Receive Maximum* is reached. See <xref:error-policies> for the details.
+The error policies work with MQTT as with Kafka, with some differences: MQTT can't re-read a message from the broker, so the retry policy reprocesses the message held locally. While a message is being retried, the processing channel it belongs to is blocked, and its open batches and streams, including the ones of the other endpoints, are interrupted. With the default sequential processing, the whole client stops processing messages. With parallel processing, the other channels keep processing only until the buffer of the blocked channel is full, since the messages are distributed round-robin, or until the *Receive Maximum* is reached. See <xref:error-policies> for the details.
 
 ## Additional Resources
 

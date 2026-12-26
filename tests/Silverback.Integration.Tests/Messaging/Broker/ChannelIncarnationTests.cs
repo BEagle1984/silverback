@@ -23,20 +23,22 @@ public class ChannelIncarnationTests
         TaskCompletionSource release1 = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource release2 = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        incarnation.HasPendingTasks.ShouldBeFalse();
+
         Task task1 = incarnation.RunAsync(() => release1.Task);
         Task task2 = incarnation.RunAsync(() => release2.Task);
 
-        incarnation.GetPendingTasks().ShouldBe([task1, task2], true);
+        incarnation.HasPendingTasks.ShouldBeTrue();
 
         release1.SetResult();
-        await AsyncTestingUtil.WaitAsync(() => incarnation.GetPendingTasks().Count == 1, Timeout);
-        incarnation.GetPendingTasks().ShouldBe([task2]);
+        await task1.WaitAsync(Timeout);
+        incarnation.HasPendingTasks.ShouldBeTrue();
 
         // A failed task is completed as well
         release2.SetException(new InvalidOperationException("test"));
         await Should.ThrowAsync<InvalidOperationException>(task2.WaitAsync(Timeout));
-        await AsyncTestingUtil.WaitAsync(() => incarnation.GetPendingTasks().Count == 0, Timeout);
-        incarnation.GetPendingTasks().ShouldBeEmpty();
+        await AsyncTestingUtil.WaitAsync(() => !incarnation.HasPendingTasks, Timeout);
+        incarnation.HasPendingTasks.ShouldBeFalse();
     }
 
     [Fact]
@@ -50,7 +52,7 @@ public class ChannelIncarnationTests
         {
             await incarnation.RunAsync(() =>
             {
-                if (incarnation.GetPendingTasks().Count == 0)
+                if (!incarnation.HasPendingTasks)
                     untrackedCount++;
 
                 return Task.CompletedTask;
@@ -67,8 +69,8 @@ public class ChannelIncarnationTests
 
         await incarnation.RunAsync(() => Task.CompletedTask).WaitAsync(Timeout);
 
-        await AsyncTestingUtil.WaitAsync(() => incarnation.GetPendingTasks().Count == 0, Timeout);
-        incarnation.GetPendingTasks().ShouldBeEmpty();
+        await AsyncTestingUtil.WaitAsync(() => !incarnation.HasPendingTasks, Timeout);
+        incarnation.HasPendingTasks.ShouldBeFalse();
     }
 
     [Fact]
@@ -279,26 +281,19 @@ public class ChannelIncarnationTests
         await act.ShouldThrowAsync<InvalidOperationException>();
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void CancelProcessing_ShouldForwardOriginalProcessingToken(bool isDisconnecting)
+    [Fact]
+    public void CancelProcessing_ShouldForwardOriginalProcessingToken()
     {
         using CancellationTokenSource processingTokenSource = new();
         RequestHandlingConsumer consumer = Substitute.For<RequestHandlingConsumer>();
         consumer.ProcessingToken.Returns(processingTokenSource.Token);
         ChannelIncarnation incarnation = new(consumer);
         consumer.ProcessingToken.Returns(CancellationToken.None);
-        incarnation.IsDisconnectRequested.ShouldBeFalse();
 
-        if (isDisconnecting)
-            incarnation.PrepareToDisconnect();
-        else
-            incarnation.CancelProcessing();
+        incarnation.CancelProcessing();
 
         consumer.Received(1).CancelProcessing(Arg.Any<CancellationToken>());
         consumer.Received(1).CancelProcessing(processingTokenSource.Token);
-        incarnation.IsDisconnectRequested.ShouldBe(isDisconnecting);
     }
 
     [Fact]
@@ -374,19 +369,6 @@ public class ChannelIncarnationTests
 
         act.ShouldThrow<NotSupportedException>().Message.ShouldContain("Consumer<TIdentifier>");
         incarnation.IsStopRequested.ShouldBeFalse();
-    }
-
-    [Fact]
-    public void NotifyReadingStopped_ShouldSetIsEndingWithoutRequestingStop()
-    {
-        ChannelIncarnation incarnation = new(RequestHandlingConsumer.CreateSubstitute());
-        incarnation.IsEnding.ShouldBeFalse();
-
-        incarnation.NotifyReadingStopped();
-
-        incarnation.IsEnding.ShouldBeTrue();
-        incarnation.IsStopRequested.ShouldBeFalse();
-        incarnation.DelaysCancellationToken.IsCancellationRequested.ShouldBeFalse();
     }
 
     [Fact]

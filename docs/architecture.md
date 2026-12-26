@@ -47,7 +47,11 @@ through a lowest common denominator. Kafka and MQTT, which differ a lot, are the
   processing has completed. Only then can the next channel seek back and read the same partition, so the two never overlap.
   `OffsetsTracker` tracks the offsets to commit or roll back. Consumer and producer settings are fluent builders, such as
   `KafkaConsumerConfigurationBuilder`, that produce immutable configuration records validated on build.
-- **Silverback.Integration.MQTT** follows the same structure, with MQTTnet behind `IMqttNetClientFactory`/`IMqttClientWrapper`.
+- **Silverback.Integration.MQTT** follows the same structure, with MQTTnet behind `IMqttNetClientFactory`/`IMqttClientWrapper`. The
+  messages are distributed to a fixed number of `ConsumerChannel`s, which last as long as the consumer: each one keeps its queue and the
+  messages that aren't acknowledged yet. A stop, a rollback or a disconnection ends the current incarnation of a channel, and the next one
+  starts only once all its processing has completed. Since MQTT can't seek, it first replays the unacknowledged messages, in the order they
+  were received, unless the connection ended: a persistent session delivers them again.
 - **Storage.** `Silverback.Storage.Relational` is the base for `PostgreSql` and `Sqlite`, while `EntityFramework` builds on it through
   `DbContext`. `Memory` provides in-memory implementations. Together they implement the outbox, the Kafka offset store and the locks.
 

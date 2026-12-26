@@ -618,7 +618,7 @@ public partial class KafkaConsumerTests
             await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
             await harness.WaitUntilChannelsUnregisteredAsync();
 
-            channels.ShouldAllBe(channel => channel.ReadTask.IsCompletedSuccessfully);
+            channels.ShouldAllBe(channel => channel.Incarnation!.Dead.IsCompletedSuccessfully);
             harness.Errors.ShouldBeEmpty();
         }
         finally
@@ -1049,7 +1049,7 @@ public partial class KafkaConsumerTests
         active.Release.TrySetResult(true);
         await harness.WaitForRestartAsync(0, original);
 
-        original.ReadTask.IsCompleted.ShouldBeTrue();
+        original.Incarnation!.Dead.IsCompleted.ShouldBeTrue();
         harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0)]);
         harness.Paused.ShouldBeEmpty();
 
@@ -1659,7 +1659,7 @@ public partial class KafkaConsumerTests
         // The state of an accepted stop request that isn't carried out yet
         harness.Consumer.CancelProcessingTokenForTest();
         failing.Release.TrySetResult(true);
-        await LifecycleHarness.WaitUntilAsync(() => waitingChannel.ReadTask.IsCompleted);
+        await LifecycleHarness.WaitUntilAsync(() => waitingChannel.Incarnation!.Dead.IsCompleted);
 
         harness.Starts.ShouldHaveSingleItem().Partition.ShouldBe(0);
 

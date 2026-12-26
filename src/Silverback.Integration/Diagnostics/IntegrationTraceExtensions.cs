@@ -73,15 +73,6 @@ internal static partial class IntegrationTraceExtensions
     public static void LogChannelProcessingLoopExited(this ISilverbackLogger logger, IConsumer consumer, IConsumerChannel channel) =>
         ChannelProcessingLoopExited(logger.InnerLogger, channel.Id, consumer.DisplayName);
 
-    public static void LogChannelProcessingLoopStartupDeferred(this ISilverbackLogger logger, IConsumer consumer, IConsumerChannel channel) =>
-        ChannelProcessingLoopStartupDeferred(logger.InnerLogger, channel.Id, consumer.DisplayName);
-
-    public static void LogChannelProcessingLoopStartupIgnored(this ISilverbackLogger logger, IConsumer consumer, IConsumerChannel channel) =>
-        ChannelProcessingLoopStartupIgnored(logger.InnerLogger, channel.Id, consumer.DisplayName);
-
-    public static void LogChannelProcessingLoopStartupSkipped(this ISilverbackLogger logger, IConsumer consumer, IConsumerChannel channel) =>
-        ChannelProcessingLoopStartupSkipped(logger.InnerLogger, channel.Id, consumer.DisplayName);
-
     public static void LogConsumerTransactionCommitting(this ISilverbackLogger logger, IInboundEnvelope envelope)
     {
         if (!logger.IsEnabled(IntegrationLogEvents.Tracing))
@@ -585,27 +576,6 @@ internal static partial class IntegrationTraceExtensions
         "Exited processing loop of channel {Channel} | ConsumerName: {ConsumerName}",
         EventName = "Silverback.Integration_Tracing_ChannelProcessingLoopExited")]
     private static partial void ChannelProcessingLoopExited(ILogger logger, string channel, string consumerName);
-
-    [LoggerMessage(
-        IntegrationLogEvents.TracingEventId,
-        LogLevel.Trace,
-        "Deferring processing loop startup of channel {Channel} | ConsumerName: {ConsumerName}",
-        EventName = "Silverback.Integration_Tracing_ChannelProcessingLoopStartupDeferred")]
-    private static partial void ChannelProcessingLoopStartupDeferred(ILogger logger, string channel, string consumerName);
-
-    [LoggerMessage(
-        IntegrationLogEvents.TracingEventId,
-        LogLevel.Trace,
-        "Ignoring processing loop startup of channel {Channel} (still reading or stop requested) | ConsumerName: {ConsumerName}",
-        EventName = "Silverback.Integration_Tracing_ChannelProcessingLoopStartupIgnored")]
-    private static partial void ChannelProcessingLoopStartupIgnored(ILogger logger, string channel, string consumerName);
-
-    [LoggerMessage(
-        IntegrationLogEvents.TracingEventId,
-        LogLevel.Trace,
-        "Skipping deferred processing loop startup of channel {Channel} (stopped in the meantime) | ConsumerName: {ConsumerName}",
-        EventName = "Silverback.Integration_Tracing_ChannelProcessingLoopStartupSkipped")]
-    private static partial void ChannelProcessingLoopStartupSkipped(ILogger logger, string channel, string consumerName);
 
     [LoggerMessage(
         IntegrationLogEvents.TracingEventId,

@@ -1006,6 +1006,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     private void CancelChannelCore(PartitionChannel channel)
     {
         channel.CancelReading();
+        channel.Complete();
 
         // Neither tracked by the incarnation, whose end it waits for, nor executed as part of the calling one
         DetachedTask.RunAsync(() => RestartChannelAsync(channel)).FireAndForget();

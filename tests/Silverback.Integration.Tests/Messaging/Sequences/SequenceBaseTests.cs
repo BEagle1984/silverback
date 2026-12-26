@@ -306,7 +306,7 @@ public class SequenceBaseTests
         TestSequence sequence = CreateSequence(new HookLogger());
 
         if (isEnding)
-            sequence.Context.Incarnation.NotifyReadingStopped();
+            sequence.Context.Incarnation.ReadCancellationToken = new CancellationToken(true);
         else
             sequence.Context.Incarnation.RequestStop();
 
@@ -1293,7 +1293,7 @@ public class SequenceBaseTests
         ConsumerPipelineContext context = CreateContext(new HookLogger(), timeProvider: timeProvider);
         using TimeoutTrackingTestSequence sequence = new(context, TimeSpan.FromHours(1), true);
         await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
-        Task timeoutLoop = context.Incarnation.GetPendingTasks().ShouldHaveSingleItem();
+        Task timeoutLoop = context.Incarnation.Dead;
 
         await Task.Delay(50);
         timeoutLoop.IsCompleted.ShouldBeFalse();

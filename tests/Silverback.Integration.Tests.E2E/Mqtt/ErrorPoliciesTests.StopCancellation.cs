@@ -18,6 +18,7 @@ using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
+using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
 using Silverback.Tests.Integration.E2E.TestTypes.Logging;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
@@ -85,6 +86,71 @@ public partial class ErrorPoliciesTests
         Helper.Spy.InboundEnvelopes[1].Headers.Contains(DefaultMessageHeaders.FailedAttempts).ShouldBeFalse();
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
         callback.ReceivedCalls().ShouldBeEmpty();
+    }
+
+    // The message is skipped while the consumer is stopping, so it's consumed again: as many times as when it was consumed the first time,
+    // since the previous attempts are reset before that
+    [Fact]
+    public async Task SkipPolicy_ShouldRetryAsManyTimesAsConfigured_WhenConsumerIsRestartedWhileSkipping()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        TaskCompletionSource skipping = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int failuresCount = 0;
+        int processedCount = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .ConnectViaTcp("e2e-mqtt-broker")
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId)
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .WithAtLeastOnceQoS()
+                        .OnError(policy => policy.Retry(1).ThenSkip()))))
+            .AddDelegateSubscriber<TestEventOne, ISilverbackContext>(HandleMessage));
+
+        void HandleMessage(TestEventOne message, ISilverbackContext context)
+        {
+            if (message.ContentEventOne != "Fail")
+            {
+                Interlocked.Increment(ref processedCount);
+                return;
+            }
+
+            if (Interlocked.Increment(ref failuresCount) == 2)
+            {
+                context.GetConsumerPipelineContext().TransactionManager.Aborting.AddHandler(async _ =>
+                {
+                    skipping.TrySetResult();
+                    await released.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                });
+            }
+
+            throw new InvalidOperationException("Processing failed.");
+        }
+
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "Fail" });
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "Next" });
+        await skipping.Task.WaitAsync(timeout);
+
+        await consumer.StopAsync(false).AsTask().WaitAsync(timeout);
+        await consumer.StartAsync().AsTask().WaitAsync(timeout);
+
+        // Leave the time to consume the message again
+        await AsyncTestingUtil.WaitAsync(() => failuresCount > 2, TimeSpan.FromMilliseconds(300));
+        failuresCount.ShouldBe(2);
+        released.SetResult();
+        await Helper.WaitUntilAllMessagesAreConsumedAsync(timeout);
+
+        failuresCount.ShouldBe(4);
+        processedCount.ShouldBe(1);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
     }
 
     [Theory]

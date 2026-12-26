@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using MQTTnet;
 using MQTTnet.Packets;
+using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Messaging.Messages;
 
@@ -26,6 +27,13 @@ public interface IMqttClientWrapper : IBrokerClient
     ///     broker rejects all the topic filters.
     /// </summary>
     AsyncEvent<BrokerClient> Subscribed { get; }
+
+    /// <summary>
+    ///     Gets the <see cref="AsyncEvent{TArg}" /> that is fired when the client is about to close the connection with the broker, after the
+    ///     <see cref="IBrokerClient.Disconnecting" /> event and the <see cref="IMqttClientDisconnectingCallback" />. The connection isn't
+    ///     established again until the next connect. It isn't fired when the connection is lost.
+    /// </summary>
+    AsyncEvent<BrokerClient> ConnectionClosing { get; }
 
     /// <summary>
     ///     Gets the <see cref="AsyncEvent{TArg}" /> that is fired when a message is received.

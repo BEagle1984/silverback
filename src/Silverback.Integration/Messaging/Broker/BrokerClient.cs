@@ -119,7 +119,7 @@ public abstract class BrokerClient : IBrokerClient
     public ValueTask DisconnectAsync()
     {
         ChannelIncarnation? callingProcessing = ChannelIncarnation.GetCallingProcessing(this);
-        callingProcessing?.PrepareToDisconnect();
+        callingProcessing?.CancelProcessing();
 
         return ChannelIncarnation.CarryOutCallAsync(callingProcessing, () => DisconnectAsync(false).AsTask());
     }
@@ -128,7 +128,7 @@ public abstract class BrokerClient : IBrokerClient
     public ValueTask ReconnectAsync()
     {
         ChannelIncarnation? callingProcessing = ChannelIncarnation.GetCallingProcessing(this);
-        callingProcessing?.PrepareToDisconnect();
+        callingProcessing?.CancelProcessing();
 
         return ChannelIncarnation.CarryOutCallAsync(
             callingProcessing,

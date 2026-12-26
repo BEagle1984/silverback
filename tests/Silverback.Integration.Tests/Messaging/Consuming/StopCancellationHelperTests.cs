@@ -110,7 +110,7 @@ public class StopCancellationHelperTests
         CancellationToken stoppingToken = new(isStopping);
 
         if (isEnding)
-            context.Incarnation.NotifyReadingStopped();
+            context.Incarnation.ReadCancellationToken = new CancellationToken(true);
 
         if (isCommitted)
             await transactionManager.CommitAsync();
@@ -141,7 +141,7 @@ public class StopCancellationHelperTests
         AggregateException exception = new(new TaskCanceledException());
 
         if (isEnding)
-            context.Incarnation.NotifyReadingStopped();
+            context.Incarnation.ReadCancellationToken = new CancellationToken(true);
 
         if (isCommitted)
             await transactionManager.CommitAsync();
@@ -154,7 +154,7 @@ public class StopCancellationHelperTests
         ChannelIncarnation incarnation = new(RequestHandlingConsumer.CreateSubstitute());
 
         if (isEnding)
-            incarnation.NotifyReadingStopped();
+            incarnation.ReadCancellationToken = new CancellationToken(true);
 
         return incarnation;
     }

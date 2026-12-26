@@ -113,15 +113,8 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
 
     protected override IEnumerable<PartitionChannel> GetChannels() => _channels.Values;
 
-    protected override Task StopReadingAsync(PartitionChannel channel)
-    {
-        _consumer.EndChannel(channel);
-
-        return channel.Incarnation!.Dead;
-    }
-
     // The messages in the channel and the ones being aborted are consumed again by the next channel
-    protected override void OnReaderExiting(PartitionChannel channel) => _consumer.EndChannel(channel);
+    protected override void EndChannel(PartitionChannel channel) => _consumer.EndChannel(channel);
 
     protected override void Dispose(bool disposing)
     {

@@ -105,7 +105,7 @@ public partial class KafkaConsumerTests
             PartitionChannel channel = harness.GetChannel(0);
             harness.Consumer.CancelProcessingTokenForTest();
             releaseProcessing.TrySetResult(true);
-            await LifecycleHarness.WaitUntilAsync(() => channel.ReadTask.IsCompleted);
+            await LifecycleHarness.WaitUntilAsync(() => channel.Incarnation!.Dead.IsCompleted);
 
             harness.IsPartitionCaughtUp(0).ShouldBeFalse();
         }

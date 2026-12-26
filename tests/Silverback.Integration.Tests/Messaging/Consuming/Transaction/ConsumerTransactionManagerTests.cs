@@ -68,7 +68,7 @@ public class ConsumerTransactionManagerTests
             new CancellationToken(isStopping));
 
         if (isEnding)
-            context.Incarnation.NotifyReadingStopped();
+            context.Incarnation.ReadCancellationToken = new CancellationToken(true);
 
         transaction.IsStopCancellation(new OperationCanceledException()).ShouldBe(expected);
         transaction.IsStopCancellation(new InvalidOperationException()).ShouldBeFalse();
@@ -90,7 +90,7 @@ public class ConsumerTransactionManagerTests
             Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>(),
             new CancellationToken(isStopping));
         context.TransactionManager = transaction;
-        context.Incarnation.NotifyReadingStopped();
+        context.Incarnation.ReadCancellationToken = new CancellationToken(true);
 
         await transaction.CommitAsync();
 
@@ -538,7 +538,7 @@ public class ConsumerTransactionManagerTests
         using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer, sequenceStore: store);
         ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
         EventsCounter counter = new(transaction);
-        context.Incarnation.NotifyReadingStopped();
+        context.Incarnation.ReadCancellationToken = new CancellationToken(true);
 
         await transaction.RollbackAsync(null, commitConsumer: true);
 
@@ -657,7 +657,7 @@ public class ConsumerTransactionManagerTests
                 context.Incarnation.RequestStop();
                 break;
             case "ending":
-                context.Incarnation.NotifyReadingStopped();
+                context.Incarnation.ReadCancellationToken = new CancellationToken(true);
                 break;
         }
 
@@ -717,7 +717,7 @@ public class ConsumerTransactionManagerTests
         // The ending begins and aborts the other sequence right before the store is read
         store.GetEnumerator().Returns(_ =>
         {
-            context.Incarnation.NotifyReadingStopped();
+            context.Incarnation.ReadCancellationToken = new CancellationToken(true);
             return Enumerable.Empty<ISequence>().GetEnumerator();
         });
 
@@ -769,7 +769,7 @@ public class ConsumerTransactionManagerTests
         else if (consumerState == "stop requested")
             context.Incarnation.RequestStop();
         else if (consumerState == "ending")
-            context.Incarnation.NotifyReadingStopped();
+            context.Incarnation.ReadCancellationToken = new CancellationToken(true);
 
         await transaction.RollbackAsync(null, commitConsumer: true);
 

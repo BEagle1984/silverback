@@ -22,50 +22,23 @@ internal interface IConsumerChannel
     CancellationToken ReadCancellationToken { get; }
 
     /// <summary>
-    ///     Gets the <see cref="Task" /> representing the reading process, which completes after the pending sequences are aborted.
+    ///     Gets the current or last incarnation of the channel, or <c>null</c> if the reading was never started.
     /// </summary>
-    Task ReadTask { get; }
+    ChannelIncarnation? Incarnation { get; }
 
     /// <summary>
-    ///     Completes the channel, preventing any further writing (until reset).
-    /// </summary>
-    void Complete();
-
-    /// <summary>
-    ///     Resets the channel, allowing further writing.
-    /// </summary>
-    void Reset();
-
-    /// <summary>
-    ///     Starts the reading process.
+    ///     Prepares the channel to be read by the specified incarnation. The previous one, if any, must be dead already.
     /// </summary>
     /// <param name="incarnation">
-    ///     The incarnation of the channel that the reading process belongs to.
+    ///     The new incarnation.
     /// </param>
-    /// <returns>
-    ///     A value indicating whether the reading process has been started. Returns <c>false</c> if the reading process was already started
-    ///     before calling this method, including while the previous reading process is still aborting its pending sequences (see
-    ///     <see cref="NotifyReadingStoppedAsync" />): it can be restarted after the <see cref="ReadTask" /> completes.
-    /// </returns>
-    bool StartReading(ChannelIncarnation incarnation);
+    void StartReading(ChannelIncarnation incarnation);
 
     /// <summary>
-    ///     Stops the reading process.
+    ///     Aborts the pending sequences and the incomplete chunked messages, which are consumed again. Called when the reader exited.
     /// </summary>
     /// <returns>
     ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
-    Task StopReadingAsync();
-
-    /// <summary>
-    ///     Aborts the pending sequences, awaiting their processing, and then completes the <see cref="ReadTask" />, notifying that the
-    ///     reading process has stopped.
-    /// </summary>
-    /// <param name="hasThrown">
-    ///     A value indicating whether the reading process has stopped because of an exception.
-    /// </param>
-    /// <returns>
-    ///     A <see cref="Task" /> representing the asynchronous operation.
-    /// </returns>
-    Task NotifyReadingStoppedAsync(bool hasThrown);
+    Task AbortPendingAsync();
 }

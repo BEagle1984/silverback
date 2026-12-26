@@ -2,16 +2,19 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Configuration;
+using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
 using Silverback.Tests.Integration.E2E.TestTypes.Logging;
@@ -311,6 +314,154 @@ public partial class ErrorPoliciesTests
         // ignores the disconnected sessions
         await AsyncTestingUtil.WaitAsync(() => Volatile.Read(ref tryCount) == 2, TimeSpan.FromSeconds(10));
         await Helper.WaitUntilAllMessagesAreConsumedAsync(TimeSpan.FromSeconds(10));
+
+        tryCount.ShouldBe(2);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
+    }
+
+    // The endpoints share the channel, which is restarted
+    [Fact]
+    public async Task RetryPolicy_ShouldEndStreamOfOtherEndpoint()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        TestingCollection<List<string?>> streams = [];
+        TestingCollection<string?> receivedMessages = [];
+        int canceledStreamsCount = 0;
+        int tryCount = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .ConnectViaTcp("e2e-mqtt-broker")
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId)
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom("e2e/stream")
+                        .WithAtLeastOnceQoS()
+                        .AllowStreaming())
+                    .Consume<TestEventTwo>(endpoint => endpoint
+                        .ConsumeFrom("e2e/retry")
+                        .WithAtLeastOnceQoS()
+                        .OnError(policy => policy.Retry(1)))))
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleStreamAsync)
+            .AddDelegateSubscriber<TestEventTwo>(HandleMessage));
+
+        async Task HandleStreamAsync(IAsyncEnumerable<TestEventOne> stream)
+        {
+            List<string?> messages = [];
+            streams.Add(messages);
+
+            try
+            {
+                await foreach (TestEventOne message in stream)
+                {
+                    messages.Add(message.ContentEventOne);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                Interlocked.Increment(ref canceledStreamsCount);
+            }
+        }
+
+        void HandleMessage(TestEventTwo message)
+        {
+            if (Interlocked.Increment(ref tryCount) == 1)
+                throw new InvalidOperationException("Retry!");
+
+            receivedMessages.Add(message.ContentEventTwo);
+        }
+
+        IProducer streamProducer = Helper.GetProducerForEndpoint("e2e/stream");
+        IProducer retryProducer = Helper.GetProducerForEndpoint("e2e/retry");
+        await streamProducer.ProduceAsync(new TestEventOne { ContentEventOne = "1" });
+        await Helper.WaitUntilAllMessagesAreConsumedAsync(timeout);
+
+        await retryProducer.ProduceAsync(new TestEventTwo { ContentEventTwo = "2" });
+        await streamProducer.ProduceAsync(new TestEventOne { ContentEventOne = "3" });
+        await Helper.WaitUntilAllMessagesAreConsumedAsync(timeout);
+
+        canceledStreamsCount.ShouldBe(1);
+        streams.Count.ShouldBe(2);
+        streams[0].ShouldBe(["1"]);
+        streams[1].ShouldBe(["3"]);
+        receivedMessages.ShouldBe(["2"]);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task RetryPolicy_ShouldStopConsumer_WhenInterruptedStreamOfOtherEndpointFails()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        TestingCollection<string?> streamedMessages = [];
+        int tryCount = 0;
+
+        IStopConsumerErrorPolicyCallback callback = Substitute.For<IStopConsumerErrorPolicyCallback>();
+        callback.OnStoppingConsumerAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>()).Returns(Task.CompletedTask);
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .ConnectViaTcp("e2e-mqtt-broker")
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId)
+                    .RequestPersistentSession()
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom("e2e/stream")
+                        .WithAtLeastOnceQoS()
+                        .AllowStreaming())
+                    .Consume<TestEventTwo>(endpoint => endpoint
+                        .ConsumeFrom("e2e/retry")
+                        .WithAtLeastOnceQoS()
+                        .OnError(policy => policy.Retry(1)))))
+            .AddSingletonErrorPolicyCallback(callback)
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleStreamAsync)
+            .AddDelegateSubscriber<TestEventTwo>(HandleMessage));
+
+        async Task HandleStreamAsync(IAsyncEnumerable<TestEventOne> stream)
+        {
+            try
+            {
+                await foreach (TestEventOne message in stream)
+                {
+                    streamedMessages.Add(message.ContentEventOne);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw new InvalidOperationException("Cleanup failed!");
+            }
+        }
+
+        void HandleMessage(TestEventTwo message)
+        {
+            if (Interlocked.Increment(ref tryCount) == 1)
+                throw new InvalidOperationException("Retry!");
+        }
+
+        MqttConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<MqttConsumer>().Single();
+        await Helper.GetProducerForEndpoint("e2e/stream").ProduceAsync(new TestEventOne { ContentEventOne = "1" });
+        await Helper.WaitUntilAllMessagesAreConsumedAsync(timeout);
+
+        await Helper.GetProducerForEndpoint("e2e/retry").ProduceAsync(new TestEventTwo { ContentEventTwo = "2" });
+        await AsyncTestingUtil.WaitAsync(() => consumer.Client.Status == ClientStatus.Disconnected, timeout);
+
+        // The message being retried isn't consumed again until the consumer is started
+        consumer.Client.Status.ShouldBe(ClientStatus.Disconnected);
+        streamedMessages.ShouldBe(["1"]);
+        tryCount.ShouldBe(1);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(1);
+        await callback.Received(1).OnStoppingConsumerAsync(
+            Arg.Is<IInboundEnvelope>(envelope => envelope.Message is TestEventOne),
+            Arg.Is<Exception>(exception => exception.Message == "Cleanup failed!"));
+
+        await consumer.Client.ConnectAsync().AsTask().WaitAsync(timeout);
+        await AsyncTestingUtil.WaitAsync(() => tryCount == 2, timeout);
+        await Helper.WaitUntilAllMessagesAreConsumedAsync(timeout);
 
         tryCount.ShouldBe(2);
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
