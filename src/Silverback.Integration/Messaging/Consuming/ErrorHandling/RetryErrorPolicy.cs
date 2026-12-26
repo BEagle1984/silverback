@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker.Behaviors;
+using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Messages;
 using Silverback.Util;
 
@@ -43,6 +44,27 @@ public record RetryErrorPolicy : ErrorPolicyBase
     ///     Gets the maximum delay to be applied.
     /// </summary>
     public TimeSpan? MaxDelay { get; init; }
+
+    /// <inheritdoc cref="ErrorPolicyBase.Validate" />
+    public override void Validate()
+    {
+        base.Validate();
+
+        if (InitialDelay < TimeSpan.Zero)
+            throw new BrokerConfigurationException($"{nameof(RetryErrorPolicy)}.{nameof(InitialDelay)} must be greater than or equal to zero.");
+
+        if (DelayIncrement < TimeSpan.Zero)
+        {
+            throw new BrokerConfigurationException(
+                $"{nameof(RetryErrorPolicy)}.{nameof(DelayIncrement)} must be greater than or equal to zero.");
+        }
+
+        if (DelayFactor is not > 0)
+            throw new BrokerConfigurationException($"{nameof(RetryErrorPolicy)}.{nameof(DelayFactor)} must be greater than zero.");
+
+        if (MaxDelay <= TimeSpan.Zero)
+            throw new BrokerConfigurationException($"{nameof(RetryErrorPolicy)}.{nameof(MaxDelay)} must be greater than zero.");
+    }
 
     /// <inheritdoc cref="ErrorPolicyBase.BuildCore" />
     protected override ErrorPolicyImplementation BuildCore(IServiceProvider serviceProvider) =>

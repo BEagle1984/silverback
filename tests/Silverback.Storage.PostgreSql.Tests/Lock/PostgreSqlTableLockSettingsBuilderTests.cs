@@ -41,18 +41,6 @@ public class PostgreSqlTableLockSettingsBuilderTests
         settings.ShouldBeOfType<PostgreSqlTableLockSettings>().DbCommandTimeout.ShouldBe(TimeSpan.FromSeconds(42));
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithDbCommandTimeout_ShouldThrow_WhenTimeoutIsLowerOrEqualToZero(int seconds)
-    {
-        PostgreSqlTableLockSettingsBuilder builder = new("my-lock", "connection-string");
-
-        Action act = () => builder.WithDbCommandTimeout(TimeSpan.FromSeconds(seconds));
-
-        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("dbCommandTimeout");
-    }
-
     [Fact]
     public void WithCreateTableTimeout_ShouldSetCreateTableTimeout()
     {
@@ -61,18 +49,6 @@ public class PostgreSqlTableLockSettingsBuilderTests
         DistributedLockSettings settings = builder.WithCreateTableTimeout(TimeSpan.FromSeconds(42)).Build();
 
         settings.ShouldBeOfType<PostgreSqlTableLockSettings>().CreateTableTimeout.ShouldBe(TimeSpan.FromSeconds(42));
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithCreateTableTimeout_ShouldThrow_WhenTimeoutIsLowerOrEqualToZero(int seconds)
-    {
-        PostgreSqlTableLockSettingsBuilder builder = new("my-lock", "connection-string");
-
-        Action act = () => builder.WithCreateTableTimeout(TimeSpan.FromSeconds(seconds));
-
-        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("createTableTimeout");
     }
 
     [Fact]
@@ -85,18 +61,6 @@ public class PostgreSqlTableLockSettingsBuilderTests
         settings.ShouldBeOfType<PostgreSqlTableLockSettings>().AcquireInterval.ShouldBe(TimeSpan.FromSeconds(42));
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithAcquireInterval_ShouldThrow_WhenIntervalIsLowerOrEqualToZero(int seconds)
-    {
-        PostgreSqlTableLockSettingsBuilder builder = new("my-lock", "connection-string");
-
-        Action act = () => builder.WithAcquireInterval(TimeSpan.FromSeconds(seconds));
-
-        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("acquireInterval");
-    }
-
     [Fact]
     public void WithHeartbeatInterval_ShouldSetHeartbeatInterval()
     {
@@ -107,18 +71,6 @@ public class PostgreSqlTableLockSettingsBuilderTests
         settings.ShouldBeOfType<PostgreSqlTableLockSettings>().HeartbeatInterval.ShouldBe(TimeSpan.FromSeconds(2));
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithHeartbeatInterval_ShouldThrow_WhenIntervalIsLowerOrEqualToZero(int seconds)
-    {
-        PostgreSqlTableLockSettingsBuilder builder = new("my-lock", "connection-string");
-
-        Action act = () => builder.WithHeartbeatInterval(TimeSpan.FromSeconds(seconds));
-
-        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("heartbeatInterval");
-    }
-
     [Fact]
     public void WithLockTimeout_ShouldSetLockTimeout()
     {
@@ -127,18 +79,6 @@ public class PostgreSqlTableLockSettingsBuilderTests
         DistributedLockSettings settings = builder.WithLockTimeout(TimeSpan.FromSeconds(42)).Build();
 
         settings.ShouldBeOfType<PostgreSqlTableLockSettings>().LockTimeout.ShouldBe(TimeSpan.FromSeconds(42));
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithLockTimeout_ShouldThrow_WhenTimeoutIsLowerOrEqualToZero(int seconds)
-    {
-        PostgreSqlTableLockSettingsBuilder builder = new("my-lock", "connection-string");
-
-        Action act = () => builder.WithLockTimeout(TimeSpan.FromSeconds(seconds));
-
-        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("lockTimeout");
     }
 
     [Fact]

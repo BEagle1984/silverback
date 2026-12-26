@@ -87,6 +87,12 @@ public abstract record ProducerEndpointConfiguration : EndpointConfiguration
     /// </summary>
     internal Type MessageType { get; init; } = typeof(object);
 
+    // The raw name of an endpoint with a dynamic topic can be just a generated placeholder
+    internal override string? NameForErrors =>
+        EndpointResolver is IDynamicProducerEndpointResolver && MessageType != null && MessageType != typeof(object)
+            ? $"{base.NameForErrors} for {MessageType.Name}"
+            : base.NameForErrors;
+
     /// <inheritdoc cref="EndpointConfiguration.ValidateCore" />
     protected override void ValidateCore()
     {

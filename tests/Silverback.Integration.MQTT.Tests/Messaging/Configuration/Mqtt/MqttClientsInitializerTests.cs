@@ -67,6 +67,115 @@ public class MqttClientsInitializerTests
     }
 
     [Fact]
+    public async Task Initialize_ShouldThrowNamingClientAndEndpoints_WhenConfigurationIsNotValid()
+    {
+        IServiceProvider serviceProvider = GetServiceProvider(clients => clients
+            .ConnectViaTcp("test")
+            .AddClient(
+                "client1",
+                client => client
+                    .Consume(endpoint => endpoint.ConsumeFrom("topic1"))
+                    .Produce<TestEventOne>("friendly", endpoint => endpoint.ProduceTo("topic2"))
+                    .LimitBackpressure(0)));
+
+        BrokerConfigurationException exception = await Should.ThrowAsync<BrokerConfigurationException>(async () =>
+            await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InitializeAllAsync());
+
+        exception.Message.ShouldBe(
+            "Invalid configuration for client 'client1' (endpoints: friendly (topic2), topic1). " +
+            "BackpressureLimit must be greater than or equal to 1.");
+    }
+
+    // An exception thrown by the shared builder would only be logged, and the clients wouldn't be created
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("keep alive")]
+    [InlineData("topic alias")]
+    [InlineData("packet size")]
+    [InlineData("unacknowledged publications")]
+    [InlineData("session expiration")]
+    public async Task Initialize_ShouldThrow_WhenSharedSettingIsNotValid(string setting)
+    {
+        IServiceProvider serviceProvider = GetServiceProvider(clients => _ = setting switch
+        {
+            "timeout" => AddClient(clients).WithTimeout(TimeSpan.FromSeconds(-1)),
+            "keep alive" => AddClient(clients).SendKeepAlive(TimeSpan.FromSeconds(-1)),
+            "topic alias" => AddClient(clients).LimitTopicAlias(-1),
+            "packet size" => AddClient(clients).LimitPacketSize(-1),
+            "unacknowledged publications" => AddClient(clients).LimitUnacknowledgedPublications(-1),
+            _ => AddClient(clients).WithSessionExpiration(TimeSpan.FromSeconds(-1))
+        });
+
+        await Should.ThrowAsync<BrokerConfigurationException>(async () =>
+            await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InitializeAllAsync());
+
+        static MqttClientsConfigurationBuilder AddClient(MqttClientsConfigurationBuilder clients) => clients
+            .ConnectViaTcp("test")
+            .AddClient("client1", client => client.Consume(endpoint => endpoint.ConsumeFrom("topic1")));
+    }
+
+    [Fact]
+    public async Task Initialize_ShouldThrowNamingSharedConfiguration_WhenSharedLimitIsOutOfRange()
+    {
+        IServiceProvider serviceProvider = GetServiceProvider(clients => clients
+            .ConnectViaTcp("test")
+            .LimitPacketSize(0)
+            .AddClient("client1", client => client.Consume(endpoint => endpoint.ConsumeFrom("topic1"))));
+
+        BrokerConfigurationException exception = await Should.ThrowAsync<BrokerConfigurationException>(async () =>
+            await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InitializeAllAsync());
+
+        exception.Message.ShouldBe(
+            "Invalid configuration shared by the MQTT clients. " +
+            "The value must be between 1 and 4294967295. (Parameter 'maximumPacketSize')");
+        exception.InnerException.ShouldBeOfType<ArgumentOutOfRangeException>();
+    }
+
+    [Theory]
+    [InlineData("scheme", "Unexpected scheme in uri.")]
+    [InlineData("relative uri", "The URI must be absolute. (Parameter 'serverUri')")]
+    [InlineData("web socket", "Value cannot be empty. (Parameter 'uri')")]
+    [InlineData("last will topic", "Value cannot be empty. (Parameter 'topic')")]
+    public async Task Initialize_ShouldThrowNamingSharedConfiguration_WhenSharedArgumentIsNotValid(string setting, string expectedMessage)
+    {
+        IServiceProvider serviceProvider = GetServiceProvider(clients =>
+        {
+            clients
+                .ConnectViaTcp("test")
+                .AddClient("client1", client => client.Consume(endpoint => endpoint.ConsumeFrom("topic1")));
+
+            _ = setting switch
+            {
+                "scheme" => clients.ConnectTo("http://test:1883"),
+                "relative uri" => clients.ConnectTo(new Uri("test", UriKind.RelativeOrAbsolute)),
+                "web socket" => clients.ConnectViaWebSocket(""),
+                _ => clients.SendLastWillMessage<TestEventOne>(lastWill => lastWill.ProduceTo(""))
+            };
+        });
+
+        BrokerConfigurationException exception = await Should.ThrowAsync<BrokerConfigurationException>(async () =>
+            await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InitializeAllAsync());
+
+        exception.Message.ShouldBe($"Invalid configuration shared by the MQTT clients. {expectedMessage}");
+        exception.InnerException.ShouldBeOfType<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task Initialize_ShouldThrowOriginalException_WhenSharedActionThrowsOtherThanArgumentException()
+    {
+        InvalidOperationException originalException = new("test");
+        IServiceProvider serviceProvider = GetServiceProvider(clients => clients
+            .ConnectViaTcp("test")
+            .SendLastWillMessage<TestEventOne>(_ => throw originalException)
+            .AddClient("client1", client => client.Consume(endpoint => endpoint.ConsumeFrom("topic1"))));
+
+        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(async () =>
+            await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InitializeAllAsync());
+
+        exception.ShouldBeSameAs(originalException);
+    }
+
+    [Fact]
     public async Task Initialize_ShouldThrow_WhenCustomSequenceReaderHandlesRawMessages()
     {
         IServiceProvider serviceProvider = GetServiceProvider(

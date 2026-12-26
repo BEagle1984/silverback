@@ -63,6 +63,9 @@ public abstract record EndpointConfiguration
     /// </summary>
     public virtual MessageValidationMode MessageValidationMode { get; init; } = MessageValidationMode.LogWarning;
 
+    // The raw name is empty when the topic isn't set
+    internal virtual string? NameForErrors => string.IsNullOrEmpty(RawName) ? FriendlyName : DisplayName;
+
     /// <summary>
     ///     Validates the endpoint configuration and throws an <see cref="BrokerConfigurationException" /> if not valid.
     /// </summary>
@@ -71,7 +74,14 @@ public abstract record EndpointConfiguration
     /// </exception>
     public void Validate()
     {
-        ValidateCore();
+        try
+        {
+            ValidateCore();
+        }
+        catch (BrokerConfigurationException ex) when (NameForErrors is { Length: > 0 } endpointName)
+        {
+            throw new BrokerConfigurationException($"Invalid configuration for endpoint '{endpointName}'. {ex.Message}", ex);
+        }
 
         if (string.IsNullOrEmpty(RawName))
             throw new BrokerConfigurationException($"{nameof(RawName)} is null or empty. There could be an error in the endpoint implementation.");

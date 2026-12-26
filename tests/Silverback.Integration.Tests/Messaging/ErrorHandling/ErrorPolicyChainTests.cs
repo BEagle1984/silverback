@@ -11,6 +11,7 @@ using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Messages;
 using Silverback.Tests.Integration.TestTypes;
@@ -34,6 +35,44 @@ public class ErrorPolicyChainTests
             .WithConnectionToMessageBroker();
 
         _serviceProvider = services.BuildServiceProvider();
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    public void Validate_ShouldValidateEachPolicy(int maxFailedAttempts, bool isValid)
+    {
+        ErrorPolicyChain chain = new(
+            new RetryErrorPolicy { MaxFailedAttempts = 1 },
+            new TestErrorPolicy { MaxFailedAttempts = maxFailedAttempts });
+
+        Action act = chain.Validate;
+
+        if (isValid)
+        {
+            act.ShouldNotThrow();
+        }
+        else
+        {
+            act.ShouldThrow<BrokerConfigurationException>().Message
+                .ShouldBe("TestErrorPolicy.MaxFailedAttempts must be greater than or equal to 1.");
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Validate_ShouldThrow_WhenChainWithInvalidMaxFailedAttemptsIsAlreadyBuilt(int maxFailedAttempts)
+    {
+        ErrorPolicyChain chain = new(
+            new RetryErrorPolicy { MaxFailedAttempts = 3 },
+            new TestErrorPolicy { MaxFailedAttempts = maxFailedAttempts });
+        chain.Build(_serviceProvider);
+
+        Action act = chain.Validate;
+
+        act.ShouldThrow<BrokerConfigurationException>().Message
+            .ShouldBe("TestErrorPolicy.MaxFailedAttempts must be greater than or equal to 1.");
     }
 
     [Theory]
@@ -177,6 +216,26 @@ public class ErrorPolicyChainTests
 
         TestErrorPolicy testErrorPolicy = policies[1].ShouldBeOfType<TestErrorPolicy>();
         testErrorPolicy.Applied.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void Build_ShouldCapStackedMaxFailedAttempts_WhenSumOverflows()
+    {
+        ErrorPolicyBase[] policies =
+        [
+            new RetryErrorPolicy { MaxFailedAttempts = 2 },
+            new RetryErrorPolicy { MaxFailedAttempts = int.MaxValue },
+            new SkipMessageErrorPolicy { MaxFailedAttempts = 1 }
+        ];
+        ErrorPolicyChain errorPolicyChain = new(policies);
+
+        errorPolicyChain.Build(_serviceProvider);
+
+        policies.Select(policy => policy.MaxFailedAttempts).ShouldBe([2, int.MaxValue, int.MaxValue]);
+
+        // The same chain is validated again when it's shared with another host
+        Action act = errorPolicyChain.Validate;
+        act.ShouldNotThrow();
     }
 
     [Fact]

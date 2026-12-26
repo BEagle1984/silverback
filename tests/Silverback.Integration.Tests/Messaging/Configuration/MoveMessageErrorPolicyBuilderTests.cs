@@ -168,18 +168,6 @@ public class MoveMessageErrorPolicyBuilderTests
         policy.MaxFailedAttempts.ShouldBe(value);
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithMaxRetries_ShouldThrow_WhenRetriesIsLowerThanOne(int value)
-    {
-        MoveMessageErrorPolicyBuilder builder = new("topic1");
-
-        Action act = () => builder.WithMaxRetries(value);
-
-        act.ShouldThrow<ArgumentOutOfRangeException>();
-    }
-
     [Fact]
     public void Transform_ShouldSetTransformAction()
     {

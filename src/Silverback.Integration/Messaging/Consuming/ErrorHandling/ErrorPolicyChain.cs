@@ -7,6 +7,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Silverback.Configuration;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Util;
@@ -16,7 +17,7 @@ namespace Silverback.Messaging.Consuming.ErrorHandling;
 /// <summary>
 ///     A chain of error policies to be sequentially applied.
 /// </summary>
-public class ErrorPolicyChain : IErrorPolicy
+public class ErrorPolicyChain : IErrorPolicy, IValidatableSettings
 {
     private bool _failedAttemptsStacked;
 
@@ -54,6 +55,9 @@ public class ErrorPolicyChain : IErrorPolicy
                 .Cast<ErrorPolicyImplementation>(),
             serviceProvider.GetRequiredService<ISilverbackLogger<ErrorPolicyChain>>());
 
+    /// <inheritdoc cref="IValidatableSettings.Validate" />
+    public void Validate() => Policies.ForEach(policy => policy.Validate());
+
     private IReadOnlyCollection<ErrorPolicyBase> StackMaxFailedAttempts(IReadOnlyCollection<ErrorPolicyBase> policies)
     {
         if (_failedAttemptsStacked)
@@ -62,10 +66,11 @@ public class ErrorPolicyChain : IErrorPolicy
         int totalAttempts = 0;
         foreach (ErrorPolicyBase policy in policies)
         {
+            // An invalid value is left as it is, for the validation to find it
             if (policy.MaxFailedAttempts is null or <= 0)
                 continue;
 
-            totalAttempts += policy.MaxFailedAttempts.Value;
+            totalAttempts = (int)Math.Min((long)totalAttempts + policy.MaxFailedAttempts.Value, int.MaxValue);
             policy.MaxFailedAttempts = totalAttempts;
         }
 

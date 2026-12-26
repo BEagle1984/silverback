@@ -166,18 +166,6 @@ public class RetryErrorPolicyBuilderTests
         policy.InitialDelay.ShouldBe(TimeSpan.FromMinutes(42));
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithInterval_ShouldThrow_WhenIntervalIsLowerOrEqualToZero(int value)
-    {
-        RetryErrorPolicyBuilder builder = new();
-
-        Action act = () => builder.WithInterval(TimeSpan.FromMinutes(value));
-
-        act.ShouldThrow<ArgumentOutOfRangeException>();
-    }
-
     [Fact]
     public void WithIncrementalDelay_ShouldSetInitialDelayAndIncrement()
     {
@@ -204,42 +192,6 @@ public class RetryErrorPolicyBuilderTests
         policy.DelayIncrement.ShouldBe(TimeSpan.FromDays(42));
         policy.DelayFactor.ShouldBe(1.0);
         policy.MaxDelay.ShouldBe(TimeSpan.FromHours(42));
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithIncrementalDelay_ShouldThrow_WhenInitialDelayIsLowerOrEqualToZero(int value)
-    {
-        RetryErrorPolicyBuilder builder = new();
-
-        Action act = () => builder.WithIncrementalDelay(TimeSpan.FromMinutes(value), TimeSpan.MaxValue);
-
-        act.ShouldThrow<ArgumentOutOfRangeException>();
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithIncrementalDelay_ShouldThrow_WhenDelayIncrementIsLowerOrEqualToZero(int value)
-    {
-        RetryErrorPolicyBuilder builder = new();
-
-        Action act = () => builder.WithIncrementalDelay(TimeSpan.MaxValue, TimeSpan.FromMinutes(value));
-
-        act.ShouldThrow<ArgumentOutOfRangeException>();
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithIncrementalDelay_ShouldThrow_WhenMaxDelayIsLowerOrEqualToZero(int value)
-    {
-        RetryErrorPolicyBuilder builder = new();
-
-        Action act = () => builder.WithIncrementalDelay(TimeSpan.MaxValue, TimeSpan.FromMinutes(42), TimeSpan.FromMinutes(value));
-
-        act.ShouldThrow<ArgumentOutOfRangeException>();
     }
 
     [Fact]
@@ -270,30 +222,6 @@ public class RetryErrorPolicyBuilderTests
         policy.MaxDelay.ShouldBe(TimeSpan.FromHours(42));
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithExponentialDelay_ShouldThrow_WhenInitialDelayIsLowerOrEqualToZero(int value)
-    {
-        RetryErrorPolicyBuilder builder = new();
-
-        Action act = () => builder.WithExponentialDelay(TimeSpan.FromMinutes(value), 2.0);
-
-        act.ShouldThrow<ArgumentOutOfRangeException>();
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithExponentialDelay_ShouldThrow_WhenDelayFactorIsLowerOrEqualToZero(int value)
-    {
-        RetryErrorPolicyBuilder builder = new();
-
-        Action act = () => builder.WithExponentialDelay(TimeSpan.FromMinutes(42), value);
-
-        act.ShouldThrow<ArgumentOutOfRangeException>();
-    }
-
     [Fact]
     public void WithMaxRetries_ShouldSetMaxFailedAttempts()
     {
@@ -303,17 +231,5 @@ public class RetryErrorPolicyBuilderTests
 
         RetryErrorPolicy policy = (RetryErrorPolicy)builder.Build();
         policy.MaxFailedAttempts.ShouldBe(42);
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithMaxRetries_ShouldThrow_WhenRetriesIsLowerThanOne(int value)
-    {
-        RetryErrorPolicyBuilder builder = new();
-
-        Action act = () => builder.WithMaxRetries(value);
-
-        act.ShouldThrow<ArgumentOutOfRangeException>();
     }
 }

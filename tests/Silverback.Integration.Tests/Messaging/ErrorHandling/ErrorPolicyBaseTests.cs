@@ -11,6 +11,7 @@ using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
@@ -98,6 +99,28 @@ public class ErrorPolicyBaseTests
                 false
             }
         };
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    [InlineData(-1, false)]
+    public void Validate_ShouldValidateMaxFailedAttempts(int? maxFailedAttempts, bool isValid)
+    {
+        TestErrorPolicy policy = new() { MaxFailedAttempts = maxFailedAttempts };
+
+        Action act = policy.Validate;
+
+        if (isValid)
+        {
+            act.ShouldNotThrow();
+        }
+        else
+        {
+            act.ShouldThrow<BrokerConfigurationException>().Message
+                .ShouldBe("TestErrorPolicy.MaxFailedAttempts must be greater than or equal to 1.");
+        }
+    }
 
     [Theory]
     [MemberData(nameof(IncludedExceptions_TestData))]

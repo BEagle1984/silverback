@@ -124,9 +124,6 @@ public abstract partial class ConsumerEndpointConfigurationBuilder<TMessage, TCo
     /// </returns>
     public TBuilder EnableBatchProcessing(int batchSize, TimeSpan? maxWaitTime = null)
     {
-        if (batchSize < 1)
-            throw new ArgumentOutOfRangeException(nameof(batchSize), batchSize, "batchSize must be greater than or equal to 1.");
-
         _batchSize = batchSize;
         _batchMaxWaitTime = maxWaitTime;
 

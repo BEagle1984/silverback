@@ -82,7 +82,7 @@ public class MqttConsumerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         Exception exception = act.ShouldThrow<BrokerConfigurationException>();
-        exception.Message.ShouldBe("At least one topic is required.");
+        exception.Message.ShouldEndWith("At least one topic is required.");
     }
 
     [Fact]
@@ -96,7 +96,7 @@ public class MqttConsumerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         Exception exception = act.ShouldThrow<BrokerConfigurationException>();
-        exception.Message.ShouldBe("At least one topic is required.");
+        exception.Message.ShouldEndWith("At least one topic is required.");
     }
 
     [Theory]
@@ -112,7 +112,7 @@ public class MqttConsumerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         Exception exception = act.ShouldThrow<BrokerConfigurationException>();
-        exception.Message.ShouldBe("Topics cannot contain a null or empty topic name.");
+        exception.Message.ShouldEndWith("Topics cannot contain a null or empty topic name.");
     }
 
     [Theory]
@@ -158,7 +158,7 @@ public class MqttConsumerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         Exception exception = act.ShouldThrow<BrokerConfigurationException>();
-        exception.Message.ShouldBe(
+        exception.Message.ShouldEndWith(
             $"The topic filter '{topic}' is not valid. " +
             "The wildcards '+' and '#' must occupy an entire level and '#' must be the last level.");
     }
@@ -179,7 +179,7 @@ public class MqttConsumerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         Exception exception = act.ShouldThrow<BrokerConfigurationException>();
-        exception.Message.ShouldBe(
+        exception.Message.ShouldEndWith(
             $"The shared subscription '{topic}' is not valid. " +
             "The expected format is '$share/{ShareName}/{TopicFilter}', with a share name without wildcards.");
     }

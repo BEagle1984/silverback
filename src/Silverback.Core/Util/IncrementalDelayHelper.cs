@@ -12,7 +12,16 @@ internal static class IncrementalDelayHelper
     public static TimeSpan Compute(int failedAttempts, TimeSpan initialDelay, TimeSpan delayIncrement, double delayFactor, TimeSpan? maxDelay)
     {
         int previousRetries = Math.Max(failedAttempts - 1, 0);
-        TimeSpan delay = (initialDelay + (previousRetries * delayIncrement)) * Math.Pow(delayFactor, previousRetries);
-        return delay > maxDelay ? maxDelay.Value : delay;
+        double baseTicks = initialDelay.Ticks + ((double)previousRetries * delayIncrement.Ticks);
+
+        // The factor can grow to infinity, and zero multiplied by infinity is not a number
+        if (baseTicks <= 0)
+            return TimeSpan.Zero;
+
+        double ticks = Math.Round(baseTicks * Math.Pow(delayFactor, previousRetries));
+        TimeSpan limit = maxDelay ?? TimeSpan.MaxValue;
+
+        // Compared before the conversion, since the ticks can exceed the range of a TimeSpan
+        return ticks >= limit.Ticks ? limit : TimeSpan.FromTicks((long)ticks);
     }
 }

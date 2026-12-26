@@ -101,18 +101,6 @@ public partial class ConsumerEndpointConfigurationBuilderTests
         endpoint.Batch!.MaxWaitTime.ShouldBe(TimeSpan.FromMinutes(42));
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    public void EnableBatchProcessing_ShouldThrow_WhenBatchSizeIsOutOfRange(int size)
-    {
-        TestConsumerEndpointConfigurationBuilder<object> builder = new(Substitute.For<IServiceProvider>());
-
-        Action act = () => builder.EnableBatchProcessing(size).Build();
-
-        act.ShouldThrow<ArgumentOutOfRangeException>();
-    }
-
     [Fact]
     public void WithChunkTimeout_ShouldSetChunkTimeout()
     {

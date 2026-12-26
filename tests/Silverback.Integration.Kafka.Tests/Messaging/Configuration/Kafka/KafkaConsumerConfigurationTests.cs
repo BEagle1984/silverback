@@ -548,6 +548,41 @@ public class KafkaConsumerConfigurationTests
         }
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void Validate_ShouldThrow_WhenPollingTimeoutIsNotPositive(int ticks)
+    {
+        KafkaConsumerConfiguration configuration = GetValidConfiguration() with
+        {
+            PollingTimeout = TimeSpan.FromTicks(ticks)
+        };
+
+        Action act = configuration.Validate;
+
+        act.ShouldThrow<BrokerConfigurationException>().Message.ShouldBe("PollingTimeout must be greater than zero.");
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    [InlineData(-1, false)]
+    public void Validate_ShouldValidateStallDetectionThreshold(int? ticks, bool isValid)
+    {
+        KafkaConsumerConfiguration configuration = GetValidConfiguration() with
+        {
+            StallDetectionThreshold = ticks == null ? null : TimeSpan.FromTicks(ticks.Value)
+        };
+
+        Action act = configuration.Validate;
+
+        if (isValid)
+            act.ShouldNotThrow();
+        else
+            act.ShouldThrow<BrokerConfigurationException>().Message.ShouldBe("StallDetectionThreshold must be greater than zero.");
+    }
+
     [Fact]
     public void Validate_ShouldThrow_WhenProcessingPartitionsTogetherWithBatchAndNoBatch()
     {

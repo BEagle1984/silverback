@@ -6,6 +6,7 @@ using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Producing.EndpointResolvers;
+using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Tests.Types;
 using Xunit;
 
@@ -47,5 +48,23 @@ public class EndpointConfigurationTests
 
         Exception exception = act.ShouldThrow<BrokerConfigurationException>();
         exception.Message.ShouldBe("RawName is null or empty. There could be an error in the endpoint implementation.");
+    }
+
+    [Theory]
+    [InlineData("topic", null, "Invalid configuration for endpoint 'topic'. Chunk.Timeout must be greater than zero.")]
+    [InlineData("topic", "friendly", "Invalid configuration for endpoint 'friendly (topic)'. Chunk.Timeout must be greater than zero.")]
+    [InlineData("", "friendly", "Invalid configuration for endpoint 'friendly'. Chunk.Timeout must be greater than zero.")]
+    [InlineData("", null, "Chunk.Timeout must be greater than zero.")]
+    public void Validate_ShouldThrowNamingEndpoint(string rawName, string? friendlyName, string expectedMessage)
+    {
+        TestConsumerEndpointConfiguration configuration = new(rawName)
+        {
+            FriendlyName = friendlyName,
+            Chunk = new ConsumerChunkSettings { Timeout = TimeSpan.Zero }
+        };
+
+        Action act = configuration.Validate;
+
+        act.ShouldThrow<BrokerConfigurationException>().Message.ShouldBe(expectedMessage);
     }
 }

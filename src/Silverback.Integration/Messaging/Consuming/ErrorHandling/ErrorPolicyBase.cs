@@ -3,6 +3,8 @@
 
 using System;
 using System.Collections.Generic;
+using Silverback.Configuration;
+using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Messages;
 
 namespace Silverback.Messaging.Consuming.ErrorHandling;
@@ -10,7 +12,7 @@ namespace Silverback.Messaging.Consuming.ErrorHandling;
 /// <summary>
 ///     Builds the error policy.
 /// </summary>
-public abstract record ErrorPolicyBase : IErrorPolicy
+public abstract record ErrorPolicyBase : IErrorPolicy, IValidatableSettings
 {
     /// <summary>
     ///     Gets the collection of exception types this policy doesn't have to be applied to.
@@ -39,6 +41,13 @@ public abstract record ErrorPolicyBase : IErrorPolicy
 
     /// <inheritdoc cref="IErrorPolicy.Build" />
     public IErrorPolicyImplementation Build(IServiceProvider serviceProvider) => BuildCore(serviceProvider);
+
+    /// <inheritdoc cref="IValidatableSettings.Validate" />
+    public virtual void Validate()
+    {
+        if (MaxFailedAttempts < 1)
+            throw new BrokerConfigurationException($"{GetType().Name}.{nameof(MaxFailedAttempts)} must be greater than or equal to 1.");
+    }
 
     /// <inheritdoc cref="IErrorPolicy.Build" />
     protected abstract ErrorPolicyImplementation BuildCore(IServiceProvider serviceProvider);

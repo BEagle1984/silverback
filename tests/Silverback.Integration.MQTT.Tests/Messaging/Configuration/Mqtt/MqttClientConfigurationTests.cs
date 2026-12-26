@@ -491,6 +491,25 @@ public class MqttClientConfigurationTests
     }
 
     [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, true)]
+    [InlineData(-1, false)]
+    public void Validate_ShouldValidateKeepAlivePeriod(int seconds, bool isValid)
+    {
+        MqttClientConfiguration configuration = GetValidConfiguration() with
+        {
+            KeepAlivePeriod = TimeSpan.FromSeconds(seconds)
+        };
+
+        Action act = configuration.Validate;
+
+        if (isValid)
+            act.ShouldNotThrow();
+        else
+            act.ShouldThrow<BrokerConfigurationException>().Message.ShouldBe("KeepAlivePeriod must be greater than or equal to zero.");
+    }
+
+    [Theory]
     [InlineData(MqttQualityOfServiceLevel.AtMostOnce, null)]
     [InlineData(MqttQualityOfServiceLevel.AtLeastOnce, 1)]
     [InlineData(MqttQualityOfServiceLevel.ExactlyOnce, 1)]

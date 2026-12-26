@@ -51,27 +51,13 @@ public class PostgreSqlKafkaOffsetStoreSettingsBuilderTests
         settings.ShouldBeOfType<PostgreSqlKafkaOffsetStoreSettings>().CreateTableTimeout.ShouldBe(TimeSpan.FromSeconds(40));
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithDbCommandTimeout_ShouldThrow_WhenTimeoutIsLowerOrEqualToZero(int seconds)
+    [Fact]
+    public void Build_ShouldThrow_WhenSettingsAreNotValid()
     {
         PostgreSqlKafkaOffsetStoreSettingsBuilder builder = new("connection-string");
 
-        Action act = () => builder.WithDbCommandTimeout(TimeSpan.FromSeconds(seconds));
+        Action act = () => builder.WithDbCommandTimeout(TimeSpan.Zero).Build();
 
-        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("dbCommandTimeout");
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-42)]
-    public void WithCreateTableTimeout_ShouldThrow_WhenTimeoutIsLowerOrEqualToZero(int seconds)
-    {
-        PostgreSqlKafkaOffsetStoreSettingsBuilder builder = new("connection-string");
-
-        Action act = () => builder.WithCreateTableTimeout(TimeSpan.FromSeconds(seconds));
-
-        act.ShouldThrow<ArgumentOutOfRangeException>().ParamName.ShouldBe("createTableTimeout");
+        act.ShouldThrow<SilverbackConfigurationException>().Message.ShouldBe("DbCommandTimeout must be greater than zero.");
     }
 }

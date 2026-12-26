@@ -241,7 +241,7 @@ public class OutboxWorkerService : RecurringDistributedBackgroundService
                 Settings.RetryDelayFactor,
                 Settings.MaxRetryDelay);
 
-            // Stop counting once the max delay is reached, not to overflow the computation while the messages keep failing
+            // Stop counting once the max delay is reached, to keep that delay while the messages keep failing, whatever the factor
             if (_failedAttempts < MaxCountedFailedAttempts && (Settings.MaxRetryDelay == null || retryDelay < Settings.MaxRetryDelay.Value))
                 _failedAttempts++;
 

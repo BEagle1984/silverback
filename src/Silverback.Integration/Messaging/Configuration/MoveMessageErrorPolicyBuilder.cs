@@ -45,7 +45,7 @@ public class MoveMessageErrorPolicyBuilder : ErrorPolicyBaseBuilder<MoveMessageE
     /// </returns>
     public MoveMessageErrorPolicyBuilder WithMaxRetries(int retries)
     {
-        _maxFailedAttempts = Check.GreaterOrEqualTo(retries, 1);
+        _maxFailedAttempts = retries;
         return this;
     }
 

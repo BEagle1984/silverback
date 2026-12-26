@@ -234,7 +234,7 @@ public class KafkaConsumerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         Exception exception = act.ShouldThrow<BrokerConfigurationException>();
-        exception.Message.ShouldBe(
+        exception.Message.ShouldEndWith(
             "Cannot mix Partition.Any with specific partitions. Use Partition.Any for all topics, or specific partitions for all topics.");
     }
 
@@ -287,7 +287,7 @@ public class KafkaConsumerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         Exception exception = act.ShouldThrow<BrokerConfigurationException>();
-        exception.Message.ShouldStartWith("Cannot assign the partitions of the topic pattern '^topic-[a-z]+$'.");
+        exception.Message.ShouldContain("Cannot assign the partitions of the topic pattern '^topic-[a-z]+$'.");
     }
 
     [Fact]
@@ -306,7 +306,7 @@ public class KafkaConsumerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         Exception exception = act.ShouldThrow<BrokerConfigurationException>();
-        exception.Message.ShouldStartWith("Cannot assign the partitions of the topic pattern '^topic-[a-z]+$'.");
+        exception.Message.ShouldContain("Cannot assign the partitions of the topic pattern '^topic-[a-z]+$'.");
     }
 
     [Fact]
@@ -323,8 +323,8 @@ public class KafkaConsumerEndpointConfigurationTests
         Action act = configuration.Validate;
 
         Exception exception = act.ShouldThrow<BrokerConfigurationException>();
-        exception.Message.ShouldBe("The topic pattern '^topic-[a-z' is not a valid regular expression.");
-        exception.InnerException.ShouldBeAssignableTo<ArgumentException>();
+        exception.Message.ShouldEndWith("The topic pattern '^topic-[a-z' is not a valid regular expression.");
+        exception.GetBaseException().ShouldBeAssignableTo<ArgumentException>();
     }
 
     [Fact]
