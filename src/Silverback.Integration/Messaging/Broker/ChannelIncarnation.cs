@@ -41,11 +41,15 @@ internal sealed class ChannelIncarnation
     {
     }
 
-    public ChannelIncarnation(IConsumer consumer, CancellationToken processingToken)
+    public ChannelIncarnation(
+        IConsumer consumer,
+        CancellationToken processingToken,
+        CancellationTokenSource? subscribersTokenSource = null)
     {
         _consumer = Check.NotNull(consumer);
         _requestHandler = consumer as IConsumerRequestHandler;
         _processingToken = processingToken;
+        SubscribersTokenSource = subscribersTokenSource;
     }
 
     /// <summary>
@@ -98,6 +102,23 @@ internal sealed class ChannelIncarnation
     ///     endpoint.
     /// </summary>
     public bool IsEndedByRollback { get; set; }
+
+    /// <summary>
+    ///     Gets a value indicating whether the reading was moved to another position while the incarnation was alive (see
+    ///     <see cref="NotifyRepositioned" />).
+    /// </summary>
+    public bool IsRepositioned { get; private set; }
+
+    /// <summary>
+    ///     Gets the source of the token passed to the subscribers of this incarnation, or <c>null</c> if they get the one of the consumer
+    ///     (see <see cref="SubscribersCancellation" />). The incarnations of the same channel share it until it's canceled.
+    /// </summary>
+    public CancellationTokenSource? SubscribersTokenSource { get; }
+
+    /// <summary>
+    ///     Gets the token passed to the subscribers of this incarnation, or <c>null</c> if they get the one of the consumer.
+    /// </summary>
+    public CancellationToken? SubscribersToken => SubscribersTokenSource?.Token;
 
     /// <summary>
     ///     Gets or sets the <see cref="CancellationToken" /> that stops the reader of the channel. Set before the reader is started.
@@ -177,6 +198,14 @@ internal sealed class ChannelIncarnation
 
         return task;
     }
+
+    /// <summary>
+    ///     Marks the incarnation as repositioned: the sequences that aren't complete yet must not be completed and committed anymore, not
+    ///     even if their last message was received or their max wait time elapsed. Unlike the end of the reading alone (e.g. a stop), after
+    ///     which the subscriber can still complete the sequence that it received entirely. Must be called before the reading and the
+    ///     subscribers are canceled.
+    /// </summary>
+    public void NotifyRepositioned() => IsRepositioned = true;
 
     /// <summary>
     ///     Interrupts the delays of the processing (e.g. of the retry policy), for the thread revoking the partitions not to wait for them.

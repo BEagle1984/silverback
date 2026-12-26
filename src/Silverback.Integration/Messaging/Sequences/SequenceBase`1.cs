@@ -764,9 +764,16 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
         try
         {
+            // Left pending, to be aborted with its incarnation: its messages must not be committed
+            if (Context.Incarnation.IsRepositioned)
+                return;
+
             await _streamProvider.CompleteAsync(cancellationToken).ConfigureAwait(false);
             await _addCancellationTokenSource.CancelAsync().ConfigureAwait(false);
-            _completeState = CompleteState.Complete;
+
+            // Again, since the completion of the streams waits for the message being pushed
+            if (!Context.Incarnation.IsRepositioned)
+                _completeState = CompleteState.Complete;
         }
         finally
         {
@@ -880,12 +887,15 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
             return false;
 
         // The subscribers may have returned without processing the messages, because their token was canceled or because the consumer is
-        // being stopped or reconnected (e.g. by the subscribers themselves), which cancels their token only later. The sequence is then
-        // rolled back, as when they throw the cancellation, instead of being committed. The unbounded sequence leaves it to the message
-        // being added.
-        if (reason == SequenceAbortReason.EnumerationAborted &&
-            CompletesTransactionOnAbort &&
-            (Context.StoppingToken.IsCancellationRequested || Context.Incarnation.IsStopRequested))
+        // being stopped, reconnected or repositioned (e.g. by the subscribers themselves), which cancels their token only later. The
+        // sequence is then rolled back, as when they throw the cancellation, instead of being committed. The unbounded sequence leaves it
+        // to the message being added. The sequence left pending because of the repositioning can also be found incomplete by the next
+        // message, if the reader isn't canceled yet.
+        if (CompletesTransactionOnAbort &&
+            (reason == SequenceAbortReason.EnumerationAborted &&
+             (Context.StoppingToken.IsCancellationRequested || Context.Incarnation.IsStopRequested) ||
+             reason is SequenceAbortReason.EnumerationAborted or SequenceAbortReason.IncompleteSequence &&
+             Context.Incarnation.IsRepositioned))
         {
             reason = SequenceAbortReason.ConsumerAborted;
         }

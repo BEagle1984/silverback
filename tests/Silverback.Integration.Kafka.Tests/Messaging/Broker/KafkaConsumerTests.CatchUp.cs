@@ -234,6 +234,7 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
     public async Task OnRecordReadAsync_ShouldNotCatchUpBeforeReplay_WhenPartitionIsSoughtToBeginningWhileLastRecordIsRead()
     {
         await using PipelineHarness harness = new(CatchUpMode.Disconnect);
@@ -247,12 +248,15 @@ public partial class KafkaConsumerTests
         // The commit of the first record would move the position again
         await PollHarness.WaitUntilAsync(() => harness.StoredOffset(0) == 1);
 
-        // No offset is known after seeking to the beginning: nothing is committed until the records are polled again
-        harness.Consumer.Seek(new TopicPartitionOffset(PipelineHarness.Partition0, Offset.Beginning));
+        // Nothing is committed anymore until the records are polled again
+        await Task.Run(() => harness.Consumer.Seek(new TopicPartitionOffset(PipelineHarness.Partition0, Offset.Beginning))).WaitAsync(Timeout);
+        await PollHarness.WaitUntilAsync(() => harness.Resumes.Contains(PipelineHarness.Partition0));
         gate.TrySetResult(true);
-        await harness.WaitUntilEndOfPartitionIsReadAsync(0, 2);
 
-        harness.Handled.Count.ShouldBe(2);
+        // The poll that was running during the restart returns no record
+        await harness.PollAsync(() => null);
+
+        harness.Handled.ShouldBe([(0, 0L)]);
         harness.IsPartitionCaughtUp(0).ShouldBeFalse();
 
         await harness.DeliverAsync((0, 0), (0, 1));
@@ -260,7 +264,7 @@ public partial class KafkaConsumerTests
         await harness.Disconnected.Task.WaitAsync(Timeout);
 
         harness.Seeks.ShouldBe([new TopicPartitionOffset(PipelineHarness.Partition0, Offset.Beginning)]);
-        harness.Handled.ShouldBe([(0, 0L), (0, 1L), (0, 0L), (0, 1L)]);
+        harness.Handled.ShouldBe([(0, 0L), (0, 0L), (0, 1L)]);
         harness.Errors.ShouldBeEmpty();
     }
 
@@ -320,7 +324,7 @@ public partial class KafkaConsumerTests
 
         // Paused again at its end, once the record is consumed again
         harness.Pauses.Last().ShouldBe(PipelineHarness.Partition0);
-        harness.CountPauses(PipelineHarness.Partition0).ShouldBe(interruption == "rollback" ? 3 : 2);
+        harness.CountPauses(PipelineHarness.Partition0).ShouldBe(2);
         harness.Handled.ShouldBe([(0, 0L), (0, 1L), (0, 1L)]);
         harness.StoredOffset(0).ShouldBe(1);
         harness.Errors.ShouldBeEmpty();
@@ -465,6 +469,7 @@ public partial class KafkaConsumerTests
             processing.Release.TrySetResult(true);
             await LifecycleHarness.WaitUntilAsync(() => !harness.Resumes.IsEmpty);
             harness.Consumer.Seek(ToOffset(0, 0));
+            await LifecycleHarness.WaitUntilAsync(() => harness.Resumes.Count == 2);
         }
         finally
         {

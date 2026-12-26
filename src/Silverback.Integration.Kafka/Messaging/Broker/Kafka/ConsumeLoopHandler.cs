@@ -166,9 +166,8 @@ internal sealed class ConsumeLoopHandler : IDisposable
     {
         try
         {
-            _consumer.PrepareToPoll();
-
-            ConsumeResult<byte[]?, byte[]?>? consumeResult = Consume(_consumer.Client, processingToken, cancellationToken);
+            ConsumeResult<byte[]?, byte[]?>? consumeResult =
+                _consumer.PrepareToPoll() ?? Consume(_consumer.Client, processingToken, cancellationToken);
 
             if (consumeResult == null)
                 return CheckConsumerStall(processingToken);

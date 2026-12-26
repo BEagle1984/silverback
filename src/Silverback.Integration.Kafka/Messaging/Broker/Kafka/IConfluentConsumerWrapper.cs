@@ -105,4 +105,19 @@ public interface IConfluentConsumerWrapper : IBrokerClient
     ///     A mapping from partition to the timestamp and offset of the first message with timestamp greater than or equal to the target timestamp.
     /// </returns>
     IReadOnlyList<TopicPartitionOffset> OffsetsForTimes(IEnumerable<TopicPartitionTimestamp> timestampsToSearch, TimeSpan timeout);
+
+    /// <summary>
+    ///     Gets the position of the specified partition, i.e. the offset following the last record returned by
+    ///     <see cref="Consume(TimeSpan)" />.
+    /// </summary>
+    /// <param name="topicPartition">
+    ///     The partition.
+    /// </param>
+    /// <returns>
+    ///     The position, or <see cref="Offset.Unset" /> if no record was returned since the partition was assigned or sought.
+    /// </returns>
+    /// <exception cref="InvalidOperationException">
+    ///     The consumer isn't connected.
+    /// </exception>
+    Offset GetPosition(TopicPartition topicPartition);
 }

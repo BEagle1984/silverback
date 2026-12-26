@@ -12,6 +12,7 @@ using Silverback.Configuration;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Configuration;
+using Silverback.Messaging.Publishing;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
 using Xunit;
 
@@ -131,15 +132,148 @@ public partial class BrokerClientCallbacksTests
         await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
     }
 
+    // Nothing is polled since the reconnection, except for the end of the partition
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PartitionEofCallback_ShouldNotBeInvokedAgain_WhenIdleConsumerIsRestarted(bool processTogether)
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        KafkaPartitionEofCallback callback = new();
+        ConcurrentQueue<string?> received = new();
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddProducer(producer => producer
+                    .Produce<TestEventOne>(endpoint => endpoint.ProduceTo(DefaultTopicName, 0)))
+                .AddConsumer(consumer =>
+                {
+                    consumer
+                        .WithGroupId(DefaultGroupId)
+                        .CommitOffsetEach(1)
+                        .EnablePartitionEof()
+                        .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName).OnError(policy => policy.Retry(1)));
+
+                    if (processTogether)
+                        consumer.ProcessAllPartitionsTogether();
+                }))
+            .AddSingletonBrokerClientCallback(callback)
+            .AddDelegateSubscriber<TestEventOne>(HandleMessage));
+
+        void HandleMessage(TestEventOne message)
+        {
+            received.Enqueue(message.ContentEventOne);
+
+            if (message.ContentEventOne == "3" && received.Count(content => content == "3") == 1)
+                throw new InvalidOperationException("Retry!");
+        }
+
+        IPublisher publisher = Host.ServiceProvider.GetRequiredService<IPublisher>();
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "1" });
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "2" });
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
+
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        await consumer.Client.DisconnectAsync().AsTask().WaitAsync(timeout);
+        int previousCount = callback.AllPartitionsEofCallbackCount;
+        await consumer.Client.ConnectAsync().AsTask().WaitAsync(timeout);
+        await AsyncTestingUtil.WaitAsync(() => callback.AllPartitionsEofCallbackCount > previousCount, timeout);
+
+        await consumer.StopAsync().AsTask().WaitAsync(timeout);
+        await consumer.StartAsync().AsTask().WaitAsync(timeout);
+        await AsyncTestingUtil.WaitAsync(() => consumer.StatusInfo.Status == ConsumerStatus.Consuming, TimeSpan.FromMilliseconds(500));
+
+        callback.AllPartitionsEofCallbackCount.ShouldBe(previousCount + 1);
+
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "3" });
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
+
+        received.ShouldBe(["1", "2", "3", "3"]);
+    }
+
+    // The message and the end of the partition following it are both polled while the previous message is still being processed
+    [Fact]
+    public async Task PartitionEofCallback_ShouldBeInvokedAfterMessage_WhenConsumerSeeksToEndWhileProcessing()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        ConcurrentQueue<string?> events = new();
+        KafkaPartitionEofCallback callback = new(() => events.Enqueue("end"));
+        TaskCompletionSource processingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseProcessing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddProducer(producer => producer
+                    .Produce<TestEventOne>(endpoint => endpoint.ProduceTo(DefaultTopicName, 0)))
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .CommitOffsetEach(1)
+                    .EnablePartitionEof()
+                    .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
+            .AddSingletonBrokerClientCallback(callback)
+            .AddDelegateSubscriber<TestEventOne>(HandleMessage));
+
+        async Task HandleMessage(TestEventOne message)
+        {
+            events.Enqueue(message.ContentEventOne);
+
+            if (message.ContentEventOne != "1")
+                return;
+
+            processingStarted.TrySetResult();
+            await releaseProcessing.Task.WaitAsync(timeout);
+        }
+
+        KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+        IPublisher publisher = Host.ServiceProvider.GetRequiredService<IPublisher>();
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "1" });
+        await processingStarted.Task.WaitAsync(timeout);
+
+        consumer.Seek(new TopicPartitionOffset(DefaultTopicName, 0, Offset.End));
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "2" });
+        await AsyncTestingUtil.WaitAsync(() => events.Contains("2"), TimeSpan.FromMilliseconds(200));
+        int previousCount = events.Count;
+        releaseProcessing.TrySetResult();
+
+        await AsyncTestingUtil.WaitAsync(() => events.Count > previousCount + 1, timeout);
+        events.Skip(previousCount).Take(2).ShouldBe(["2", "end"]);
+
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "3" });
+        await AsyncTestingUtil.WaitAsync(() => events.Contains("3"), timeout);
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
+
+        events.Where(name => name != "end").ShouldBe(["1", "2", "3"]);
+    }
+
     private sealed class KafkaPartitionEofCallback : IKafkaPartitionEofCallback
     {
+        private readonly Action? _onEndReached;
+
+        public KafkaPartitionEofCallback(Action? onEndReached = null)
+        {
+            _onEndReached = onEndReached;
+        }
+
         public int AllPartitionsEofCallbackCount => PartitionEofCallbacksDictionary.Sum(pair => pair.Value);
 
         private ConcurrentDictionary<TopicPartition, int> PartitionEofCallbacksDictionary { get; } = new();
 
         public bool Contains(TopicPartition topicPartition) => PartitionEofCallbacksDictionary.ContainsKey(topicPartition);
 
-        public void OnEndOfTopicPartitionReached(TopicPartition topicPartition, IKafkaConsumer consumer) =>
+        public void OnEndOfTopicPartitionReached(TopicPartition topicPartition, IKafkaConsumer consumer)
+        {
             PartitionEofCallbacksDictionary.AddOrUpdate(topicPartition, 1, (_, value) => value + 1);
+            _onEndReached?.Invoke();
+        }
     }
 }

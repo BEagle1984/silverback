@@ -1184,6 +1184,26 @@ public class ConfluentConsumerWrapperTests
     }
 
     [Fact]
+    public void GetPosition_ShouldThrow_WhenNotConnected()
+    {
+        ConfluentConsumerWrapper consumer = GetConsumer();
+
+        Action act = () => consumer.GetPosition(new TopicPartition("topic", 0));
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The consumer is not connected.");
+    }
+
+    [Fact]
+    public async Task GetPosition_ShouldReturnConfluentConsumerPosition()
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
+        TopicPartition topicPartition = new("topic", 0);
+        _confluentConsumer.Position(topicPartition).Returns(new Offset(42));
+
+        consumer.GetPosition(topicPartition).ShouldBe(new Offset(42));
+    }
+
+    [Fact]
     public async Task DisconnectAsync_ShouldPollWithPollingTimeout_WhenShorterThanLeaveGroupPollTimeout()
     {
         await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync(pollingTimeout: TimeSpan.FromMilliseconds(10));

@@ -190,6 +190,51 @@ public class OffsetsTrackerTests
         tracker.GetCommitOffsets().ShouldBe([new KafkaOffset("topic", 1, Offset.Unset)]);
     }
 
+    [Theory]
+    [InlineData(-1, -1)] // End
+    [InlineData(-2, -1001)] // Beginning
+    [InlineData(-1000, -1001)] // Stored
+    [InlineData(-1001, -1001)] // Unset
+    [InlineData(-2005, -1001)] // The fifth last one
+    public void TrackAssignedOffset_ShouldTrackUnknownPosition_WhenOffsetMustBeLookedUp(long offset, long trackedOffset)
+    {
+        OffsetsTracker tracker = new();
+        TopicPartition topicPartition = new("topic", 1);
+
+        tracker.TrackAssignedOffset(new TopicPartitionOffset(topicPartition, offset));
+
+        tracker.GetRollbackOffset(topicPartition).ShouldBe(new KafkaOffset(topicPartition, trackedOffset));
+
+        // Not the assigned offset, or the partition would be sought to it again
+        tracker.TrackOffset(new TopicPartitionOffset(topicPartition, 10));
+        tracker.TrackOffset(new TopicPartitionOffset(topicPartition, 11));
+
+        tracker.GetReplayOffset(topicPartition).ShouldBe(new KafkaOffset(topicPartition, 10));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-2)] // Beginning
+    public void IsPolled_ShouldReturnTrue_WhenRecordIsPolledSinceAssignment(long offset)
+    {
+        OffsetsTracker tracker = new();
+        TopicPartition topicPartition = new("topic", 1);
+
+        tracker.IsPolled(topicPartition).ShouldBeFalse();
+
+        tracker.TrackAssignedOffset(new TopicPartitionOffset(topicPartition, offset));
+
+        tracker.IsPolled(topicPartition).ShouldBeFalse();
+
+        tracker.TrackOffset(new TopicPartitionOffset(topicPartition, 0));
+
+        tracker.IsPolled(topicPartition).ShouldBeTrue();
+
+        tracker.TrackAssignedOffset(new TopicPartitionOffset(topicPartition, offset));
+
+        tracker.IsPolled(topicPartition).ShouldBeFalse();
+    }
+
     [Fact]
     public void GetNotPolledOffset_ShouldReturnAssignedOffset_WhenNoRecordIsPolled()
     {

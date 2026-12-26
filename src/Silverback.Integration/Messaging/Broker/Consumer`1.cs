@@ -41,12 +41,6 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     // callbacks of the broker).
     private readonly System.Threading.Lock _stateLock;
 
-    // Passed to the subscribers. It's canceled only once the reading is stopped, since they may finish as soon as it's canceled. The source is
-    // never disposed, since a disconnect doesn't wait for the stop in progress and may cancel it after the consumer was disposed.
-    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "Canceled after the disposal and holding no resources")]
-    [SuppressMessage("Blocker Bug", "S2930:\"IDisposables\" should be disposed", Justification = "Canceled after the disposal and holding no resources")]
-    private CancellationTokenSource _stoppingTokenSource = new();
-
     // Canceled, holding the state lock, as soon as a stop or a reconnection is requested, or together with the subscribers when the consumer
     // stops for another reason. Nothing must register a callback on it. Its token identifies the start, since every start gets a new one,
     // and can still be read after the consumer was disposed (e.g. by a late failure): the source is never disposed, since it holds no
@@ -186,6 +180,13 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     ///     Gets the processing token of the last start (see <see cref="IConsumerRequestHandler.ProcessingToken" />).
     /// </summary>
     private protected CancellationToken ProcessingToken => _processingTokenSource.Token;
+
+    /// <summary>
+    ///     Gets the tokens passed to the subscribers since the last start. A stop cancels them only once the reading is stopped, since the
+    ///     subscribers may finish as soon as they are canceled. A disconnect doesn't wait for the stop in progress and may cancel them after
+    ///     the consumer was disposed.
+    /// </summary>
+    private protected SubscribersCancellation SubscribersCancellation { get; private set; } = new();
 
     /// <inheritdoc cref="IConsumer.TriggerReconnectAsync" />
     public ValueTask TriggerReconnectAsync()
@@ -458,7 +459,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
             brokerMessageIdentifier);
         ConsumerPipelineContext context = new(envelope, this, sequenceStore, _behaviors, ServiceProvider)
         {
-            StoppingToken = _stoppingTokenSource.Token
+            StoppingToken = (sequenceStore as SequenceStore)?.Incarnation?.SubscribersToken ?? SubscribersCancellation.ConsumerToken
         };
 
         // The reading is stopped later: the message isn't acknowledged and is consumed again
@@ -682,13 +683,16 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
     private async ValueTask CancelSubscribersAsync()
     {
-        try
+        foreach (Task callbacks in SubscribersCancellation.CancelAll())
         {
-            await _stoppingTokenSource.CancelAsync().ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogConsumerStopError(this, ex);
+            try
+            {
+                await callbacks.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogConsumerStopError(this, ex);
+            }
         }
     }
 
@@ -711,7 +715,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
             // The previous sources aren't disposed, since the readers stopped without waiting can still read their tokens. The processing
             // token is replaced before setting IsStarting, for whoever sees the consumer as starting (e.g. a rebalance callback) not to get
             // the previous one.
-            _stoppingTokenSource = new CancellationTokenSource();
+            SubscribersCancellation = new SubscribersCancellation();
             _processingTokenSource = new CancellationTokenSource();
 
             IsStarting = true;

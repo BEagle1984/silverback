@@ -325,7 +325,7 @@ Mocked Kafka automatically overrides the auto-commit interval to **50 millisecon
 
 ### Topic Patterns
 
-The mocked Kafka supports the [pattern subscriptions](xref:kafka-subscription#subscribe-by-pattern), matching them as .NET regular expressions against the in-memory topics (requiring the pattern to match the entire topic name with the consumer group protocol, like the broker), and rebalances as soon as a matching topic is created, without waiting for a metadata refresh. Without committed offsets, the mocked consumers always start from the beginning of the partitions, regardless of the offset reset setting.
+The mocked Kafka supports the [pattern subscriptions](xref:kafka-subscription#subscribe-by-pattern), matching them as .NET regular expressions against the in-memory topics (requiring the pattern to match the entire topic name with the consumer group protocol, like the broker), and rebalances as soon as a matching topic is created, without waiting for a metadata refresh. Without committed offsets, the mocked consumers always start from the beginning of the partitions, regardless of the offset reset setting. An offset past the end of a partition, e.g. passed to `Seek`, isn't reset either: the consumer waits until the message at that offset is produced.
 
 `WaitUntilAllMessagesAreConsumedAsync` and `WaitUntilAllMessagesAreCommittedAsync` accept the name of an endpoint subscribing patterns, as well as a single topic matching them. The waits apply to whole topics: waiting for an endpoint subscribing a pattern also waits for the matching topics routed to other endpoints.
 

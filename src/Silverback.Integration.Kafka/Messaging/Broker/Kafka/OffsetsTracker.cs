@@ -108,12 +108,15 @@ public sealed class OffsetsTracker : IBrokerMessageIdentifiersTracker
     ///     offset is known.
     /// </summary>
     /// <param name="offset">
-    ///     The assigned offset, which can be a special one (e.g. <see cref="Offset.Unset" />).
+    ///     The assigned offset. The ones that the client has to look up (e.g. <see cref="Offset.Beginning" /> or the ones relative to the end
+    ///     of the partition) are tracked as <see cref="Offset.Unset" />, except for <see cref="Offset.End" />.
     /// </param>
     internal void TrackAssignedOffset(TopicPartitionOffset offset)
     {
         _commitOffsets[offset.TopicPartition] = new KafkaOffset(offset.TopicPartition, Offset.Unset);
-        _rollbackOffsets[offset.TopicPartition] = new KafkaOffset(offset);
+        _rollbackOffsets[offset.TopicPartition] = offset.Offset.Value >= 0 || offset.Offset == Offset.End
+            ? new KafkaOffset(offset)
+            : new KafkaOffset(offset.TopicPartition, Offset.Unset);
     }
 
     /// <summary>
@@ -126,6 +129,17 @@ public sealed class OffsetsTracker : IBrokerMessageIdentifiersTracker
     ///     The offset, or <c>null</c> if the partition isn't tracked.
     /// </returns>
     internal KafkaOffset? GetRollbackOffset(TopicPartition topicPartition) => _rollbackOffsets.GetValueOrDefault(topicPartition);
+
+    /// <summary>
+    ///     Returns a value indicating whether a record of the specified partition was polled since it was assigned or sought.
+    /// </summary>
+    /// <param name="topicPartition">
+    ///     The partition.
+    /// </param>
+    /// <returns>
+    ///     <c>true</c> if a record was polled, otherwise <c>false</c>.
+    /// </returns>
+    internal bool IsPolled(TopicPartition topicPartition) => _commitOffsets.GetValueOrDefault(topicPartition) is { IsSpecial: false };
 
     /// <summary>
     ///     Gets the offset assigned to the specified partition, if none of its records was polled yet.

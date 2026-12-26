@@ -55,29 +55,27 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // misses the partitions being assigned and still lists the ones being revoked.
     private readonly HashSet<TopicPartition> _assignedPartitions = [];
 
-    // The offsets sought by the channels started since the current Consume was called
+    // The offsets sought since the current Consume was called, either by the channels started in the meantime or by the user (see Seek)
     private readonly Dictionary<TopicPartition, TopicPartitionOffset> _restartOffsets = [];
 
-    // The partitions paused because their channel is ending, not to fetch the records that no channel can take, and not resumed yet: they
-    // are resumed when the next channel is started or when they are assigned again
-    private readonly HashSet<TopicPartition> _pausedPartitions = [];
+    // The results of the Consume that was running while their partition was sought to an offset that the client looks up in the background,
+    // until a channel can take them. They can't be fetched again like the others, since both pausing and seeking the partition would start the
+    // lookup over, and skip the records produced in the meantime.
+    private readonly Dictionary<TopicPartition, ConsumeResult<byte[]?, byte[]?>> _heldResults = [];
 
-    // The partitions paused at their end while catching up to disconnect (see CatchUpMode.Disconnect) and not resumed yet: like the
-    // ones paused by an ending channel, they are resumed by the next one, unless they are caught up, or when they are assigned again
-    private readonly HashSet<TopicPartition> _catchUpPausedPartitions = [];
+    private readonly PartitionPauses _pauses;
 
     // The last offset whose commit failed in each partition, when a client side offset store is used: the offsets are stored before
     // committing, so the rollback must not consume those records again
     private readonly Dictionary<TopicPartition, Offset> _commitFailedOffsets = [];
 
-    // The highest offset committed in each partition since it was assigned. A lower offset isn't committed anymore, since moving the
-    // committed offset back would consume the later messages again after a restart, e.g. when the next message is committed while an
-    // incomplete chunked message is still being aborted by its timeout.
+    // The highest offset committed in each partition since it was assigned or a channel started from its sought offset. A lower offset isn't
+    // committed anymore, since moving the committed offset back would consume the later messages again after a restart, e.g. when the next
+    // message is committed while an incomplete chunked message is still being aborted by its timeout.
     private readonly Dictionary<TopicPartition, Offset> _highestCommittedOffsets = [];
 
-    // The partitions sought via Seek since they were assigned, whose highest committed offset isn't tracked anymore: the records polled
-    // before the seek (e.g., the one being processed, if sought by its subscriber) are still committed afterwards and, seeking back, their
-    // offsets would prevent the records consumed again from being committed.
+    // The partitions sought via Seek, until a channel starts from the new position, which is tracked already. Until then what's left of the
+    // previous channel can still be committed, but moves neither the position nor the restart.
     private readonly HashSet<TopicPartition> _soughtPartitions = [];
 
     private Task _channelsStopping = Task.CompletedTask;
@@ -138,6 +136,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         _callbacksInvoker = Check.NotNull(callbacksInvoker);
         _logger = Check.NotNull(logger);
 
+        _pauses = new PartitionPauses(client);
         _catchUp = new CatchUpTracker(configuration.CatchUpMode, configuration.IsStaticAssignment, _offsets);
         _channelsManager = new ConsumerChannelsManager(this, callbacksInvoker, logger);
         _consumeLoopHandler = new ConsumeLoopHandler(this, _logger);
@@ -195,12 +194,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         lock (_assignmentLock)
         {
-            TopicPartition[] pausedPartitions = [.. partitions];
-            Client.Pause(pausedPartitions);
-
-            // The partitions paused by the user must stay paused when a restart resumes the ones paused by an ending channel
-            _pausedPartitions.ExceptWith(pausedPartitions);
-            _catchUpPausedPartitions.ExceptWith(pausedPartitions);
+            ThrowIfNotConnected();
+            _pauses.Pause(partitions, PauseReasons.User);
         }
     }
 
@@ -211,12 +206,10 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         lock (_assignmentLock)
         {
-            TopicPartition[] resumedPartitions = [.. partitions];
-            Client.Resume(resumedPartitions);
+            ThrowIfNotConnected();
 
-            // Not paused anymore: neither a restart nor a new assignment has to resume them
-            _pausedPartitions.ExceptWith(resumedPartitions);
-            _catchUpPausedPartitions.ExceptWith(resumedPartitions);
+            // A partition whose channel is being restarted is resumed by the next channel
+            _pauses.Resume(partitions.Distinct().ToDictionary(partition => partition, _ => PauseReasons.User | PauseReasons.End));
         }
     }
 
@@ -225,23 +218,33 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         Check.NotNull(topicPartitionOffset);
 
+        TopicPartition topicPartition = topicPartitionOffset.TopicPartition;
+
         lock (_assignmentLock)
         {
-            Client.Seek(topicPartitionOffset);
+            // Not assigned yet, or being revoked: there's no channel to be restarted
+            if (!_assignedPartitions.Contains(topicPartition))
+            {
+                Client.Seek(topicPartitionOffset);
+                return;
+            }
 
-            // The new position replaces the tracked one, so that a restart doesn't seek back to the records skipped on purpose.
-            // A seek while the partition is being consumed mixes the two positions anyway: the records polled before it may
-            // still be tracked, processed and committed afterwards.
-            _offsets.UntrackPartition(topicPartitionOffset.TopicPartition);
-            _offsets.TrackOffset(topicPartitionOffset);
-            _restartOffsets.Remove(topicPartitionOffset.TopicPartition);
-            _commitFailedOffsets.Remove(topicPartitionOffset.TopicPartition);
+            SeekClientCore(topicPartitionOffset);
 
-            // The records consumed again after seeking back must be committed again
-            _highestCommittedOffsets.Remove(topicPartitionOffset.TopicPartition);
-            _soughtPartitions.Add(topicPartitionOffset.TopicPartition);
+            _offsets.TrackAssignedOffset(topicPartitionOffset);
+            _soughtPartitions.Add(topicPartition);
+            _restartOffsets[topicPartition] = topicPartitionOffset;
+            ForgetHeldResultCore(topicPartition);
 
-            NotifyIfCaughtUp(_catchUp.CheckPartition(topicPartitionOffset.TopicPartition));
+            // Even if the channel is ending already, for its processing not to be waited for longer than necessary
+            if (_channelsManager.GetChannel(topicPartition) is { } channel)
+            {
+                channel.Incarnation!.NotifyRepositioned();
+                EndChannelCore(channel);
+                CancelIncarnationCoreAsync(channel.Incarnation).FireAndForget();
+            }
+
+            NotifyIfCaughtUp(_catchUp.CheckPartition(topicPartition));
         }
     }
 
@@ -262,8 +265,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         return _catchUp.WaitUntilCaughtUpAsync(cancellationToken);
     }
 
-    // The rollback offset is the first uncommitted one. It's null only if it's read outside the assignment lock between the untracking and
-    // the re-tracking of the partition by a concurrent Seek.
+    // The rollback offset is the first uncommitted one. It's null or special only if it's read outside the assignment lock while the position
+    // is being moved, e.g. by a concurrent Seek.
     internal static long? GetLastCommittedOffset(KafkaOffset? rollbackOffset) =>
         rollbackOffset is { IsSpecial: false } ? rollbackOffset.Offset.Value - 1 : null;
 
@@ -412,9 +415,12 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             foreach (TopicPartition partition in _assignedPartitions)
             {
                 // The end of the partition might have been discarded by the stop: it's reported again only after a seek. The special offsets
-                // aren't sought, since they would be resolved again, skipping the records produced in the meantime.
-                if (_offsets.GetNotPolledOffset(partition) is { } assignedOffset)
+                // aren't sought, since they would be looked up again, skipping the records produced in the meantime. The offsets passed to
+                // Seek are left to the start of the channel.
+                if (!_soughtPartitions.Contains(partition) && _offsets.GetNotPolledOffset(partition) is { } assignedOffset)
+                {
                     SeekCore(assignedOffset.AsTopicPartitionOffset());
+                }
             }
 
             StartMissingChannelsCore(_assignedPartitions);
@@ -438,17 +444,24 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     /// <summary>
     ///     Called by the consume loop right before each poll.
     /// </summary>
-    internal void PrepareToPoll()
+    /// <returns>
+    ///     The result returned by a previous poll that must be dispatched now instead of polling, or <c>null</c>.
+    /// </returns>
+    internal ConsumeResult<byte[]?, byte[]?>? PrepareToPoll()
     {
         lock (_assignmentLock)
         {
             _restartOffsets.Clear();
+
+            return _heldResults.Count == 0
+                ? null
+                : _heldResults.Values.FirstOrDefault(result => GetLiveChannelCore(result.TopicPartition) != null);
         }
     }
 
     /// <summary>
     ///     Hands the polled record or end of partition over to the channel that reads the partition, waiting for it to make room if its
-    ///     buffer is full. If no channel can take it, it's dropped to be fetched again later.
+    ///     buffer is full. If no channel can take it, it's dropped to be fetched again later, or held if that isn't possible.
     /// </summary>
     /// <param name="consumeResult">
     ///     The polled record or end of partition.
@@ -460,15 +473,23 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         while (true)
         {
             PartitionChannel? channel;
+            bool isHeld;
 
             lock (_assignmentLock)
             {
                 channel = GetReadingChannelCore(consumeResult, isFirstAttempt);
+
+                if (consumeResult.IsPartitionEOF)
+                    channel?.UnreadEnds[consumeResult.TopicPartition] = consumeResult;
+
+                isHeld = _heldResults.GetValueOrDefault(consumeResult.TopicPartition) == consumeResult;
             }
 
             if (channel == null)
             {
-                _logger.LogPolledMessageDropped(this, consumeResult);
+                if (!isHeld)
+                    _logger.LogPolledMessageDropped(this, consumeResult);
+
                 return;
             }
 
@@ -535,14 +556,12 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         // A revoked partition is reached only if the revocation races with a reader checking the last record before the end, outside
         // the assignment lock
-        if (_catchUp.Mode != CatchUpMode.Disconnect || _catchUpPausedPartitions.Contains(topicPartition) ||
-            !IsNotRevoked(topicPartition) || Client.Status != ClientStatus.Initialized)
+        if (_catchUp.Mode != CatchUpMode.Disconnect || !IsNotRevoked(topicPartition) || Client.Status != ClientStatus.Initialized)
         {
             return;
         }
 
-        Client.Pause([topicPartition]);
-        _catchUpPausedPartitions.Add(topicPartition);
+        _pauses.Pause([topicPartition], PauseReasons.End);
     }
 
     // Called by the channel reader after a record (or the end of the partition, with a null offset) is read, while catching up. The
@@ -694,10 +713,10 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
                     // Tracked as committed only once stored: a record whose offset couldn't be stored must still be consumed again
                     // after a restart (or a shared rollback)
                     StoreOffset(new TopicPartitionOffset(offset.TopicPartition, offset.Offset + 1));
-                    _offsets.Commit(offset);
+                    _highestCommittedOffsets[offset.TopicPartition] = offset.Offset;
 
                     if (!_soughtPartitions.Contains(offset.TopicPartition))
-                        _highestCommittedOffsets[offset.TopicPartition] = offset.Offset;
+                        _offsets.Commit(offset);
 
                     stored = true;
 
@@ -776,9 +795,9 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             .Where(offset => offset.TopicPartition == topicPartition && !offset.IsSpecial)
             .Select(offset => (long?)offset.Offset.Value);
 
-    // Returns the last offset of the partition that will be committed: the highest one held by the sequences in the store (being
-    // processed) or already committed, but before the first sequence that doesn't complete (e.g. an incomplete chunked message). The
-    // offsets held from there on don't count, or a record before the incomplete sequence that is never committed (e.g. filtered out in
+    // Returns the last offset of the partition that will be committed: the highest one already committed, or held by the sequences in the
+    // store (being processed) before the first sequence that doesn't complete (e.g. an incomplete chunked message). The offsets held from
+    // there on don't count, or a record before the incomplete sequence that is never committed (e.g. filtered out in
     // a batch) would be waited for. The incomplete chunked messages collected in memory aren't sequences, but nothing is committed past
     // them.
     private long? GetLastCommittableOffset(
@@ -795,12 +814,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         // Read after the sequences in the store: a sequence committed and removed from the store meanwhile is reflected here
         long? lastCommittedOffset = GetLastCommittedOffset(_offsets.GetRollbackOffset(topicPartition));
 
-        long? lastOffset = new[] { lastInFlightOffset, lastCommittedOffset }.Max();
-
-        if (firstIncompleteOffset is not { } firstIncomplete)
-            return lastOffset;
-
-        return lastOffset is { } last ? Math.Min(last, firstIncomplete - 1) : firstIncomplete - 1;
+        return new[] { lastInFlightOffset, lastCommittedOffset }.Max();
     }
 
     // The native consumer is about to be (re)created: nothing tracked before can be consumed again from it, the new consumer resumes from the
@@ -811,11 +825,12 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         lock (_assignmentLock)
         {
             _offsets.Clear();
-            _pausedPartitions.Clear();
-            _catchUpPausedPartitions.Clear();
+            _pauses.Clear();
             _commitFailedOffsets.Clear();
             _highestCommittedOffsets.Clear();
             _soughtPartitions.Clear();
+            _heldResults.Clear();
+            _channelsManager.GetRegisteredChannels().ForEach(channel => channel.UnreadEnds.Clear());
             _catchUp.Reset();
         }
 
@@ -834,39 +849,109 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         return _assignedPartitions.Contains(topicPartition) ? [topicPartition] : [];
     }
 
+    // Must be called while holding the assignment lock
+    private PartitionChannel? GetLiveChannelCore(TopicPartition topicPartition) =>
+        TryGetStartToken(out _) && _channelsManager.GetChannel(topicPartition) is { IsEnding: false } channel ? channel : null;
+
     // Must be called while holding the assignment lock. Finds the channel that can take the polled result, or returns null if it must be
-    // dropped. Unless the consumer is stopping, the partition is then paused or sought: only one of them makes the client report the end of a
-    // partition again.
+    // dropped or is held. Unless the consumer is stopping, the partition of a dropped result is then paused or sought: only one of them makes
+    // the client report the end of a partition again.
     private PartitionChannel? GetReadingChannelCore(ConsumeResult<byte[]?, byte[]?> consumeResult, bool isFirstAttempt)
     {
         TopicPartition topicPartition = consumeResult.TopicPartition;
 
         if (!_assignedPartitions.Contains(topicPartition))
-            return null;
-
-        // The consumer is stopping, but its channels might still be live: from here on no record is dispatched, or a later one would be
-        // committed past the dropped one. The next start seeks back to the first uncommitted record. The end of the partition is still handed
-        // over to the channel, since it isn't reported again if there's nothing to seek back to. Not if the partition was sought since Consume
-        // was called: the next start seeks it again.
-        if (!TryGetStartToken(out _))
         {
-            if (isFirstAttempt)
-                TrackPolledResultCore(consumeResult);
+            // The eager revocation doesn't list the partitions added to the assignment by a callback
+            _heldResults.Remove(topicPartition);
+            return null;
+        }
 
-            if (!consumeResult.IsPartitionEOF || _restartOffsets.ContainsKey(topicPartition))
+        if (_restartOffsets.TryGetValue(topicPartition, out TopicPartitionOffset? restartOffset) && restartOffset.Offset.Value < 0)
+        {
+            if (!IsReturnedAfterLookupCore(consumeResult, restartOffset, isFirstAttempt))
                 return null;
 
-            return _channelsManager.GetChannel(topicPartition) is { IsEnding: false } stoppingChannel ? stoppingChannel : null;
+            _restartOffsets.Remove(topicPartition);
+            _heldResults[topicPartition] = consumeResult;
         }
 
-        // The channel was started since Consume was called: nothing tells whether the result was fetched before or after its seek, and a later
-        // record must not be processed before the sought one. Tracking it isn't needed, since it's fetched again.
-        if (_restartOffsets.TryGetValue(topicPartition, out TopicPartitionOffset? restartOffset))
+        if (_heldResults.TryGetValue(topicPartition, out ConsumeResult<byte[]?, byte[]?>? heldResult))
         {
-            Client.Seek(restartOffset);
+            if (heldResult == consumeResult)
+                return GetChannelForHeldResultCore(consumeResult);
+
+            if (!heldResult.IsPartitionEOF)
+            {
+                FetchAgainAfterHeldRecordCore(consumeResult, heldResult);
+                return null;
+            }
+
+            // Reported again after the later record
+            _heldResults.Remove(topicPartition);
+        }
+
+        if (!TryGetStartToken(out _))
+            return GetChannelWhileStoppingCore(consumeResult, isFirstAttempt);
+
+        // The partition was sought since Consume was called: nothing tells whether the result was fetched before or after the seek, and a later
+        // record must not be processed before the sought one. Tracking it isn't needed, since it's fetched again. If no channel was started
+        // from the sought offset yet, the partition is still paused.
+        if (_restartOffsets.TryGetValue(topicPartition, out restartOffset))
+        {
+            if (!_soughtPartitions.Contains(topicPartition))
+                Client.Seek(restartOffset);
 
             return null;
         }
+
+        return GetLiveChannelOrPauseCore(consumeResult, isFirstAttempt);
+    }
+
+    // Must be called while holding the assignment lock, with the result held for the partition, which stays held until a channel can take it
+    private PartitionChannel? GetChannelForHeldResultCore(ConsumeResult<byte[]?, byte[]?> heldResult)
+    {
+        PartitionChannel? channel = GetLiveChannelCore(heldResult.TopicPartition);
+
+        if (channel != null)
+        {
+            _heldResults.Remove(heldResult.TopicPartition);
+            TrackPolledResultCore(heldResult);
+        }
+
+        return channel;
+    }
+
+    // Must be called while holding the assignment lock. The consumer is stopping, but its channels might still be live: no record is dispatched
+    // anymore, or a later one would be committed past the dropped one. The next start seeks back to the first uncommitted record. The end of
+    // the partition is still handed over to the channel, since it isn't reported again if there's nothing to seek back to. Not if the partition
+    // was sought since Consume was called: the next start seeks it again. The result can then belong to the position preceding the seek and
+    // isn't even tracked, except for the end of a partition that was sought back by a restart, which is still the same.
+    private PartitionChannel? GetChannelWhileStoppingCore(ConsumeResult<byte[]?, byte[]?> consumeResult, bool isFirstAttempt)
+    {
+        TopicPartition topicPartition = consumeResult.TopicPartition;
+        bool isSought = _restartOffsets.ContainsKey(topicPartition);
+
+        if (isFirstAttempt && (!isSought || consumeResult.IsPartitionEOF && _offsets.IsPolled(topicPartition)))
+            TrackPolledResultCore(consumeResult);
+
+        if (!consumeResult.IsPartitionEOF || isSought)
+            return null;
+
+        if (_channelsManager.GetChannel(topicPartition) is { IsEnding: false } channel)
+            return channel;
+
+        if (IsPositionUnknownCore(topicPartition))
+            _heldResults[topicPartition] = consumeResult;
+
+        return null;
+    }
+
+    // Must be called while holding the assignment lock, with a result of the current position of the partition. If no channel can take it, it's
+    // fetched again once the next channel is started, or held if that isn't possible.
+    private PartitionChannel? GetLiveChannelOrPauseCore(ConsumeResult<byte[]?, byte[]?> consumeResult, bool isFirstAttempt)
+    {
+        TopicPartition topicPartition = consumeResult.TopicPartition;
 
         if (_channelsManager.GetChannel(topicPartition) is { IsEnding: false } channel)
         {
@@ -876,13 +961,75 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             return channel;
         }
 
+        // The partition can be neither paused nor sought, for its end to be reported again
+        if (consumeResult.IsPartitionEOF && IsPositionUnknownCore(topicPartition))
+        {
+            _heldResults[topicPartition] = consumeResult;
+            return null;
+        }
+
         // The next channel seeks back to the record. A dropped end of partition is reported again instead.
-        if (isFirstAttempt && !consumeResult.IsPartitionEOF)
+        if (!consumeResult.IsPartitionEOF && isFirstAttempt)
             TrackPolledResultCore(consumeResult);
 
         PauseCore([topicPartition]);
 
         return null;
+    }
+
+    // Must be called while holding the assignment lock, with a result that was polled after the held record, which must be dispatched first.
+    // The client returned a record, so the lookup is completed and the partition can be paused and sought.
+    private void FetchAgainAfterHeldRecordCore(ConsumeResult<byte[]?, byte[]?> consumeResult, ConsumeResult<byte[]?, byte[]?> heldRecord)
+    {
+        // The client is being disconnected and can't be used anymore: the position is lost with it
+        if (Client.Status != ClientStatus.Initialized)
+            return;
+
+        if (GetLiveChannelCore(consumeResult.TopicPartition) == null)
+            PauseCore([consumeResult.TopicPartition]);
+
+        // The mocked client reports the end of the partition at the offset of the last record, which can be the held one
+        Client.Seek(
+            consumeResult.Offset == heldRecord.Offset
+                ? new TopicPartitionOffset(consumeResult.TopicPartition, heldRecord.Offset + 1)
+                : consumeResult.TopicPartitionOffset);
+    }
+
+    // Must be called while holding the assignment lock, with the result of the Consume that was running while the partition was sought to an
+    // offset that the client looks up in the background. Returns whether the result belongs to the new position, or might at least: nothing
+    // tells it for the end of the partition. Until the lookup is completed, pausing or seeking the partition again starts it over, which skips
+    // the records produced in the meantime unless the partition was sought to its beginning.
+    private bool IsReturnedAfterLookupCore(
+        ConsumeResult<byte[]?, byte[]?> consumeResult,
+        TopicPartitionOffset soughtOffset,
+        bool isFirstAttempt)
+    {
+        // The client is being disconnected and can't be used anymore: the position is lost with it
+        if (Client.Status != ClientStatus.Initialized)
+            return false;
+
+        TopicPartition topicPartition = consumeResult.TopicPartition;
+        bool isBeginning = soughtOffset.Offset == Offset.Beginning ||
+                           soughtOffset.Offset == Offset.Unset && Configuration.AutoOffsetReset == AutoOffsetReset.Earliest;
+
+        // The end of the partition was waiting for the channel to make room when the partition was sought. The seek also unset the position, and
+        // only returning a record sets it again.
+        if (consumeResult.IsPartitionEOF
+                ? !isFirstAttempt
+                : Client.GetPosition(topicPartition) != consumeResult.Offset + 1)
+        {
+            return false;
+        }
+
+        if (!isBeginning)
+            return true;
+
+        // An old end of partition, if taken for the new one, would complete the catch-up before the replay, and an old record can have set the
+        // position too, if the partition was sought while the client was returning it. Seeking to the beginning again leads to the same
+        // record or end of partition, whether the lookup was completed or not.
+        Client.Seek(soughtOffset);
+
+        return false;
     }
 
     // Must be called while holding the assignment lock
@@ -891,7 +1038,17 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         // The end of partition is a position, not a record to be consumed again after a restart
         if (consumeResult.IsPartitionEOF)
         {
+            bool isPositionUnknown = IsPositionUnknownCore(consumeResult.TopicPartition);
+
+            // Not its actual offset: the end might precede the lookup
+            if (isPositionUnknown)
+                _offsets.TrackAssignedOffset(new TopicPartitionOffset(consumeResult.TopicPartition, Offset.End));
+
             OnEndOfPartitionPolledCore(consumeResult.TopicPartition);
+
+            // The end might have been reached already before the partition was sought
+            if (isPositionUnknown)
+                NotifyIfCaughtUp(_catchUp.CheckPartition(consumeResult.TopicPartition));
 
             return;
         }
@@ -918,7 +1075,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         {
             // Not left to its restart, which might still be loading the stored offsets
             if (_channelsManager.GetChannel(topicPartition) is { IsStoppedAndDead: true } stoppedChannel)
-                _channelsManager.Unregister(stoppedChannel);
+                ReplaceChannelCore(stoppedChannel);
 
             if (_channelsManager.GetChannel(topicPartition) == null)
                 TryStartChannelCore(topicPartition);
@@ -947,6 +1104,16 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         foreach (TopicPartition partition in partitions)
         {
+            if (_soughtPartitions.Contains(partition))
+            {
+                StartFromSoughtOffsetCore(partition);
+
+                // Not if the client failed: the next start seeks the partition again
+                _soughtPartitions.Remove(partition);
+
+                continue;
+            }
+
             if (GetRestartOffsetCore(partition, endedChannel) is not { } restartOffset)
             {
                 // Nothing to be consumed again: the failed commit is outdated and must not affect the next restarts
@@ -963,9 +1130,29 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         }
 
         ResumePausedPartitionsCore(partitions);
-        _channelsManager.StartReading(topicPartition, processingToken);
+        _channelsManager.StartReading(topicPartition, SubscribersCancellation, processingToken);
 
         return true;
+    }
+
+    // Must be called while holding the assignment lock. The sought offset wins over the ones that were rolled back and over the stored ones.
+    // It's sought again, since the poll in progress may have moved the position in the meantime, unless the client is still looking it up.
+    private void StartFromSoughtOffsetCore(TopicPartition topicPartition)
+    {
+        TopicPartitionOffset soughtOffset = _offsets.GetRollbackOffset(topicPartition)!.AsTopicPartitionOffset();
+
+        if (!soughtOffset.Offset.IsSpecial)
+        {
+            // Resumed first, since only the seek makes an idle client fetch the records at once
+            ResumePausedPartitionsCore([topicPartition]);
+            SeekCore(soughtOffset);
+            _restartOffsets[topicPartition] = soughtOffset;
+        }
+
+        _commitFailedOffsets.Remove(topicPartition);
+
+        // The records consumed again after seeking back must be committed again
+        _highestCommittedOffsets.Remove(topicPartition);
     }
 
     // Must be called while holding the assignment lock. A channel starts from the first uncommitted record, if any. If a rollback is the only
@@ -982,6 +1169,72 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         }
 
         return _offsets.GetReplayOffset(topicPartition)?.AsTopicPartitionOffset();
+    }
+
+    // Must be called while holding the assignment lock. The token is canceled at once, but the callbacks registered on it are invoked by another
+    // thread and nothing waits for them.
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
+    private async Task CancelIncarnationCoreAsync(ChannelIncarnation incarnation)
+    {
+        try
+        {
+            await incarnation.SubscribersTokenSource!.CancelAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogSubscribersCancellationError(this, ex);
+        }
+    }
+
+    // Must be called while holding the assignment lock. Seeks the partition for the user, leaving everything as it was if the client fails.
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "The caller gets the exception of the seek")]
+    private void SeekClientCore(TopicPartitionOffset topicPartitionOffset)
+    {
+        TopicPartition topicPartition = topicPartitionOffset.TopicPartition;
+        bool wasPaused = _pauses.GetReasons(topicPartition).HasFlag(PauseReasons.Restart);
+
+        // Paused until a channel is started from the new position, except for the offsets that the client looks up in the background: until
+        // then, pausing or resuming the partition would start the lookup over and skip the records produced in the meantime. In that case the
+        // first polled record pauses it, if no channel can take it.
+        bool mustBePaused = topicPartitionOffset.Offset.Value >= 0;
+
+        // Before seeking, because pausing the partition afterwards could undo the seek (see PartitionPauses)
+        if (mustBePaused != wasPaused)
+            SetRestartPauseCore(topicPartition, mustBePaused);
+
+        try
+        {
+            Client.Seek(topicPartitionOffset);
+        }
+        catch (Exception) when (mustBePaused != wasPaused)
+        {
+            try
+            {
+                SetRestartPauseCore(topicPartition, wasPaused);
+            }
+            catch (Exception)
+            {
+                // The client is disconnected
+            }
+
+            throw;
+        }
+    }
+
+    // Must be called while holding the assignment lock
+    private void SetRestartPauseCore(TopicPartition topicPartition, bool isPaused)
+    {
+        if (isPaused)
+            _pauses.Pause([topicPartition], PauseReasons.Restart);
+        else
+            _pauses.Resume(new Dictionary<TopicPartition, PauseReasons> { [topicPartition] = PauseReasons.Restart });
+    }
+
+    // As the client does, but also when it has nothing to pause or resume
+    private void ThrowIfNotConnected()
+    {
+        if (Client.Status != ClientStatus.Initialized)
+            throw new InvalidOperationException("The consumer is not connected.");
     }
 
     // Must be called while holding the assignment lock
@@ -1012,14 +1265,15 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         DetachedTask.RunAsync(() => RestartChannelAsync(channel)).FireAndForget();
     }
 
-    // Must be called while holding the assignment lock. Not to fetch the records that no channel can take. The partitions paused by the user
-    // are included, and therefore resumed by the next channel (see IKafkaConsumer.Pause).
+    // Must be called while holding the assignment lock. Not to fetch the records that no channel can take. The partitions whose position is
+    // still being looked up are paused once a record is polled instead (see SeekClientCore).
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "The channel must end anyway")]
     private void PauseForRestartCore(PartitionChannel channel)
     {
-        HashSet<TopicPartition> partitions = GetAssignedPartitionsCore(channel.TopicPartition);
+        TopicPartition[] partitions =
+            [.. GetAssignedPartitionsCore(channel.TopicPartition).Where(partition => !IsPositionUnknownCore(partition))];
 
-        if (partitions.Count == 0 || !TryGetStartToken(out _))
+        if (partitions.Length == 0 || !TryGetStartToken(out _))
             return;
 
         try
@@ -1033,18 +1287,16 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         }
     }
 
-    // Must be called while holding the assignment lock, only if a channel can be started
+    // Must be called while holding the assignment lock. The start of the next channel resumes the partitions.
     private void PauseCore(IReadOnlyCollection<TopicPartition> topicPartitions)
     {
         try
         {
-            Client.Pause(topicPartitions);
-            _pausedPartitions.UnionWith(topicPartitions);
+            _pauses.Pause(topicPartitions, PauseReasons.Restart);
         }
-        catch (TopicPartitionException ex)
+        catch (TopicPartitionException)
         {
             // The client doesn't know the partitions being assigned until their callback returns: they have no record to be consumed again
-            _pausedPartitions.UnionWith(ex.Results.Where(result => !result.Error.IsError).Select(result => result.TopicPartition));
         }
     }
 
@@ -1073,7 +1325,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             {
                 if (_channelsManager.GetChannel(channel.TopicPartition) == channel)
                 {
-                    _channelsManager.Unregister(channel);
+                    ReplaceChannelCore(channel);
                     isRestarted = TryStartChannelCore(channel.TopicPartition, channel, storedOffsetsLoader);
                 }
             }
@@ -1103,7 +1355,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         lock (_assignmentLock)
         {
             return !channel.IsStopRequested && TryGetStartToken(out _) &&
-                   GetAssignedPartitionsCore(channel.TopicPartition).Any(_commitFailedOffsets.ContainsKey);
+                   GetAssignedPartitionsCore(channel.TopicPartition)
+                       .Any(partition => _commitFailedOffsets.ContainsKey(partition) && !_soughtPartitions.Contains(partition));
         }
     }
 
@@ -1141,32 +1394,22 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         return nextOffset;
     }
 
-    // Must be called while holding the assignment lock. A partition paused at its end while catching up that is caught up stays paused, since
-    // its records don't have to be consumed.
-    private void ResumePausedPartitionsCore(IReadOnlyCollection<TopicPartition> topicPartitions)
+    // Must be called while holding the assignment lock. The partitions paused by the user stay paused, and so do the ones paused at their end
+    // while catching up that are caught up, since their records don't have to be consumed.
+    private void ResumePausedPartitionsCore(IEnumerable<TopicPartition> topicPartitions)
     {
-        TopicPartition[] resumedPartitions =
-        [
-            .. topicPartitions.Where(partition =>
-                (_pausedPartitions.Contains(partition) || _catchUpPausedPartitions.Contains(partition)) &&
-                !IsKeptPausedAtEndCore(partition))
-        ];
-
-        if (resumedPartitions.Length > 0)
-            Client.Resume(resumedPartitions);
-
-        _pausedPartitions.ExceptWith(topicPartitions);
-        _catchUpPausedPartitions.ExceptWith(resumedPartitions);
+        IReadOnlyCollection<TopicPartition> resumedPartitions = _pauses.Resume(
+            topicPartitions
+                .Where(partition => _pauses.GetReasons(partition) != PauseReasons.None)
+                .ToDictionary(
+                    partition => partition,
+                    partition => _catchUp.IsPartitionCaughtUp(partition) ? PauseReasons.Restart : PauseReasons.Restart | PauseReasons.End));
 
         foreach (TopicPartition partition in resumedPartitions)
         {
             _logger.LogPartitionResumed(partition, this);
         }
     }
-
-    // Must be called while holding the assignment lock
-    private bool IsKeptPausedAtEndCore(TopicPartition topicPartition) =>
-        _catchUpPausedPartitions.Contains(topicPartition) && _catchUp.IsPartitionCaughtUp(topicPartition);
 
     // Must be called while holding the assignment lock
     private bool IsReadingCore(PartitionChannel channel, TopicPartition topicPartition) =>
@@ -1288,7 +1531,33 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         _commitFailedOffsets.Remove(topicPartition);
         _highestCommittedOffsets.Remove(topicPartition);
         _soughtPartitions.Remove(topicPartition);
+        ForgetHeldResultCore(topicPartition);
     }
+
+    // Must be called while holding the assignment lock
+    private void ForgetHeldResultCore(TopicPartition topicPartition)
+    {
+        _heldResults.Remove(topicPartition);
+        _channelsManager.GetChannel(topicPartition)?.UnreadEnds.TryRemove(topicPartition, out _);
+    }
+
+    // Must be called while holding the assignment lock, once the channel is dead. The client reports the end of a partition again only if
+    // the partition is paused or sought, which isn't possible while its position isn't known.
+    private void ReplaceChannelCore(PartitionChannel channel)
+    {
+        _channelsManager.Unregister(channel);
+
+        foreach ((TopicPartition topicPartition, ConsumeResult<byte[]?, byte[]?> endOfPartition) in channel.UnreadEnds)
+        {
+            if (IsPositionUnknownCore(topicPartition))
+                _heldResults.TryAdd(topicPartition, endOfPartition);
+        }
+    }
+
+    // Must be called while holding the assignment lock. No record was polled since the partition was assigned or sought to an offset that the
+    // client looks up in the background, and the lookup might not be completed yet.
+    private bool IsPositionUnknownCore(TopicPartition topicPartition) =>
+        _offsets.GetRollbackOffset(topicPartition) is not { IsSpecial: false };
 
     // Must be called while holding the assignment lock
     private void ForgetRevokedPartitionsCore(HashSet<TopicPartition> revokedPartitions)

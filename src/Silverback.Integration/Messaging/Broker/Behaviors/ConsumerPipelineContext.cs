@@ -173,8 +173,8 @@ public sealed class ConsumerPipelineContext : IDisposable
     internal ConsumerPipelineContext MessageContext => ChunkedMessage?.Context ?? this;
 
     /// <summary>
-    ///     Gets the <see cref="CancellationToken" /> that is canceled when the consumer is stopped. The one passed along the pipeline can be
-    ///     replaced by the behaviors (e.g. to apply a timeout).
+    ///     Gets the <see cref="CancellationToken" /> that is canceled when the consumer is stopped or, with Kafka, when the partition is sought.
+    ///     The one passed along the pipeline can be replaced by the behaviors (e.g. to apply a timeout).
     /// </summary>
     internal CancellationToken StoppingToken { get; init; }
 

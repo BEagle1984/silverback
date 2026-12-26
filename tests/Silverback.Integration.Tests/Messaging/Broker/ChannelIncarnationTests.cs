@@ -372,6 +372,33 @@ public class ChannelIncarnationTests
     }
 
     [Fact]
+    public void NotifyRepositioned_ShouldSetIsRepositionedWithoutEndingOrRequestingStop()
+    {
+        ChannelIncarnation incarnation = new(RequestHandlingConsumer.CreateSubstitute());
+        incarnation.IsRepositioned.ShouldBeFalse();
+
+        incarnation.NotifyRepositioned();
+
+        incarnation.IsRepositioned.ShouldBeTrue();
+        incarnation.IsEnding.ShouldBeFalse();
+        incarnation.IsStopRequested.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task SubscribersToken_ShouldBeSetOnlyWithTokenSource()
+    {
+        using CancellationTokenSource subscribersTokenSource = new();
+        ChannelIncarnation incarnation = new(RequestHandlingConsumer.CreateSubstitute(), CancellationToken.None, subscribersTokenSource);
+        ChannelIncarnation incarnationWithoutSource = new(RequestHandlingConsumer.CreateSubstitute());
+
+        await subscribersTokenSource.CancelAsync();
+
+        incarnation.SubscribersToken.ShouldBe(subscribersTokenSource.Token);
+        incarnation.IsStopRequested.ShouldBeFalse();
+        incarnationWithoutSource.SubscribersToken.ShouldBeNull();
+    }
+
+    [Fact]
     public async Task IsEnding_ShouldReturnTrue_WhenReadCancellationTokenIsCanceled()
     {
         using CancellationTokenSource readCancellationTokenSource = new();

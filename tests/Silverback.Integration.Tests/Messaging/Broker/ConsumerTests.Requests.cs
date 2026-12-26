@@ -2,16 +2,20 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Shouldly;
+using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Messages;
+using Silverback.Messaging.Sequences;
 using Silverback.Tests.Types;
 using Xunit;
 
@@ -1113,6 +1117,51 @@ public partial class ConsumerTests
         await WaitUntilAsync(() => consumer.StartCalls == 3 && consumer.StartedAndNotStopping);
         client.ConnectCalls.ShouldBe(2);
         client.Status.ShouldBe(ClientStatus.Initialized);
+    }
+
+    [Fact]
+    public async Task StopAsync_ShouldCancelTokensOfAllIncarnationsAndLogEveryFailure()
+    {
+        CancellationTokenCapturingBehavior behavior = new();
+        TestBrokerClient client = new();
+        await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
+        using TestConsumer consumer = await CreateStartedConsumerAsync(client, behavior);
+        List<CancellationTokenRegistration> registrations = [];
+        List<CancellationToken> tokens = [];
+
+        foreach (string failure in new[] { "test 1", "test 2" })
+        {
+            SequenceStore sequenceStore = new(Substitute.For<ISilverbackLogger>())
+            {
+                Incarnation = new ChannelIncarnation(
+                    consumer,
+                    consumer.ProcessingToken,
+                    consumer.SubscribersCancellation.GetChannelTokenSource(failure))
+            };
+            await consumer.ConsumeAsync(sequenceStore).AsTask().WaitAsync(Timeout);
+
+            // The incarnation passes its own token to the subscribers
+            behavior.CancellationToken.ShouldBe(sequenceStore.Incarnation.SubscribersToken!.Value);
+            tokens.Add(behavior.CancellationToken);
+            registrations.Add(behavior.CancellationToken.Register(() => throw new InvalidOperationException(failure)));
+        }
+
+        // The others get the one of the consumer
+        await consumer.ConsumeAsync().AsTask().WaitAsync(Timeout);
+        behavior.CancellationToken.ShouldBe(consumer.SubscribersCancellation.ConsumerToken);
+        tokens.Add(behavior.CancellationToken);
+        tokens.Distinct().Count().ShouldBe(3);
+
+        await consumer.StopAsync().AsTask().WaitAsync(Timeout);
+
+        tokens.ShouldAllBe(token => token.IsCancellationRequested);
+        consumer.Logger.Received(LogLevel.Error, typeof(AggregateException), null, 1032, "One or more errors occurred. (test 1)");
+        consumer.Logger.Received(LogLevel.Error, typeof(AggregateException), null, 1032, "One or more errors occurred. (test 2)");
+
+        foreach (CancellationTokenRegistration registration in registrations)
+        {
+            await registration.DisposeAsync();
+        }
     }
 
     [Theory]

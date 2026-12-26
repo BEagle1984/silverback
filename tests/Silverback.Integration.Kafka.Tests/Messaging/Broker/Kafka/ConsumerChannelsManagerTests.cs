@@ -46,7 +46,7 @@ public class ConsumerChannelsManagerTests
             manager.GetChannel(partition).ShouldBeNull();
             manager.GetRegisteredChannels().ShouldBeEmpty();
 
-            manager.StartReading(partition, consumer.RequestHandler.ProcessingToken);
+            manager.StartReading(partition, new SubscribersCancellation(), consumer.RequestHandler.ProcessingToken);
 
             PartitionChannel channel = manager.GetChannel(partition).ShouldNotBeNull();
             manager.GetRegisteredChannels().ShouldBe([channel]);
@@ -74,7 +74,7 @@ public class ConsumerChannelsManagerTests
             manager.GetChannel(partition).ShouldBeNull();
 
             // Reassignment starts an empty channel. Kafka redelivers the discarded records.
-            manager.StartReading(partition, consumer.RequestHandler.ProcessingToken);
+            manager.StartReading(partition, new SubscribersCancellation(), consumer.RequestHandler.ProcessingToken);
             PartitionChannel nextChannel = manager.GetChannel(partition).ShouldNotBeNull();
             manager.Write(nextChannel, CreateRecord(partition, 1)).ShouldBeTrue();
             manager.Write(nextChannel, CreateRecord(partition, 2)).ShouldBeTrue();
@@ -110,7 +110,7 @@ public class ConsumerChannelsManagerTests
             ? new ConsumeResult<byte[]?, byte[]?> { IsPartitionEOF = true, TopicPartitionOffset = new TopicPartitionOffset(partition, 0) }
             : CreateRecord(partition, 0);
 
-        manager.StartReading(partition, consumer.RequestHandler.ProcessingToken);
+        manager.StartReading(partition, new SubscribersCancellation(), consumer.RequestHandler.ProcessingToken);
         PartitionChannel channel = manager.GetChannel(partition).ShouldNotBeNull();
 
         // The reader already checked whether the stop is requested
@@ -155,7 +155,7 @@ public class ConsumerChannelsManagerTests
 
         try
         {
-            manager.StartReading(partition, consumer.RequestHandler.ProcessingToken);
+            manager.StartReading(partition, new SubscribersCancellation(), consumer.RequestHandler.ProcessingToken);
             PartitionChannel channel = manager.GetChannel(partition).ShouldNotBeNull();
             manager.Write(channel, CreateRecord(partition, 0)).ShouldBeTrue();
             await behavior.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -191,7 +191,7 @@ public class ConsumerChannelsManagerTests
 
         TopicPartition partition = new("topic", 0);
 
-        manager.StartReading(partition, new CancellationToken(true));
+        manager.StartReading(partition, new SubscribersCancellation(), new CancellationToken(true));
 
         PartitionChannel channel = manager.GetChannel(partition).ShouldNotBeNull();
         await channel.Incarnation.ShouldNotBeNull().Dead.WaitAsync(TimeSpan.FromSeconds(5));
@@ -215,7 +215,7 @@ public class ConsumerChannelsManagerTests
         Should.NotThrow(manager.Dispose);
         TopicPartition partition = new("topic", 0);
         using PartitionChannel channel = new(4, partition, Substitute.For<ISilverbackLogger>());
-        Should.Throw<ObjectDisposedException>(() => manager.StartReading(partition, CancellationToken.None));
+        Should.Throw<ObjectDisposedException>(() => manager.StartReading(partition, new SubscribersCancellation(), CancellationToken.None));
         Should.Throw<ObjectDisposedException>(() => manager.Write(channel, CreateRecord(partition, 0)));
     }
 

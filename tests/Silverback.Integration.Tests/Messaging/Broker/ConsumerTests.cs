@@ -882,8 +882,15 @@ public partial class ConsumerTests
 
         public Func<ValueTask>? RollbackCoreCallback { get; set; }
 
-        public async ValueTask ConsumeAsync() =>
-            await HandleMessageAsync([], [], TestConsumerEndpoint.GetDefault(), CurrentIdentifier, Substitute.For<ISequenceStore>());
+        public new SubscribersCancellation SubscribersCancellation => base.SubscribersCancellation;
+
+        public async ValueTask ConsumeAsync(ISequenceStore? sequenceStore = null) =>
+            await HandleMessageAsync(
+                [],
+                [],
+                TestConsumerEndpoint.GetDefault(),
+                CurrentIdentifier,
+                sequenceStore ?? Substitute.For<ISequenceStore>());
 
         protected override async ValueTask StartCoreAsync()
         {

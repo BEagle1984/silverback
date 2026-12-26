@@ -13,10 +13,11 @@ namespace Silverback.Messaging.Consuming;
 
 /// <summary>
 ///     Recognizes the cancellation of the processing requested by the consumer stop, or by the end of the channel incarnation (e.g. because
-///     the partition is being revoked), which is not a processing failure: the consumer cancels the token passed to the pipeline when it is
-///     stopped, but not when only the channel is, and aborts the sequences being read. The subscriber interrupted by them throws an
-///     <see cref="OperationCanceledException" />, which is wrapped in an <see cref="AggregateException" /> when thrown by the subscribers
-///     invoked in parallel or by an asynchronous handler of the <see cref="IConsumerTransactionManager" /> events.
+///     the partition is being revoked), which is not a processing failure: the token passed to the pipeline is canceled when the consumer is
+///     stopped or the partition is sought, but not when the channel ends for another reason, and the sequences being read are aborted. The
+///     subscriber interrupted by them throws an <see cref="OperationCanceledException" />, which is wrapped in an
+///     <see cref="AggregateException" /> when thrown by the subscribers invoked in parallel or by an asynchronous handler of the
+///     <see cref="IConsumerTransactionManager" /> events.
 /// </summary>
 internal static class StopCancellationHelper
 {

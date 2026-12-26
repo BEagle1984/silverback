@@ -218,6 +218,17 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
         }
     }
 
+    public Offset GetPosition(TopicPartition topicPartition)
+    {
+        if (Status != ClientStatus.Initialized)
+            throw new InvalidOperationException(NotConnectedMessage);
+
+        lock (_confluentConsumerLock)
+        {
+            return GetConfluentConsumer().Position(topicPartition);
+        }
+    }
+
     protected override async ValueTask ConnectCoreAsync()
     {
         IConsumer<byte[]?, byte[]?> confluentConsumer = _consumerBuilder.Build();

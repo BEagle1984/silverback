@@ -1,7 +1,10 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using NSubstitute;
@@ -73,6 +76,68 @@ public partial class KafkaConsumerTests
 
         (await caughtUp.Task.WaitAsync(Timeout)).ShouldBeNull();
         currentInCommit.ShouldNotBeNull();
+    }
+
+    [Theory]
+    [InlineData("rollback", true)]
+    [InlineData("revocation", true)]
+    [InlineData("seek", false)]
+    [InlineData("stop", false)]
+    public async Task SubscribersToken_ShouldBeSharedUntilCanceled_WhenChannelIsReplaced(string ending, bool isShared)
+    {
+        await using LifecycleHarness harness = new();
+        ConcurrentQueue<CancellationToken> tokens = new();
+        harness.OnMessage = (_, cancellationToken) =>
+        {
+            tokens.Enqueue(cancellationToken);
+
+            return Task.CompletedTask;
+        };
+
+        await harness.StartAsync(0, 1);
+        await harness.DeliverAsync((1, 0));
+        await LifecycleHarness.WaitUntilAsync(() => tokens.Count == 1);
+        await harness.DeliverAsync((0, 0));
+        await LifecycleHarness.WaitUntilAsync(() => tokens.Count == 2);
+        CancellationToken otherPartitionToken = tokens.First();
+        CancellationToken firstToken = tokens.Last();
+
+        switch (ending)
+        {
+            case "rollback":
+                await harness.Consumer.RollbackAsync(harness.Handled.Last());
+                break;
+            case "revocation":
+                await harness.PollAsync(() =>
+                {
+                    harness.Revoke(0);
+                    harness.AssignOffsets([new TopicPartitionOffset("topic", 0, 0)]);
+
+                    return null;
+                });
+                break;
+            case "seek":
+                harness.Consumer.Seek(ToOffset(0, 0));
+                break;
+            default:
+                await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+                await harness.StartAgainAsync();
+                break;
+        }
+
+        await harness.WaitUntilRestartedAsync();
+        await harness.DeliverAsync((0, 0));
+        await LifecycleHarness.WaitUntilAsync(() => tokens.Count == 3);
+        CancellationToken secondToken = tokens.Last();
+
+        firstToken.ShouldNotBe(otherPartitionToken);
+        (secondToken == firstToken).ShouldBe(isShared);
+        firstToken.IsCancellationRequested.ShouldBe(!isShared);
+        secondToken.IsCancellationRequested.ShouldBeFalse();
+
+        // The code that a subscriber left running after its incarnation ended is canceled by the stop as well
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        tokens.ShouldAllBe(token => token.IsCancellationRequested);
     }
 
     [Theory]

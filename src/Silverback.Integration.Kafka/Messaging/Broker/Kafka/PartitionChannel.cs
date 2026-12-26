@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Confluent.Kafka;
 using Silverback.Diagnostics;
@@ -39,6 +40,11 @@ internal sealed class PartitionChannel : ConsumerChannel<ConsumeResult<byte[]?, 
     ///     Gets the lowest offset rolled back in each partition, or <c>null</c> if the channel wasn't ended by a rollback.
     /// </summary>
     public Dictionary<TopicPartition, Offset>? RolledBackOffsets { get; private set; }
+
+    /// <summary>
+    ///     Gets the ends of partition handed over to the channel that weren't read yet.
+    /// </summary>
+    public ConcurrentDictionary<TopicPartition, ConsumeResult<byte[]?, byte[]?>> UnreadEnds { get; } = new();
 
     /// <summary>
     ///     Tracks a rolled back offset.

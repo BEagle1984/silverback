@@ -24,7 +24,7 @@ public enum SequenceAbortReason
     IncompleteSequence = 2,
 
     /// <summary>
-    ///     The consumer aborted the sequence because it is disconnecting (or rebalancing).
+    ///     The consumer aborted the sequence because it is stopping, disconnecting or rebalancing, or because its Kafka partition was sought.
     /// </summary>
     ConsumerAborted = 3,
 

@@ -86,7 +86,7 @@ public partial class KafkaConsumerTests
         await using PollHarness harness = new(independent);
         await harness.StartAsync(0);
 
-        // The sought position of a partition that isn't assigned is tracked like any other one, but it can't be sought again
+        // The position of a partition that isn't assigned isn't tracked, or the restart would try to seek it
         harness.Consumer.Seek(new TopicPartitionOffset("topic", 1, 10));
 
         await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);

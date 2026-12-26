@@ -321,6 +321,70 @@ public class SequenceBaseTests
         sequence.Dispose();
     }
 
+    // The subscriber might be done with a message (or have swallowed its cancellation) when the sequence is about to be completed
+    [Theory]
+    [InlineData("none", true)]
+    [InlineData("reading stopped", true)]
+    [InlineData("repositioned", false)]
+    public async Task AddAsync_ShouldCompleteSequenceUnlessRepositioned_WhenLastMessageIsProcessed(string ending, bool shouldComplete)
+    {
+        using TestSequence sequence = CreateSequence(new HookLogger());
+        await using IAsyncEnumerator<IInboundEnvelope> enumerator = sequence.CreateStream<IInboundEnvelope>().GetAsyncEnumerator();
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), true);
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+
+        EndIncarnation(sequence, ending);
+        ValueTask<bool> moveNextTask = enumerator.MoveNextAsync();
+        AddToSequenceResult addResult = await addTask.WaitAsync(Timeout);
+
+        // Left pending, for it to be aborted with its incarnation, and therefore still being enumerated
+        addResult.IsSuccess.ShouldBeTrue();
+        sequence.IsComplete.ShouldBe(shouldComplete);
+        sequence.IsPending.ShouldBe(!shouldComplete);
+        sequence.IsCompleting.ShouldBeFalse();
+
+        if (!shouldComplete)
+            await sequence.AbortAsync(SequenceAbortReason.ConsumerAborted).WaitAsync(Timeout);
+
+        Exception? exception = await Record.ExceptionAsync(() => moveNextTask.AsTask().WaitAsync(Timeout));
+
+        if (shouldComplete)
+            exception.ShouldBeNull();
+        else
+            exception.ShouldNotBeNull().ShouldBeAssignableTo<OperationCanceledException>();
+    }
+
+    // E.g. the max wait time of a batch elapses while its subscriber is still processing a message, and only then the reading ends
+    [Theory]
+    [InlineData("none", true)]
+    [InlineData("reading stopped", true)]
+    [InlineData("repositioned", false)]
+    public async Task CompleteAsync_ShouldCompleteSequenceUnlessRepositioned_WhenReadingEndsWhileWaitingForPendingMessage(
+        string ending,
+        bool shouldComplete)
+    {
+        using AbortTestSequence sequence = new(CreateContext(new HookLogger()));
+        await using IAsyncEnumerator<IInboundEnvelope> enumerator = sequence.CreateStream<IInboundEnvelope>().GetAsyncEnumerator();
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateEnvelope(), true);
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+
+        Task completeTask = sequence.CompleteFromTestAsync();
+        sequence.IsCompleting.ShouldBeTrue();
+        completeTask.IsCompleted.ShouldBeFalse();
+
+        EndIncarnation(sequence, ending);
+        await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout);
+        await completeTask.WaitAsync(Timeout);
+        await addTask.WaitAsync(Timeout);
+
+        sequence.IsComplete.ShouldBe(shouldComplete);
+        sequence.IsPending.ShouldBe(!shouldComplete);
+        sequence.IsCompleting.ShouldBeFalse();
+
+        if (!shouldComplete)
+            await sequence.AbortAsync(SequenceAbortReason.ConsumerAborted).WaitAsync(Timeout);
+    }
+
     [Fact]
     public async Task CompleteAsync_ShouldNotSetCompleting_WhenAlreadyAborted()
     {
@@ -544,14 +608,16 @@ public class SequenceBaseTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public async Task AbortAsync_ShouldRollBackInsteadOfCommitting_WhenEnumerationIsAbortedWhileStopping(
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    public async Task AbortAsync_ShouldRollBackInsteadOfCommitting_WhenEnumerationIsAbortedWhileStoppingOrRepositioned(
         bool isStopRequested,
-        bool isStopping)
+        bool isStopping,
+        bool isRepositioned)
     {
-        bool shouldRollBack = isStopRequested || isStopping;
+        bool shouldRollBack = isStopRequested || isStopping || isRepositioned;
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
             .AddFakeLogger()
             .AddSilverback()
@@ -569,12 +635,33 @@ public class SequenceBaseTests
         };
         using TestSequence sequence = new(context);
 
+        if (isRepositioned)
+            context.Incarnation.NotifyRepositioned();
+
         // The subscriber returned, possibly just because its token was canceled or because it stopped the consumer
         await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).WaitAsync(Timeout);
 
         sequence.AbortReason.ShouldBe(shouldRollBack ? SequenceAbortReason.ConsumerAborted : SequenceAbortReason.EnumerationAborted);
         await transactionManager.Received(shouldRollBack ? 0 : 1).CommitAsync();
         await transactionManager.ReceivedWithAnyArgs(shouldRollBack ? 1 : 0).RollbackAsync(null);
+    }
+
+    // The sequence left pending because of the repositioning is found incomplete by the next message, before the reader is canceled
+    [Theory]
+    [InlineData("none", true)]
+    [InlineData("reading stopped", true)]
+    [InlineData("repositioned", false)]
+    public async Task AbortAsync_ShouldNotCommitOffsetsOfIncompleteSequence_WhenRepositioned(string ending, bool isCommitted)
+    {
+        ConsumerPipelineContext context = CreateContext(new HookLogger());
+        using TestSequence sequence = new(context);
+        EndIncarnation(sequence, ending);
+
+        await sequence.AbortAsync(SequenceAbortReason.IncompleteSequence).WaitAsync(Timeout);
+
+        sequence.AbortReason.ShouldBe(isCommitted ? SequenceAbortReason.IncompleteSequence : SequenceAbortReason.ConsumerAborted);
+        await context.TransactionManager.ReceivedWithAnyArgs(1).RollbackAsync(null);
+        await context.TransactionManager.Received(isCommitted ? 1 : 0).RollbackAsync(null, true);
     }
 
     [Theory]
@@ -1943,6 +2030,15 @@ public class SequenceBaseTests
             Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
 
         return ConsumerPipelineContextHelper.CreateSubstitute(envelope, serviceProvider, transactionManager);
+    }
+
+    private static void EndIncarnation(ISequence sequence, string ending)
+    {
+        if (ending == "repositioned")
+            sequence.Context.Incarnation.NotifyRepositioned();
+
+        if (ending != "none")
+            sequence.Context.Incarnation.ReadCancellationToken = new CancellationToken(true);
     }
 
     private static TestSequence CreateSequence(HookLogger logger, ISequenceStore? sequenceStore = null) =>
