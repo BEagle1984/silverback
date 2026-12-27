@@ -1350,7 +1350,7 @@ public partial class KafkaConsumerTests
         await harness.DeliverAsync((0, 0));
         await active.Started.Task.WaitAsync(Timeout);
 
-        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await harness.Client.ReconnectAsync().AsTask().WaitAsync(Timeout);
 
         // The start following a reconnect is the first start on a new native consumer, which resumes from the committed offsets:
         // the offsets polled by the previous native consumer must not be sought
@@ -1382,7 +1382,7 @@ public partial class KafkaConsumerTests
         IConsumerRequestHandler requestHandler = harness.Consumer.RequestHandler;
         CancellationToken processingToken = requestHandler.ProcessingToken;
 
-        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await harness.Client.ReconnectAsync().AsTask().WaitAsync(Timeout);
         requestHandler.RequestStop(null, processingToken);
         await PollHarness.WaitUntilAsync(() => CountIgnoredRequests() == 1);
 
@@ -1520,7 +1520,7 @@ public partial class KafkaConsumerTests
 
         try
         {
-            await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+            await harness.Client.ReconnectAsync().AsTask().WaitAsync(Timeout);
         }
         finally
         {

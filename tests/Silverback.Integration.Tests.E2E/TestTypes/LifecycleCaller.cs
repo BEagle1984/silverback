@@ -22,6 +22,10 @@ public sealed class LifecycleCaller
 
     private readonly TaskCompletionSource _returned = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    private int _connectionsCount;
+
+    private int _previousConnectionsCount;
+
     private int _previousStatusChangesCount;
 
     private int _isInvoked;
@@ -30,6 +34,13 @@ public sealed class LifecycleCaller
     {
         _call = call;
         _consumer = consumer;
+
+        _consumer.Client.Initialized.AddHandler(_ =>
+        {
+            Interlocked.Increment(ref _connectionsCount);
+
+            return ValueTask.CompletedTask;
+        });
     }
 
     // Only the first time, for the messages consumed afterward to be processed normally
@@ -38,6 +49,7 @@ public sealed class LifecycleCaller
         if (Interlocked.Exchange(ref _isInvoked, 1) == 1)
             return;
 
+        _previousConnectionsCount = _connectionsCount;
         _previousStatusChangesCount = _consumer.StatusInfo.History.Count;
 
         switch (_call)
@@ -93,6 +105,25 @@ public sealed class LifecycleCaller
                 _consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
                 break;
         }
+    }
+
+    // The consumer must still be stopped after the call, unless it's one that starts it
+    public async Task WaitUntilCarriedOutAfterStopAsync()
+    {
+        if (_call != LifecycleCall.Reconnect)
+        {
+            await WaitUntilCarriedOutAsync();
+            return;
+        }
+
+        await WaitUntilReturnedAsync();
+        await AsyncTestingUtil.WaitAsync(() => _connectionsCount > _previousConnectionsCount, Timeout);
+        _connectionsCount.ShouldBe(_previousConnectionsCount + 1);
+
+        // Leaves a start made by mistake the time to run
+        await Task.Delay(100);
+        _consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
+        _consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
     }
 
     // Starts consuming again, unless the call does it already

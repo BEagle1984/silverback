@@ -51,11 +51,10 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
     private Task _publishTask = Task.CompletedTask;
 
-    private bool _mqttClientWasConnected;
-
     private bool _pendingReconnect;
 
-    private bool _isHandlingConnectionLoss;
+    // The number of the session opened by the last attempt to connect. Changed only while holding the native connection semaphore.
+    private int _sessionNumber;
 
     public MqttClientWrapper(
         string name,
@@ -83,6 +82,7 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
         SubscribedTopicsFilters = _subscribedTopicsFilters;
 
         _mqttClient.ApplicationMessageReceivedAsync += OnMessageReceivedAsync;
+        _mqttClient.ConnectingAsync += OnConnectingAsync;
     }
 
     // Excludes the topic filters rejected by the broker at the last subscription
@@ -96,9 +96,19 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
     public AsyncEvent<BrokerClient> ConnectionClosing { get; } = new();
 
+    public AsyncEvent<BrokerClient> ConnectionClosed { get; } = new();
+
+    public AsyncEvent<int> SessionOpening { get; } = new();
+
+    public AsyncEvent<int> ConnectionLost { get; } = new();
+
     public AsyncEvent<MqttApplicationMessageReceivedEventArgs> MessageReceived { get; } = new();
 
     public bool IsConnected => _mqttClient.IsConnected;
+
+    private protected override bool IsConnectionLost => !_mqttClient.IsConnected;
+
+    private bool IsConnectionAttemptInProgress => _nativeConnectionSemaphore.CurrentCount == 0;
 
     public void Produce(
         byte[]? content,
@@ -176,12 +186,17 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
         CancellationToken publishCancellationToken = _publishCancellationTokenSource.Token;
         ChannelReader<QueuedMessage> reader = _publishQueueChannel.Reader;
 
+        // Owned by these loops, which end when the client is disconnected: connecting it again starts new ones
+        ConnectionState connection = new();
+
         // The loops outlive the caller: they must not inherit its async context, or its activity and the objects stored in its
         // SilverbackContext would leak into the connection callbacks and the produce callbacks
         using (ExecutionContext.SuppressFlow())
         {
-            Task.Run(() => ConnectAndKeepConnectionAliveAsync(connectionCancellationToken), CancellationToken.None).FireAndForget();
-            _publishTask = Task.Run(() => ProcessPublishQueueAsync(reader, connectionCancellationToken, publishCancellationToken), CancellationToken.None);
+            Task.Run(() => ConnectAndKeepConnectionAliveAsync(connection, connectionCancellationToken), CancellationToken.None).FireAndForget();
+            _publishTask = Task.Run(
+                () => ProcessPublishQueueAsync(reader, connection, connectionCancellationToken, publishCancellationToken),
+                CancellationToken.None);
         }
 
         return default;
@@ -189,9 +204,6 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
     protected override async ValueTask DisconnectCoreAsync()
     {
-        await _brokerClientCallbacksInvoker.InvokeAsync<IMqttClientDisconnectingCallback>(callback => callback
-            .OnClientDisconnectingAsync(Configuration)).ConfigureAwait(false);
-
         // Stop accepting messages before connection cancellation can yield
         _publishQueueChannel.Writer.TryComplete();
 
@@ -221,14 +233,18 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
             {
                 await _mqttClient.DisconnectAsync().ConfigureAwait(false);
             }
-
-            _mqttClientWasConnected = false;
         }
         finally
         {
             _nativeConnectionSemaphore.Release();
         }
+
+        await ConnectionClosed.InvokeAsync(this).ConfigureAwait(false);
     }
+
+    private protected override ValueTask InvokeDisconnectingCallbacksAsync() =>
+        _brokerClientCallbacksInvoker.InvokeAsync<IMqttClientDisconnectingCallback>(callback =>
+            callback.OnClientDisconnectingAsync(Configuration));
 
     // A broker can route a message to a disconnecting member of a shared subscription and drop it silently once the session ends
     // (e.g. EMQX). Unsubscribing first removes the client from the share groups while the connection is still alive: a message
@@ -258,63 +274,65 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
         }
     }
 
-    private async Task ConnectAndKeepConnectionAliveAsync(CancellationToken cancellationToken)
+    private async Task ConnectAndKeepConnectionAliveAsync(ConnectionState connection, CancellationToken cancellationToken)
     {
-        bool isFirstTry = true;
-
-        // Owned by this loop, which ends when the client is disconnected: connecting it again starts a new loop
-        ConnectionSetup setup = new();
-
         while (!cancellationToken.IsCancellationRequested)
         {
             if (!_mqttClient.IsConnected)
-                isFirstTry = await TryConnectAsync(isFirstTry, setup, cancellationToken).ConfigureAwait(false);
-            else if (setup.PendingStep != ConnectionSetup.Step.Completed && Status == ClientStatus.Initialized)
-                await TrySetUpConnectionAsync(setup, cancellationToken).ConfigureAwait(false);
+            {
+                await TryConnectAsync(connection, cancellationToken).ConfigureAwait(false);
+            }
+            else if (connection.PendingSetupStep != ConnectionState.SetupStep.Completed && Status == ClientStatus.Initialized)
+            {
+                await TrySetUpConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
+            }
 
             await _timeProvider.DelayAsync(ConnectionMonitorInterval, cancellationToken).ConfigureAwait(false);
         }
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    private async Task<bool> TryConnectAsync(bool isFirstTry, ConnectionSetup setup, CancellationToken cancellationToken)
+    private async Task TryConnectAsync(ConnectionState connection, CancellationToken cancellationToken)
     {
-        if (_mqttClientWasConnected)
+        if (connection.SessionNumber is { } lostSessionNumber)
         {
             _logger.LogConnectionLost(this);
 
-            // The disconnect raises the Disconnected event itself
+            // The disconnect closes the session and raises the Disconnected event itself
             if (cancellationToken.IsCancellationRequested)
-                return false;
+                return;
 
             _pendingReconnect = true;
-            _isHandlingConnectionLoss = true;
+            connection.IsHandlingLoss = true;
 
             try
             {
-                await Disconnected.InvokeAsync(this).ConfigureAwait(false);
+                await Task.WhenAll(ConnectionLost.InvokeAsync(lostSessionNumber).AsTask(), RaiseDisconnectedAsync()).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 _logger.LogConnectError(this, ex);
-                return false;
+                connection.IsFirstTry = false;
+                return;
             }
             finally
             {
-                _isHandlingConnectionLoss = false;
+                connection.IsHandlingLoss = false;
             }
 
             if (cancellationToken.IsCancellationRequested)
-                return false;
+                return;
 
-            _mqttClientWasConnected = false;
+            connection.SessionNumber = null;
         }
 
-        if (!await TryConnectClientAsync(isFirstTry, cancellationToken).ConfigureAwait(false) ||
+        if (!await TryConnectClientAsync(connection, cancellationToken).ConfigureAwait(false) ||
             cancellationToken.IsCancellationRequested)
         {
-            return false;
+            return;
         }
+
+        connection.IsFirstTry = true;
 
         if (_pendingReconnect)
         {
@@ -322,38 +340,39 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
             _logger.LogReconnected(this);
         }
 
-        setup.Restart();
-        await TrySetUpConnectionAsync(setup, cancellationToken).ConfigureAwait(false);
-
-        return true;
+        connection.RestartSetup();
+        await TrySetUpConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
     }
+
+    // Never fails synchronously, for the loss to be handled completely also if a handler does
+    private async Task RaiseDisconnectedAsync() => await Disconnected.InvokeAsync(this).ConfigureAwait(false);
 
     // Runs the pending steps of the setup of the connection. A failed step is retried by the connection loop, while the steps that
     // succeeded don't run again, unless the connection is lost and then the whole setup runs again.
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    private async Task TrySetUpConnectionAsync(ConnectionSetup setup, CancellationToken cancellationToken)
+    private async Task TrySetUpConnectionAsync(ConnectionState connection, CancellationToken cancellationToken)
     {
         try
         {
-            if (setup.PendingStep == ConnectionSetup.Step.RaiseConnected)
+            if (connection.PendingSetupStep == ConnectionState.SetupStep.RaiseConnected)
             {
                 await Connected.InvokeAsync(this).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
-                setup.PendingStep = ConnectionSetup.Step.Subscribe;
+                connection.PendingSetupStep = ConnectionState.SetupStep.Subscribe;
             }
 
-            if (setup.PendingStep == ConnectionSetup.Step.Subscribe)
+            if (connection.PendingSetupStep == ConnectionState.SetupStep.Subscribe)
             {
                 await SubscribeAsync().ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
-                setup.PendingStep = ConnectionSetup.Step.RaiseSubscribed;
+                connection.PendingSetupStep = ConnectionState.SetupStep.RaiseSubscribed;
             }
 
             // The consumers aren't reported as connected if the broker rejected all the topic filters
             if (SubscribedTopicsFilters.Count > 0 || _subscribedTopicsFilters.Length == 0)
                 await Subscribed.InvokeAsync(this).ConfigureAwait(false);
 
-            setup.PendingStep = ConnectionSetup.Step.Completed;
+            connection.PendingSetupStep = ConnectionState.SetupStep.Completed;
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -363,12 +382,12 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
         catch (Exception ex)
         {
             // Like the connection, the setup is retried until it succeeds, logging only the first failure as a warning
-            if (setup.IsFirstTry)
+            if (connection.IsFirstSetupTry)
                 _logger.LogConnectError(this, ex);
             else
                 _logger.LogConnectRetryError(this, ex);
 
-            setup.IsFirstTry = false;
+            connection.IsFirstSetupTry = false;
             return;
         }
 
@@ -394,11 +413,12 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    private async Task<bool> TryConnectClientAsync(bool isFirstTry, CancellationToken cancellationToken)
+    private async Task<bool> TryConnectClientAsync(ConnectionState connection, CancellationToken cancellationToken)
     {
         try
         {
-            await ConnectClientCoreAsync(cancellationToken).ConfigureAwait(false);
+            if (!await ConnectClientCoreAsync(connection, cancellationToken).ConfigureAwait(false))
+                return false;
 
             // The client might briefly connect and then disconnect immediately (e.g., when connecting with
             // a clientId which is already in use) -> wait 5 seconds and test if we are connected for real
@@ -418,16 +438,22 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
         }
         catch (Exception ex)
         {
-            if (isFirstTry)
+            if (connection.IsFirstTry)
                 _logger.LogConnectError(this, ex);
             else
                 _logger.LogConnectRetryError(this, ex);
 
+            connection.IsFirstTry = false;
             return false;
         }
     }
 
-    private async Task ConnectClientCoreAsync(CancellationToken cancellationToken)
+    // Whoever disconnects the client connects it again, if needed. A client that wasn't connected yet has no processing to wait for, and the
+    // messages published by the handlers of the disconnection can still be sent.
+    private bool MustNotConnectAgain(ConnectionState connection) => connection.WasConnected && IsDisconnectOngoing;
+
+    // Returns false, without connecting, if the lost connection must not be established again
+    private async Task<bool> ConnectClientCoreAsync(ConnectionState connection, CancellationToken cancellationToken)
     {
         await _nativeConnectionSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
 
@@ -437,15 +463,25 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
             // is established or the disconnect finds it and disconnects it
             cancellationToken.ThrowIfCancellationRequested();
 
+            // The disconnect cancels the token only after waiting for the processing
+            if (MustNotConnectAgain(connection))
+                return false;
+
             // MQTTnet applies the configured timeout only when the token cannot be canceled
             using CancellationTokenSource timeoutCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCancellationTokenSource.CancelAfter(Configuration.Timeout);
 
-            await _mqttClient.ConnectAsync(Configuration.GetMqttClientOptions(), timeoutCancellationTokenSource.Token).ConfigureAwait(false);
+            MqttClientConnectResult result =
+                await _mqttClient.ConnectAsync(Configuration.GetMqttClientOptions(), timeoutCancellationTokenSource.Token).ConfigureAwait(false);
 
             // A canceled attempt isn't reported as connected: the disconnect, waiting for the semaphore, disconnects its session
             cancellationToken.ThrowIfCancellationRequested();
-            _mqttClientWasConnected = true;
+            connection.SessionNumber = _sessionNumber;
+
+            // The broker can also reject the connection, without failing
+            connection.WasConnected |= result.ResultCode == MqttClientConnectResultCode.Success;
+
+            return true;
         }
         finally
         {
@@ -456,6 +492,7 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception forwarded")]
     private async Task ProcessPublishQueueAsync(
         ChannelReader<QueuedMessage> reader,
+        ConnectionState connection,
         CancellationToken connectionCancellationToken,
         CancellationToken publishCancellationToken)
     {
@@ -465,7 +502,7 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
             try
             {
                 publishCancellationToken.ThrowIfCancellationRequested();
-                await PublishToTopicAsync(queuedMessage, connectionCancellationToken, publishCancellationToken).ConfigureAwait(false);
+                await PublishToTopicAsync(queuedMessage, connection, connectionCancellationToken, publishCancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -496,6 +533,7 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
     private async Task PublishToTopicAsync(
         QueuedMessage queuedMessage,
+        ConnectionState connection,
         CancellationToken connectionCancellationToken,
         CancellationToken publishCancellationToken)
     {
@@ -525,9 +563,15 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
             // Shutdown has stopped reconnecting, so waiting for a connection can no longer succeed
             connectionCancellationToken.ThrowIfCancellationRequested();
 
-            // A disconnected subscriber may be waiting for this publish before it can finish stopping
-            if (_isHandlingConnectionLoss)
-                throw new ProduceException("Cannot publish while the lost MQTT connection is being cleaned up.");
+            // A subscriber, or a handler of the disconnection, may be waiting for this publish before the client can be connected again. Only
+            // a connection attempt already in progress can still succeed. The connection is checked last, since the attempt may have just
+            // completed.
+            if (connection.IsHandlingLoss ||
+                MustNotConnectAgain(connection) && !IsConnectionAttemptInProgress && !_mqttClient.IsConnected)
+            {
+                throw new ProduceException(
+                    "Cannot publish because the MQTT client isn't connected and is stopping the processing, or being disconnected.");
+            }
 
             // Polled in real time, for the disconnect awaiting this publish to complete also while the clock of an injected TimeProvider is
             // frozen (the connection loop uses that clock to wait before connecting again)
@@ -560,12 +604,17 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
         }
     }
 
+    // Raised by the native client while connecting, once the messages of the previous connection have been handled
+    private Task OnConnectingAsync(MqttClientConnectingEventArgs connectingEventArgs) =>
+        SessionOpening.InvokeAsync(++_sessionNumber).AsTask();
+
     private Task OnMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs messageReceivedEventArgs) =>
         MessageReceived.InvokeAsync(messageReceivedEventArgs).AsTask();
 
-    private sealed class ConnectionSetup
+    // The state of the connection kept alive by a connection loop
+    private sealed class ConnectionState
     {
-        public enum Step
+        public enum SetupStep
         {
             Completed,
 
@@ -576,15 +625,26 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
             RaiseSubscribed
         }
 
+        // The session of the last connection, or null if the client wasn't connected yet or the loss of the connection was handled already
+        public int? SessionNumber { get; set; }
+
+        public bool IsHandlingLoss { get; set; }
+
+        // The broker accepted a connection at least once
+        public bool WasConnected { get; set; }
+
+        // Only the first failure to connect is logged as a warning
+        public bool IsFirstTry { get; set; } = true;
+
         // The next step to run, or Completed if the setup succeeded (or the client isn't connected yet)
-        public Step PendingStep { get; set; }
+        public SetupStep PendingSetupStep { get; set; }
 
-        public bool IsFirstTry { get; set; }
+        public bool IsFirstSetupTry { get; set; }
 
-        public void Restart()
+        public void RestartSetup()
         {
-            PendingStep = Step.RaiseConnected;
-            IsFirstTry = true;
+            PendingSetupStep = SetupStep.RaiseConnected;
+            IsFirstSetupTry = true;
         }
     }
 

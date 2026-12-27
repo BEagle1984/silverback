@@ -167,7 +167,7 @@ public class MqttClientWrapperTests
     [Fact]
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the disconnection, before the harness is disposed")]
-    public async Task DisconnectAsync_ShouldRaiseConnectionClosing_BetweenDisconnectingCallbacksAndNativeDisconnect()
+    public async Task DisconnectAsync_ShouldRaiseConnectionClosingAndClosed_AroundNativeDisconnect()
     {
         IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
         await using SubscriberHarness harness = new(callbacksInvoker: callbacksInvoker);
@@ -183,11 +183,17 @@ public class MqttClientWrapperTests
             harness.NativeCalls.Enqueue("Closing");
             return ValueTask.CompletedTask;
         });
+
+        harness.Client.ConnectionClosed.AddHandler(_ =>
+        {
+            harness.NativeCalls.Enqueue("Closed");
+            return ValueTask.CompletedTask;
+        });
         await harness.ConnectAsync();
 
         await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
 
-        harness.NativeCalls.ToArray().ShouldBe(["Subscribe", "Callback", "Closing", "Unsubscribe", "Disconnect"]);
+        harness.NativeCalls.ToArray().ShouldBe(["Subscribe", "Callback", "Closing", "Unsubscribe", "Disconnect", "Closed"]);
     }
 
     [Fact]
@@ -617,10 +623,323 @@ public class MqttClientWrapperTests
         harness.Published.ToArray().ShouldBe([2]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConnectionLost_ShouldNeitherConnectNorWaitToPublish_WhileDisconnecting(bool isRequestedByConsumer)
+    {
+        await using ProducerHarness harness = new();
+        TaskCompletionSource releaseDisconnection = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int notifications = 0;
+
+        if (!isRequestedByConsumer)
+            harness.Client.Disconnecting.AddHandler(async _ => await releaseDisconnection.Task.WaitAsync(Timeout));
+
+        harness.Client.ConnectionLost.AddHandler(_ =>
+        {
+            Interlocked.Increment(ref notifications);
+
+            return ValueTask.CompletedTask;
+        });
+        harness.ReleasePublish.TrySetResult(true);
+        await harness.ConnectAsync();
+        Task disconnecting = Task.CompletedTask;
+
+        if (isRequestedByConsumer)
+            harness.Client.ConsumerState.PendingRequest = ConsumerLifecycleState.Request.Reconnect;
+        else
+            disconnecting = harness.Client.DisconnectAsync().AsTask();
+
+        harness.LoseConnection();
+        harness.RestoreConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+
+        // The connection loop waits again only once the check is completed
+        await harness.TimeProvider.WaitForStartedTimersAsync(3);
+
+        harness.ConnectionAttempts.ShouldBe(1);
+        notifications.ShouldBe(1);
+        harness.Logger.Received(LogLevel.Warning, null, eventId: MqttLogEvents.ConnectionLost.EventId.Id, expectedCount: 1);
+
+        if (isRequestedByConsumer)
+        {
+            await Should.ThrowAsync<ProduceException>(() => harness.ProduceAsync(1).WaitAsync(Timeout));
+
+            // The request is dropped, e.g. because the consumer is stopped by the user
+            harness.Client.ConsumerState.PendingRequest = ConsumerLifecycleState.Request.None;
+            await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+
+            // A message published while the lost connection is still being handled would fail
+            await WaitUntilAsync(() => harness.ConnectionAttempts >= 2);
+            await harness.ProduceAsync(2).WaitAsync(Timeout);
+            notifications.ShouldBe(1);
+            harness.ConnectionAttempts.ShouldBe(2);
+            await harness.TimeProvider.WaitForStartedTimersAsync(4);
+            harness.Logger.Received(LogLevel.Warning, null, eventId: MqttLogEvents.ConnectionLost.EventId.Id, expectedCount: 1);
+            harness.Logger.Received(LogLevel.Information, null, eventId: MqttLogEvents.Reconnected.EventId.Id, expectedCount: 1);
+        }
+        else
+        {
+            await Should.ThrowAsync<ProduceException>(() => harness.ProduceAsync(1).WaitAsync(Timeout));
+            releaseDisconnection.SetResult();
+            await disconnecting.WaitAsync(Timeout);
+            harness.ConnectionAttempts.ShouldBe(1);
+            notifications.ShouldBe(1);
+        }
+
+        releaseDisconnection.TrySetResult();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The calls complete before the disposal")]
+    public async Task DisconnectAsync_ShouldLetHandlerPublish_WhenConnectionAttemptIsInProgress(bool isConnectionLost)
+    {
+        await using ProducerHarness harness = new();
+        harness.ReleasePublish.TrySetResult(true);
+        TaskCompletionSource<Task> publishingSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Client.Disconnecting.AddHandler(async _ =>
+        {
+            Task publishing = harness.ProduceAsync(1);
+            publishingSource.TrySetResult(publishing);
+            await publishing.WaitAsync(Timeout);
+        });
+        await StartConnectionAttemptAsync(harness, isConnectionLost);
+
+        Task disconnecting = harness.Client.DisconnectAsync().AsTask();
+        Task handlerPublishing = await publishingSource.Task.WaitAsync(Timeout);
+
+        // Gives the publish the time to fail, if it doesn't wait for the attempt
+        await Task.WhenAny(handlerPublishing, Task.Delay(50));
+        handlerPublishing.IsCompleted.ShouldBeFalse();
+        harness.ReleaseConnection();
+
+        await handlerPublishing.WaitAsync(Timeout);
+        await disconnecting.WaitAsync(Timeout);
+        harness.Published.ToArray().ShouldBe([1]);
+        harness.PublishedBeforeDisconnect.ShouldBeTrue();
+        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    // The attempt completes right after the first or the second time that the publish checks the connection. It must check it once more,
+    // after whether an attempt is in progress.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The calls complete before the disposal")]
+    public async Task DisconnectAsync_ShouldLetHandlerPublish_WhenConnectionAttemptCompletesWhileChecking(bool isSecondCheck)
+    {
+        await using ProducerHarness harness = new();
+        harness.ReleasePublish.TrySetResult(true);
+        TaskCompletionSource connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Client.Disconnecting.AddHandler(async _ => await harness.ProduceAsync(1).WaitAsync(Timeout));
+        await StartConnectionAttemptAsync(harness, isConnectionLost: true);
+
+        // Raised once the attempt isn't in progress anymore
+        harness.Client.Connected.AddHandler(_ =>
+        {
+            connected.TrySetResult();
+
+            return ValueTask.CompletedTask;
+        });
+
+        if (isSecondCheck)
+            harness.OnNextConnectionCheck(() => harness.OnNextConnectionCheck(CompleteAttempt));
+        else
+            harness.OnNextConnectionCheck(CompleteAttempt);
+
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        connected.Task.IsCompleted.ShouldBeTrue();
+        harness.Published.ToArray().ShouldBe([1]);
+        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+
+        void CompleteAttempt()
+        {
+            harness.ReleaseConnection();
+            connected.Task.Wait(Timeout).ShouldBeTrue();
+        }
+    }
+
+    // Nothing was connected before that must not be connected again. The broker can also accept the connection only to reject the client.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The calls complete before the disposal")]
+    public async Task DisconnectAsync_ShouldLetHandlerPublish_WhenClientConnectsForTheFirstTimeMeanwhile(bool isRejected)
+    {
+        await using ProducerHarness harness = new();
+        harness.ReleasePublish.TrySetResult(true);
+        TaskCompletionSource<Task> publishingSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Client.Disconnecting.AddHandler(async _ =>
+        {
+            Task publishing = harness.ProduceAsync(1);
+            publishingSource.TrySetResult(publishing);
+            await publishing.WaitAsync(Timeout);
+        });
+
+        if (isRejected)
+            harness.RejectConnection();
+        else
+            harness.LoseConnection();
+
+        await harness.Client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        await harness.TimeProvider.WaitForStartedTimersAsync(1);
+        harness.ConnectionAttempts.ShouldBe(1);
+
+        Task disconnecting = harness.Client.DisconnectAsync().AsTask();
+        Task handlerPublishing = await publishingSource.Task.WaitAsync(Timeout);
+        harness.RestoreConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+
+        await handlerPublishing.WaitAsync(Timeout);
+        await disconnecting.WaitAsync(Timeout);
+        harness.Published.ToArray().ShouldBe([1]);
+        harness.ConnectionAttempts.ShouldBe(2);
+        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The calls complete before the disposal")]
+    public async Task DisconnectAsync_ShouldFailPublishOfHandler_WhenConnectionAttemptInProgressFails()
+    {
+        await using ProducerHarness harness = new();
+        harness.ReleasePublish.TrySetResult(true);
+        TaskCompletionSource<Task> publishingSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Client.Disconnecting.AddHandler(async _ =>
+        {
+            Task publishing = harness.ProduceAsync(1);
+            publishingSource.TrySetResult(publishing);
+            await publishing.WaitAsync(Timeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        });
+        await StartConnectionAttemptAsync(harness, isConnectionLost: true);
+        int attemptsBeforeDisconnect = harness.ConnectionAttempts;
+
+        Task disconnecting = harness.Client.DisconnectAsync().AsTask();
+        Task handlerPublishing = await publishingSource.Task.WaitAsync(Timeout);
+        harness.LoseConnection();
+        harness.ReleaseConnection();
+
+        ProduceException exception = await Should.ThrowAsync<ProduceException>(() => handlerPublishing.WaitAsync(Timeout));
+        exception.InnerException.ShouldBeOfType<ProduceException>().Message
+            .ShouldBe("Cannot publish because the MQTT client isn't connected and is stopping the processing, or being disconnected.");
+        await disconnecting.WaitAsync(Timeout);
+        harness.ConnectionAttempts.ShouldBe(attemptsBeforeDisconnect);
+        harness.Published.ShouldBeEmpty();
+        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handler completes before the harness is disposed")]
+    public async Task ConnectionLost_ShouldNotConnect_WhenDisconnectIsRequestedWhileHandlingIt()
+    {
+        await using ProducerHarness harness = new();
+        TaskCompletionSource releaseDisconnection = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<Task> disconnectingSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Client.Disconnecting.AddHandler(async _ => await releaseDisconnection.Task.WaitAsync(Timeout));
+        harness.Client.ConnectionLost.AddHandler(_ =>
+        {
+            disconnectingSource.SetResult(harness.Client.DisconnectAsync().AsTask());
+
+            return ValueTask.CompletedTask;
+        });
+        await harness.ConnectAsync();
+        harness.LoseConnection();
+        harness.RestoreConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        Task disconnecting = await disconnectingSource.Task.WaitAsync(Timeout);
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        await harness.TimeProvider.WaitForStartedTimersAsync(3);
+
+        harness.ConnectionAttempts.ShouldBe(1);
+        releaseDisconnection.SetResult();
+        await disconnecting.WaitAsync(Timeout);
+        harness.ConnectionAttempts.ShouldBe(1);
+        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    [Fact]
+    public async Task ConnectionLost_ShouldProvideNumberOfEndedSession()
+    {
+        await using SubscriberHarness harness = new();
+        ConcurrentQueue<string> events = new();
+        harness.Client.SessionOpening.AddHandler(sessionNumber =>
+        {
+            events.Enqueue($"Opening {sessionNumber}");
+
+            return ValueTask.CompletedTask;
+        });
+
+        harness.Client.ConnectionLost.AddHandler(sessionNumber =>
+        {
+            events.Enqueue($"Lost {sessionNumber}");
+
+            return ValueTask.CompletedTask;
+        });
+
+        await harness.ConnectAsync();
+
+        // The first attempt to connect again fails
+        harness.ReportNotConnectedOnce = true;
+        harness.DropConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        await WaitUntilAsync(() => harness.Client.IsConnected);
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+        await harness.Client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        await WaitUntilAsync(() => harness.Client.IsConnected);
+
+        events.ToArray().ShouldBe(["Opening 1", "Lost 1", "Opening 2", "Lost 2", "Opening 3", "Opening 4"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Modified for the following disconnection to succeed")]
+    public async Task ConnectionLost_ShouldNotPreventDisconnection_WhenDisconnectingCallbackFails(bool isReconnecting)
+    {
+        IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
+        await using SubscriberHarness harness = new(callbacksInvoker: callbacksInvoker);
+        bool isFailing = true;
+        callbacksInvoker
+            .InvokeAsync(Arg.Any<Func<IMqttClientDisconnectingCallback, Task>>(), Arg.Any<IServiceProvider?>(), Arg.Any<bool>())
+            .Returns(_ => isFailing
+                ? ValueTask.FromException(new InvalidOperationException("The callback failed."))
+                : ValueTask.CompletedTask);
+        await harness.ConnectAsync();
+        harness.DropConnection();
+
+        if (isReconnecting)
+        {
+            // The clock of the retry delay is frozen
+            await harness.Client.ReconnectAsync().AsTask().WaitAsync(Timeout);
+        }
+        else
+        {
+            await Should.ThrowAsync<InvalidOperationException>(() => harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout));
+            harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+            harness.ConnectionAttempts.ShouldBe(1);
+            await harness.Client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        }
+
+        await WaitUntilAsync(() => harness.Client.IsConnected);
+        harness.ConnectionAttempts.ShouldBe(2);
+        harness.Logger.Received(
+            LogLevel.Error,
+            typeof(InvalidOperationException),
+            eventId: IntegrationLogEvents.BrokerClientDisconnectError.EventId.Id,
+            exceptionMessage: "The callback failed.");
+        isFailing = false;
+    }
+
     [Fact]
     public async Task ConnectionLost_ShouldNotifyOncePerConnection_DespiteFailedReconnectAttempts()
     {
-        await using ProducerHarness harness = new();
+        SilverbackLoggerSubstitute<MqttClientWrapper> logger = new();
+        await using ProducerHarness harness = new(logger: logger);
         int notifications = 0;
         harness.Client.Disconnected.AddHandler(_ =>
         {
@@ -644,9 +963,40 @@ public class MqttClientWrapperTests
             await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
             await harness.ProduceAsync((byte)loss).WaitAsync(Timeout);
             notifications.ShouldBe(loss);
+
+            // The connection loop, which checks the connection three times for each loss, logs before it waits again
+            await harness.TimeProvider.WaitForStartedTimersAsync((3 * loss) + 1);
+
+            // Only the first failure after each loss is a warning
+            logger.Received(
+                LogLevel.Warning,
+                typeof(InvalidOperationException),
+                eventId: MqttLogEvents.ConnectError.EventId.Id,
+                expectedCount: loss);
+            logger.Received(LogLevel.Warning, null, eventId: MqttLogEvents.ConnectionLost.EventId.Id, expectedCount: loss);
+            logger.Received(LogLevel.Information, null, eventId: MqttLogEvents.Reconnected.EventId.Id, expectedCount: loss);
         }
 
         harness.Published.ToArray().ShouldBe([1, 2]);
+    }
+
+    [Fact]
+    public async Task ConnectAsync_ShouldNotReportConnectionLost_WhenBrokerWasNeverReached()
+    {
+        await using ProducerHarness harness = new();
+        TaskCompletionSource releaseDisconnection = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Client.Disconnecting.AddHandler(async _ => await releaseDisconnection.Task.WaitAsync(Timeout));
+        harness.LoseConnection();
+        await harness.Client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+
+        Task disconnecting = harness.Client.DisconnectAsync().AsTask();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        await harness.TimeProvider.WaitForStartedTimersAsync(3);
+        releaseDisconnection.SetResult();
+        await disconnecting.WaitAsync(Timeout);
+
+        harness.Logger.DidNotReceive(LogLevel.Warning, null, eventId: MqttLogEvents.ConnectionLost.EventId.Id);
     }
 
     [Fact]
@@ -1111,9 +1461,16 @@ public class MqttClientWrapperTests
         int disconnectingCount = 0;
         int subscribedCount = 0;
 
-        harness.Client.Initialized.AddHandler(_ => Interlocked.Increment(ref initializedCount) == 1
-            ? throw new InvalidOperationException("Initialized handler failed.")
-            : ValueTask.CompletedTask);
+        harness.Client.Initialized.AddHandler(async _ =>
+        {
+            if (Interlocked.Increment(ref initializedCount) > 1)
+                return;
+
+            // The failing disconnection leaves the client connected only if it's connected to the broker already
+            await WaitUntilAsync(() => subscribedCount == 1);
+
+            throw new InvalidOperationException("Initialized handler failed.");
+        });
 
         harness.Client.Disconnecting.AddHandler(_ => Interlocked.Increment(ref disconnectingCount) == 1
             ? throw new NotSupportedException("Disconnecting handler failed.")
@@ -1126,8 +1483,8 @@ public class MqttClientWrapperTests
             return ValueTask.CompletedTask;
         });
 
-        await Should.ThrowAsync<InvalidOperationException>(() => harness.Client.ConnectAsync().AsTask());
-        await WaitUntilAsync(() => subscribedCount == 1);
+        AggregateException exception = await Should.ThrowAsync<AggregateException>(() => harness.Client.ConnectAsync().AsTask());
+        exception.InnerException.ShouldBeOfType<InvalidOperationException>();
 
         await harness.Client.ConnectAsync();
         await WaitUntilAsync(() => subscribedCount == 2);
@@ -1428,6 +1785,35 @@ public class MqttClientWrapperTests
         }
     }
 
+    // The setter of the result code isn't public
+    private static MqttClientConnectResult CreateConnectResult(MqttClientConnectResultCode resultCode)
+    {
+        MqttClientConnectResult result = new();
+        typeof(MqttClientConnectResult).GetProperty(nameof(MqttClientConnectResult.ResultCode)).ShouldNotBeNull().SetValue(result, resultCode);
+
+        return result;
+    }
+
+    // Returns once the client is connecting, for the first time or after its connection was lost. The attempt completes only when released.
+    private static async Task StartConnectionAttemptAsync(ProducerHarness harness, bool isConnectionLost)
+    {
+        if (isConnectionLost)
+        {
+            await harness.ConnectAsync();
+            harness.HoldNextConnection();
+            harness.LoseConnection();
+            harness.RestoreConnection();
+            await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        }
+        else
+        {
+            harness.HoldNextConnection();
+            await harness.Client.ConnectAsync();
+        }
+
+        await harness.ConnectionStarted.Task.WaitAsync(Timeout);
+    }
+
     private sealed class SubscriberHarness : IAsyncDisposable
     {
         private readonly IMqttClient _nativeClient = Substitute.For<IMqttClient>();
@@ -1439,6 +1825,8 @@ public class MqttClientWrapperTests
         private readonly TaskCompletionSource<MqttClientSubscribeResult> _pendingSubscribe = new();
 
         private readonly TaskCompletionSource _connectionGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private readonly Func<Task> _raiseConnectingAsync;
 
         private bool _isConnected;
 
@@ -1457,6 +1845,7 @@ public class MqttClientWrapperTests
         {
             _nativeClient.IsConnected.Returns(_ => _isConnected);
 
+            _raiseConnectingAsync = _nativeClient.CaptureConnectingEvent();
             _nativeClient.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>()).Returns(_ => ConnectNativeClientAsync());
 
             _nativeClient.SubscribeAsync(Arg.Any<MqttClientSubscribeOptions>(), Arg.Any<CancellationToken>()).Returns(call =>
@@ -1617,6 +2006,7 @@ public class MqttClientWrapperTests
         private async Task<MqttClientConnectResult> ConnectNativeClientAsync()
         {
             Interlocked.Increment(ref _connectionAttempts);
+            await _raiseConnectingAsync();
 
             if (_connectionUnavailable)
                 throw new InvalidOperationException("The broker is unavailable.");
@@ -1654,18 +2044,30 @@ public class MqttClientWrapperTests
 
         private bool _connectionUnavailable;
 
+        private bool _connectionRejected;
+
         private bool _connectionBlocked;
 
         private bool _reportConnectedWhileBlocked;
 
+        private TaskCompletionSource? _connectionGate;
+
         private int _connectionAttempts;
+
+        private Action? _onNextConnectionCheck;
 
         public ProducerHarness(
             TimeSpan? timeout = null,
             Action<MqttProducerEndpointConfigurationBuilder<string>>? configureEndpoint = null,
             ISilverbackLogger? logger = null)
         {
-            _nativeClient.IsConnected.Returns(_ => _isConnected);
+            _nativeClient.IsConnected.Returns(_ =>
+            {
+                bool isConnected = _isConnected;
+                Interlocked.Exchange(ref _onNextConnectionCheck, null)?.Invoke();
+
+                return isConnected;
+            });
 
             _nativeClient.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>()).Returns(async call =>
             {
@@ -1682,8 +2084,17 @@ public class MqttClientWrapperTests
                     ConnectionCancellationToken.ThrowIfCancellationRequested();
                 }
 
+                if (_connectionGate is { Task.IsCompleted: false } connectionGate)
+                {
+                    ConnectionStarted.TrySetResult(true);
+                    await connectionGate.Task.WaitAsync(ConnectionCancellationToken);
+                }
+
                 if (_connectionUnavailable)
                     throw new InvalidOperationException("The broker is unavailable.");
+
+                if (_connectionRejected)
+                    return CreateConnectResult(MqttClientConnectResultCode.ServerUnavailable);
 
                 _isConnected = true;
 
@@ -1795,7 +2206,14 @@ public class MqttClientWrapperTests
             _isConnected = false;
         }
 
-        public void RestoreConnection() => _connectionUnavailable = false;
+        // MQTTnet doesn't fail when the broker rejects the connection
+        public void RejectConnection() => _connectionRejected = true;
+
+        public void RestoreConnection()
+        {
+            _connectionUnavailable = false;
+            _connectionRejected = false;
+        }
 
         public void BlockConnection(bool reportConnected = false)
         {
@@ -1804,6 +2222,14 @@ public class MqttClientWrapperTests
         }
 
         public void UnblockConnection() => _connectionBlocked = false;
+
+        // The next connection attempt completes, successfully or not, only when released
+        public void HoldNextConnection() => _connectionGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void ReleaseConnection() => _connectionGate?.TrySetResult();
+
+        // Executed after the state of the connection was read and before it's returned
+        public void OnNextConnectionCheck(Action action) => _onNextConnectionCheck = action;
 
         public void Produce(byte number, Action<IBrokerMessageIdentifier?> onSuccess, Action<Exception> onError) =>
             Client.Produce([number], null, _endpoint, onSuccess, onError);

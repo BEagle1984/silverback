@@ -744,17 +744,13 @@ public partial class MqttConsumerTests
         TaskCompletionSource releaseConnection = new(TaskCreationOptions.RunContinuationsAsynchronously);
         harness.PendingReceive = releaseConnection.Task;
         harness.LoseConnection();
-        await AsyncTestingUtil.WaitAsync(() => harness.Disconnections == 1, ReconnectTimeout);
 
-        // Let the consumer handle the lost connection and drop the reconnection, which would go ahead once the processing is completed
-        await Task.Delay(100);
+        // Longer than the interval of the connection checks
+        await Task.Delay(700);
+        harness.Disconnections.ShouldBe(1);
         harness.Behavior.ReleaseFirst.TrySetResult(true);
         await harness.Reconnecting.Task.WaitAsync(ReconnectTimeout);
 
-        harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
-
-        // The connection is lost again before the consumer is started
-        await harness.Client.Disconnected.InvokeAsync(harness.Client);
         harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
 
         TaskCompletionSource subscribing = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -767,6 +763,10 @@ public partial class MqttConsumerTests
         };
         releaseConnection.SetResult();
         await subscribing.Task.WaitAsync(ReconnectTimeout);
+
+        // Not connected yet, since the broker doesn't deliver until the topics are subscribed again
+        harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
+
         await harness.DeliverAsync(2);
         await harness.Behavior.FreshMessageProcessed.Task.WaitAsync(ReconnectTimeout);
 
@@ -993,7 +993,7 @@ public partial class MqttConsumerTests
         await harness.Client.ConnectAsync().AsTask().WaitAsync(ReconnectTimeout);
 
         // Subscribed before the consumer is started (the Connected event isn't raised yet), then possibly disconnected without the
-        // Disconnected event being raised yet
+        // loss of the connection being handled yet
         await harness.Client.Subscribed.InvokeAsync(harness.Client);
         harness.IsNativeClientConnected = isConnected;
 
@@ -1146,8 +1146,10 @@ public partial class MqttConsumerTests
             _nativeClient.When(client => client.ApplicationMessageReceivedAsync += Arg.Any<Func<MqttApplicationMessageReceivedEventArgs, Task>>())
                 .Do(call => _messageReceived = call.Arg<Func<MqttApplicationMessageReceivedEventArgs, Task>>());
 
-            _nativeClient.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>()).Returns(_ =>
+            Func<Task> raiseConnectingAsync = _nativeClient.CaptureConnectingEvent();
+            _nativeClient.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>()).Returns(async _ =>
             {
+                await raiseConnectingAsync();
                 _isConnected = true;
 
                 return new MqttClientConnectResult();
@@ -1344,6 +1346,7 @@ public partial class MqttConsumerTests
             _nativeClient.When(client => client.ApplicationMessageReceivedAsync += Arg.Any<Func<MqttApplicationMessageReceivedEventArgs, Task>>())
                 .Do(call => _messageReceived = call.Arg<Func<MqttApplicationMessageReceivedEventArgs, Task>>());
 
+            Func<Task> raiseConnectingAsync = _nativeClient.CaptureConnectingEvent();
             _nativeClient.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>()).Returns(async _ =>
             {
                 if (_connection > 0)
@@ -1353,7 +1356,9 @@ public partial class MqttConsumerTests
                 if (BeforeConnected != null)
                     await _initialized.Task;
 
+                // Like MQTTnet
                 await PendingReceive.WaitAsync(ReconnectTimeout);
+                await raiseConnectingAsync();
                 Interlocked.Increment(ref _connection);
                 _isConnected = true;
 

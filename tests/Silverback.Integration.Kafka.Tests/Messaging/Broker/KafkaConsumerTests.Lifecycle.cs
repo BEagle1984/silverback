@@ -3,6 +3,7 @@
 
 using System.Threading.Tasks;
 using Shouldly;
+using Silverback.Messaging.Broker;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Broker;
@@ -21,6 +22,18 @@ public partial class KafkaConsumerTests
 
         // Called from the finalizer (not disposing), the consumer still reacts to the client events
         harness.HasLog("Consumer started.").ShouldBe(!disposing);
+    }
+
+    [Fact]
+    public async Task StopAsync_ShouldKeepConsumerStopped_WhenClientIsInitializedAgain()
+    {
+        await using LifecycleHarness harness = new();
+        await harness.StartAsync(0);
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+
+        await harness.RaiseClientInitializedAsync();
+
+        harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
     }
 
     [Fact]

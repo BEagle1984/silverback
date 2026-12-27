@@ -1235,29 +1235,6 @@ public partial class ConsumerTests
     }
 
     [Fact]
-    public async Task RequestStop_ShouldBeDropped_WhenClientIsReconnectedMeanwhile()
-    {
-        TestBrokerClient client = new();
-        await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
-        using TestConsumer consumer = await CreateStartedConsumerAsync(client);
-        TaskCompletionSource releaseStop = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        consumer.StopGate = releaseStop.Task;
-
-        Request(consumer, isReconnect: false, consumer.ProcessingToken);
-        await WaitUntilAsync(() => consumer.StopCalls == 1);
-        Task reconnecting = client.ReconnectAsync().AsTask();
-        releaseStop.SetResult();
-        await reconnecting.WaitAsync(Timeout);
-        await WaitUntilAsync(() => consumer.StartedAndNotStopping);
-        await Task.Delay(SettleDelay);
-
-        client.Status.ShouldBe(ClientStatus.Initialized);
-        client.DisconnectCalls.ShouldBe(1);
-        client.ConnectCalls.ShouldBe(2);
-        consumer.StartedAndNotStopping.ShouldBeTrue();
-    }
-
-    [Fact]
     public async Task TriggerReconnectAsync_ShouldNotAffectNextStart_WhenConsumerWasNeverStarted()
     {
         TestBrokerClient client = new();
@@ -1385,7 +1362,7 @@ public partial class ConsumerTests
     private static TestConsumer CreateConsumerStartedByClient(TestBrokerClient client, params IConsumerBehavior[] behaviors)
     {
         TestConsumer consumer = CreateConsumer(client, behaviors);
-        client.Initialized.AddHandler(_ => consumer.StartAsync());
+        client.Initialized.AddHandler(_ => consumer.StartWhenConnectedAsync());
 
         return consumer;
     }

@@ -308,8 +308,10 @@ public partial class MqttConsumerTests
             _nativeClient.When(client => client.ApplicationMessageReceivedAsync += Arg.Any<Func<MqttApplicationMessageReceivedEventArgs, Task>>())
                 .Do(call => _messageReceived = call.Arg<Func<MqttApplicationMessageReceivedEventArgs, Task>>());
 
-            _nativeClient.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>()).Returns(_ =>
+            Func<Task> raiseConnectingAsync = _nativeClient.CaptureConnectingEvent();
+            _nativeClient.ConnectAsync(Arg.Any<MqttClientOptions>(), Arg.Any<CancellationToken>()).Returns(async _ =>
             {
+                await raiseConnectingAsync();
                 IsNativeClientConnected = true;
 
                 return new MqttClientConnectResult();

@@ -83,7 +83,7 @@ public class LifecycleCallsTests : LifecycleCallsTestsBase
 
         await consumer.StopAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
-        await caller.WaitUntilCarriedOutAsync();
+        await caller.WaitUntilCarriedOutAfterStopAsync();
     }
 
     protected override void AddBroker(

@@ -1366,6 +1366,12 @@ public partial class BrokerClientTests
 
         public Func<BrokerClient, ValueTask>? DisconnectCoreHandler { get; set; }
 
+        public Func<ValueTask>? DisconnectingCallback { get; set; }
+
+        public bool IsLost { get; set; }
+
+        private protected override bool IsConnectionLost => IsLost;
+
         protected override ValueTask ConnectCoreAsync()
         {
             Interlocked.Increment(ref _connectCount);
@@ -1377,6 +1383,9 @@ public partial class BrokerClientTests
             Interlocked.Increment(ref _disconnectCount);
             return DisconnectCoreHandler?.Invoke(this) ?? ValueTask.CompletedTask;
         }
+
+        private protected override ValueTask InvokeDisconnectingCallbacksAsync() =>
+            DisconnectingCallback?.Invoke() ?? ValueTask.CompletedTask;
     }
 
     private sealed class ClientEventsCounter

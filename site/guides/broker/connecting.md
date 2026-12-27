@@ -295,7 +295,9 @@ public class ConsumerManagementService
 }
 ```
 
-`ConnectAsync` returns immediately if the client is already connected, connecting or disconnecting, and disconnects and connects again a client left initialized by a failed connect whose cleanup failed as well, or by a failed disconnect requested while it was connecting, so it can be called for every consumer.
+`ConnectAsync` returns immediately if the client is already connected, connecting or disconnecting, and disconnects and connects again a client left initialized by a failed connect whose cleanup failed as well, or by a failed disconnect requested while it was connecting, so it can be called for every consumer. Call `StartAsync` for a consumer that is stopped although its client is still initialized, for example because the client couldn't be disconnected.
+
+A consumer stopped with `StopAsync`, or by an error policy, stays stopped when its client reconnects, whether because of `ReconnectAsync` or of a lost connection. It's started again by `StartAsync`, or by `ConnectAsync` if its client was disconnected.
 
 > [!Tip]
 > Assigning unique names to clients helps manage them programmatically.
@@ -331,14 +333,17 @@ Since the consumer can only be stopped once that very processing has completed, 
 
 - They don't wait for the consumer to be stopped, or for the client to be disconnected or reconnected, and a failure is only logged. This also applies to a task started by a subscriber, even once the subscriber has returned, until the processing of the partition or channel of its message is completed.
 - After stopping, disconnecting or reconnecting, no further message is taken up until the consumer is started again, although a message that another partition or channel is taking up at that moment may still be processed. An incomplete batch, a stream that the subscriber leaves, an incomplete chunked message, or (with Kafka) a `BinaryMessage` being [streamed](xref:consuming-chunking#buffered-or-incremental-processing) and not read to the end, is consumed again. With MQTT, the message being processed when its client is disconnected or reconnected may be consumed again as well.
-- `ConnectAsync` does nothing while the client is still being disconnected: call `ReconnectAsync` instead of `DisconnectAsync` followed by `ConnectAsync`.
-- Stopping or starting the consumer right after `ReconnectAsync` has no lasting effect: the consumer is started anyway once the client is connected again.
+- `ConnectAsync` doesn't connect a client that is still being disconnected: call `ReconnectAsync` instead of `DisconnectAsync` followed by `ConnectAsync`. If the client is reconnecting, it lets a stopped consumer start once the client is connected again, and cancels a `DisconnectAsync` called in the meantime. An MQTT client that is still trying to reach the broker is initialized already: call `StartAsync` to have its stopped consumer start.
+- A consumer stopped right after `ReconnectAsync` stays stopped once the client is connected again, until `StartAsync` is called.
+- `ReconnectAsync` does nothing once the client is disconnected, or while it's about to be because of a failed message (e.g. by the [Stop policy](xref:error-policies)): call `ConnectAsync` once it's disconnected.
 - The reconnection requested with `TriggerReconnectAsync` takes place once the messages being processed are completed. It's ignored if the consumer was stopped since the message being processed was consumed. A subscriber that triggers a reconnection and leaves an incomplete batch gets the batch again after each reconnection.
 
 > [!Important]
 > Two subscribers can deadlock if each one stops, disconnects or reconnects the consumer of the other and waits for it, since each consumer waits for the other subscriber to complete. Don't wait for the call in at least one of them. This also applies to the methods that stop or disconnect several consumers at once, such as those of <xref:Silverback.Messaging.Broker.IBrokerClientCollection>.
 >
 > The Kafka callbacks invoked while consuming, such as those notifying that the partitions are assigned or revoked, must not wait for these calls either.
+>
+> A callback registered on the `CancellationToken` of the subscriber must start these calls without waiting for them, since the consumer waits for the callback to return before it's stopped.
 
 > [!Tip]
 > A long-lived worker, such as a background queue, a timer or a lazily created singleton, that is first started by a subscriber counts as a task started by that subscriber, so the calls it makes on behalf of other code don't wait either while that processing is in progress. Start such a worker inside `ExecutionContext.SuppressFlow()` to make its calls behave as those made by any other code:

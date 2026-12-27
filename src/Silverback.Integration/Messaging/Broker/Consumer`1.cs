@@ -41,6 +41,9 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     // callbacks of the broker).
     private readonly System.Threading.Lock _stateLock;
 
+    // Guarded by the state lock
+    private readonly ConsumerLifecycleState _lifecycleState;
+
     // Canceled, holding the state lock, as soon as a stop or a reconnection is requested, or together with the subscribers when the consumer
     // stops for another reason. Nothing must register a callback on it. Its token identifies the start, since every start gets a new one,
     // and can still be read after the consumer was disposed (e.g. by a late failure): the source is never disposed, since it holds no
@@ -58,11 +61,6 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     private volatile bool _isStarted;
 
     private volatile bool _isStopping;
-
-    // A stop or a reconnection was accepted and its processing is being completed, before the client is disconnected (and connected again).
-    // The consumer isn't started meanwhile. A disconnect by anyone else replaces it, while a stop by the user drops only a reconnection.
-    // Guarded by the state lock.
-    private PendingRequest _pendingRequest;
 
     private bool _isDisposed;
 
@@ -106,16 +104,9 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
         Client.Initialized.AddHandler(OnClientConnectedAsync);
         Client.Disconnecting.AddHandler(OnClientDisconnectingAsync);
 
-        _stateLock = (Client as BrokerClient)?.ConnectionLock ?? new System.Threading.Lock();
-    }
-
-    private enum PendingRequest
-    {
-        None,
-
-        Stop,
-
-        Reconnect
+        BrokerClient? brokerClient = Client as BrokerClient;
+        _stateLock = brokerClient?.ConnectionLock ?? new System.Threading.Lock();
+        _lifecycleState = brokerClient?.ConsumerState ?? new ConsumerLifecycleState();
     }
 
     /// <inheritdoc cref="IConsumer.Name" />
@@ -207,7 +198,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
 
         return ChannelIncarnation.CarryOutCallAsync(
             callingProcessing,
-            () => StartCoreAsync(isCalledByProcessing: callingProcessing != null));
+            () => StartCoreAsync(isByConnection: false, isCalledByProcessing: callingProcessing != null));
     }
 
     /// <inheritdoc cref="IConsumer.StopAsync(bool)" />
@@ -344,6 +335,23 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
             processingToken = _processingTokenSource.Token;
 
             return IsStartedAndNotStopping() && !processingToken.IsCancellationRequested;
+        }
+    }
+
+    /// <summary>
+    ///     Cancels the processing without notifying the subscribers yet: its requests are ignored and no further message is processed. The
+    ///     consumer must be stopped right after.
+    /// </summary>
+    /// <returns>
+    ///     The processing token that was canceled, which identifies the start to be stopped.
+    /// </returns>
+    internal CancellationToken CancelProcessingToken()
+    {
+        lock (_stateLock)
+        {
+            _processingTokenSource.Cancel();
+
+            return ProcessingToken;
         }
     }
 
@@ -520,16 +528,26 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
         Client.Status == ClientStatus.Initialized && !IsStopping && (IsStarting || IsStarted);
 
     /// <summary>
-    ///     Cancels the processing without notifying the subscribers yet: its requests are ignored and no further message is processed. The
-    ///     consumer must be stopped right after.
+    ///     Transitions the consumer to <see cref="ConsumerStatus.Connected" />, if it's started and not fully connected yet. A stop can't come
+    ///     in between, or the stopped consumer would be reported as connected.
     /// </summary>
-    private protected void CancelProcessingToken()
+    private protected void SetConnectedStatusIfStarted()
     {
         lock (_stateLock)
         {
-            _processingTokenSource.Cancel();
+            if (IsStartedAndNotStopping() && _statusInfo.Status < ConsumerStatus.Connected)
+                _statusInfo.SetConnected();
         }
     }
+
+    /// <summary>
+    ///     Starts the consumer because its client is connected, unless it was stopped by the user or by an error policy.
+    /// </summary>
+    /// <returns>
+    ///     A <see cref="ValueTask" /> representing the asynchronous operation.
+    /// </returns>
+    private protected ValueTask StartByConnectionAsync() =>
+        ChannelIncarnation.CarryOutCallAsync(null, () => StartCoreAsync(isByConnection: true, isCalledByProcessing: false));
 
     /// <summary>
     ///     Stops the consumer.
@@ -550,11 +568,22 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     /// </returns>
     private protected async ValueTask StopCoreAsync(bool waitUntilStopped, CancellationToken? processingToken, bool isRequestedByUser = false)
     {
-        // Before waiting for the semaphore, since the reconnection goes ahead as soon as its processing is completed
-        if (processingToken == null)
-            DropPendingReconnect();
+        Task semaphoreTask;
 
-        await _startStopSemaphore.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        // Before waiting for the semaphore, for a later start or connect not to be undone. Atomic for the same reason as in StartCoreAsync.
+        lock (_stateLock)
+        {
+            if (isRequestedByUser)
+                _lifecycleState.IsKeptStopped = true;
+
+            // The reconnection goes ahead as soon as its processing is completed
+            if (processingToken == null)
+                DropPendingReconnect();
+
+            semaphoreTask = _startStopSemaphore.WaitAsync(CancellationToken.None);
+        }
+
+        await semaphoreTask.ConfigureAwait(false);
 
         try
         {
@@ -618,13 +647,29 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
             cancellationToken);
     }
 
-    private async Task StartCoreAsync(bool isCalledByProcessing)
+    private async Task StartCoreAsync(bool isByConnection, bool isCalledByProcessing)
     {
-        await _startStopSemaphore.WaitAsync().ConfigureAwait(false);
+        Task semaphoreTask;
+
+        // Atomic, for concurrent calls to be carried out in the same order in which they decide whether the connections start the consumer
+        lock (_stateLock)
+        {
+            if (isByConnection && _lifecycleState.IsKeptStopped)
+                return;
+
+            // Even if the client isn't connected, for the next connection to start the consumer. Not while an error policy is about to
+            // disconnect the client.
+            if (!isByConnection && _lifecycleState.PendingRequest != ConsumerLifecycleState.Request.Stop)
+                _lifecycleState.IsKeptStopped = false;
+
+            semaphoreTask = _startStopSemaphore.WaitAsync();
+        }
+
+        await semaphoreTask.ConfigureAwait(false);
 
         try
         {
-            if (!TryBeginStart())
+            if (!TryBeginStart(isByConnection))
                 return;
 
             _logger.LogConsumerStarting(this);
@@ -642,7 +687,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
             if (IsStarting)
                 await StopAfterFailedStartAsync().ConfigureAwait(false);
 
-            // Logged also when the start failed before beginning, if called by the processing, which doesn't wait to see the failure
+            // Logged also when the start failed before beginning, if nobody waits to see the failure (e.g. when called by the processing)
             _logger.LogConsumerStartError(this, ex);
             throw;
         }
@@ -699,17 +744,17 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     // Checks whether the consumer must be started and marks it as starting. It's atomic with the disconnect, which either finds the consumer
     // starting (and waits for it to stop it) or is found by it.
     [SuppressMessage("Blocker Bug", "S2930:\"IDisposables\" should be disposed", Justification = "The previous sources can still be read by the readers stopped without waiting")]
-    private bool TryBeginStart()
+    private bool TryBeginStart(bool isByConnection)
     {
         lock (_stateLock)
         {
-            if (IsStarted)
+            if (IsStarted || isByConnection && _lifecycleState.IsKeptStopped)
                 return false;
 
             if (Client.Status != ClientStatus.Initialized)
                 throw new InvalidOperationException("The underlying client is not connected.");
 
-            if (_pendingRequest != PendingRequest.None)
+            if (_lifecycleState.PendingRequest != ConsumerLifecycleState.Request.None)
                 return false;
 
             // The previous sources aren't disposed, since the readers stopped without waiting can still read their tokens. The processing
@@ -742,7 +787,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     {
         lock (_stateLock)
         {
-            return _pendingRequest != PendingRequest.None && processingToken == ProcessingToken;
+            return _lifecycleState.PendingRequest != ConsumerLifecycleState.Request.None && processingToken == ProcessingToken;
         }
     }
 
@@ -751,8 +796,8 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     {
         lock (_stateLock)
         {
-            if (_pendingRequest == PendingRequest.Reconnect)
-                _pendingRequest = PendingRequest.None;
+            if (_lifecycleState.PendingRequest == ConsumerLifecycleState.Request.Reconnect)
+                _lifecycleState.PendingRequest = ConsumerLifecycleState.Request.None;
         }
     }
 
@@ -791,11 +836,14 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
 
             if (IsStartedAndNotStopping())
             {
-                // A disconnect requested from now on prevents the client from being connected again, even if it fails
                 if (isReconnect)
                     (Client as BrokerClient)?.SupersedeDisconnectRequest();
+                else
+                    _lifecycleState.IsKeptStopped = true;
 
-                _pendingRequest = isReconnect ? PendingRequest.Reconnect : PendingRequest.Stop;
+                _lifecycleState.PendingRequest = isReconnect
+                    ? ConsumerLifecycleState.Request.Reconnect
+                    : ConsumerLifecycleState.Request.Stop;
                 isAccepted = true;
             }
         }
@@ -816,9 +864,14 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
         {
             await StopCoreAsync(waitUntilStopped: false, processingToken).ConfigureAwait(false);
 
-            // Otherwise it would wait for the processing of the next start
             if (IsRequestPending(processingToken))
-                await WaitUntilConsumingStoppedCoreAsync().ConfigureAwait(false);
+            {
+                Task canceledProcessing = WaitUntilConsumingStoppedCoreAsync().AsTask();
+
+                // The consumer can't be started while the request is pending: if it still is, this isn't the processing of a newer start
+                if (IsRequestPending(processingToken))
+                    await canceledProcessing.ConfigureAwait(false);
+            }
         }
         catch (Exception)
         {
@@ -832,7 +885,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
             // The consumer might have been stopped, or the client disconnected, and another request made in the meantime
             if (IsRequestPending(processingToken))
             {
-                _pendingRequest = PendingRequest.None;
+                _lifecycleState.PendingRequest = ConsumerLifecycleState.Request.None;
                 disconnect = TryBeginDisconnect(isReconnect);
             }
         }
@@ -862,7 +915,13 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
 
     private ValueTask OnClientConnectedAsync(BrokerClient client)
     {
-        _statusInfo.SetStarted();
+        lock (_stateLock)
+        {
+            // The client might have been disconnected in the meantime
+            if (!_lifecycleState.IsKeptStopped && Client.Status == ClientStatus.Initialized)
+                _statusInfo.SetStarted();
+        }
+
         return default;
     }
 
@@ -871,7 +930,7 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
         // Whoever disconnects the client decides whether to connect it again. No other request can be accepted in the meantime.
         lock (_stateLock)
         {
-            _pendingRequest = PendingRequest.None;
+            _lifecycleState.PendingRequest = ConsumerLifecycleState.Request.None;
         }
 
         // A pending start (e.g. from the Initialized handlers) must be awaited, otherwise it would leave the consumer started. A stop in

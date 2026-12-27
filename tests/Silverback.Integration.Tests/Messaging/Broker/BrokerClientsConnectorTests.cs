@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -92,6 +93,88 @@ public class BrokerClientsConnectorTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The calls complete before the disposal")]
+    public async Task ConnectAsync_ShouldLetConnectionStartStoppedConsumer_UnlessRetrying()
+    {
+        ObservableFakeTimeProvider timeProvider = new();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton<TimeProvider>(timeProvider)
+            .AddTransient(_ => Substitute.For<IHostApplicationLifetime>())
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.ManuallyConnect().RetryOnConnectionFailure(TimeSpan.FromMinutes(1))));
+
+        await using TestBrokerClient client = new();
+        List<bool> keptStopped = [];
+        client.Initializing.AddHandler(_ =>
+        {
+            keptStopped.Add(client.ConsumerState.IsKeptStopped);
+
+            // Stopped while connecting, or before the next attempt
+            client.ConsumerState.IsKeptStopped = true;
+
+            return keptStopped.Count < 3 ? throw new InvalidOperationException("Initializing handler failed.") : ValueTask.CompletedTask;
+        });
+        client.ConsumerState.IsKeptStopped = true;
+        serviceProvider.GetRequiredService<BrokerClientCollection>().Add(client);
+        IBrokerClientsConnector connector = serviceProvider.GetRequiredService<IBrokerClientsConnector>();
+
+        Task connecting = connector.ConnectAsync().AsTask();
+        await timeProvider.ElapseNextTimerAsync(TimeSpan.FromMinutes(1));
+        await timeProvider.ElapseNextTimerAsync(TimeSpan.FromMinutes(1));
+        await connecting.WaitAsync(Timeout);
+
+        client.Status.ShouldBe(ClientStatus.Initialized);
+        keptStopped.ShouldBe([false, true, true]);
+
+        await connector.DisconnectAsync().AsTask().WaitAsync(Timeout);
+        await connector.ConnectAsync().AsTask().WaitAsync(Timeout);
+        keptStopped.ShouldBe([false, true, true, false]);
+    }
+
+    // The host is still retrying the connection of another client
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handler completes before the disposal")]
+    public async Task ConnectAsync_ShouldNotConnectDisconnectedClientWhileRetrying_IfConsumerIsStopped(bool isConsumerStopped)
+    {
+        ObservableFakeTimeProvider timeProvider = new();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton<TimeProvider>(timeProvider)
+            .AddTransient(_ => Substitute.For<IHostApplicationLifetime>())
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.ManuallyConnect().RetryOnConnectionFailure(TimeSpan.FromMinutes(1))));
+
+        await using TestBrokerClient client = new();
+        await using TestBrokerClient failingClient = new("failing-client");
+        failingClient.Initializing.AddHandler(_ => failingClient.InitializingCount++ == 0
+            ? throw new InvalidOperationException("Initializing handler failed.")
+            : ValueTask.CompletedTask);
+        BrokerClientCollection clients = serviceProvider.GetRequiredService<BrokerClientCollection>();
+        clients.Add(client);
+        clients.Add(failingClient);
+        IBrokerClientsConnector connector = serviceProvider.GetRequiredService<IBrokerClientsConnector>();
+        Task connecting = connector.ConnectAsync().AsTask();
+        await timeProvider.WaitForStartedTimersAsync(1);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+
+        client.ConsumerState.IsKeptStopped = isConsumerStopped;
+        await client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+        await timeProvider.ElapseNextTimerAsync(TimeSpan.FromMinutes(1));
+        await connecting.WaitAsync(Timeout);
+
+        failingClient.Status.ShouldBe(ClientStatus.Initialized);
+        client.Status.ShouldBe(isConsumerStopped ? ClientStatus.Disconnected : ClientStatus.Initialized);
+
+        await connector.ConnectAsync().AsTask().WaitAsync(Timeout);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+        client.ConnectCount.ShouldBe(2);
+        client.ConsumerState.IsKeptStopped.ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task Dispose_ShouldPreventFurtherConnects()
     {
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
@@ -113,10 +196,12 @@ public class BrokerClientsConnectorTests
 
         private int _disconnectCount;
 
-        public TestBrokerClient()
-            : base("test-client", TimeProvider.System, Substitute.For<ISilverbackLogger>())
+        public TestBrokerClient(string name = "test-client")
+            : base(name, TimeProvider.System, Substitute.For<ISilverbackLogger>())
         {
         }
+
+        public int InitializingCount { get; set; }
 
         public int ConnectCount => _connectCount;
 

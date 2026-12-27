@@ -820,13 +820,15 @@ public partial class ConsumerTests
 
         public int DisconnectCalls { get; private set; }
 
+        public Func<ValueTask>? ConnectCoreCallback { get; set; }
+
         public Func<ValueTask>? DisconnectCoreCallback { get; set; }
 
         protected override ValueTask ConnectCoreAsync()
         {
             ConnectCalls++;
 
-            return ValueTask.CompletedTask;
+            return ConnectCoreCallback?.Invoke() ?? ValueTask.CompletedTask;
         }
 
         protected override ValueTask DisconnectCoreAsync()
@@ -839,6 +841,8 @@ public partial class ConsumerTests
 
     private sealed class TestConsumer : Consumer<TestOffset>
     {
+        private int _pendingDrains;
+
         public TestConsumer(
             IBrokerClient client,
             IBrokerBehaviorsProvider<IConsumerBehavior> behaviors,
@@ -876,13 +880,20 @@ public partial class ConsumerTests
 
         public int DrainCalls { get; private set; }
 
+        public int PendingDrains => _pendingDrains;
+
         public Action? StartCoreCallback { get; set; }
 
         public Action? StopCoreCallback { get; set; }
 
+        public Action? DrainCoreCallback { get; set; }
+
         public Func<ValueTask>? RollbackCoreCallback { get; set; }
 
         public new SubscribersCancellation SubscribersCancellation => base.SubscribersCancellation;
+
+        // Like the consumers of the brokers, when their client is connected
+        public ValueTask StartWhenConnectedAsync() => StartByConnectionAsync();
 
         public async ValueTask ConsumeAsync(ISequenceStore? sequenceStore = null) =>
             await HandleMessageAsync(
@@ -912,10 +923,21 @@ public partial class ConsumerTests
 
         protected override async ValueTask WaitUntilConsumingStoppedCoreAsync()
         {
+            DrainCoreCallback?.Invoke();
+
             // Read before signaling, since the tests replace the gate once the call is counted
             Task gate = DrainGate;
             DrainCalls++;
-            await gate.WaitAsync(Timeout);
+            Interlocked.Increment(ref _pendingDrains);
+
+            try
+            {
+                await gate.WaitAsync(Timeout);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _pendingDrains);
+            }
         }
 
         protected override bool IsStillAssigned(TestOffset brokerMessageIdentifier)
