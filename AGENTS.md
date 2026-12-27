@@ -144,6 +144,22 @@ dotnet build Silverback.slnx
 - Check a lifecycle fix on its sibling paths too: stop and reconnect, the client calls and the consumer's requests
   (`TriggerReconnectAsync`, error policies), Kafka and MQTT, user call and host shutdown.
 
+## Unlikely cases
+
+- Prefer the design that is correct by construction over one that needs special cases, or that is only correct most of the time. This
+  section limits the extra code for special cases, it doesn't excuse a race.
+- Beyond that, don't add code for a case that takes several independent rare events, a time window so short that production would hardly
+  ever hit it, or unusual user code. A short window on a hot path, or events that share a cause, aren't rare.
+- These are never unlikely cases: a single stop, reconnection, rebalance, lost partition, failed commit or slow subscriber, user code that
+  throws or ignores its cancellation token, a case that the requirements name, a failure that a test showed without forcing it, and a
+  security hole. In doubt, the case is ordinary.
+- Report an unlikely case with its likelihood, its outcome and the cost of a fix, suggest whether to fix it, document it or drop it, and
+  ask before fixing it. List the ones left unfixed in the PR description. Ask too before removing existing code or tests for such a case.
+- If its outcome is severe, investigate it before suggesting anything other than a fix: reproduce it, find the cause and look for the
+  smallest fix. Severe here means a message lost, skipped or corrupted, an offset or acknowledgment past an unprocessed message, a permanent
+  hang, a crash, a consumer or producer that stays stopped until someone restarts it, or a failure or wrong status that nobody notices. In
+  doubt, it's severe.
+
 ## Test organization
 
 - Unit tests have one test class per production type, named `<ProductionType>Tests`, in the corresponding unit test project. Mirror the
