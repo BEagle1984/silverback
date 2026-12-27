@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading.Tasks;
 using Silverback.Util;
 
@@ -68,6 +69,8 @@ public class AsyncEvent<TArg>
     ///     A <see cref="ValueTask" /> representing the asynchronous operation.
     /// </returns>
     [SuppressMessage("ReSharper", "InconsistentlySynchronizedField", Justification = "The array is replaced, never modified")]
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Rethrown")]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "Each one is awaited exactly once")]
     public ValueTask InvokeAsync(TArg arg)
     {
         Check.NotNull(arg);
@@ -78,6 +81,35 @@ public class AsyncEvent<TArg>
         if (handlers.Length == 0)
             return ValueTask.CompletedTask;
 
-        return handlers.Select(handler => handler(arg)).AwaitAllAsync();
+        List<ValueTask> tasks = new(handlers.Length);
+
+        foreach (Func<TArg, ValueTask> handler in handlers)
+        {
+            try
+            {
+                tasks.Add(handler(arg));
+            }
+            catch (Exception ex) when (tasks.Count > 0)
+            {
+                return AwaitStartedHandlersAndThrowAsync(tasks, ex);
+            }
+        }
+
+        return tasks.AwaitAllAsync();
+    }
+
+    // The caller must not go on while the handlers that were already started are still running
+    private static async ValueTask AwaitStartedHandlersAndThrowAsync(List<ValueTask> tasks, Exception exception)
+    {
+        try
+        {
+            await tasks.AwaitAllAsync().ConfigureAwait(false);
+        }
+        catch (AggregateException aggregateException)
+        {
+            throw new AggregateException(aggregateException.InnerExceptions.Append(exception));
+        }
+
+        ExceptionDispatchInfo.Throw(exception);
     }
 }

@@ -593,7 +593,7 @@ public partial class BatchProcessingTests
 
             await Task.Delay(random.Next(15));
 
-            switch (random.Next(5))
+            switch (random.Next(6))
             {
                 case 0:
                     await consumer.StopAsync().AsTask().WaitAsync(timeout);
@@ -610,6 +610,18 @@ public partial class BatchProcessingTests
                     break;
                 case 3:
                     await consumer.Client.ReconnectAsync().AsTask().WaitAsync(timeout);
+                    await WaitUntilConnectedAsync();
+                    break;
+                case 4:
+                    await consumer.StopAsync(random.Next(2) == 0).AsTask().WaitAsync(timeout);
+                    clientFactory.LoseConnection(DefaultClientId);
+
+                    if (random.Next(2) == 0)
+                        await consumer.Client.ReconnectAsync().AsTask().WaitAsync(timeout);
+
+                    await AsyncTestingUtil.WaitAsync(() => consumer.Client.IsConnected, timeout);
+                    consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+                    await consumer.StartAsync().AsTask().WaitAsync(timeout);
                     await WaitUntilConnectedAsync();
                     break;
                 default:

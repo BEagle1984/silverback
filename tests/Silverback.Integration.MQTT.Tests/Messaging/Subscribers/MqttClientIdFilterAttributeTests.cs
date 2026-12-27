@@ -32,6 +32,9 @@ public class MqttClientIdFilterAttributeTests
         clientWrapper.Connected.Returns(new AsyncEvent<BrokerClient>());
         clientWrapper.Subscribed.Returns(new AsyncEvent<BrokerClient>());
         clientWrapper.ConnectionClosing.Returns(new AsyncEvent<BrokerClient>());
+        clientWrapper.ConnectionClosed.Returns(new AsyncEvent<BrokerClient>());
+        clientWrapper.SessionOpening.Returns(new AsyncEvent<int>());
+        clientWrapper.ConnectionLost.Returns(new AsyncEvent<int>());
         clientWrapper.Disconnected.Returns(new AsyncEvent<BrokerClient>());
         clientWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
         clientWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());

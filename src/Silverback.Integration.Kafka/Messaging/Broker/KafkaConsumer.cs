@@ -837,7 +837,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         return default;
     }
 
-    private ValueTask OnClientConnectedAsync(BrokerClient client) => StartAsync();
+    private ValueTask OnClientConnectedAsync(BrokerClient client) => StartByConnectionAsync();
 
     // Must be called while holding the assignment lock. Returns the assigned partitions read by the same channel as the specified one, itself
     // included.

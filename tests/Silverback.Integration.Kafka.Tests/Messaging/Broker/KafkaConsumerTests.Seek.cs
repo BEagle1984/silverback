@@ -875,6 +875,7 @@ public partial class KafkaConsumerTests
         // A static assignment raises no callback
         harness.Consumer.ResetAssignment(isStaticAssignment ? [LifecycleHarness.ToTopicPartition(0)] : []);
         await harness.RaiseClientInitializedAsync();
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
         await harness.PollAsync(() =>
         {
             if (!isStaticAssignment)

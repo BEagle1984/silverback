@@ -39,7 +39,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
 
     private bool _isReadingStarted; // Set only once the consumer is ready to read, after its processing token
 
-    private bool _isResetPending; // The connection ended, and the messages of its session weren't discarded yet
+    private int? _openSessionNumber; // The channels are read only while a session is open
 
     private int _nextChannelIndex;
 
@@ -96,7 +96,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
         {
             _isReadingStarted = false;
             _channels.ForEach(EndChannelCore);
-            Stopping = Task.WhenAll(_channels.Select(channel => channel.Incarnation?.Dead ?? Task.CompletedTask));
+            Stopping = WaitForProcessingCoreAsync();
         }
     }
 
@@ -113,42 +113,97 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
     }
 
     /// <summary>
-    ///     Completes the channels because the connection ended. None of them is started until <see cref="CompleteReset" /> is called.
+    ///     Opens the session of the connection being established, before any message is received, and starts the channels if the consumer was
+    ///     started in the meantime.
     /// </summary>
-    public void BeginReset()
+    /// <param name="sessionNumber">
+    ///     The number of the session.
+    /// </param>
+    public void OpenSession(int sessionNumber)
     {
         lock (_incarnationsLock)
         {
-            _isResetPending = true;
-            _channels.ForEach(channel => channel.Complete());
+            bool isPreviousAttemptFailed = _openSessionNumber != null;
+            _openSessionNumber = sessionNumber;
+
+            // Nothing was received, and the channels might be waiting for the messages already
+            if (isPreviousAttemptFailed)
+                return;
+
+            _channels.ForEach(channel => channel.Reset());
+            StartChannelsCore();
         }
     }
 
     /// <summary>
-    ///     Discards the messages of the session that ended, and starts the channels if the consumer was started in the meantime. The reading
-    ///     must be stopped and its processing completed (see <see cref="Stopping" />).
+    ///     Ends the session because its connection was lost. The channels are completed, their processing is canceled, and none of them is
+    ///     started until the next session is opened.
     /// </summary>
-    /// <param name="onReset">
-    ///     An action to be executed before starting the channels.
+    /// <param name="sessionNumber">
+    ///     The number of the session.
+    /// </param>
+    /// <param name="processingToken">
+    ///     The processing token that was canceled, for the caller to stop the consumer.
+    /// </param>
+    /// <param name="processing">
+    ///     A <see cref="Task" /> that completes when all the processing of the session is completed.
     /// </param>
     /// <returns>
-    ///     <c>true</c> if the messages were discarded, or <c>false</c> if it was done already, since the end of the connection can be handled
-    ///     twice at the same time. The channels can then be in use again.
+    ///     <c>true</c> if the session was ended, or <c>false</c> if it wasn't open anymore, since the client was disconnected (and possibly
+    ///     connected again) in the meantime.
     /// </returns>
-    public bool CompleteReset(Action onReset)
+    public bool TryEndSession(int sessionNumber, out CancellationToken processingToken, out Task processing)
     {
         lock (_incarnationsLock)
         {
-            if (!_isResetPending)
+            if (_openSessionNumber != sessionNumber)
+            {
+                processingToken = CancellationToken.None;
+                processing = Task.CompletedTask;
                 return false;
+            }
 
-            _channels.ForEach(channel => channel.Reset());
-            onReset.Invoke();
+            _openSessionNumber = null;
 
-            _isResetPending = false;
-            StartChannelsCore();
+            // Releases the pending native receive callbacks too
+            _channels.ForEach(channel => channel.Complete());
+
+            // The processing can fail because of the lost connection, which must not stop the consumer being recovered
+            processingToken = _consumer.CancelProcessingToken();
+            processing = WaitForProcessingCoreAsync();
 
             return true;
+        }
+    }
+
+    /// <summary>
+    ///     Discards the messages of the session that was ended by <see cref="TryEndSession" />, whose processing must be completed. Does
+    ///     nothing if another session was opened in the meantime.
+    /// </summary>
+    /// <param name="onDiscarded">
+    ///     An action to be executed if the messages are discarded.
+    /// </param>
+    public void DiscardEndedSession(Action onDiscarded)
+    {
+        lock (_incarnationsLock)
+        {
+            if (_openSessionNumber == null)
+                DiscardMessagesCore(onDiscarded);
+        }
+    }
+
+    /// <summary>
+    ///     Closes the session because the client disconnected, and discards its messages. The reading must be stopped already.
+    /// </summary>
+    /// <param name="onDiscarded">
+    ///     An action to be executed once the messages are discarded.
+    /// </param>
+    public void CloseSession(Action onDiscarded)
+    {
+        lock (_incarnationsLock)
+        {
+            _openSessionNumber = null;
+            DiscardMessagesCore(onDiscarded);
         }
     }
 
@@ -297,6 +352,23 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
         _consumer.CommitAsync(new MqttMessageIdentifier(_consumer.Configuration.ClientId, consumedMessage.Id));
 
     // Must be called while holding the lock
+    private Task WaitForProcessingCoreAsync() =>
+        Task.WhenAll(_channels.Select(channel => channel.Incarnation?.Dead ?? Task.CompletedTask));
+
+    // The broker delivers the messages again (as new deliveries), if the session is persistent. The channels stay completed until the next
+    // session is opened. Must be called while holding the lock.
+    private void DiscardMessagesCore(Action onDiscarded)
+    {
+        foreach (ConsumerChannel channel in _channels)
+        {
+            channel.Reset();
+            channel.Complete();
+        }
+
+        onDiscarded.Invoke();
+    }
+
+    // Must be called while holding the lock
     private void EndChannelCore(ConsumerChannel channel)
     {
         if (channel.Incarnation is not { IsEnding: false } incarnation)
@@ -329,10 +401,10 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
 
     // Must be called while holding the lock
     private bool CanStartChannelsCore(out CancellationToken processingToken) =>
-        _consumer.TryGetStartToken(out processingToken) && _isReadingStarted && !_isResetPending;
+        _consumer.TryGetStartToken(out processingToken) && _isReadingStarted && _openSessionNumber != null;
 
     // Starts the next incarnation of the channel once the processing of the specified one is completed. If the consumer is stopped or the
-    // connection ended, whoever starts the consumer or completes the reset starts it instead.
+    // session ended, whoever starts the consumer or opens the next session starts it instead.
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
     private async Task RestartChannelAsync(ConsumerChannel channel, ChannelIncarnation incarnation)
     {

@@ -25,7 +25,11 @@ internal sealed class BrokerClientCollection : IBrokerClientCollection, IDisposa
             throw new InvalidOperationException($"A client with name '{client.Name}' has already been added.");
     }
 
-    public ValueTask ConnectAllAsync() => _clients.Values.ParallelForEachAsync(client => client.ConnectAsync());
+    public ValueTask ConnectAllAsync() => ConnectAllAsync(isRetrying: false);
+
+    public ValueTask ConnectAllAsync(bool isRetrying) =>
+        _clients.Values.ParallelForEachAsync(client =>
+            isRetrying && client is BrokerClient brokerClient ? brokerClient.RetryConnectAsync() : client.ConnectAsync());
 
     public ValueTask DisconnectAllAsync() => _clients.Values.ParallelForEachAsync(client => client.DisconnectAsync());
 

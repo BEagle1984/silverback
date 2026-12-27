@@ -22,6 +22,10 @@ public class BrokerClientConnectionOptions
     ///     connects the clients at startup or after startup according to <see cref="Mode" /> and can also be called to connect them
     ///     manually, but not to <see cref="IBrokerClient.ConnectAsync" /> or <see cref="IBrokerClientCollection.ConnectAllAsync" />.
     /// </summary>
+    /// <remarks>
+    ///     The retry doesn't connect a client that was disconnected in the meantime, with its consumer stopped (e.g. because of a failed
+    ///     message), nor does it start a consumer that was stopped with <see cref="IConsumer.StopAsync" />.
+    /// </remarks>
     public bool RetryOnFailure { get; set; }
 
     /// <summary>

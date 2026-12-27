@@ -85,7 +85,9 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>, IChunkAssemblingCon
         Client.Connected.AddHandler(OnClientConnectedAsync);
         Client.Subscribed.AddHandler(OnClientSubscribedAsync);
         Client.ConnectionClosing.AddHandler(OnClientConnectionClosingAsync);
-        Client.Disconnected.AddHandler(OnClientDisconnectedAsync);
+        Client.ConnectionClosed.AddHandler(OnClientConnectionClosedAsync);
+        Client.SessionOpening.AddHandler(OnClientSessionOpeningAsync);
+        Client.ConnectionLost.AddHandler(OnClientConnectionLostAsync);
 
         if (configuration.IsAcknowledgingBatches)
             _logger.LogBatchProcessingEnabled(this);
@@ -184,10 +186,10 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>, IChunkAssemblingCon
     {
         // Resuming on a live connection doesn't raise the Connected event, which would otherwise restore the status
         // (restored before reading, otherwise a buffered message could be consumed while the status is still Stopped)
-        // The native client connects before the topics are subscribed and disconnects before the Disconnected event is raised:
+        // The native client connects before the topics are subscribed and disconnects before the loss of the connection is handled:
         // if the subscription is still pending or the connection was lost, the Subscribed event restores the status
         if (_isSubscribed && Client.IsConnected)
-            EnsureConnectedStatus();
+            SetConnectedStatusIfStarted();
 
         _channelsManager.StartReading();
 
@@ -225,8 +227,8 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>, IChunkAssemblingCon
 
             try
             {
-                // The reset waits for the processing, but not for a commit made by other code: a delivery of the session that ended
-                // while a previous acknowledgment was in progress is replayed by the broker, and mustn't be acknowledged on the new
+                // The end of the session waits for the processing, but not for a commit made by other code: a delivery of the session that
+                // ended while a previous acknowledgment was in progress is replayed by the broker, and mustn't be acknowledged on the new
                 // connection
                 if (consumedMessage.Channel.IsPending(consumedMessage))
                     await AcknowledgeAsync(consumedMessage).ConfigureAwait(false);
@@ -268,7 +270,9 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>, IChunkAssemblingCon
         Client.Initialized.RemoveHandler(OnClientInitializedAsync);
         Client.Connected.RemoveHandler(OnClientConnectedAsync);
         Client.Subscribed.RemoveHandler(OnClientSubscribedAsync);
-        Client.Disconnected.RemoveHandler(OnClientDisconnectedAsync);
+        Client.ConnectionClosed.RemoveHandler(OnClientConnectionClosedAsync);
+        Client.SessionOpening.RemoveHandler(OnClientSessionOpeningAsync);
+        Client.ConnectionLost.RemoveHandler(OnClientConnectionLostAsync);
 
         // The ConnectionClosing handler isn't removed: the client can still be connected, or disconnecting, and its disconnection waits for
         // the messages being received, which nobody else would release
@@ -296,10 +300,10 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>, IChunkAssemblingCon
     }
 
     // The native client connects in the background, before or after the client is initialized: the consumer is started by the last one
-    private ValueTask OnClientInitializedAsync(BrokerClient client) => Client.IsConnected ? StartAsync() : ValueTask.CompletedTask;
+    private ValueTask OnClientInitializedAsync(BrokerClient client) => Client.IsConnected ? StartByConnectionAsync() : ValueTask.CompletedTask;
 
     private ValueTask OnClientConnectedAsync(BrokerClient client) =>
-        Client.Status == ClientStatus.Initialized ? StartAsync() : ValueTask.CompletedTask;
+        Client.Status == ClientStatus.Initialized ? StartByConnectionAsync() : ValueTask.CompletedTask;
 
     private ValueTask OnClientSubscribedAsync(BrokerClient client)
     {
@@ -308,45 +312,53 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>, IChunkAssemblingCon
         _isSubscribed = true;
 
         // The consumer isn't ready until now: the broker doesn't deliver what is published before the subscription
-        if (IsStartedAndNotStopping())
-            EnsureConnectedStatus();
+        SetConnectedStatusIfStarted();
 
         return ValueTask.CompletedTask;
     }
 
     private ValueTask OnClientConnectionClosingAsync(BrokerClient client)
     {
-        // Release pending writes before MQTTnet waits for its message-received callback to finish. Not earlier: until then the connection can
-        // still be lost and recovered, or a callback can fail and leave the client connected.
+        // Release pending writes before MQTTnet waits for its message-received callback to finish. Not earlier: until then a callback can fail
+        // and leave the client connected.
         _channelsManager.CompleteAll();
 
         return ValueTask.CompletedTask;
     }
 
-    private async ValueTask OnClientDisconnectedAsync(BrokerClient client)
+    // The Disconnecting handler stopped the consumer and waited for its processing already
+    private ValueTask OnClientConnectionClosedAsync(BrokerClient client)
     {
-        _isSubscribed = false;
+        _channelsManager.CloseSession(OnMessagesDiscarded);
 
-        // The processing can fail because of the lost connection, which must not stop the consumer being recovered
-        CancelProcessingToken();
-
-        // Connection loss does not raise Disconnecting: this releases the pending native receive callbacks too
-        _channelsManager.BeginReset();
-
-        await StopCoreAsync(waitUntilStopped: false, processingToken: null).ConfigureAwait(false);
-        await WaitUntilConsumingStoppedCoreAsync().ConfigureAwait(false);
-
-        // Old deliveries belong to the disconnected session and must be replayed by the broker (as new deliveries). If the consumer was
-        // started again in the meantime, its channels are read from here on.
-        if (_channelsManager.CompleteReset(_inProcessingMessages.Clear))
-            RevertConnectedStatus();
+        return ValueTask.CompletedTask;
     }
 
-    private void EnsureConnectedStatus()
+    private ValueTask OnClientSessionOpeningAsync(int sessionNumber)
     {
-        // Starting on a live connection and the Connected event both restore the status: don't record it twice
-        if (StatusInfo.Status < ConsumerStatus.Connected)
-            SetConnectedStatus();
+        _isSubscribed = false;
+        _channelsManager.OpenSession(sessionNumber);
+
+        return ValueTask.CompletedTask;
+    }
+
+    // The client waits for the processing before connecting again, for the messages delivered again not to be processed twice at the same time
+    private async ValueTask OnClientConnectionLostAsync(int sessionNumber)
+    {
+        if (!_channelsManager.TryEndSession(sessionNumber, out CancellationToken processingToken, out Task processing))
+            return;
+
+        // Only if it wasn't started again in the meantime: its channels are then read once the next session is opened
+        await StopCoreAsync(waitUntilStopped: false, processingToken).ConfigureAwait(false);
+        await processing.ConfigureAwait(false);
+
+        _channelsManager.DiscardEndedSession(OnMessagesDiscarded);
+    }
+
+    private void OnMessagesDiscarded()
+    {
+        _inProcessingMessages.Clear();
+        RevertConnectedStatus();
     }
 
     private List<ConsumedApplicationMessage> PullPendingConsumedMessages(IReadOnlyCollection<MqttMessageIdentifier> brokerMessageIdentifiers)

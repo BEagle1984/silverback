@@ -74,9 +74,9 @@ public partial class BrokerClientCallbacksTests
         Helper.Spy.OutboundEnvelopes.Count.ShouldBe(1);
     }
 
-    // More messages than the buffer can hold are delivered again by the recovered connection, which nobody reads anymore
+    // More messages than the buffer can hold are waiting, which nobody reads anymore
     [Fact]
-    public async Task DisconnectingCallback_ShouldNotBlockDisconnection_WhenConnectionIsLostAndRecoveredMeanwhile()
+    public async Task DisconnectingCallback_ShouldNotLetClientConnectAgain_WhenConnectionIsLostMeanwhile()
     {
         const int messagesCount = 6;
         BlockingDisconnectingCallback callback = new();
@@ -88,7 +88,7 @@ public partial class BrokerClientCallbacksTests
         try
         {
             await callback.Invoked.WaitAsync(DisconnectionTimeout);
-            await LoseAndRecoverConnectionAsync(consumer);
+            await LoseConnectionWhileDisconnectingAsync(consumer);
         }
         finally
         {
@@ -96,6 +96,7 @@ public partial class BrokerClientCallbacksTests
         }
 
         await disconnecting.WaitAsync(DisconnectionTimeout);
+        consumer.Client.Status.ShouldBe(ClientStatus.Disconnected);
         processedMessages.ShouldBeEmpty();
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(messagesCount);
 
@@ -107,7 +108,7 @@ public partial class BrokerClientCallbacksTests
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
     }
 
-    // The client stays connected, or its lost connection is recovered
+    // The client stays connected, unless there's no connection to be kept
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -125,7 +126,7 @@ public partial class BrokerClientCallbacksTests
             await callback.Invoked.WaitAsync(DisconnectionTimeout);
 
             if (isConnectionLost)
-                await LoseAndRecoverConnectionAsync(consumer);
+                await LoseConnectionWhileDisconnectingAsync(consumer);
         }
         finally
         {
@@ -136,7 +137,13 @@ public partial class BrokerClientCallbacksTests
         callback.IsFailing = false;
         processedMessages.ShouldBeEmpty();
 
-        await consumer.StartAsync().AsTask().WaitAsync(DisconnectionTimeout);
+        consumer.Client.Status.ShouldBe(isConnectionLost ? ClientStatus.Disconnected : ClientStatus.Initialized);
+
+        if (isConnectionLost)
+            await consumer.Client.ConnectAsync().AsTask().WaitAsync(DisconnectionTimeout);
+        else
+            await consumer.StartAsync().AsTask().WaitAsync(DisconnectionTimeout);
+
         await AsyncTestingUtil.WaitAsync(() => processedMessages.Count == messagesCount, DisconnectionTimeout);
         await Helper.WaitUntilAllMessagesAreConsumedAsync(DisconnectionTimeout);
 
@@ -193,18 +200,13 @@ public partial class BrokerClientCallbacksTests
         return Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
     }
 
-    private Task LoseAndRecoverConnectionAsync(IConsumer consumer)
+    private async Task LoseConnectionWhileDisconnectingAsync(IConsumer consumer)
     {
-        TaskCompletionSource recovered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        ((IMqttClientWrapper)consumer.Client).Connected.AddHandler(_ =>
-        {
-            recovered.TrySetResult();
-            return ValueTask.CompletedTask;
-        });
-
         ((RecordingMqttNetClientFactory)Host.ServiceProvider.GetRequiredService<IMqttNetClientFactory>()).LoseConnection(DefaultClientId);
 
-        return recovered.Task.WaitAsync(DisconnectionTimeout);
+        // Longer than the interval of the connection checks
+        await Task.Delay(700);
+        ((IMqttClientWrapper)consumer.Client).IsConnected.ShouldBeFalse();
     }
 
     private sealed class TestDisconnectingCallback : IMqttClientDisconnectingCallback

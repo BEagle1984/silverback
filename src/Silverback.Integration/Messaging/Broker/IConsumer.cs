@@ -48,7 +48,7 @@ public interface IConsumer
     /// </summary>
     /// <remarks>
     ///     This is used to recover when the consumer is stuck in state where it's not able to rollback or commit anymore.
-    ///     The request is ignored if the consumer is stopped or being stopped, since reconnecting would restart it.
+    ///     The request is ignored if the consumer is stopped or being stopped.
     ///     It's also ignored when called by the code processing a message (e.g. a subscriber), if the consumer was stopped since that
     ///     message was consumed, even if it was started again in the meantime.
     /// </remarks>
@@ -67,6 +67,7 @@ public interface IConsumer
     ///     processing of a message failed. After a stop, the failures of the messages consumed before don't stop the restarted consumer.
     ///     It does nothing either while such a stop or a reconnection is pending (see <see cref="TriggerReconnectAsync" />): once the
     ///     messages consumed before are processed, the client is disconnected, or connected again and the consumer started.
+    ///     If the client isn't connected it throws, but the next connection starts the consumer.
     ///     When called by the code processing the messages (e.g. a subscriber), the method doesn't wait and a failure is only logged, as
     ///     for <see cref="StopAsync(bool)" />.
     ///     The method doesn't wait for the messages still being processed after a <see cref="StopAsync(bool)" /> that didn't wait for them.
@@ -86,6 +87,9 @@ public interface IConsumer
     ///     Stops the consumer without disconnecting. Can be used to pause and resume consuming.
     /// </summary>
     /// <remarks>
+    ///     The consumer stays stopped also when its client reconnects, until <see cref="StartAsync" /> is called, or
+    ///     <see cref="IBrokerClient.ConnectAsync" /> while the client isn't connected (see its remarks for the exact conditions). The first
+    ///     connect requested starts it in any case, unless it's stopped meanwhile.
     ///     If a reconnection is pending (see <see cref="TriggerReconnectAsync" />) it's dropped, unless the client is already reconnecting.
     ///     The method doesn't wait for the processing in this case.
     ///     The status is <see cref="ConsumerStatus.Stopped" /> once the method completes, even if it didn't wait for the processing, unless

@@ -76,11 +76,13 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
 
             await InitializeCoreAsync().ConfigureAwait(false);
 
+            bool isRetrying = false;
+
             while (!cancellationToken.IsCancellationRequested)
             {
                 try
                 {
-                    await _brokerClients.ConnectAllAsync().ConfigureAwait(false);
+                    await _brokerClients.ConnectAllAsync(isRetrying).ConfigureAwait(false);
 
                     await _brokerClientsBootstrapper.InvokeClientsConnectedCallbacksAsync().ConfigureAwait(false);
 
@@ -95,6 +97,7 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
                         break;
                 }
 
+                isRetrying = true;
                 await DelayRetryAsync(cancellationToken).ConfigureAwait(false);
             }
         }

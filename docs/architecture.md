@@ -52,7 +52,8 @@ through a lowest common denominator. Kafka and MQTT, which differ a lot, are the
   messages are distributed to a fixed number of `ConsumerChannel`s, which last as long as the consumer: each one keeps its queue and the
   messages that aren't acknowledged yet. A stop, a rollback or a disconnection ends the current incarnation of a channel, and the next one
   starts only once all its processing has completed. Since MQTT can't seek, it first replays the unacknowledged messages, in the order they
-  were received, unless the connection ended: a persistent session delivers them again.
+  were received, unless the connection ended: a persistent session delivers them again. The client connects again after a lost connection
+  only once all the processing has completed. The connections are numbered, for a late event of an old one to be ignored.
 - **Storage.** `Silverback.Storage.Relational` is the base for `PostgreSql` and `Sqlite`, while `EntityFramework` builds on it through
   `DbContext`. `Memory` provides in-memory implementations. Together they implement the outbox, the Kafka offset store and the locks.
 

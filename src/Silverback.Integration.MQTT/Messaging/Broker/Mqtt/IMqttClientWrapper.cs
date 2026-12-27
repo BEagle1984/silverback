@@ -36,6 +36,27 @@ public interface IMqttClientWrapper : IBrokerClient
     AsyncEvent<BrokerClient> ConnectionClosing { get; }
 
     /// <summary>
+    ///     Gets the <see cref="AsyncEvent{TArg}" /> that is fired when the client closed the connection with the broker, after the
+    ///     <see cref="ConnectionClosing" /> event. It isn't fired when the connection is lost.
+    /// </summary>
+    AsyncEvent<BrokerClient> ConnectionClosed { get; }
+
+    /// <summary>
+    ///     Gets the <see cref="AsyncEvent{TArg}" /> that is fired by each attempt to connect to the broker, before any message can be received.
+    ///     No message received by the previous connections can follow. The argument is the number of the attempt, which identifies the
+    ///     connection and is unrelated to the MQTT session kept by the broker. The connection is established only once the handlers complete:
+    ///     they must not wait for the client to be disconnected or reconnected, nor for a message to be produced with it.
+    /// </summary>
+    AsyncEvent<int> SessionOpening { get; }
+
+    /// <summary>
+    ///     Gets the <see cref="AsyncEvent{TArg}" /> that is fired when the client notices that the connection was lost, before connecting
+    ///     again. The argument is the number of the lost connection (see
+    ///     <see cref="SessionOpening" />), which might not be the last one anymore.
+    /// </summary>
+    AsyncEvent<int> ConnectionLost { get; }
+
+    /// <summary>
     ///     Gets the <see cref="AsyncEvent{TArg}" /> that is fired when a message is received.
     /// </summary>
     AsyncEvent<MqttApplicationMessageReceivedEventArgs> MessageReceived { get; }

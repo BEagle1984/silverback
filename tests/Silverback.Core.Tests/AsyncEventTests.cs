@@ -83,6 +83,52 @@ public class AsyncEventTests
     }
 
     [Fact]
+    public async Task InvokeAsync_ShouldWaitForRunningHandlers_WhenLaterHandlerThrowsSynchronously()
+    {
+        AsyncEvent<string> asyncEvent = new();
+        TaskCompletionSource releaseHandler = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        InvalidOperationException failure = new("Handler failed.");
+        asyncEvent.AddHandler(_ => new ValueTask(releaseHandler.Task));
+        asyncEvent.AddHandler(_ => throw failure);
+
+        Task invocation = asyncEvent.InvokeAsync("test").AsTask();
+
+        invocation.IsCompleted.ShouldBeFalse();
+
+        releaseHandler.SetResult();
+
+        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(() => invocation.WaitAsync(Timeout));
+        exception.ShouldBeSameAs(failure);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ShouldThrowAllFailures_WhenHandlersFailBothSynchronouslyAndAsynchronously()
+    {
+        AsyncEvent<string> asyncEvent = new();
+        InvalidOperationException asynchronousFailure = new("First handler failed.");
+        InvalidOperationException synchronousFailure = new("Third handler failed.");
+        asyncEvent.AddHandler(_ => ValueTask.FromException(asynchronousFailure));
+        asyncEvent.AddHandler(_ => ValueTask.CompletedTask);
+        asyncEvent.AddHandler(_ => throw synchronousFailure);
+
+        AggregateException exception = await Should.ThrowAsync<AggregateException>(() => asyncEvent.InvokeAsync("test").AsTask());
+
+        exception.InnerExceptions.ShouldBe([asynchronousFailure, synchronousFailure]);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ShouldThrowAggregateException_WhenSingleHandlerFailsAsynchronously()
+    {
+        AsyncEvent<string> asyncEvent = new();
+        InvalidOperationException failure = new("Handler failed.");
+        asyncEvent.AddHandler(_ => ValueTask.FromException(failure));
+
+        AggregateException exception = await Should.ThrowAsync<AggregateException>(() => asyncEvent.InvokeAsync("test").AsTask());
+
+        exception.InnerExceptions.ShouldBe([failure]);
+    }
+
+    [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The blocking invocation is awaited before the disposal")]
     public async Task InvokeAsync_ShouldNotBlockOtherCalls_WhenHandlerBlocks()
     {
