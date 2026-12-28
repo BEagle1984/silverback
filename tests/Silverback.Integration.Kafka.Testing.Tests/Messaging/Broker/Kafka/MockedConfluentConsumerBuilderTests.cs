@@ -40,6 +40,7 @@ public class MockedConfluentConsumerBuilderTests
             (_, partitions) => partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Beginning));
         Func<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>, IEnumerable<TopicPartitionOffset>> partitionsRevokedHandler =
             (_, partitions) => partitions;
+        Action<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>> partitionsLostHandler = (_, _) => { };
         Action<IConsumer<byte[]?, byte[]?>, CommittedOffsets> offsetsCommittedHandler = (_, _) => { };
 
         builder.SetConfig(config).ShouldBeSameAs(builder);
@@ -47,6 +48,7 @@ public class MockedConfluentConsumerBuilderTests
         builder.SetErrorHandler(errorHandler).ShouldBeSameAs(builder);
         builder.SetPartitionsAssignedHandler(partitionsAssignedHandler).ShouldBeSameAs(builder);
         builder.SetPartitionsRevokedHandler(partitionsRevokedHandler).ShouldBeSameAs(builder);
+        builder.SetPartitionsLostHandler(partitionsLostHandler).ShouldBeSameAs(builder);
         builder.SetOffsetsCommittedHandler(offsetsCommittedHandler).ShouldBeSameAs(builder);
         builder.SetLogHandler((_, _) => { }).ShouldBeSameAs(builder);
 
@@ -58,6 +60,7 @@ public class MockedConfluentConsumerBuilderTests
         mockedConsumer.ErrorHandler.ShouldBeSameAs(errorHandler);
         mockedConsumer.PartitionsAssignedHandler.ShouldBeSameAs(partitionsAssignedHandler);
         mockedConsumer.PartitionsRevokedHandler.ShouldBeSameAs(partitionsRevokedHandler);
+        mockedConsumer.PartitionsLostHandler.ShouldBeSameAs(partitionsLostHandler);
         mockedConsumer.OffsetsCommittedHandler.ShouldBeSameAs(offsetsCommittedHandler);
     }
 

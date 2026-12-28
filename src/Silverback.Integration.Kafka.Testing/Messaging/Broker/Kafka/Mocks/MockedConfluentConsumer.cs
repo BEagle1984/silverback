@@ -81,6 +81,9 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
     private bool _revocationInProgress;
 
+    // Set until the whole assignment is released, since the poll reports the loss later
+    private bool _isAssignmentLost;
+
     private IReadOnlyList<string> _subscription = [];
 
     public MockedConfluentConsumer(
@@ -175,6 +178,9 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
     internal Func<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>, IEnumerable<TopicPartitionOffset>>? PartitionsRevokedHandler { get; set; }
 
+    // Like in Confluent.Kafka, the lost partitions are passed to the revoked handler if this one isn't set
+    internal Action<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>>? PartitionsLostHandler { get; set; }
+
     internal Action<IConsumer<byte[]?, byte[]?>, CommittedOffsets>? OffsetsCommittedHandler { get; set; }
 
     public int AddBrokers(string brokers) => throw new NotSupportedException();
@@ -216,9 +222,9 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
                     return null;
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException ex) when (ex.CancellationToken == cancellationTokenSource.Token)
             {
-                // Swallow the exception since the caller doesn't expect it from this method
+                // Swallow the exception since the caller doesn't expect it from this method, unless it was thrown by a handler
                 return null;
             }
 
@@ -511,8 +517,24 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         ProcessRevocations(partitionsToRevoke, throwFromPoll: true);
     }
 
+    /// <summary>
+    ///     Marks the whole assignment as lost, like when the broker doesn't know the member anymore. Nothing can be committed from now on,
+    ///     until the next poll invokes the lost handler and releases the partitions.
+    /// </summary>
+    internal void OnAssignmentLost()
+    {
+        lock (_assignmentStateLock)
+        {
+            _isAssignmentLost = true;
+            _rebalanceGeneration++;
+            _partitionsAssigned = false;
+        }
+    }
+
     internal bool EnsurePartitionsAssigned(CancellationToken cancellationToken)
     {
+        ReleaseLostAssignment();
+
         long assignmentGeneration;
 
         lock (_assignmentStateLock)
@@ -633,6 +655,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
     private void RevokePartitions(IReadOnlyCollection<TopicPartition> topicPartitions)
     {
         bool handlerFailed = true;
+        bool isAssignmentLost = IsAssignmentLost();
 
         try
         {
@@ -648,7 +671,11 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
                 ];
             }
 
-            PartitionsRevokedHandler?.Invoke(this, revokedOffsets);
+            if (isAssignmentLost && PartitionsLostHandler != null)
+                PartitionsLostHandler.Invoke(this, revokedOffsets);
+            else
+                PartitionsRevokedHandler?.Invoke(this, revokedOffsets);
+
             handlerFailed = false;
         }
         finally
@@ -664,7 +691,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         {
             // Like librdkafka, which commits the released partitions even if the handler fails. The consumer might have been disposed
             // while a handler was running.
-            if (!IsDisposed && Config.EnableAutoCommit != false && !string.IsNullOrEmpty(Config.GroupId))
+            if (!IsDisposed && Config.EnableAutoCommit != false && !string.IsNullOrEmpty(Config.GroupId) && !IsAssignmentLost())
                 Commit();
         }
         finally
@@ -692,8 +719,42 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
                     _currentOffsets.Remove(topicPartition);
                     _positions.Remove(topicPartition);
                 }
+
+                if (_assignment.Count == 0)
+                    _isAssignmentLost = false;
             }
         }
+    }
+
+    private bool IsAssignmentLost()
+    {
+        lock (_assignmentStateLock)
+        {
+            return _isAssignmentLost;
+        }
+    }
+
+    // Like Confluent.Kafka, report the loss of the whole assignment when polling, before the consumer joins the group again
+    private void ReleaseLostAssignment()
+    {
+        IReadOnlyCollection<TopicPartition>? partitionsToRevoke;
+
+        lock (_assignmentStateLock)
+        {
+            if (!_isAssignmentLost)
+                return;
+
+            QueueRevocation([.. _assignment.Union(_notifiedPartitions)]);
+
+            if (!TryStartRevocation(out partitionsToRevoke))
+            {
+                // The revocation in progress, if any, releases the partitions
+                _isAssignmentLost = _assignment.Count > 0;
+                return;
+            }
+        }
+
+        ProcessRevocations(partitionsToRevoke);
     }
 
     private bool TryConsume(CancellationToken cancellationToken, out ConsumeResult<byte[]?, byte[]?>? result)
@@ -1012,17 +1073,23 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
         List<TopicPartitionOffset> committedOffsets;
 
-        lock (_offsetsLock)
+        lock (_assignmentStateLock)
         {
-            if (_pendingCommitOffsets.Count == 0)
-                return [];
+            lock (_offsetsLock)
+            {
+                if (_pendingCommitOffsets.Count == 0)
+                    return [];
 
-            committedOffsets = [.. _pendingCommitOffsets.Values];
-            _consumerGroup.Commit(committedOffsets);
-            _pendingCommitOffsets.Clear();
+                if (_isAssignmentLost)
+                    throw new KafkaException(ErrorCode.Local_AssignmentLost);
+
+                committedOffsets = [.. _pendingCommitOffsets.Values];
+                _consumerGroup.Commit(committedOffsets);
+                _pendingCommitOffsets.Clear();
+            }
         }
 
-        // Invoked outside the lock, like the other callbacks
+        // Invoked outside the locks, like the other callbacks
         if (isAutoCommit)
         {
             List<TopicPartitionOffsetError> topicPartitionOffsetErrors =

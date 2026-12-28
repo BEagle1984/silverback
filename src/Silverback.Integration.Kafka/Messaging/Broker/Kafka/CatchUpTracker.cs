@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
@@ -35,7 +36,7 @@ internal sealed class CatchUpTracker
 
     private TaskCompletionSource _caughtUpTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private bool _isAssigned;
+    private bool _isReading;
 
     private bool _isCaughtUp;
 
@@ -63,7 +64,7 @@ internal sealed class CatchUpTracker
         lock (_lock)
         {
             _partitions.Clear();
-            _isAssigned = false;
+            _isReading = false;
             _generation++;
 
             // The pending waiters keep waiting for the new catch-up
@@ -84,7 +85,7 @@ internal sealed class CatchUpTracker
     }
 
     /// <summary>
-    ///     Adds the assigned partitions to the ones to catch up with, unless the consumer is caught up already.
+    ///     Adds the assignment that the consumer starts reading to the partitions to catch up with, and checks whether it's caught up.
     /// </summary>
     /// <param name="partitions">
     ///     The assigned partitions.
@@ -92,7 +93,7 @@ internal sealed class CatchUpTracker
     /// <returns>
     ///     The notification to be sent if the consumer just caught up, otherwise <c>null</c>.
     /// </returns>
-    public CaughtUpNotification? AddPartitions(IEnumerable<TopicPartition> partitions)
+    public CaughtUpNotification? StartReading(IEnumerable<TopicPartition> partitions)
     {
         if (!IsEnabled)
             return null;
@@ -102,30 +103,56 @@ internal sealed class CatchUpTracker
             if (_isCaughtUp)
                 return null;
 
-            _isAssigned = true;
-
-            foreach (TopicPartition partition in partitions)
-            {
-                _partitions.TryAdd(partition, new PartitionState());
-            }
+            _isReading = true;
+            AddPartitionsCore(partitions);
 
             return CheckCaughtUpCore();
         }
     }
 
     /// <summary>
-    ///     Removes the revoked partitions from the ones to catch up with.
+    ///     Prevents the consumer from being caught up until it starts reading its assignment again, or a new native consumer is connected.
+    /// </summary>
+    /// <remarks>
+    ///     Called when partitions are released while the consumer is stopping or must reconnect: it doesn't necessarily read the ones left, and
+    ///     might get others.
+    /// </remarks>
+    public void Suspend()
+    {
+        lock (_lock)
+        {
+            _isReading = false;
+        }
+    }
+
+    /// <summary>
+    ///     Adds the partitions being assigned to the ones to catch up with, unless the consumer is caught up already.
     /// </summary>
     /// <param name="partitions">
-    ///     The revoked partitions.
+    ///     The assigned partitions.
     /// </param>
-    /// <param name="checkCaughtUp">
-    ///     Whether the remaining partitions can make the consumer caught up (i.e. it isn't stopping or disconnecting).
+    public void AddPartitions(IEnumerable<TopicPartition> partitions)
+    {
+        if (!IsEnabled)
+            return;
+
+        lock (_lock)
+        {
+            if (!_isCaughtUp)
+                AddPartitionsCore(partitions);
+        }
+    }
+
+    /// <summary>
+    ///     Removes the released partitions from the ones to catch up with.
+    /// </summary>
+    /// <param name="partitions">
+    ///     The partitions that are still assigned.
     /// </param>
     /// <returns>
     ///     The notification to be sent if the consumer just caught up, otherwise <c>null</c>.
     /// </returns>
-    public CaughtUpNotification? RemovePartitions(IEnumerable<TopicPartition> partitions, bool checkCaughtUp)
+    public CaughtUpNotification? RetainPartitions(IEnumerable<TopicPartition> partitions)
     {
         if (!IsEnabled)
             return null;
@@ -135,12 +162,12 @@ internal sealed class CatchUpTracker
             if (_isCaughtUp)
                 return null;
 
-            foreach (TopicPartition partition in partitions)
+            foreach (TopicPartition partition in _partitions.Keys.Except(partitions))
             {
                 _partitions.Remove(partition);
             }
 
-            return checkCaughtUp ? CheckCaughtUpCore() : null;
+            return CheckCaughtUpCore();
         }
     }
 
@@ -357,11 +384,20 @@ internal sealed class CatchUpTracker
         return false;
     }
 
+    // Must be called holding the lock
+    private void AddPartitionsCore(IEnumerable<TopicPartition> partitions)
+    {
+        foreach (TopicPartition partition in partitions)
+        {
+            _partitions.TryAdd(partition, new PartitionState());
+        }
+    }
+
     // Must be called holding the lock. Every partition is evaluated, so that a caught up partition isn't treated as still catching up
     // (e.g. completing its batches early) while another one is lagging.
     private CaughtUpNotification? CheckCaughtUpCore()
     {
-        if (!_isAssigned || _partitions.Count == 0 && !_isStaticAssignment)
+        if (!_isReading || _partitions.Count == 0 && !_isStaticAssignment)
             return null;
 
         bool isCaughtUp = true;

@@ -208,9 +208,9 @@ internal sealed class ChannelIncarnation
     public void NotifyRepositioned() => IsRepositioned = true;
 
     /// <summary>
-    ///     Interrupts the delays of the processing (e.g. of the retry policy), for the thread revoking the partitions not to wait for them.
-    ///     The delays must be awaited using <see cref="TimeProviderExtensions.DelayAsync" />, which never resumes the processing on the
-    ///     calling thread.
+    ///     Interrupts the delays of the processing (e.g. of the retry policy), for the thread revoking the partitions, or for the next reader
+    ///     of the lost ones, not to wait for them. The delays must be awaited using <see cref="TimeProviderExtensions.DelayAsync" />, which never
+    ///     resumes the processing on the calling thread.
     /// </summary>
     public void CancelDelays() => _delaysCancellationTokenSource.Cancel();
 

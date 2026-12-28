@@ -44,8 +44,8 @@ through a lowest common denominator. Kafka and MQTT, which differ a lot, are the
 - **Silverback.Integration.Kafka** hides Confluent.Kafka behind `IConfluentConsumerBuilder`, `IConfluentProducerBuilder` and
   `IConfluentAdminClientFactory` (in `Messaging/Broker/Kafka`). Confluent's `Consume` is synchronous, so `KafkaConsumer` runs one
   long-running consume loop (`ConsumeLoopHandler`). The loop writes into per-partition `PartitionChannel`s, which are processed
-  concurrently up to `MaxDegreeOfParallelism`. A stop, a rollback, a seek or a revocation ends a channel, which stays registered until
-  all its processing has completed. Only then can the next channel seek and read the same partition, so the two never overlap.
+  concurrently up to `MaxDegreeOfParallelism`. A stop, a rollback, a seek, a revocation or a loss ends a channel, which stays registered
+  until all its processing has completed. Only then can the next channel seek and read the same partition, so the two never overlap.
   `OffsetsTracker` tracks the offsets to commit or roll back. Consumer and producer settings are fluent builders, such as
   `KafkaConsumerConfigurationBuilder`, that produce immutable configuration records validated on build.
 - **Silverback.Integration.MQTT** follows the same structure, with MQTTnet behind `IMqttNetClientFactory`/`IMqttClientWrapper`. The

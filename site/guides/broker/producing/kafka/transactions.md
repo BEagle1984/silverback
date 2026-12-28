@@ -53,7 +53,7 @@ In consume-transform-produce scenarios you may want Kafka offsets to be committe
 Enable it on the consumer with `SendOffsetsToTransaction`.
 
 > [!Important]
-> When `SendOffsetsToTransaction` is enabled, offsets are committed as part of the active Kafka transaction. If no transaction is active, offsets are not committed.
+> When `SendOffsetsToTransaction` is enabled, offsets are committed as part of the active Kafka transaction. If no transaction is active, offsets are not committed. If the consumer lost the partition of a message while processing it (e.g. after a session timeout), `Commit` throws an `InvalidOperationException` and the transaction is aborted when disposed. Without an [error policy](xref:error-policies), the exception usually stops the consumer: configure a retry to keep consuming.
 
 ```csharp
 services.AddSilverback()

@@ -30,6 +30,8 @@ public class MockedConfluentConsumerBuilder : IConfluentConsumerBuilder
 
     private Func<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>, IEnumerable<TopicPartitionOffset>>? _partitionsRevokedHandler;
 
+    private Action<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>>? _partitionsLostHandler;
+
     private Action<IConsumer<byte[]?, byte[]?>, CommittedOffsets>? _offsetsCommittedHandler;
 
     private Action<IConsumer<byte[]?, byte[]?>, Error>? _errorHandler;
@@ -114,6 +116,13 @@ public class MockedConfluentConsumerBuilder : IConfluentConsumerBuilder
         return this;
     }
 
+    /// <inheritdoc cref="IConfluentConsumerBuilder.SetPartitionsLostHandler" />
+    public IConfluentConsumerBuilder SetPartitionsLostHandler(Action<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>> partitionsLostHandler)
+    {
+        _partitionsLostHandler = partitionsLostHandler;
+        return this;
+    }
+
     /// <inheritdoc cref="IConfluentConsumerBuilder.SetOffsetsCommittedHandler" />
     public IConfluentConsumerBuilder SetOffsetsCommittedHandler(Action<IConsumer<byte[]?, byte[]?>, CommittedOffsets> offsetsCommittedHandler)
     {
@@ -144,6 +153,7 @@ public class MockedConfluentConsumerBuilder : IConfluentConsumerBuilder
             ErrorHandler = _errorHandler,
             PartitionsAssignedHandler = _partitionsAssignedHandler,
             PartitionsRevokedHandler = _partitionsRevokedHandler,
+            PartitionsLostHandler = _partitionsLostHandler,
             OffsetsCommittedHandler = _offsetsCommittedHandler
         };
     }

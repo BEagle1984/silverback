@@ -101,30 +101,21 @@ public class ConsumeLoopHandlerTests
         Should.Throw<ObjectDisposedException>(fixture.Handler.Start);
     }
 
+    // E.g. the stored offsets can't be read in time when the partitions are assigned: the client drops the assignment
     [Fact]
-    public async Task Start_ShouldKeepPolling_WhenConsumeIsCanceledWhileNotStopping()
+    public async Task Start_ShouldStopLoopAndReconnect_WhenConsumeIsCanceledWhileNotStopping()
     {
         using LoopFixture fixture = new();
-        await fixture.StartConsumerWithBlockedPollAsync();
         OperationCanceledException exception = new("canceled poll");
-        TaskCompletionSource<bool> nextPollStarted = NewSignal();
         fixture.EnqueuePoll(() => throw exception);
-        fixture.EnqueuePoll(() =>
-        {
-            nextPollStarted.TrySetResult(true);
 
-            return null;
-        });
+        await fixture.StartConsumerAsync();
+        await AsyncTestingUtil.WaitAsync(() => fixture.Logger.Count(ConsumeLoopStoppedEventName) > 0, Timeout);
 
-        fixture.Handler.Start();
-        await nextPollStarted.Task.WaitAsync(Timeout);
-
-        fixture.Handler.IsConsuming.ShouldBeTrue();
-        fixture.Handler.Stopping.IsCompleted.ShouldBeFalse();
-        fixture.Logger.Exceptions(KafkaLogEvents.ConsumingCanceled.EventId.Name).ShouldBe([exception]);
-        fixture.Logger.Count(KafkaLogEvents.KafkaExceptionAutoRecovery.EventId.Name).ShouldBe(0);
-        fixture.Logger.Count(KafkaLogEvents.KafkaExceptionNoAutoRecovery.EventId.Name).ShouldBe(0);
-        await fixture.Client.DidNotReceive().DisconnectAsync();
+        fixture.Logger.Exceptions(KafkaLogEvents.KafkaExceptionAutoRecovery.EventId.Name).ShouldBe([exception]);
+        fixture.Logger.Count(KafkaLogEvents.ConsumingCanceled.EventId.Name).ShouldBe(0);
+        fixture.Logger.Count(ConsumerReconnectTriggeredEventName).ShouldBe(1);
+        fixture.Logger.Count(ConsumeLoopStoppedEventName).ShouldBe(1);
     }
 
     [Fact]

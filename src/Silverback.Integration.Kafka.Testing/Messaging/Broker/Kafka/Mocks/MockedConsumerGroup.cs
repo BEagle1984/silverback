@@ -200,6 +200,34 @@ internal sealed class MockedConsumerGroup : IInternalMockedConsumerGroup, IDispo
         }
     }
 
+    public void LoseAssignment(TopicPartition topicPartition)
+    {
+        try
+        {
+            _subscriptionsChangeSemaphore.Wait();
+
+            SubscriptionPartitionAssignment assignment;
+
+            lock (_stateLock)
+            {
+                assignment = _partitionAssignments.Values.OfType<SubscriptionPartitionAssignment>()
+                    .Single(partitionAssignment => partitionAssignment.Partitions.Contains(topicPartition));
+                assignment.Partitions.Clear();
+
+                _stateVersion++;
+                Rebalance();
+            }
+
+            // Without holding the group-state lock, which the consumer takes while holding its own, and after scheduling the rebalance,
+            // or the consumer could be assigned its previous partitions right away
+            ((MockedConfluentConsumer)assignment.Consumer).OnAssignmentLost();
+        }
+        finally
+        {
+            _subscriptionsChangeSemaphore.Release();
+        }
+    }
+
     public void Commit(IEnumerable<TopicPartitionOffset> offsets)
     {
         foreach (TopicPartitionOffset offset in offsets)

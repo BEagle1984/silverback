@@ -443,6 +443,207 @@ public partial class MockedConsumerGroupTests
         group.GetCommittedOffsetsCount("topic3").ShouldBe(0);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by Consume, before the disposal")]
+    public async Task LoseAssignment_ShouldInvokeLostHandlerWithWholeAssignmentThenAssignPartitionsAgain(bool setLostHandler)
+    {
+        MockedKafkaOptions options = new()
+        {
+            DefaultPartitionsCount = 2,
+            PartitionsAssignmentDelay = TimeSpan.Zero
+        };
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
+        using MockedConsumerGroup group = new("group", BootstrapServers, topics);
+        using MockedConfluentConsumer consumer = GetConsumer(group, topics, options, PartitionAssignmentStrategy.CooperativeSticky);
+        List<string> callbacks = [];
+
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            callbacks.Add($"assigned {partitions.Count}");
+
+            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+        consumer.PartitionsRevokedHandler = (_, partitions) =>
+        {
+            callbacks.Add($"revoked {partitions.Count}");
+
+            return partitions;
+        };
+
+        if (setLostHandler)
+            consumer.PartitionsLostHandler = (_, partitions) => callbacks.Add($"lost {partitions.Count} of {consumer.Assignment.Count}");
+
+        consumer.Subscribe("topic");
+        await PollUntilAssignedAsync(consumer);
+        TopicPartition partition = consumer.Assignment[0];
+        consumer.StoreOffset(new TopicPartitionOffset(partition, 3));
+
+        group.LoseAssignment(partition);
+
+        // The consumer doesn't know it until it polls, but its commits are already refused
+        callbacks.ShouldBe(["assigned 2"]);
+        Should.Throw<KafkaException>(consumer.Commit).Error.Code.ShouldBe(ErrorCode.Local_AssignmentLost);
+
+        await PollUntilAssignedAsync(consumer);
+
+        callbacks.ShouldBe(["assigned 2", setLostHandler ? "lost 2 of 2" : "revoked 2", "assigned 2"]);
+        consumer.Assignment.Count.ShouldBe(2);
+        consumer.Commit().ShouldBeEmpty();
+        group.CommittedOffsets.ShouldBeEmpty();
+
+        // The new assignment isn't lost
+        consumer.StoreOffset(new TopicPartitionOffset(partition, 1));
+        consumer.Commit().ShouldBe([new TopicPartitionOffset(partition, 1)]);
+    }
+
+    [Fact]
+    public async Task LoseAssignment_ShouldNotCommitWhenReleasingPartitions_WhenAutoCommitIsEnabled()
+    {
+        MockedKafkaOptions options = new()
+        {
+            DefaultPartitionsCount = 1,
+            PartitionsAssignmentDelay = TimeSpan.Zero
+        };
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
+        using MockedConsumerGroup group = new("group", BootstrapServers, topics);
+        using MockedConfluentConsumer consumer = new(
+            new ConsumerConfig
+            {
+                BootstrapServers = BootstrapServers,
+                GroupId = "group",
+                EnableAutoCommit = true,
+                AutoCommitIntervalMs = 3_600_000
+            },
+            topics,
+            group,
+            options);
+
+        consumer.Subscribe("topic");
+        await PollUntilAssignedAsync(consumer);
+        consumer.StoreOffset(new TopicPartitionOffset("topic", 0, 3));
+
+        group.LoseAssignment(new TopicPartition("topic", 0));
+        await PollUntilAssignedAsync(consumer);
+
+        group.CommittedOffsets.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task LoseAssignment_ShouldNotInvokeLostHandler_WhenConsumerDoesNotKnowAssignmentYet()
+    {
+        MockedKafkaOptions options = new()
+        {
+            DefaultPartitionsCount = 1,
+            PartitionsAssignmentDelay = TimeSpan.Zero
+        };
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
+        using MockedConsumerGroup group = new("group", BootstrapServers, topics);
+        using MockedConfluentConsumer consumer = GetConsumer(group, topics, options, PartitionAssignmentStrategy.CooperativeSticky);
+        TopicPartition partition = new("topic", 0);
+        int lossesCount = 0;
+        consumer.PartitionsLostHandler = (_, _) => lossesCount++;
+
+        // The group assigns the partition, but the consumer never polls
+        consumer.Subscribe("topic");
+        await AsyncTestingUtil.WaitAsync(() => group.GetAssignment(consumer).Count == 1, WaitTimeout);
+
+        group.LoseAssignment(partition);
+        await PollUntilAssignedAsync(consumer);
+
+        lossesCount.ShouldBe(0);
+        consumer.StoreOffset(new TopicPartitionOffset(partition, 1));
+        consumer.Commit().ShouldBe([new TopicPartitionOffset(partition, 1)]);
+    }
+
+    [Fact]
+    public async Task LoseAssignment_ShouldInvokeLostHandlerWhenClosing_WhenNotPolledSince()
+    {
+        MockedKafkaOptions options = new()
+        {
+            DefaultPartitionsCount = 1,
+            PartitionsAssignmentDelay = TimeSpan.Zero
+        };
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
+        using MockedConsumerGroup group = new("group", BootstrapServers, topics);
+        using MockedConfluentConsumer consumer = GetConsumer(group, topics, options, PartitionAssignmentStrategy.CooperativeSticky);
+        List<TopicPartitionOffset> lostPartitions = [];
+        consumer.PartitionsLostHandler = (_, partitions) => lostPartitions.AddRange(partitions);
+
+        consumer.Subscribe("topic");
+        await PollUntilAssignedAsync(consumer);
+
+        group.LoseAssignment(new TopicPartition("topic", 0));
+        consumer.Close();
+
+        lostPartitions.Select(partition => partition.TopicPartition).ShouldBe([new TopicPartition("topic", 0)]);
+        consumer.Assignment.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task LoseAssignment_ShouldReportSingleLoss_WhenPolledAfterPartitionsAreAssignedAgain()
+    {
+        MockedKafkaOptions options = new()
+        {
+            DefaultPartitionsCount = 1,
+            PartitionsAssignmentDelay = TimeSpan.Zero
+        };
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
+        using MockedConsumerGroup group = new("group", BootstrapServers, topics);
+        using MockedConfluentConsumer consumer = GetConsumer(group, topics, options, PartitionAssignmentStrategy.CooperativeSticky);
+        int lossesCount = 0;
+        consumer.PartitionsLostHandler = (_, _) => lossesCount++;
+
+        consumer.Subscribe("topic");
+        await PollUntilAssignedAsync(consumer);
+
+        group.LoseAssignment(new TopicPartition("topic", 0));
+        await AsyncTestingUtil.WaitAsync(() => group is { IsRebalanceScheduled: false, IsRebalancing: false }, WaitTimeout);
+        await PollUntilAssignedAsync(consumer);
+        consumer.Consume(TimeSpan.FromMilliseconds(10));
+
+        lossesCount.ShouldBe(1);
+        consumer.Assignment.ShouldBe([new TopicPartition("topic", 0)]);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by Consume, before the disposal")]
+    public async Task LoseAssignment_ShouldInvokeLostHandler_WhenLostWhileAssignedHandlerIsRunning()
+    {
+        MockedKafkaOptions options = new()
+        {
+            DefaultPartitionsCount = 1,
+            PartitionsAssignmentDelay = TimeSpan.Zero
+        };
+        InMemoryTopicCollection topics = new(options, TimeProvider.System);
+        using MockedConsumerGroup group = new("group", BootstrapServers, topics);
+        using MockedConfluentConsumer consumer = GetConsumer(group, topics, options, PartitionAssignmentStrategy.CooperativeSticky);
+        List<string> callbacks = [];
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            callbacks.Add("assigned");
+
+            if (callbacks.Count == 1)
+                group.LoseAssignment(partitions[0]);
+
+            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+        consumer.PartitionsLostHandler = (_, _) => callbacks.Add("lost");
+
+        consumer.Subscribe("topic");
+        using CancellationTokenSource timeout = new(WaitTimeout);
+
+        while (callbacks.Count < 3 || !consumer.PartitionsAssigned)
+        {
+            consumer.Consume(TimeSpan.FromMilliseconds(10));
+            await Task.Delay(10, timeout.Token);
+        }
+
+        callbacks.ShouldBe(["assigned", "lost", "assigned"]);
+        consumer.Assignment.ShouldBe([new TopicPartition("topic", 0)]);
+    }
+
     private static async Task<RebalanceObservation> ObserveDisjointConsumerDuringJoinAsync(PartitionAssignmentStrategy assignmentStrategy)
     {
         MockedKafkaOptions options = new()
@@ -509,6 +710,18 @@ public partial class MockedConsumerGroupTests
             await consumerCancellationTokenSource.CancelAsync();
             await Task.WhenAll(consumerTasks);
         }
+    }
+
+    private static async Task PollUntilAssignedAsync(MockedConfluentConsumer consumer)
+    {
+        using CancellationTokenSource timeout = new(WaitTimeout);
+
+        do
+        {
+            consumer.Consume(TimeSpan.FromMilliseconds(10));
+            await Task.Delay(10, timeout.Token);
+        }
+        while (!consumer.PartitionsAssigned);
     }
 
     private static MockedConfluentConsumer GetConsumer(

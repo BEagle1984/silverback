@@ -18,7 +18,16 @@ If the transaction commits, both the data and the new offset are persisted. If i
 
 Like the Kafka commit, an offset lower than the one already committed by the consumer isn't stored, even when the Kafka offsets commit is disabled, and neither are the offsets of a partition being rolled back (if the consumer is stopped meanwhile, the ones preceding the rolled back message are). If the partition is revoked while a message is being processed, its offset is stored anyway when the message is committed (atomically with your changes, if stored in your transaction), so that the message isn't processed again after the partition is reassigned. The offsets of the skipped or moved messages of a revoked partition aren't stored instead, so these messages are consumed again by the next owner of the partition. The same applies to a message that is skipped or moved after its partition was [sought](xref:kafka-subscription#pause-resume-and-seek).
 
+If the partition is lost instead of being revoked (e.g. after a session timeout), another consumer may already be processing it. From when the consumer is notified, the offsets of the messages still being processed aren't stored anymore: `StoreOffsetsAsync` returns without storing anything, and the messages are processed again by the next owner of the partition. Your transaction is still committed, without the offset, so your changes are saved a second time: make them idempotent to tolerate a lost partition.
+
+Some offsets can still be stored after the loss, also over the ones of the new owner. An offset stored right before the notification can still be saved, e.g. when your transaction is committed. The consumer isn't notified while it doesn't poll because the buffer of a partition is full (see `LimitBackpressure` in <xref:consuming>). If it exceeded `max.poll.interval.ms`, it's notified only once all its subscribers returned, and their offsets are stored until then.
+
+If the partition is assigned to the same consumer again before the subscribers returned, the client reconnects: the `CancellationToken` of all its subscribers is canceled and, once they returned, the consumer starts from the stored offsets. No partition is consumed in the meantime, so let the subscribers return as soon as their token is canceled. As after any reconnection, the partitions that you paused are consumed again. If only other partitions are assigned in the meantime, their stored offsets are read while the lost messages are still being processed (unless the partitions are assigned cooperatively, since the others then stay assigned): if that read waits for the transaction of a subscriber (e.g. SQL Server without snapshot isolation) and times out, the client reconnects, or the consumer stops if the auto recovery is disabled.
+
 Once a partition restarted after a <xref:Silverback.Messaging.Broker.IKafkaConsumer.Seek(Confluent.Kafka.TopicPartitionOffset)>, only the offsets committed since then count: the messages before the last committed one can be stored again as they are consumed again, while the offsets of the messages received before the seek aren't stored anymore.
+
+> [!Important]
+> Until the first offset of a partition is stored (or committed to Kafka), the consumer starts from the position defined by `auto.offset.reset` whenever the partition is assigned. With the default (`latest`), the messages not yet processed are skipped if the client reconnects, or if the partition is lost or assigned to another consumer. Use `AutoResetOffsetToEarliest()` with a client-side offset store, not to skip them.
 
 > [!Note]
 > If the offsets of a skipped or moved message cannot be stored, the store is retried once and then the error is logged (`SkippedOffsetsStoreError`, see [Logging](xref:logging)). The message is skipped or moved anyway and the stored offsets are updated by the next processed message. If the consumer is restarted (or the partition is reassigned) before, the message is consumed and skipped or moved again.
@@ -69,6 +78,7 @@ services
         .WithBootstrapServers("PLAINTEXT://localhost:9092")
         .AddConsumer(consumer => consumer
             .WithGroupId("my-group")
+            .AutoResetOffsetToEarliest()
             .DisableOffsetsCommit()
             .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory())
             .Consume(endpoint => endpoint
@@ -87,6 +97,7 @@ services
         .WithBootstrapServers("PLAINTEXT://localhost:9092")
         .AddConsumer(consumer => consumer
             .WithGroupId("my-group")
+            .AutoResetOffsetToEarliest()
             .DisableOffsetsCommit()
             .StoreOffsetsClientSide(offsetStore => offsetStore.UseSqlite(connectionString))
             .Consume(endpoint => endpoint
@@ -105,6 +116,7 @@ services
         .WithBootstrapServers("PLAINTEXT://localhost:9092")
         .AddConsumer(consumer => consumer
             .WithGroupId("my-group")
+            .AutoResetOffsetToEarliest()
             .DisableOffsetsCommit()
             .StoreOffsetsClientSide(offsetStore => offsetStore.UsePostgreSql(connectionString))
             .Consume(endpoint => endpoint
@@ -126,6 +138,7 @@ services
         .WithBootstrapServers("PLAINTEXT://localhost:9092")
         .AddConsumer(consumer => consumer
             .WithGroupId("my-group")
+            .AutoResetOffsetToEarliest()
             .DisableOffsetsCommit()
             .StoreOffsetsClientSide(offsetStore => offsetStore.UseEntityFramework<AppDbContext>())
             .Consume(endpoint => endpoint
@@ -194,6 +207,8 @@ public class MySubscriber
 
 > [!Important]
 > Calling `StoreOffsetsAsync()` without enlisting a transaction still stores offsets, but you lose the atomic “exactly-once w.r.t. DB” guarantee.
+>
+> The guarantee doesn't cover a partition that is lost while its messages are being processed (e.g. after a session timeout, see above).
 
 ### Entity Framework Transaction Example
 
@@ -220,6 +235,7 @@ If batch processing is enabled, offsets are tracked for the entire batch. Storin
 ```csharp
 .AddConsumer(consumer => consumer
     .WithGroupId("my-group")
+    .AutoResetOffsetToEarliest()
     .DisableOffsetsCommit()
     .StoreOffsetsClientSide(offsetStore => offsetStore.UsePostgreSql(connectionString))
     .Consume(endpoint => endpoint

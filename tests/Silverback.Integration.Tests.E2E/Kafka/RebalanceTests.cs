@@ -19,6 +19,7 @@ using Silverback.Configuration;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
+using Silverback.Messaging.Broker.Kafka.Mocks;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Consuming.Transaction;
@@ -503,6 +504,80 @@ public class RebalanceTests : KafkaTests
         consumers[1].Client.Assignment.ShouldBe([new TopicPartition(DefaultTopicName, 1)]);
         receivedMessages.Count(message => message == "1").ShouldBe(1);
         receivedMessages.ShouldContain("3");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Rebalance_ShouldRefuseLateCommitAndConsumeAgain_WhenPartitionIsLostWhileProcessing(bool processPartitionsIndependently)
+    {
+        ConcurrentQueue<string?> receivedMessages = new();
+        ConcurrentQueue<string?> processedMessages = new();
+        PartitionCallbacksHandler partitionCallbacksHandler = new();
+        TaskCompletionSource[] completionSources =
+        [
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously)
+        ];
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer =>
+                {
+                    consumer
+                        .WithGroupId(DefaultGroupId)
+                        .CommitOffsetEach(1)
+                        .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName));
+
+                    if (!processPartitionsIndependently)
+                        consumer.ProcessAllPartitionsTogether();
+                }))
+            .AddDelegateSubscriber<TestEventOne>(HandleMessage)
+            .AddSingletonBrokerClientCallback(partitionCallbacksHandler));
+
+        async Task HandleMessage(TestEventOne message)
+        {
+            receivedMessages.Enqueue(message.ContentEventOne);
+            int receivedCount = receivedMessages.Count;
+
+            if (receivedCount <= completionSources.Length)
+                await completionSources[receivedCount - 1].Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            processedMessages.Enqueue(message.ContentEventOne);
+        }
+
+        KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "1" });
+        await AsyncTestingUtil.WaitAsync(() => receivedMessages.Count == 1);
+
+        ((IInternalMockedConsumerGroup)DefaultConsumerGroup).LoseAssignment(new TopicPartition(DefaultTopicName, 0));
+
+        // The partition is assigned again while the message is still being processed
+        await AsyncTestingUtil.WaitAsync(() =>
+            partitionCallbacksHandler.RevokedPartitions.ContainsKey(consumer) && consumer.StatusInfo.Status == ConsumerStatus.Connected);
+        partitionCallbacksHandler.RevokedPartitions[consumer].Count.ShouldBe(1);
+        partitionCallbacksHandler.CurrentPartitions[consumer].Count.ShouldBe(1);
+        processedMessages.ShouldBeEmpty();
+
+        completionSources[0].SetResult();
+        await AsyncTestingUtil.WaitAsync(() => receivedMessages.Count == 2);
+
+        // The first processing is completed, and its commit was refused
+        processedMessages.Count.ShouldBe(1);
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(0);
+
+        completionSources[1].SetResult();
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "2" });
+        await Helper.WaitUntilAllMessagesAreConsumedAsync();
+
+        receivedMessages.ShouldBe(["1", "1", "2"]);
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(2);
     }
 
     [Fact]

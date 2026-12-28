@@ -43,9 +43,12 @@ internal sealed class KafkaTransaction : IKafkaTransaction
             consumerPipelineContext!.Consumer is KafkaConsumer kafkaConsumer &&
             kafkaConsumer.Configuration.SendOffsetsToTransaction)
         {
+            KafkaOffset[] offsets = [.. consumerPipelineContext.GetCommitIdentifiers().Cast<KafkaOffset>()];
+            IConsumerGroupMetadata consumerGroupMetadata = kafkaConsumer.GetTransactionMetadata(offsets);
+
             confluentProducer.SendOffsetsToTransaction(
-                [.. consumerPipelineContext.GetCommitIdentifiers().Cast<KafkaOffset>().Select(offset => new TopicPartitionOffset(offset.TopicPartition, offset.Offset + 1))],
-                kafkaConsumer.Client.GetConsumerGroupMetadata());
+                [.. offsets.Select(offset => new TopicPartitionOffset(offset.TopicPartition, offset.Offset + 1))],
+                consumerGroupMetadata);
         }
 
         confluentProducer.CommitTransaction();

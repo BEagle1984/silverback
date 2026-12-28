@@ -3,10 +3,14 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Confluent.Kafka;
 using NSubstitute;
 using Shouldly;
+using Silverback.Collections;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
@@ -16,6 +20,7 @@ using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Consuming.KafkaOffsetStore;
 using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Serialization;
 using Silverback.Messaging.Transactions;
 using Xunit;
 
@@ -127,6 +132,96 @@ public class KafkaTransactionTests
                 offsets.ElementAt(1).Partition.Value == 4 &&
                 offsets.ElementAt(1).Offset == 3),
             Arg.Any<IConsumerGroupMetadata>());
+    }
+
+    [Fact]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    [SuppressMessage("Major Code Smell", "S2925:\"Thread.Sleep\" should not be used in tests", Justification = "The poll is synchronous")]
+    public async Task Commit_ShouldThrowAndLeaveTransactionPending_WhenPartitionWasLostWhileProcessing()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        TopicPartition topicPartition = new("test", 1);
+        IConfluentProducerWrapper confluentProducer = Substitute.For<IConfluentProducerWrapper>();
+        SilverbackContext context = new(Substitute.For<IServiceProvider>());
+        KafkaTransaction transaction = new(context);
+        transaction.BindConfluentProducer(confluentProducer);
+        transaction.Begin();
+
+        IConfluentConsumerWrapper confluentConsumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
+        confluentConsumerWrapper.Status.Returns(ClientStatus.Initialized);
+        confluentConsumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
+        confluentConsumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
+        confluentConsumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
+        TaskCompletionSource<KafkaOffset> processingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource processingCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IConsumerBehavior behavior = Substitute.For<IConsumerBehavior>();
+        behavior.HandleAsync(Arg.Any<ConsumerPipelineContext>(), Arg.Any<ConsumerBehaviorHandler>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                processingStarted.TrySetResult((KafkaOffset)call.Arg<ConsumerPipelineContext>().Envelope.BrokerMessageIdentifier);
+
+                return new ValueTask(processingCompleted.Task.WaitAsync(timeout));
+            });
+        IBrokerBehaviorsProvider<IConsumerBehavior> behaviorsProvider = Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>();
+        behaviorsProvider.GetBehaviorsList().Returns([behavior]);
+        KafkaConsumer consumer = new(
+            "consumer1",
+            confluentConsumerWrapper,
+            new KafkaConsumerConfiguration
+            {
+                SendOffsetsToTransaction = true,
+                Endpoints = new ValueReadOnlyCollection<KafkaConsumerEndpointConfiguration>(
+                [
+                    new KafkaConsumerEndpointConfiguration
+                    {
+                        Deserializer = new JsonMessageDeserializer<string>(),
+                        TopicPartitions = new ValueReadOnlyCollection<TopicPartitionOffset>([new TopicPartitionOffset(topicPartition, Offset.Unset)])
+                    }
+                ])
+            },
+            behaviorsProvider,
+            Substitute.For<IBrokerClientCallbacksInvoker>(),
+            Substitute.For<IKafkaOffsetStoreFactory>(),
+            ServiceProviderHelper.GetSubstitute(),
+            Substitute.For<ISilverbackLogger<KafkaConsumer>>());
+        int pollsCount = 0;
+        confluentConsumerWrapper.Consume(Arg.Any<TimeSpan>()).Returns(_ =>
+        {
+            if (Interlocked.Increment(ref pollsCount) == 1)
+            {
+                consumer.OnPartitionsAssigned([new TopicPartitionOffset(topicPartition, 42)]);
+
+                return new ConsumeResult<byte[]?, byte[]?>
+                {
+                    TopicPartitionOffset = new TopicPartitionOffset(topicPartition, 42),
+                    Message = new Message<byte[]?, byte[]?> { Headers = [] }
+                };
+            }
+
+            // Bounds the polls
+            Thread.Sleep(10);
+
+            return null;
+        });
+        await consumer.StartAsync();
+        KafkaOffset offset = await processingStarted.Task.WaitAsync(timeout);
+        context.SetConsumerPipelineContext(ConsumerPipelineContextHelper.CreateSubstitute(identifier: offset, consumer: consumer));
+
+        consumer.OnPartitionsLost([new TopicPartitionOffset(topicPartition, 43)]);
+        Action act = transaction.Commit;
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldContain("was lost");
+        confluentProducer.DidNotReceiveWithAnyArgs().SendOffsetsToTransaction(
+            Arg.Any<IReadOnlyCollection<TopicPartitionOffset>>(),
+            Arg.Any<IConsumerGroupMetadata>());
+        confluentProducer.DidNotReceive().CommitTransaction();
+
+        transaction.Dispose();
+
+        confluentProducer.Received(1).AbortTransaction();
+
+        processingCompleted.SetResult();
+        await consumer.StopAsync().AsTask().WaitAsync(timeout);
     }
 
     [Fact]

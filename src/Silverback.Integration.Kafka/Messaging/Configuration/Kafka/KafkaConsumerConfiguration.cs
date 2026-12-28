@@ -88,6 +88,11 @@ public sealed partial record KafkaConsumerConfiguration : KafkaClientConfigurati
     ///     Gets a value indicating whether the consumer has to be automatically recycled when a <see cref="KafkaException" />
     ///     is thrown while polling/consuming or an issues is detected (e.g. a poll timeout is reported). The default is <c>true</c>.
     /// </summary>
+    /// <remarks>
+    ///     Regardless of this setting, the client reconnects when it can't resume reading its partitions otherwise, e.g. when a lost partition
+    ///     is assigned again while its messages are still being processed (with a client-side offset store), or when the consumer is started
+    ///     again after a partitions callback failed while it was being stopped.
+    /// </remarks>
     public bool EnableAutoRecovery { get; init; } = true;
 
     /// <summary>

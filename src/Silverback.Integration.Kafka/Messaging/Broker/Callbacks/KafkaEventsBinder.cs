@@ -46,6 +46,9 @@ internal static class KafkaEventsBinder
         consumerBuilder.SetPartitionsRevokedHandler((_, topicPartitionOffsets) =>
             OnPartitionsRevoked(topicPartitionOffsets, consumerWrapper, callbacksInvoker, logger));
 
+        consumerBuilder.SetPartitionsLostHandler((_, topicPartitionOffsets) =>
+            OnPartitionsLost(topicPartitionOffsets, consumerWrapper, callbacksInvoker, logger));
+
         return consumerBuilder;
     }
 
@@ -81,6 +84,7 @@ internal static class KafkaEventsBinder
             invokeDuringShutdown: false);
     }
 
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Handled by the consumer")]
     private static IEnumerable<TopicPartitionOffset> OnPartitionsAssigned(
         List<TopicPartition> topicPartitions,
         IConfluentConsumerWrapper consumerWrapper,
@@ -91,12 +95,12 @@ internal static class KafkaEventsBinder
         {
             return OnPartitionsAssignedCore(topicPartitions, consumerWrapper, callbacksInvoker, logger);
         }
-        catch
+        catch (Exception ex)
         {
-            // Confluent.Kafka drops the whole assignment when the callback fails, without revoking it
-            consumerWrapper.Consumer.ResetAssignment([]);
+            if (!consumerWrapper.Consumer.TryHandleRebalanceFailure(ex))
+                throw;
 
-            throw;
+            return topicPartitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
         }
     }
 
@@ -108,6 +112,7 @@ internal static class KafkaEventsBinder
         ISilverbackLogger logger)
     {
         topicPartitions.ForEach(topicPartition => logger.LogPartitionAssigned(topicPartition, consumerWrapper.Consumer));
+        consumerWrapper.Consumer.OnPartitionsAssigning(topicPartitions);
 
         List<TopicPartitionOffset>? topicPartitionOffsets = null;
 
@@ -146,33 +151,53 @@ internal static class KafkaEventsBinder
         List<TopicPartitionOffset> topicPartitionOffsets,
         IConfluentConsumerWrapper consumerWrapper,
         IBrokerClientCallbacksInvoker callbacksInvoker,
-        ISilverbackLogger logger)
-    {
-        try
-        {
-            OnPartitionsRevokedCore(topicPartitionOffsets, consumerWrapper, callbacksInvoker, logger);
-        }
-        catch
-        {
-            // Confluent.Kafka drops the whole assignment when the callback fails, including the partitions that aren't revoked
-            consumerWrapper.Consumer.ResetAssignment([]);
+        ISilverbackLogger logger) =>
+        ReleasePartitions(
+            () =>
+            {
+                consumerWrapper.Consumer.OnPartitionsRevoked(topicPartitionOffsets);
+                topicPartitionOffsets.ForEach(topicPartitionOffset =>
+                    logger.LogPartitionRevoked(topicPartitionOffset, consumerWrapper.Consumer));
+            },
+            topicPartitionOffsets,
+            consumerWrapper,
+            callbacksInvoker);
 
-            throw;
-        }
-    }
-
-    private static void OnPartitionsRevokedCore(
+    private static void OnPartitionsLost(
         List<TopicPartitionOffset> topicPartitionOffsets,
         IConfluentConsumerWrapper consumerWrapper,
         IBrokerClientCallbacksInvoker callbacksInvoker,
-        ISilverbackLogger logger)
+        ISilverbackLogger logger) =>
+        ReleasePartitions(
+            () =>
+            {
+                consumerWrapper.Consumer.OnPartitionsLost(topicPartitionOffsets);
+                topicPartitionOffsets.ForEach(topicPartitionOffset =>
+                    logger.LogPartitionLost(topicPartitionOffset, consumerWrapper.Consumer));
+            },
+            topicPartitionOffsets,
+            consumerWrapper,
+            callbacksInvoker);
+
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Handled by the consumer")]
+    private static void ReleasePartitions(
+        Action releaseAction,
+        List<TopicPartitionOffset> topicPartitionOffsets,
+        IConfluentConsumerWrapper consumerWrapper,
+        IBrokerClientCallbacksInvoker callbacksInvoker)
     {
-        consumerWrapper.Consumer.OnPartitionsRevoked(topicPartitionOffsets);
+        try
+        {
+            releaseAction.Invoke();
 
-        topicPartitionOffsets.ForEach(topicPartitionOffset => logger.LogPartitionRevoked(topicPartitionOffset, consumerWrapper.Consumer));
-
-        callbacksInvoker.Invoke<IKafkaPartitionsRevokedCallback>(callback =>
-            callback.OnPartitionsRevoked(topicPartitionOffsets, consumerWrapper.Consumer));
+            callbacksInvoker.Invoke<IKafkaPartitionsRevokedCallback>(callback =>
+                callback.OnPartitionsRevoked(topicPartitionOffsets, consumerWrapper.Consumer));
+        }
+        catch (Exception ex)
+        {
+            if (!consumerWrapper.Consumer.TryHandleRebalanceFailure(ex))
+                throw;
+        }
     }
 
     private static void OnOffsetsCommitted(

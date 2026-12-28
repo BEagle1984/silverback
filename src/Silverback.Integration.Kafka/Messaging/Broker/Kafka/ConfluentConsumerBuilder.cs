@@ -23,6 +23,8 @@ public class ConfluentConsumerBuilder : IConfluentConsumerBuilder
 
     private Action<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>>? _partitionsRevokedHandlerAction;
 
+    private Action<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>>? _partitionsLostHandler;
+
     private Action<IConsumer<byte[]?, byte[]?>, CommittedOffsets>? _offsetsCommittedHandler;
 
     private Action<IConsumer<byte[]?, byte[]?>, LogMessage>? _logHandler;
@@ -84,6 +86,13 @@ public class ConfluentConsumerBuilder : IConfluentConsumerBuilder
         return this;
     }
 
+    /// <inheritdoc cref="IConfluentConsumerBuilder.SetPartitionsLostHandler" />
+    public IConfluentConsumerBuilder SetPartitionsLostHandler(Action<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>> partitionsLostHandler)
+    {
+        _partitionsLostHandler = partitionsLostHandler;
+        return this;
+    }
+
     /// <inheritdoc cref="IConfluentConsumerBuilder.SetOffsetsCommittedHandler" />
     public IConfluentConsumerBuilder SetOffsetsCommittedHandler(Action<IConsumer<byte[]?, byte[]?>, CommittedOffsets> offsetsCommittedHandler)
     {
@@ -123,6 +132,9 @@ public class ConfluentConsumerBuilder : IConfluentConsumerBuilder
             builder.SetPartitionsRevokedHandler(_partitionsRevokedHandlerFunc);
         else if (_partitionsRevokedHandlerAction != null)
             builder.SetPartitionsRevokedHandler(_partitionsRevokedHandlerAction);
+
+        if (_partitionsLostHandler != null)
+            builder.SetPartitionsLostHandler(_partitionsLostHandler);
 
         if (_offsetsCommittedHandler != null)
             builder.SetOffsetsCommittedHandler(_offsetsCommittedHandler);

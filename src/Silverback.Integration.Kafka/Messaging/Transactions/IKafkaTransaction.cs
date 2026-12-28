@@ -22,7 +22,8 @@ public interface IKafkaTransaction : IDisposable
     ///     Commits the transaction.
     /// </summary>
     /// <exception cref="InvalidOperationException">
-    ///     The transaction isn't pending, because no message has been produced in it or it has already been committed or aborted.
+    ///     The transaction isn't pending, because no message has been produced in it or it has already been committed or aborted. Or the
+    ///     consumed offsets are sent to the transaction, and the partition of any of the messages was lost while they were being processed.
     /// </exception>
     void Commit();
 

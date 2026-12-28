@@ -181,7 +181,7 @@ internal static partial class KafkaTraceExtensions
     [LoggerMessage(
         IntegrationLogEvents.TracingEventId,
         LogLevel.Trace,
-        "Skipping rollback restart (consumer stopped, partitions revoked or channel replaced) | ConsumerName: {ConsumerName}",
+        "Skipping rollback restart (consumer stopped, partitions revoked or lost, or channel replaced) | ConsumerName: {ConsumerName}",
         EventName = "Silverback.Integration.Kafka_Tracing_RollbackRestartSkipped")]
     private static partial void RollbackRestartSkipped(ILogger logger, string consumerName);
 }

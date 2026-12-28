@@ -2,15 +2,18 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using NSubstitute;
+using NSubstitute.Extensions;
 using Shouldly;
 using Silverback.Collections;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
 using Xunit;
@@ -465,32 +468,486 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldBeEmpty();
     }
 
+    // The client dropped the assignment. The failure isn't handled if the consumer is stopping.
     [Fact]
-    public async Task ResetAssignment_ShouldMakeStartIgnorePreviousPartitions_WhenRebalanceCallbackFailed()
+    public async Task TryHandleRebalanceFailure_ShouldForgetPartitionsAndReconnectAtNextStart_WhenStopping()
     {
-        await using PollHarness harness = new();
+        await using LifecycleHarness harness = new();
+        harness.OnMessage = (_, _) => Task.CompletedTask;
         await harness.StartAsync(0);
-        ProcessingGate active = harness.Block(0, 0);
-        active.SkipCommit = true;
         await harness.DeliverAsync((0, 0));
-        await active.Started.Task.WaitAsync(Timeout);
-        active.Release.TrySetResult(true);
+        await LifecycleHarness.WaitUntilAsync(() => harness.Handled.Count == 1);
+        await StopAsync(harness);
+
+        harness.Consumer.TryHandleRebalanceFailure(new InvalidOperationException("test")).ShouldBeFalse();
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        harness.Consumer.StatusInfo.Status.ShouldNotBe(ConsumerStatus.Connected);
+        await LifecycleHarness.WaitUntilAsync(() => CountReconnects(harness) == 1);
+
+        // The client would reject the seek of a partition that isn't assigned
+        harness.Seeks.ShouldBeEmpty();
+        harness.Channels.GetRegisteredChannels().ShouldBeEmpty();
+        harness.Errors.ShouldBeEmpty();
+    }
+
+    // The client keeps the assignment, or it couldn't be closed anymore
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TryHandleRebalanceFailure_ShouldKeepAssignmentAndReconnectOrStop_WhenRebalanceIsCooperative(bool enableAutoRecovery)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
+            EnableAutoRecovery = enableAutoRecovery
+        });
+        Gate gate = HoldFirstCommit(harness);
+        await harness.StartAsync(0);
+        await harness.DeliverAsync((0, 0));
+        await gate.Started.Task.WaitAsync(Timeout);
 
         await harness.PollAsync(() =>
         {
-            harness.Consumer.ResetAssignment([]);
+            harness.Consumer.TryHandleRebalanceFailure(new InvalidOperationException("test"))
+                .ShouldBeTrue();
+
+            return null;
+        });
+        gate.Release.TrySetResult(true);
+        await LifecycleHarness.WaitUntilAsync(() => CountReconnects(harness) + CountDisconnects(harness) > 0);
+
+        CountReconnects(harness).ShouldBe(enableAutoRecovery ? 1 : 0);
+        CountDisconnects(harness).ShouldBe(enableAutoRecovery ? 0 : 1);
+        harness.Stored.ShouldBe([ToOffset(0, 1)]);
+        harness.Channels.GetChannel(LifecycleHarness.ToTopicPartition(1)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task TryHandleRebalanceFailure_ShouldReconnectAtNextStart_WhenRebalanceIsCooperativeAndConsumerIsStopping()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky
+        });
+        await harness.StartAsync(0);
+        await StopAsync(harness);
+
+        harness.Consumer.TryHandleRebalanceFailure(new InvalidOperationException("test")).ShouldBeTrue();
+        CountReconnects(harness).ShouldBe(0);
+        harness.HasLog("Consuming canceled").ShouldBeTrue();
+        harness.HasLog("Error occurred trying to pull next message").ShouldBeFalse();
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        await LifecycleHarness.WaitUntilAsync(() => CountReconnects(harness) == 1);
+
+        harness.Channels.GetRegisteredChannels().ShouldBeEmpty();
+    }
+
+    // Otherwise the consumer would disconnect, or notify the application, without having read the partition
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TryHandleRebalanceFailure_ShouldCatchUpOnlyWithRemainingPartitions_WhenRebalanceIsCooperative(bool isAssigning)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
+            CatchUpMode = CatchUpMode.KeepConsuming,
+            EnableAutoRecovery = true
+        });
+        await harness.StartAsync(0);
+        Task caughtUp = harness.Consumer.WaitUntilCaughtUpAsync();
+
+        // The end of partition is polled before the loop is stopped by the reconnection
+        await harness.PollAsync(() =>
+        {
+            if (isAssigning)
+                harness.Consumer.OnPartitionsAssigning([LifecycleHarness.ToTopicPartition(1)]);
+
+            harness.Consumer.TryHandleRebalanceFailure(new InvalidOperationException("test"));
+
+            return new ConsumeResult<byte[]?, byte[]?>
+            {
+                IsPartitionEOF = true,
+                TopicPartitionOffset = ToOffset(0, 0)
+            };
+        });
+        await LifecycleHarness.WaitUntilAsync(() => CountReconnects(harness) == 1);
+
+        // Notified by its own task
+        if (isAssigning)
+            caughtUp.IsCompleted.ShouldBeFalse();
+        else
+            await caughtUp.WaitAsync(Timeout);
+    }
+
+    // The partition is assigned by the poll in progress, and the last message of the other one is committed afterward. Otherwise the consumer
+    // would disconnect, or notify the application, without having read the partition.
+    [Theory]
+    [InlineData(true, CatchUpMode.Disconnect)]
+    [InlineData(false, CatchUpMode.Disconnect)]
+    [InlineData(true, CatchUpMode.KeepConsuming)]
+    [InlineData(false, CatchUpMode.KeepConsuming)]
+    public async Task OnPartitionsAssigned_ShouldNotCatchUpWithoutNewPartition_WhenStopOrReconnectIsRequested(
+        bool isReconnecting,
+        CatchUpMode catchUpMode)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
+            CatchUpMode = catchUpMode
+        });
+        Gate gate = HoldFirstCommit(harness);
+        await harness.StartAsync(0);
+        Task caughtUp = harness.Consumer.WaitUntilCaughtUpAsync();
+        await harness.DeliverAsync((0, 0));
+        await gate.Started.Task.WaitAsync(Timeout);
+        await harness.DeliverEndOfPartitionAsync(0, 1);
+
+        await harness.PollAsync(() =>
+        {
+            ValueTask request = isReconnecting ? harness.Consumer.TriggerReconnectAsync() : harness.Consumer.StopAsync(false);
+            request.AsTask().Wait(Timeout).ShouldBeTrue();
+            harness.AssignOffsets([ToOffset(1, 0)]);
+
+            return null;
+        });
+        PartitionChannel channel = harness.GetChannel(0);
+        gate.Release.TrySetResult(true);
+        await channel.Incarnation!.Dead.WaitAsync(Timeout);
+        await LifecycleHarness.WaitUntilAsync(() =>
+            isReconnecting ? CountReconnects(harness) == 1 : harness.Consumer.StatusInfo.Status == ConsumerStatus.Stopped);
+
+        harness.Stored.ShouldBe([ToOffset(0, 1)]);
+        caughtUp.IsCompleted.ShouldBeFalse();
+        CountDisconnects(harness).ShouldBe(0);
+    }
+
+    // Confluent.Kafka notifies an empty assignment after each cooperative revocation. The revocation by a stopping consumer doesn't make it
+    // caught up, so the assignment must not either, or the client would be disconnected instead of reconnecting.
+    [Theory]
+    [InlineData(true, CatchUpMode.Disconnect)]
+    [InlineData(false, CatchUpMode.Disconnect)]
+    [InlineData(true, CatchUpMode.KeepConsuming)]
+    [InlineData(false, CatchUpMode.KeepConsuming)]
+    public async Task OnPartitionsAssigned_ShouldNotCatchUp_WhenOtherPartitionIsRevokedWhileStoppingOrReconnecting(
+        bool isReconnecting,
+        CatchUpMode catchUpMode)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
+            CatchUpMode = catchUpMode
+        });
+        await harness.StartAsync(0, 1);
+        Task caughtUp = harness.Consumer.WaitUntilCaughtUpAsync();
+        await harness.DeliverEndOfPartitionAsync(0, 0);
+
+        await harness.PollAsync(() =>
+        {
+            ValueTask request = isReconnecting ? harness.Consumer.TriggerReconnectAsync() : harness.Consumer.StopAsync(false);
+            request.AsTask().Wait(Timeout).ShouldBeTrue();
+            harness.Revoke(1);
+            harness.AssignOffsets([]);
+
+            return null;
+        });
+        await LifecycleHarness.WaitUntilAsync(() =>
+            isReconnecting ? CountReconnects(harness) == 1 : harness.Consumer.StatusInfo.Status == ConsumerStatus.Stopped);
+
+        caughtUp.IsCompleted.ShouldBeFalse();
+        CountDisconnects(harness).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task OnPartitionsRevoked_ShouldCatchUp_WhenPartitionLeftIsCaughtUp()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
+            CatchUpMode = CatchUpMode.KeepConsuming
+        });
+        await harness.StartAsync(0, 1);
+        Task caughtUp = harness.Consumer.WaitUntilCaughtUpAsync();
+        await harness.DeliverEndOfPartitionAsync(0, 0);
+        caughtUp.IsCompleted.ShouldBeFalse();
+
+        await harness.PollAsync(() =>
+        {
+            harness.Revoke(1);
 
             return null;
         });
 
-        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await caughtUp.WaitAsync(Timeout);
+    }
+
+    // The partition whose assigned callback failed is read only after the reconnection, also if the consumer is started again before that
+    [Fact]
+    public async Task OnPartitionsRevoked_ShouldNotCatchUp_WhenStartedAgainAfterFailedRebalanceCallback()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
+            CatchUpMode = CatchUpMode.Disconnect
+        });
+        await harness.StartAsync(0, 2);
+        Task caughtUp = harness.Consumer.WaitUntilCaughtUpAsync();
+        await harness.DeliverEndOfPartitionAsync(0, 0);
+
+        await harness.PollAsync(() =>
+        {
+            harness.Consumer.StopAsync(false).AsTask().Wait(Timeout).ShouldBeTrue();
+            harness.Consumer.OnPartitionsAssigning([new TopicPartition("topic", 1)]);
+            harness.Consumer.TryHandleRebalanceFailure(new InvalidOperationException("test")).ShouldBeTrue();
+            harness.Consumer.StartAsync().AsTask().Wait(Timeout).ShouldBeTrue();
+            harness.Revoke(2);
+
+            // Once the consumer is caught up, the partitions assigned afterward are ignored
+            harness.Consumer.OnPartitionsAssigning([new TopicPartition("topic", 3)]);
+            harness.IsPartitionCaughtUp(3).ShouldBeFalse();
+
+            return null;
+        });
+        await LifecycleHarness.WaitUntilAsync(() => CountReconnects(harness) == 1);
+
+        caughtUp.IsCompleted.ShouldBeFalse();
+        CountDisconnects(harness).ShouldBe(0);
+    }
+
+    // The processing of the lost message ends, and the channel restarts, before the loop of the next start reads the assignment
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The poll is awaited before the harness is disposed")]
+    public async Task OnPartitionsAssigned_ShouldCatchUpWithLostPartition_WhenStoppingAndChannelRestartsBeforeNextStartReadsAssignment()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.Disconnect });
+        Gate gate = HoldFirstCommit(harness);
+        await harness.StartAsync(0);
+        Task caughtUp = harness.Consumer.WaitUntilCaughtUpAsync();
+        await harness.DeliverAsync((0, 0));
+        await gate.Started.Task.WaitAsync(Timeout);
+        await harness.DeliverEndOfPartitionAsync(0, 1);
+        harness.Paused.ShouldNotBeEmpty();
+
+        await harness.PollAsync(() =>
+        {
+            harness.Lose(0);
+            harness.Consumer.StopAsync(false).AsTask().Wait(Timeout).ShouldBeTrue();
+            harness.AssignOffsets([ToOffset(0, 0)]);
+            harness.Consumer.StartAsync().AsTask().Wait(Timeout).ShouldBeTrue();
+            gate.Release.TrySetResult(true);
+            LifecycleHarness.WaitUntilAsync(() => harness.Channels.GetChannel(new TopicPartition("topic", 0)) is { IsEnding: false })
+                .Wait(Timeout)
+                .ShouldBeTrue();
+
+            return null;
+        });
+        await harness.WaitUntilRestartedAsync();
+
+        harness.Paused.ShouldBeEmpty();
+        await harness.DeliverAsync((0, 0));
+        await harness.DeliverEndOfPartitionAsync(0, 1);
+        await caughtUp.WaitAsync(Timeout);
+    }
+
+    // The last message of the partition left, or its end, comes after the revocation. An accepted request that isn't carried out yet counts as
+    // stopping.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task OnPartitionsRevoked_ShouldNotCatchUpWithPartitionLeft_WhenStopping(bool isRequestCarriedOut, bool isCommittedAfterward)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
+            CatchUpMode = CatchUpMode.Disconnect
+        });
+        Gate gate = HoldFirstCommit(harness);
+        await harness.StartAsync(0, 1);
+        Task caughtUp = harness.Consumer.WaitUntilCaughtUpAsync();
+
+        if (isCommittedAfterward)
+        {
+            await harness.DeliverAsync((0, 0));
+            await gate.Started.Task.WaitAsync(Timeout);
+            await harness.DeliverEndOfPartitionAsync(0, 1);
+        }
+
+        PartitionChannel channel = harness.GetChannel(0);
+        await harness.PollAsync(() =>
+        {
+            if (isRequestCarriedOut)
+                harness.Consumer.StopAsync(false).AsTask().Wait(Timeout).ShouldBeTrue();
+            else
+                harness.Consumer.CancelProcessingTokenForTest();
+
+            harness.Revoke(1);
+            harness.AssignOffsets([]);
+
+            return isCommittedAfterward
+                ? null
+                : new ConsumeResult<byte[]?, byte[]?>
+                {
+                    IsPartitionEOF = true,
+                    TopicPartitionOffset = ToOffset(0, 0)
+                };
+        });
+        gate.Release.TrySetResult(true);
+        await channel.Incarnation!.Dead.WaitAsync(Timeout);
+        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
+
+        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+        caughtUp.IsCompleted.ShouldBeFalse();
+        CountDisconnects(harness).ShouldBe(0);
+    }
+
+    // The native consumer unassigns also the partition that the callback of the user added to the assignment, which isn't listed
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnPartitionsRevoked_ShouldCatchUpOnlyWithNextAssignment_WhenRebalanceIsNotCooperative(bool isAddedPartitionCaughtUp)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        await harness.StartAsync(0, 5);
+        Task caughtUp = harness.Consumer.WaitUntilCaughtUpAsync();
+
+        if (isAddedPartitionCaughtUp)
+            await harness.DeliverEndOfPartitionAsync(5, 0);
+
+        await harness.PollAsync(() =>
+        {
+            harness.Revoke(0);
+            harness.AssignOffsets([ToOffset(1, 0)]);
+
+            return null;
+        });
+        caughtUp.IsCompleted.ShouldBeFalse();
+
+        await harness.DeliverEndOfPartitionAsync(1, 0);
+
+        await caughtUp.WaitAsync(Timeout);
+    }
+
+    // The revocation by the stopping consumer didn't check the partition left, whose end isn't polled again
+    [Fact]
+    public async Task Start_ShouldCatchUp_WhenOtherPartitionWasRevokedWhileStopping()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
+            CatchUpMode = CatchUpMode.KeepConsuming
+        });
+        await harness.StartAsync(0, 1);
+        Task caughtUp = harness.Consumer.WaitUntilCaughtUpAsync();
+        await harness.DeliverEndOfPartitionAsync(0, 0);
+
+        await harness.PollAsync(() =>
+        {
+            harness.Consumer.StopAsync(false).AsTask().Wait(Timeout).ShouldBeTrue();
+            harness.Revoke(1);
+            harness.AssignOffsets([]);
+
+            return null;
+        });
+        caughtUp.IsCompleted.ShouldBeFalse();
+
         await harness.StartAgainAsync();
 
-        // The native client would reject the seek of a partition that isn't assigned
-        harness.Seeks.ShouldBeEmpty();
-        harness.GetChannel(0).ShouldBeNull();
-        harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
-        harness.Errors.ShouldBeEmpty();
+        await caughtUp.WaitAsync(Timeout);
+    }
+
+    [Fact]
+    public async Task Start_ShouldCatchUpWithPartitionAssignedWhileStopping()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        await harness.StartAsync();
+        Task caughtUp = harness.Consumer.WaitUntilCaughtUpAsync();
+
+        await harness.PollAsync(() =>
+        {
+            harness.Consumer.StopAsync(false).AsTask().Wait(Timeout).ShouldBeTrue();
+            harness.AssignOffsets([ToOffset(0, 0)]);
+
+            return null;
+        });
+        await harness.StartAgainAsync();
+        caughtUp.IsCompleted.ShouldBeFalse();
+
+        await harness.DeliverEndOfPartitionAsync(0, 0);
+
+        await caughtUp.WaitAsync(Timeout);
+    }
+
+    // The callback of the user can take a while, e.g. to read the start offsets from a database
+    [Fact]
+    public async Task PartitionsAssignedHandler_ShouldNotCatchUpWithoutNewPartition_WhenCommittingDuringCallback()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
+            CatchUpMode = CatchUpMode.KeepConsuming
+        });
+        Gate gate = HoldFirstCommit(harness);
+        await harness.StartAsync(0);
+        Task caughtUp = harness.Consumer.WaitUntilCaughtUpAsync();
+        await harness.DeliverAsync((0, 0));
+        await gate.Started.Task.WaitAsync(Timeout);
+        await harness.DeliverEndOfPartitionAsync(0, 1);
+
+        await harness.PollAsync(() =>
+        {
+            InvokeAssignedHandler(harness, [1], CommitAndReturnPartitions);
+
+            return null;
+        });
+
+        caughtUp.IsCompleted.ShouldBeFalse();
+        await harness.DeliverEndOfPartitionAsync(1, 0);
+        await caughtUp.WaitAsync(Timeout);
+
+        IEnumerable<TopicPartitionOffset>? CommitAndReturnPartitions(IReadOnlyCollection<TopicPartition> partitions)
+        {
+            gate.Release.TrySetResult(true);
+            LifecycleHarness.WaitUntilAsync(() => harness.IsPartitionCaughtUp(0)).Wait(Timeout).ShouldBeTrue();
+
+            return null;
+        }
+    }
+
+    [Fact]
+    public async Task PartitionsAssignedHandler_ShouldCatchUpOnlyWithReturnedPartitions_WhenRebalanceIsNotCooperative()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        await harness.StartAsync();
+        Task caughtUp = harness.Consumer.WaitUntilCaughtUpAsync();
+
+        await harness.PollAsync(() =>
+        {
+            InvokeAssignedHandler(harness, [0, 1], _ => [ToOffset(0, 0)]);
+
+            return null;
+        });
+        await harness.DeliverEndOfPartitionAsync(0, 0);
+
+        await caughtUp.WaitAsync(Timeout);
+    }
+
+    // The consumer was started again before the failure, whose reconnection was then superseded
+    [Fact]
+    public async Task OnPartitionsAssigned_ShouldReconnectWithoutReadingStore_WhenPreviousRebalanceCallbackFailed()
+    {
+        await using LifecycleHarness harness = new(configuration => WithOffsetStore(configuration, true));
+        await harness.StartAsync(0);
+        harness.Consumer.TryHandleRebalanceFailure(new InvalidOperationException("test")).ShouldBeFalse();
+        bool isStoreRead = false;
+        harness.BeforeGetStore = () => isStoreRead = true;
+
+        await AssignAsync(harness, new TopicPartitionOffset("topic", 1, Offset.Unset));
+        await LifecycleHarness.WaitUntilAsync(() => CountReconnects(harness) == 1);
+
+        isStoreRead.ShouldBeFalse();
+        harness.Channels.GetChannel(LifecycleHarness.ToTopicPartition(1)).ShouldBeNull();
     }
 
     [Fact]
@@ -600,5 +1057,36 @@ public partial class KafkaConsumerTests
         await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
 
         harness.Errors.ShouldBeEmpty();
+    }
+
+    // Through the handler registered in the client builder, which invokes the callback of the user first
+    private static void InvokeAssignedHandler(
+        LifecycleHarness harness,
+        int[] partitions,
+        Func<IReadOnlyCollection<TopicPartition>, IEnumerable<TopicPartitionOffset>?> callbackFunction)
+    {
+        IKafkaPartitionsAssignedCallback callback = Substitute.For<IKafkaPartitionsAssignedCallback>();
+        callback.OnPartitionsAssigned(Arg.Any<IReadOnlyCollection<TopicPartition>>(), Arg.Any<IKafkaConsumer>())
+            .Returns(call => callbackFunction.Invoke(call.Arg<IReadOnlyCollection<TopicPartition>>()));
+
+        harness.CallbacksInvoker
+            .When(invoker => invoker.Invoke(
+                Arg.Any<Action<IKafkaPartitionsAssignedCallback>>(),
+                Arg.Any<IServiceProvider?>(),
+                Arg.Any<bool>()))
+            .Do(call => call.Arg<Action<IKafkaPartitionsAssignedCallback>>().Invoke(callback));
+        harness.Client.Consumer.Returns(harness.Consumer);
+
+        IConfluentConsumerBuilder builder = Substitute.For<IConfluentConsumerBuilder>();
+        builder.ReturnsForAll(builder);
+        Func<IConsumer<byte[]?, byte[]?>, List<TopicPartition>, IEnumerable<TopicPartitionOffset>>? handler = null;
+        builder.SetPartitionsAssignedHandler(
+            Arg.Do<Func<IConsumer<byte[]?, byte[]?>, List<TopicPartition>, IEnumerable<TopicPartitionOffset>>>(value => handler = value));
+        builder.SetEventsHandlers(harness.Client, harness.CallbacksInvoker, Substitute.For<ISilverbackLogger>());
+
+        handler.ShouldNotBeNull();
+        handler.Invoke(
+            Substitute.For<IConsumer<byte[]?, byte[]?>>(),
+            [.. partitions.Select(partition => new TopicPartition("topic", partition))]);
     }
 }
