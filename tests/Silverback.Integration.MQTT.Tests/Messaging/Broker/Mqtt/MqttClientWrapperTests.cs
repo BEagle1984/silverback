@@ -935,8 +935,10 @@ public class MqttClientWrapperTests
         isFailing = false;
     }
 
-    [Fact]
-    public async Task ConnectionLost_ShouldNotifyOncePerConnection_DespiteFailedReconnectAttempts()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConnectionLost_ShouldNotifyOncePerConnection_DespiteFailedReconnectAttempts(bool isRejected)
     {
         SilverbackLoggerSubstitute<MqttClientWrapper> logger = new();
         await using ProducerHarness harness = new(logger: logger);
@@ -954,6 +956,10 @@ public class MqttClientWrapperTests
         {
             int previousAttempts = harness.ConnectionAttempts;
             harness.LoseConnection();
+
+            if (isRejected)
+                harness.RejectConnection();
+
             await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
             await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
             await WaitUntilAsync(() => harness.ConnectionAttempts == previousAttempts + 2);
@@ -970,7 +976,7 @@ public class MqttClientWrapperTests
             // Only the first failure after each loss is a warning
             logger.Received(
                 LogLevel.Warning,
-                typeof(InvalidOperationException),
+                isRejected ? typeof(MqttConnectException) : typeof(InvalidOperationException),
                 eventId: MqttLogEvents.ConnectError.EventId.Id,
                 expectedCount: loss);
             logger.Received(LogLevel.Warning, null, eventId: MqttLogEvents.ConnectionLost.EventId.Id, expectedCount: loss);
@@ -981,21 +987,63 @@ public class MqttClientWrapperTests
     }
 
     [Fact]
-    public async Task ConnectAsync_ShouldNotReportConnectionLost_WhenBrokerWasNeverReached()
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callback completes before the harness is disposed")]
+    public async Task ProduceAsync_ShouldWaitForConnection_WhenBrokerRejectsFirstAttempts()
+    {
+        await using ProducerHarness harness = new();
+        harness.ReleasePublish.TrySetResult(true);
+        harness.RejectConnection();
+        await harness.Client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        await harness.TimeProvider.WaitForStartedTimersAsync(1);
+        Task publishing = harness.ProduceAsync(1);
+
+        // A rejected attempt taken for a lost connection would be handled until the publish fails
+        harness.Client.Disconnected.AddHandler(async _ =>
+            await publishing.WaitAsync(Timeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing));
+
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        await harness.TimeProvider.WaitForStartedTimersAsync(2);
+        harness.RestoreConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+
+        await publishing.WaitAsync(Timeout);
+        harness.Published.ToArray().ShouldBe([1]);
+        harness.ConnectionAttempts.ShouldBe(3);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConnectAsync_ShouldNotReportConnectionLost_WhenClientWasNeverConnected(bool isRejected)
     {
         await using ProducerHarness harness = new();
         TaskCompletionSource releaseDisconnection = new(TaskCreationOptions.RunContinuationsAsynchronously);
         harness.Client.Disconnecting.AddHandler(async _ => await releaseDisconnection.Task.WaitAsync(Timeout));
-        harness.LoseConnection();
+        int notifications = 0;
+        harness.Client.Disconnected.AddHandler(_ =>
+        {
+            Interlocked.Increment(ref notifications);
+
+            return ValueTask.CompletedTask;
+        });
+
+        if (isRejected)
+            harness.RejectConnection();
+        else
+            harness.LoseConnection();
+
         await harness.Client.ConnectAsync().AsTask().WaitAsync(Timeout);
         await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
 
         Task disconnecting = harness.Client.DisconnectAsync().AsTask();
         await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
         await harness.TimeProvider.WaitForStartedTimersAsync(3);
+        notifications.ShouldBe(0);
         releaseDisconnection.SetResult();
         await disconnecting.WaitAsync(Timeout);
 
+        // Raised only by the requested disconnection
+        notifications.ShouldBe(1);
         harness.Logger.DidNotReceive(LogLevel.Warning, null, eventId: MqttLogEvents.ConnectionLost.EventId.Id);
     }
 
@@ -2207,7 +2255,11 @@ public class MqttClientWrapperTests
         }
 
         // MQTTnet doesn't fail when the broker rejects the connection
-        public void RejectConnection() => _connectionRejected = true;
+        public void RejectConnection()
+        {
+            _connectionUnavailable = false;
+            _connectionRejected = true;
+        }
 
         public void RestoreConnection()
         {

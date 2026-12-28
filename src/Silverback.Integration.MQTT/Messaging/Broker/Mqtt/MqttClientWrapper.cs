@@ -476,10 +476,13 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
             // A canceled attempt isn't reported as connected: the disconnect, waiting for the semaphore, disconnects its session
             cancellationToken.ThrowIfCancellationRequested();
-            connection.SessionNumber = _sessionNumber;
 
-            // The broker can also reject the connection, without failing
-            connection.WasConnected |= result.ResultCode == MqttClientConnectResultCode.Success;
+            // MQTTnet doesn't fail if the broker rejects the connection, but there is no session that can be lost
+            if (result.ResultCode == MqttClientConnectResultCode.Success)
+            {
+                connection.SessionNumber = _sessionNumber;
+                connection.WasConnected = true;
+            }
 
             return true;
         }
