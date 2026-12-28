@@ -244,6 +244,9 @@ public partial class KafkaConsumerTests
 
         public ConcurrentQueue<string> Errors { get; } = new();
 
+        // Not among the errors: the behavior of the harness replaces the pipeline, which reports the outcome of the messages
+        public ConcurrentQueue<string> FailedChecks { get; } = new();
+
         public int SortIndex => 0;
 
         public ILogger InnerLogger => this;
@@ -446,7 +449,9 @@ public partial class KafkaConsumerTests
             string text = formatter(state, exception);
 
             // Errors first: a test waiting for a log may then check the errors
-            if (logLevel >= LogLevel.Error)
+            if (eventId == IntegrationLogEvents.DeliveryCheckFailed.EventId)
+                FailedChecks.Enqueue(text);
+            else if (logLevel >= LogLevel.Error)
                 Errors.Enqueue(text);
 
             Logs.Enqueue(text);

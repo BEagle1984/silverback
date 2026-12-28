@@ -586,6 +586,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
                 if (consumeResult.IsPartitionEOF)
                     channel?.UnreadEnds[consumeResult.TopicPartition] = consumeResult;
+                else
+                    channel?.TrackRecord(consumeResult.TopicPartitionOffset);
 
                 isHeld = _heldResults.GetValueOrDefault(consumeResult.TopicPartition) == consumeResult;
             }
@@ -834,42 +836,16 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         Check.NotNull(brokerMessageIdentifiers);
 
-        lock (_assignmentLock)
+        List<string> failedChecks = [];
+
+        try
         {
-            // A non-blocking stop marks the consumer stopped before its completed batches finish committing: their channel is registered
-            // until its processing is completed
-            KafkaOffset[] offsets = [.. brokerMessageIdentifiers.Where(IsCommittableOffsetCore)];
-            bool stored = false;
-
-            try
-            {
-                foreach (KafkaOffset offset in offsets)
-                {
-                    // Tracked as committed only once stored: a record whose offset couldn't be stored must still be consumed again
-                    // after a restart (or a shared rollback)
-                    StoreOffset(new TopicPartitionOffset(offset.TopicPartition, offset.Offset + 1));
-                    _highestCommittedOffsets[offset.TopicPartition] = offset.Offset;
-
-                    if (!_soughtPartitions.Contains(offset.TopicPartition))
-                        _offsets.Commit(offset);
-
-                    stored = true;
-
-                    NotifyIfCaughtUp(_catchUp.CheckPartition(offset.TopicPartition));
-                }
-
-                if (stored)
-                    CommitOffsetsIfNeeded();
-            }
-            catch (Exception) when (Configuration.ClientSideOffsetStore != null)
-            {
-                foreach (KafkaOffset offset in offsets)
-                {
-                    _commitFailedOffsets[offset.TopicPartition] = offset.Offset;
-                }
-
-                throw;
-            }
+            CommitOffsets(brokerMessageIdentifiers, failedChecks);
+        }
+        finally
+        {
+            // After releasing the assignment lock, since a logging provider can run any code
+            failedChecks.ForEach(_logger.LogDeliveryCheckFailed);
         }
 
         return default;
@@ -1711,8 +1687,54 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         _logger.LogChannelsManagerStopped(this);
     }
 
-    private void StoreOffset(TopicPartitionOffset offset)
+    private void CommitOffsets(IReadOnlyCollection<KafkaOffset> brokerMessageIdentifiers, List<string> failedChecks)
     {
+        lock (_assignmentLock)
+        {
+            // A non-blocking stop marks the consumer stopped before its completed batches finish committing: their channel is registered
+            // until its processing is completed
+            KafkaOffset[] offsets = [.. brokerMessageIdentifiers.Where(IsCommittableOffsetCore)];
+            bool stored = false;
+
+            try
+            {
+                foreach (KafkaOffset offset in offsets)
+                {
+                    // Tracked as committed only once stored: a record whose offset couldn't be stored must still be consumed again
+                    // after a restart (or a shared rollback)
+                    StoreOffset(new TopicPartitionOffset(offset.TopicPartition, offset.Offset + 1), failedChecks);
+                    _highestCommittedOffsets[offset.TopicPartition] = offset.Offset;
+
+                    if (!_soughtPartitions.Contains(offset.TopicPartition))
+                        _offsets.Commit(offset);
+
+                    stored = true;
+
+                    NotifyIfCaughtUp(_catchUp.CheckPartition(offset.TopicPartition));
+                }
+
+                if (stored)
+                    CommitOffsetsIfNeeded();
+            }
+            catch (Exception) when (Configuration.ClientSideOffsetStore != null)
+            {
+                foreach (KafkaOffset offset in offsets)
+                {
+                    _commitFailedOffsets[offset.TopicPartition] = offset.Offset;
+                }
+
+                throw;
+            }
+        }
+    }
+
+    // Must be called while holding the assignment lock, with a committable offset, whose channel is therefore registered. The disagreements
+    // with the ledger are added to the failed checks.
+    private void StoreOffset(TopicPartitionOffset offset, List<string> failedChecks)
+    {
+        if (_channelsManager.GetChannel(offset.TopicPartition)!.CheckStoredOffset(offset) is { } prefix)
+            failedChecks.Add($"The offset {offset} is stored by {DisplayName} but the messages from the offset {prefix} have no outcome yet.");
+
         _logger.LogOffsetStoring(this, offset);
 
         Client.StoreOffset(offset);

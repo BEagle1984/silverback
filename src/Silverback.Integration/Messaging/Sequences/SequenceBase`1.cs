@@ -486,7 +486,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
                 // unbounded sequences do (see PublisherConsumerBehavior).
                 if (!IsMessageRefusedByAbortAddedToNextSequence || IsLastPulled(envelope))
                 {
-                    _identifiersTracker?.TrackIdentifier(envelope.BrokerMessageIdentifier);
+                    TrackMessage(envelope);
                 }
                 else
                 {
@@ -509,7 +509,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
             {
                 // The message that a subscriber was processing when it failed shares the outcome of the sequence. With a cumulative
                 // commit it's committed only if tracked, when the error policies skip the sequence.
-                _identifiersTracker?.TrackIdentifier(envelope.BrokerMessageIdentifier);
+                TrackMessage(envelope);
             }
 
             throw;
@@ -544,7 +544,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         Length++; // Increment only after checking that the message was pushed to at least one stream
 
         // Track identifier only after successfully processing to ensure that no message is lost (committing message that was excluded from the batch)
-        _identifiersTracker?.TrackIdentifier(envelope.BrokerMessageIdentifier);
+        TrackMessage(envelope);
 
         if (Length == TotalLength || IsLastMessage(envelope))
         {
@@ -695,6 +695,16 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     {
         _lastPulledEnvelope = _pushedEnvelope;
         ActivitySources.UpdateConsumeActivity(_pushedEnvelope!);
+    }
+
+    private void TrackMessage(TEnvelope envelope)
+    {
+        // The messages of a sequence that doesn't complete the transaction when it's aborted have their own outcome. The message joins the
+        // transaction before being tracked, or the concurrent commit of the sequence could cover it without reporting it.
+        if (CompletesTransactionOnAbort)
+            Context.JoinTransaction(envelope.BrokerMessageIdentifier);
+
+        _identifiersTracker?.TrackIdentifier(envelope.BrokerMessageIdentifier);
     }
 
     private void WaitAddAndCompleteSemaphores()
@@ -899,6 +909,11 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         {
             reason = SequenceAbortReason.ConsumerAborted;
         }
+
+        // The message that breaks the sequence is committed also when the consumer is stopping, covering it, even if its rollback fails. It's
+        // reported before switching the state, since the next message doesn't wait for a sequence that isn't pending anymore.
+        if (reason == SequenceAbortReason.IncompleteSequence && Context.Consumer is ICumulativeCommitConsumer)
+            Context.ReportOutcome(DeliveryOutcome.Skipped);
 
         // Set the completion source, the reason and the exception before switching the state, for the readers checking IsAborted
         // without the complete semaphore

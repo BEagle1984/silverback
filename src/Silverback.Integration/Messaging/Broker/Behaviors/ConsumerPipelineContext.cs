@@ -184,6 +184,12 @@ public sealed class ConsumerPipelineContext : IDisposable
     internal ChannelIncarnation Incarnation { get; private init; }
 
     /// <summary>
+    ///     Gets the transaction that the message belongs to in the <see cref="DeliveryLedger" />, together with the other messages of the
+    ///     sequence that it started or the other chunks of the message.
+    /// </summary>
+    internal DeliveryTransaction DeliveryTransaction { get; private init; } = new();
+
+    /// <summary>
     ///     Gets a value indicating whether the transaction was committed to the consumer, or is being committed, and therefore can't be
     ///     rolled back anymore (see <see cref="ConsumerTransactionManager.IsRollbackPrevented" />).
     /// </summary>
@@ -283,7 +289,8 @@ public sealed class ConsumerPipelineContext : IDisposable
         {
             CurrentStepIndex = CurrentStepIndex,
             StoppingToken = StoppingToken,
-            Incarnation = Incarnation
+            Incarnation = Incarnation,
+            DeliveryTransaction = DeliveryTransaction
         };
 
     /// <inheritdoc cref="IDisposable.Dispose" />
@@ -316,6 +323,24 @@ public sealed class ConsumerPipelineContext : IDisposable
     /// </returns>
     internal ISequence GetRequiredSequence() =>
         Sequence ?? throw new InvalidOperationException("The message doesn't belong to a sequence.");
+
+    /// <summary>
+    ///     Lets the transaction of this message decide the outcome of another one as well (see <see cref="DeliveryLedger" />).
+    /// </summary>
+    /// <param name="brokerMessageIdentifier">
+    ///     The identifier of the other message.
+    /// </param>
+    internal void JoinTransaction(IBrokerMessageIdentifier brokerMessageIdentifier) =>
+        Incarnation.Ledger.Join(brokerMessageIdentifier, DeliveryTransaction);
+
+    /// <summary>
+    ///     Reports the outcome of the message, or of all the messages of its transaction, to the <see cref="DeliveryLedger" />.
+    /// </summary>
+    /// <param name="outcome">
+    ///     The outcome.
+    /// </param>
+    internal void ReportOutcome(DeliveryOutcome outcome) =>
+        Incarnation.Ledger.Report(DeliveryTransaction, Envelope.BrokerMessageIdentifier, outcome);
 
     /// <summary>
     ///     Gets the chunked message collected in memory that precedes this message in its source and still waits for its chunks, if the

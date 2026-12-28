@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,6 +28,8 @@ internal sealed class ChannelIncarnation
 
     private readonly CancellationToken _processingToken;
 
+    private readonly Action<BrokerMessage>? _onUnexplained;
+
     private readonly TaskCompletionSource _deadTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     [SuppressMessage("Blocker Bug", "S2930:\"IDisposables\" should be disposed", Justification = "Can be canceled after the processing completed and holds no resources")]
@@ -39,15 +42,38 @@ internal sealed class ChannelIncarnation
     {
     }
 
+    /// <summary>
+    ///     Initializes a new instance of the <see cref="ChannelIncarnation" /> class.
+    /// </summary>
+    /// <param name="consumer">
+    ///     The consumer.
+    /// </param>
+    /// <param name="processingToken">
+    ///     The processing token of the current start of the consumer.
+    /// </param>
+    /// <param name="subscribersTokenSource">
+    ///     The source of the token passed to the subscribers, or <c>null</c> if they get the one of the consumer.
+    /// </param>
+    /// <param name="onResolved">
+    ///     The function to be called with the messages that were resolved (see <see cref="DeliveryLedger" />).
+    /// </param>
+    /// <param name="onUnexplained">
+    ///     The function to be called once the incarnation is dead, with the first message whose delivery has neither an outcome nor a
+    ///     transaction, if any.
+    /// </param>
     public ChannelIncarnation(
         IConsumer consumer,
         CancellationToken processingToken,
-        CancellationTokenSource? subscribersTokenSource = null)
+        CancellationTokenSource? subscribersTokenSource = null,
+        Action<IReadOnlyCollection<BrokerMessage>>? onResolved = null,
+        Action<BrokerMessage>? onUnexplained = null)
     {
         _consumer = Check.NotNull(consumer);
         _requestHandler = consumer as IConsumerRequestHandler;
         _processingToken = processingToken;
         SubscribersTokenSource = subscribersTokenSource;
+        Ledger = new DeliveryLedger(onResolved);
+        _onUnexplained = onUnexplained;
     }
 
     /// <summary>
@@ -114,6 +140,11 @@ internal sealed class ChannelIncarnation
     ///     <see cref="CancelDelays" />).
     /// </summary>
     public CancellationToken DelaysCancellationToken => _delaysCancellationTokenSource.Token;
+
+    /// <summary>
+    ///     Gets the deliveries of this incarnation that aren't resolved yet.
+    /// </summary>
+    public DeliveryLedger Ledger { get; }
 
     /// <summary>
     ///     Gets the chunked messages that are being collected in memory. Used only by the reading loop.
@@ -245,7 +276,15 @@ internal sealed class ChannelIncarnation
 
     private void Untrack()
     {
-        if (Interlocked.Decrement(ref _pendingTasksCount) == 0)
-            _deadTaskCompletionSource.TrySetResult();
+        if (Interlocked.Decrement(ref _pendingTasksCount) > 0)
+            return;
+
+        IReadOnlyList<BrokerMessage> unexplainedMessages = Ledger.GetUnexplained();
+
+        _deadTaskCompletionSource.TrySetResult();
+
+        // After completing the task, since the function can run code that waits for it (e.g. a logging provider)
+        if (unexplainedMessages.Count > 0)
+            _onUnexplained?.Invoke(unexplainedMessages[0]);
     }
 }

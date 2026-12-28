@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Silverback.Diagnostics;
+using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Messages;
@@ -306,6 +307,8 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
             // The consumer is stopped anyway, as when the error handling fails in the pipeline
             exception = handlingException;
         }
+
+        context.ReportOutcome(DeliveryOutcome.Stopped);
 
         try
         {

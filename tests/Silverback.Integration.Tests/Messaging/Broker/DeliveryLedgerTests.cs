@@ -1,0 +1,378 @@
+// Copyright (c) 2026 Sergio Aquilini
+// This code is licensed under MIT license (see LICENSE file for details)
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Shouldly;
+using Silverback.Messaging.Broker;
+using Silverback.Tests.Types;
+using Xunit;
+
+namespace Silverback.Tests.Integration.Messaging.Broker;
+
+public class DeliveryLedgerTests
+{
+    private readonly DeliveryLedger _ledger;
+
+    private readonly List<string> _resolved = [];
+
+    public DeliveryLedgerTests()
+    {
+        _ledger = new DeliveryLedger(messages => _resolved.AddRange(messages.Select(message => message.Identifier.ToLogString())));
+    }
+
+    [Fact]
+    public void Add_ShouldTrackDeliveriesInReceiveOrder()
+    {
+        Add("3", "1", "2");
+
+        GetUnexplained().ShouldBe(["3", "1", "2"]);
+        _resolved.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Add_ShouldIgnoreMessage_WhenSameMessageIsUnresolved()
+    {
+        Add("1", "1");
+
+        GetUnexplained().ShouldBe(["1"]);
+
+        _ledger.Leave(Id("1"), DeliveryOutcome.Skipped);
+
+        GetUnexplained().ShouldBeEmpty();
+        _resolved.ShouldBe(["1"]);
+    }
+
+    [Fact]
+    public void Add_ShouldTrackNewDelivery_WhenSameMessageWasResolved()
+    {
+        Add("1");
+        _ledger.Leave(Id("1"), DeliveryOutcome.Skipped);
+
+        Add("1");
+
+        GetUnexplained().ShouldBe(["1"]);
+    }
+
+    [Fact]
+    public void Join_ShouldExplainDeliveryWithoutResolvingIt()
+    {
+        Add("1", "2");
+
+        _ledger.Join(Id("1"), new DeliveryTransaction());
+
+        GetUnexplained().ShouldBe(["2"]);
+        _resolved.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Join_ShouldIgnoreUnknownMessage()
+    {
+        DeliveryTransaction transaction = new();
+
+        _ledger.Join(Id("1"), transaction);
+        _ledger.Report(transaction, Id("1"), DeliveryOutcome.Committed);
+
+        _resolved.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Join_ShouldNotDuplicateDelivery_WhenAlreadyInTransaction()
+    {
+        DeliveryTransaction transaction = new();
+        Add("1");
+
+        _ledger.Join(Id("1"), transaction);
+        _ledger.Join(Id("1"), transaction);
+
+        transaction.Deliveries.Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public void Join_ShouldMoveAllDeliveries_WhenInAnotherTransaction()
+    {
+        DeliveryTransaction messageTransaction = new();
+        DeliveryTransaction batchTransaction = new();
+        Add("chunk1", "chunk2", "other");
+        _ledger.Join(Id("chunk1"), messageTransaction);
+        _ledger.Join(Id("chunk2"), messageTransaction);
+        _ledger.Join(Id("other"), batchTransaction);
+
+        _ledger.Join(Id("chunk1"), batchTransaction);
+        _ledger.Report(messageTransaction, Id("chunk1"), DeliveryOutcome.Committed);
+
+        _resolved.ShouldBeEmpty();
+
+        _ledger.Report(batchTransaction, Id("other"), DeliveryOutcome.Committed);
+
+        _resolved.ShouldBe(["other", "chunk1", "chunk2"], ignoreOrder: true);
+    }
+
+    [Fact]
+    public void Join_ShouldResolveDelivery_WhenTransactionIsAlreadyCompleted()
+    {
+        DeliveryTransaction transaction = new();
+        Add("1", "2");
+        _ledger.Report(transaction, Id("1"), DeliveryOutcome.Committed);
+
+        _ledger.Join(Id("2"), transaction);
+
+        _resolved.ShouldBe(["1", "2"]);
+    }
+
+    [Fact]
+    public void Report_ShouldReplaceOutcome_WhenNotResolved()
+    {
+        DeliveryTransaction transaction = new();
+        Add("1");
+        _ledger.Report(transaction, Id("1"), DeliveryOutcome.RolledBack);
+
+        _ledger.Report(transaction, Id("1"), DeliveryOutcome.Skipped);
+
+        transaction.Outcome.ShouldBe(DeliveryOutcome.Skipped);
+        _resolved.ShouldBe(["1"]);
+    }
+
+    [Fact]
+    public void Report_ShouldNotReplaceOutcome_WhenResolved()
+    {
+        DeliveryTransaction transaction = new();
+        Add("1");
+        _ledger.Report(transaction, Id("1"), DeliveryOutcome.Committed);
+
+        // Received again
+        Add("1");
+        _ledger.Report(transaction, Id("1"), DeliveryOutcome.RolledBack);
+
+        transaction.Outcome.ShouldBe(DeliveryOutcome.Committed);
+        GetUnexplained().ShouldBe(["1"]);
+    }
+
+    [Fact]
+    public void Report_ShouldLeaveOwnDeliveryToItsTransaction_WhenItJoinedAnotherOne()
+    {
+        DeliveryTransaction transaction = new();
+        Add("1");
+        _ledger.Join(Id("1"), new DeliveryTransaction());
+
+        _ledger.Report(transaction, Id("1"), DeliveryOutcome.Committed);
+
+        _resolved.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Skip_ShouldResolveOnlySpecifiedDeliveries_WhenInTransaction()
+    {
+        DeliveryTransaction transaction = new();
+        Add("1", "2", "3");
+        _ledger.Join(Id("1"), transaction);
+        _ledger.Join(Id("2"), transaction);
+        _ledger.Join(Id("3"), transaction);
+
+        _ledger.Skip([Id("1"), Id("2"), Id("unknown")]);
+
+        transaction.Outcome.ShouldBeNull();
+        _resolved.ShouldBe(["1", "2"]);
+
+        _ledger.Report(transaction, Id("1"), DeliveryOutcome.Committed);
+
+        _resolved.ShouldBe(["1", "2", "3"]);
+    }
+
+    // The transaction of the message that starts a sequence is the one of the sequence, even if the sequence ignores that message
+    [Fact]
+    public void Skip_ShouldNotResolveNextDeliveries_WhenMessageStartedSequence()
+    {
+        DeliveryTransaction batchTransaction = new();
+        Add("ignored", "1");
+
+        _ledger.Skip([Id("ignored")]);
+        _ledger.Join(Id("1"), batchTransaction);
+
+        _resolved.ShouldBe(["ignored"]);
+    }
+
+    [Fact]
+    public void Skip_ShouldNotAffectNewDelivery_WhenMessageIsReceivedAgain()
+    {
+        DeliveryTransaction transaction = new();
+        Add("1", "2");
+        _ledger.Join(Id("1"), transaction);
+        _ledger.Skip([Id("1")]);
+        Add("1");
+
+        _ledger.Report(transaction, Id("2"), DeliveryOutcome.Committed);
+
+        _resolved.ShouldBe(["1", "2"]);
+        GetUnexplained().ShouldBe(["1"]);
+    }
+
+    [Fact]
+    public void Leave_ShouldResolveDelivery_WhenSkipped()
+    {
+        Add("1");
+
+        _ledger.Leave(Id("1"), DeliveryOutcome.Skipped);
+
+        _resolved.ShouldBe(["1"]);
+    }
+
+    [Fact]
+    public void Leave_ShouldExplainDeliveryWithoutResolvingIt_WhenReleased()
+    {
+        Add("1");
+
+        _ledger.Leave(Id("1"), DeliveryOutcome.Released);
+
+        GetUnexplained().ShouldBeEmpty();
+        _resolved.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Leave_ShouldBeIgnored_WhenDeliveryIsInTransaction()
+    {
+        DeliveryTransaction transaction = new();
+        Add("1");
+        _ledger.Join(Id("1"), transaction);
+
+        _ledger.Leave(Id("1"), DeliveryOutcome.Skipped);
+
+        transaction.Outcome.ShouldBeNull();
+        _resolved.ShouldBeEmpty();
+    }
+
+    // There can be any number of them, e.g. if a custom behavior drops the messages
+    [Fact]
+    public void LeaveUnexplained_ShouldKeepOnlyFirstMessage()
+    {
+        Add("1", "2", "3", "4");
+
+        _ledger.LeaveUnexplained(Id("2"));
+        _resolved.ShouldBeEmpty();
+
+        _ledger.LeaveUnexplained(Id("3"));
+        _ledger.LeaveUnexplained(Id("4"));
+
+        _resolved.ShouldBe(["3", "4"]);
+        GetUnexplained().ShouldBe(["1", "2"]);
+    }
+
+    [Fact]
+    public void LeaveUnexplained_ShouldIgnoreMessage_WhenInTransactionOrResolved()
+    {
+        Add("1", "2", "3", "4");
+        _ledger.Join(Id("1"), new DeliveryTransaction());
+        _ledger.Leave(Id("2"), DeliveryOutcome.Skipped);
+        _ledger.LeaveUnexplained(Id("3"));
+        _resolved.Clear();
+
+        _ledger.LeaveUnexplained(Id("1"));
+        _ledger.LeaveUnexplained(Id("2"));
+
+        _resolved.ShouldBeEmpty();
+        GetUnexplained().ShouldBe(["3", "4"]);
+    }
+
+    // The function takes other locks: it must be able to wait for another thread that uses the ledger
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Called after the assignment.")]
+    public void OnResolved_ShouldBeCalledWithoutHoldingGate()
+    {
+        DeliveryLedger ledger = null!;
+        bool? isGateFree = null;
+        ledger = new DeliveryLedger(_ =>
+            isGateFree = Task.Run(() => ledger.GetUnexplained()).Wait(TimeSpan.FromSeconds(10)));
+        ledger.Add(new BrokerMessage(Id("1")));
+
+        ledger.Leave(Id("1"), DeliveryOutcome.Committed);
+
+        isGateFree.ShouldBe(true);
+    }
+
+    [Fact]
+    public void Report_ShouldResolveDelivery_WhenNoFunctionIsSpecified()
+    {
+        DeliveryLedger ledger = new();
+        ledger.Add(new BrokerMessage(Id("1")));
+
+        ledger.Report(new DeliveryTransaction(), Id("1"), DeliveryOutcome.Committed);
+
+        ledger.GetUnexplained().ShouldBeEmpty();
+    }
+
+    // E.g. the reading loop adds a message while a sequence is being committed
+    [Fact]
+    public async Task AddAndReport_ShouldResolveAllDeliveries_WhenCalledConcurrently()
+    {
+        const int tasksCount = 4;
+        const int messagesCount = 20_000;
+        int resolvedCount = 0;
+        DeliveryLedger ledger = new(messages => Interlocked.Add(ref resolvedCount, messages.Count));
+
+        await Task.WhenAll(Enumerable.Range(0, tasksCount).Select(taskIndex => Task.Run(() => AddAndReport(taskIndex))))
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        resolvedCount.ShouldBe(tasksCount * messagesCount);
+        ledger.GetUnexplained().ShouldBeEmpty();
+
+        void AddAndReport(int taskIndex)
+        {
+            for (int i = 0; i < messagesCount; i++)
+            {
+                TestOffset identifier = new($"topic{taskIndex}", $"{i}");
+                ledger.Add(new BrokerMessage(identifier));
+                ledger.Report(new DeliveryTransaction(), identifier, DeliveryOutcome.Committed);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(DeliveryOutcome.Committed)]
+    [InlineData(DeliveryOutcome.Skipped)]
+    internal void Report_ShouldResolveAllDeliveries(DeliveryOutcome outcome)
+    {
+        DeliveryTransaction transaction = new();
+        Add("1", "2", "3");
+        _ledger.Join(Id("1"), transaction);
+        _ledger.Join(Id("2"), transaction);
+
+        _ledger.Report(transaction, Id("1"), outcome);
+
+        transaction.Outcome.ShouldBe(outcome);
+        _resolved.ShouldBe(["1", "2"]);
+        GetUnexplained().ShouldBe(["3"]);
+    }
+
+    [Theory]
+    [InlineData(DeliveryOutcome.RolledBack)]
+    [InlineData(DeliveryOutcome.Stopped)]
+    [InlineData(DeliveryOutcome.Released)]
+    internal void Report_ShouldExplainDeliveriesWithoutResolvingThem(DeliveryOutcome outcome)
+    {
+        DeliveryTransaction transaction = new();
+        Add("1", "2");
+        _ledger.Join(Id("2"), transaction);
+
+        _ledger.Report(transaction, Id("1"), outcome);
+
+        transaction.Outcome.ShouldBe(outcome);
+        _resolved.ShouldBeEmpty();
+        GetUnexplained().ShouldBeEmpty();
+    }
+
+    private static TestOffset Id(string value) => new("topic", value);
+
+    private void Add(params string[] values)
+    {
+        foreach (string value in values)
+        {
+            _ledger.Add(new BrokerMessage(Id(value)));
+        }
+    }
+
+    private IEnumerable<string> GetUnexplained() => _ledger.GetUnexplained().Select(message => message.Identifier.ToLogString());
+}

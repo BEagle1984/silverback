@@ -1618,6 +1618,7 @@ public partial class KafkaConsumerTests
 
         IBrokerMessageIdentifier offset = active.Context!.Envelope.BrokerMessageIdentifier;
         harness.BeforeStore = _ => throw new KafkaException(ErrorCode.Local_State);
+        active.Context.ReportOutcome(DeliveryOutcome.Committed);
 
         await Should.ThrowAsync<KafkaException>(() => harness.Consumer.CommitAsync(offset).AsTask());
 
@@ -2673,11 +2674,15 @@ public partial class KafkaConsumerTests
                     await gate.Release.Task.WaitAsync(Timeout, gate.IgnoreCancellation ? CancellationToken.None : cancellationToken);
 
                     if (gate.SkipCommit)
+                    {
+                        context.ReportOutcome(DeliveryOutcome.Skipped);
                         return;
+                    }
                 }
 
                 Completed.Enqueue(delivery);
                 _completed[(delivery.Partition, delivery.Offset)] = 0;
+                context.ReportOutcome(DeliveryOutcome.Committed);
                 await Consumer.CommitAsync(offset);
             }
         }

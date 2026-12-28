@@ -1051,16 +1051,18 @@ public partial class TransactionHandlerConsumerBehaviorTests
     }
 
     [Theory]
-    [InlineData(true, true, true, true)]
-    [InlineData(false, false, true, true)]
-    [InlineData(false, true, false, true)]
-    [InlineData(false, true, true, false)]
+    [InlineData(true, true, true, false, "Committed")]
+    [InlineData(false, false, true, false, "Committed")]
+    [InlineData(false, true, false, false, "Committed")]
+    [InlineData(false, true, true, false, "Skipped")]
+    [InlineData(false, true, true, true, "Skipped")]
     [SuppressMessage("ReSharper", "GenericEnumeratorNotDisposed", Justification = "Disposed by the code under test")]
     public async Task HandleAsync_ShouldCommitDiscardedMessageOnlyIfNotCommittingPendingSequences_WhenCommitIsCumulative(
         bool isPublished,
         bool isCommitCumulative,
         bool isOtherSequencePending,
-        bool expectedIsCommitted)
+        bool isEnding,
+        string expectedOutcome)
     {
         TestOffset offset = new("test", "1");
         IConsumer consumer = isCommitCumulative ? Substitute.For<CumulativeCommitConsumer>() : Substitute.For<IConsumer>();
@@ -1077,6 +1079,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
             consumer: consumer,
             sequenceStore: sequenceStore,
             pipeline: [sequencer, publisher]);
+        context.Incarnation.ReadCancellationToken = new CancellationToken(isEnding);
         ScopedService? scopedService = null;
         TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
 
@@ -1093,10 +1096,11 @@ public partial class TransactionHandlerConsumerBehaviorTests
             CancellationToken.None).AsTask().WaitAsync(Timeout);
 
         // With Kafka, committing the discarded message would implicitly commit the messages of the pending sequence
-        await consumer.Received(expectedIsCommitted ? 1 : 0).CommitAsync(
+        await consumer.Received(expectedOutcome == "Committed" ? 1 : 0).CommitAsync(
             Arg.Is<IReadOnlyCollection<IBrokerMessageIdentifier>>(identifiers => identifiers.Single().Equals(offset)));
         await consumer.DidNotReceive().RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
         scopedService.ShouldNotBeNull().IsDisposed.ShouldBeTrue();
+        context.DeliveryTransaction.Outcome.ToString().ShouldBe(expectedOutcome);
     }
 
     [Theory]

@@ -18,6 +18,8 @@ namespace Silverback.Messaging.Broker.Kafka;
 /// </remarks>
 internal sealed class PartitionChannel : ConsumerChannel<ConsumeResult<byte[]?, byte[]?>>
 {
+    private readonly ConcurrentDictionary<TopicPartition, ResolvedPrefixTracker> _resolvedPrefixTrackers = new();
+
     public PartitionChannel(int capacity, TopicPartition topicPartition, ISilverbackLogger logger)
         : base(capacity, $"{topicPartition.Topic}[{topicPartition.Partition.Value}]", logger)
     {
@@ -52,6 +54,42 @@ internal sealed class PartitionChannel : ConsumerChannel<ConsumeResult<byte[]?, 
     ///     Gets the ends of partition handed over to the channel that weren't read yet.
     /// </summary>
     public ConcurrentDictionary<TopicPartition, ConsumeResult<byte[]?, byte[]?>> UnreadEnds { get; } = new();
+
+    /// <summary>
+    ///     Tracks a record that is about to be written to the channel, until it's resolved.
+    /// </summary>
+    /// <param name="offset">
+    ///     The offset of the record.
+    /// </param>
+    public void TrackRecord(TopicPartitionOffset offset) =>
+        _resolvedPrefixTrackers.GetOrAdd(offset.TopicPartition, static _ => new ResolvedPrefixTracker()).Track(offset.Offset);
+
+    /// <summary>
+    ///     Marks the records as resolved.
+    /// </summary>
+    /// <param name="messages">
+    ///     The messages read by the channel.
+    /// </param>
+    public void ResolveRecords(IReadOnlyCollection<BrokerMessage> messages)
+    {
+        foreach (BrokerMessage message in messages)
+        {
+            KafkaOffset offset = (KafkaOffset)message.Identifier;
+            _resolvedPrefixTrackers.GetValueOrDefault(offset.TopicPartition)?.Resolve(offset.Offset);
+        }
+    }
+
+    /// <summary>
+    ///     Checks whether the offset to be stored would commit a record that isn't resolved.
+    /// </summary>
+    /// <param name="offset">
+    ///     The offset to be stored.
+    /// </param>
+    /// <returns>
+    ///     The resolved prefix that the offset is past, or <c>null</c> (see <see cref="ResolvedPrefixTracker.CheckStoredOffset" />).
+    /// </returns>
+    public long? CheckStoredOffset(TopicPartitionOffset offset) =>
+        _resolvedPrefixTrackers.GetValueOrDefault(offset.TopicPartition)?.CheckStoredOffset(offset.Offset);
 
     /// <summary>
     ///     Tracks a rolled back offset.

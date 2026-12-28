@@ -19,12 +19,15 @@ using Silverback.Configuration;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
+using Silverback.Messaging.Broker.BrokerMessageIdentifiersTracking;
+using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Chunking;
+using Silverback.Messaging.Sequences.Unbounded;
 using Silverback.Messaging.Subscribers;
 using Silverback.Tests.Integration.TestTypes;
 using Silverback.Tests.Logging;
@@ -1205,6 +1208,122 @@ public class SequenceBaseTests
         sequence.Length.ShouldBe(2);
         enumeratedEnvelopes.ShouldBe([envelope1, envelope2]);
         sequence.GetCommitIdentifiers().ShouldBe([envelope1.BrokerMessageIdentifier, envelope2.BrokerMessageIdentifier], true);
+    }
+
+    // A commit running at the same time could otherwise cover the message before it shares the outcome of the sequence
+    [Theory]
+    [InlineData("pushed")]
+    [InlineData("enumeration aborted")]
+    [InlineData("failed")]
+    public async Task AddAsync_ShouldJoinTransactionBeforeTrackingMessage(string scenario)
+    {
+        IBrokerMessageIdentifiersTracker tracker = Substitute.For<IBrokerMessageIdentifiersTracker>();
+        IBrokerMessageIdentifiersTrackerFactory trackerFactory = Substitute.For<IBrokerMessageIdentifiersTrackerFactory>();
+        trackerFactory.GetTracker(Arg.Any<EndpointConfiguration>(), Arg.Any<IServiceProvider>()).Returns(tracker);
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: Substitute.For<CumulativeCommitConsumer>(),
+            serviceProvider: ServiceProviderHelper.GetScopedServiceProvider(services =>
+            {
+                services.AddFakeLogger().AddSilverback().WithConnectionToMessageBroker();
+                services.AddSingleton(trackerFactory);
+            }));
+        InboundEnvelope envelope = CreateEnvelope();
+        context.Incarnation.Ledger.Add(new BrokerMessage(envelope.BrokerMessageIdentifier));
+        List<bool> joinedWhenTracked = [];
+        tracker.When(substitute => substitute.TrackIdentifier(envelope.BrokerMessageIdentifier))
+            .Do(_ => joinedWhenTracked.Add(context.DeliveryTransaction.Deliveries.Count == 1));
+        using AbortTestSequence sequence = new(context, true);
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
+        await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
+
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, true);
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+        Task<bool>? nextTask = null;
+
+        if (scenario == "pushed")
+        {
+            nextTask = enumerator.MoveNextAsync().AsTask();
+        }
+        else
+        {
+            await sequence.AbortAsync(
+                    scenario == "failed" ? SequenceAbortReason.ConsumerAborted : SequenceAbortReason.EnumerationAborted)
+                .WaitAsync(Timeout);
+        }
+
+        await addTask.WaitAsync(Timeout);
+
+        joinedWhenTracked.ShouldBe([true]);
+
+        if (nextTask != null)
+        {
+            await sequence.CompleteFromTestAsync().WaitAsync(Timeout);
+            await nextTask.WaitAsync(Timeout);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task AddAsync_ShouldJoinTransactionOnlyIfSharingOutcome_WhenIdentifiersAreNotTracked(bool isUnbounded, bool isJoined)
+    {
+        ConsumerPipelineContext context = CreateContext(new HookLogger());
+        using SequenceBase<IInboundEnvelope> sequence = isUnbounded
+            ? new UnboundedSequence("unbounded|test", context)
+            : new TestSequence(context);
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
+        InboundEnvelope envelope = CreateEnvelope();
+        context.Incarnation.Ledger.Add(new BrokerMessage(envelope.BrokerMessageIdentifier));
+        await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
+
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, true);
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+        Task<bool> nextTask = enumerator.MoveNextAsync().AsTask();
+        await addTask.WaitAsync(Timeout);
+
+        context.Incarnation.Ledger.GetUnexplained().Count.ShouldBe(isJoined ? 0 : 1);
+
+        if (isUnbounded)
+            await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).WaitAsync(Timeout);
+
+        await Should.NotThrowAsync(async () => await Task.WhenAny(nextTask).WaitAsync(Timeout));
+    }
+
+    // The next message doesn't wait for a sequence that isn't pending anymore, and is committed also when the consumer is stopping
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AbortAsync_ShouldReportSkippedWhileStillPending_WhenIncompleteAndCommitIsCumulative(bool isStopping)
+    {
+        CumulativeCommitConsumer consumer = Substitute.For<CumulativeCommitConsumer>();
+        List<TestSequence> sequences = [];
+        bool? isPending = null;
+        ChannelIncarnation incarnation = new(
+            consumer,
+            new CancellationToken(isStopping),
+            onResolved: _ => isPending = sequences.Single().IsPending);
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: consumer,
+            sequenceStore: new SequenceStore(Substitute.For<ISilverbackLogger>()) { Incarnation = incarnation });
+        incarnation.Ledger.Add(new BrokerMessage(context.Envelope.BrokerMessageIdentifier));
+        using TestSequence sequence = new(context);
+        sequences.Add(sequence);
+
+        await sequence.AbortAsync(SequenceAbortReason.IncompleteSequence).WaitAsync(Timeout);
+
+        isPending.ShouldBe(true);
+        context.DeliveryTransaction.Outcome.ShouldBe(DeliveryOutcome.Skipped);
+    }
+
+    [Fact]
+    public async Task AbortAsync_ShouldLetTransactionManagerReportOutcome_WhenIncompleteAndCommitIsNotCumulative()
+    {
+        ConsumerPipelineContext context = CreateContext(new HookLogger());
+        using TestSequence sequence = new(context);
+
+        await sequence.AbortAsync(SequenceAbortReason.IncompleteSequence).WaitAsync(Timeout);
+
+        context.DeliveryTransaction.Outcome.ShouldBeNull();
     }
 
     [Fact]
