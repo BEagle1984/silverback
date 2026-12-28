@@ -1119,8 +1119,12 @@ public class OffsetStoreInMemoryTests : KafkaTests
         logEventsCollector.Count(IntegrationLogEvents.IncompleteChunkedMessageSkipped.EventId).ShouldBe(1);
         GetStoredOffset(consumer).ShouldBe(2);
 
+        // The offsets are committed to Kafka only after being stored
         if (commitOffsets)
-            DefaultConsumerGroup.GetCommittedOffset(new TopicPartition(DefaultTopicName, 0))!.Offset.Value.ShouldBe(3);
+        {
+            await AsyncTestingUtil.WaitAsync(() => GetCommittedOffset() == 3);
+            GetCommittedOffset().ShouldBe(3);
+        }
 
         await consumer.Client.DisconnectAsync();
         await consumer.Client.ConnectAsync();
@@ -1138,8 +1142,8 @@ public class OffsetStoreInMemoryTests : KafkaTests
 
         if (commitOffsets)
         {
-            DefaultConsumerGroup.GetCommittedOffset(new TopicPartition(DefaultTopicName, 0))!.Offset.Value
-                .ShouldBe(GetStoredOffset(consumer) + 1);
+            await AsyncTestingUtil.WaitAsync(() => GetCommittedOffset() == 5);
+            GetCommittedOffset().ShouldBe(5);
         }
 
         Task ProduceFirstChunkAsync() => producer.RawProduceAsync(
