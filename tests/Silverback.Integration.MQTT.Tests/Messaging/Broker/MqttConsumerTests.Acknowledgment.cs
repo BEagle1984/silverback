@@ -7,6 +7,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -128,7 +129,7 @@ public partial class MqttConsumerTests
         };
 
         // The connection is lost before committing, while the client didn't notice it yet
-        harness.Behavior.BeforeCommit = () => harness.IsNativeClientConnected = false;
+        harness.Behavior.BeforeCommit = _ => harness.IsNativeClientConnected = false;
         await harness.ConnectAsync();
 
         await harness.DeliverAsync(0);
@@ -137,6 +138,60 @@ public partial class MqttConsumerTests
         commitFailure.ShouldBeNull();
         acknowledgmentAttempts.ShouldBe(0);
         harness.Acknowledged.ShouldBeEmpty();
+
+        // Only the acknowledgments that are sent are checked
+        harness.Logger.DidNotReceive(LogLevel.Error, null, eventId: IntegrationLogEvents.DeliveryCheckFailed.EventId.Id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CommitAsync_ShouldNotLogFailedCheck_WhenMessageIsResolved(bool isSkipped)
+    {
+        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.AtLeastOnce);
+        DeliveryOutcome outcome = isSkipped ? DeliveryOutcome.Skipped : DeliveryOutcome.Committed;
+        harness.Behavior.BeforeCommit = context =>
+            context.Incarnation.Ledger.Leave(context.Envelope.BrokerMessageIdentifier, outcome);
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await harness.Behavior.GetCommitResultAsync(0);
+
+        harness.Acknowledged.ShouldBe([0]);
+        harness.Logger.DidNotReceive(LogLevel.Error, null, eventId: IntegrationLogEvents.DeliveryCheckFailed.EventId.Id);
+    }
+
+    [Fact]
+    public async Task CommitAsync_ShouldAcknowledgeAndLogFailedCheck_WhenMessageIsNotResolved()
+    {
+        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.AtLeastOnce);
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await harness.Behavior.GetCommitResultAsync(0);
+
+        harness.Acknowledged.ShouldBe([0]);
+        ShouldReceiveSingleFailedCheck(harness, "without being resolved.");
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the processing, before the harness is disposed")]
+    public async Task CommitAsync_ShouldAcknowledgeAndLogFailedCheck_WhenMessageWasAcknowledgedAlready()
+    {
+        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.AtLeastOnce);
+        harness.Behavior.BeforeCommit = context =>
+        {
+            MqttMessageIdentifier identifier = (MqttMessageIdentifier)context.Envelope.BrokerMessageIdentifier;
+            context.Incarnation.Ledger.Leave(identifier, DeliveryOutcome.Committed);
+            GetInProcessingMessages(harness.Consumer)[identifier.MessageId].TryRecordAcknowledgment().ShouldBeTrue();
+        };
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await harness.Behavior.GetCommitResultAsync(0);
+
+        harness.Acknowledged.ShouldBe([0]);
+        ShouldReceiveSingleFailedCheck(harness, "more than once.");
     }
 
     [Fact]
@@ -281,6 +336,20 @@ public partial class MqttConsumerTests
 
         harness.Client.Status.ShouldBe(ClientStatus.Initialized);
     }
+
+    private static void ShouldReceiveSingleFailedCheck(AcknowledgmentConsumerHarness harness, string failure)
+    {
+        int eventId = IntegrationLogEvents.DeliveryCheckFailed.EventId.Id;
+        string message =
+            $"Internal check failed: The message {harness.Behavior.GetMessageId(0)} is being acknowledged by " +
+            $"{harness.Consumer.DisplayName} {failure}";
+
+        harness.Logger.Received(LogLevel.Error, null, message, eventId);
+        harness.Logger.Received(LogLevel.Error, null, eventId: eventId, expectedCount: 1);
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_inProcessingMessages")]
+    private static extern ref ConcurrentDictionary<string, ConsumedApplicationMessage> GetInProcessingMessages(MqttConsumer consumer);
 
     private static Func<int, CancellationToken, Task> CreateHangingAcknowledgment(TaskCompletionSource<bool> canceled) =>
         async (_, cancellationToken) =>
@@ -431,7 +500,7 @@ public partial class MqttConsumerTests
         // Greater than 1 to buffer the messages up to that number and commit them together
         public int ChunksCount { get; set; } = 1;
 
-        public Action? BeforeCommit { get; set; }
+        public Action<ConsumerPipelineContext>? BeforeCommit { get; set; }
 
         // Swallows the commit failure, like an error policy handling it
         public bool IsCommitFailureHandled { get; set; }
@@ -462,7 +531,7 @@ public partial class MqttConsumerTests
                 if (identifiers.Length > 1)
                     ((IChunkAssemblingConsumer)context.Consumer).GroupChunks(identifiers);
 
-                BeforeCommit?.Invoke();
+                BeforeCommit?.Invoke(context);
 
                 try
                 {

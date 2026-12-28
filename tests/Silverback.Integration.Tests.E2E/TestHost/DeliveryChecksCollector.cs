@@ -11,7 +11,7 @@ namespace Silverback.Tests.Integration.E2E.TestHost;
 
 /// <summary>
 ///     Collects the failures of the internal checks of the consumers, which compare the outcomes tracked for the consumed messages with the
-///     committed offsets.
+///     committed offsets and the sent acknowledgments.
 /// </summary>
 public sealed class DeliveryChecksCollector : ILoggerProvider, ILogger
 {

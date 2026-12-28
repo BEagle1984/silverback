@@ -202,7 +202,7 @@ public class SequencerConsumerBehaviorTests
             sequenceStore: new SequenceStore(Substitute.For<ISilverbackLogger>()) { Incarnation = incarnation },
             identifier: new TestOffset("test", "1"));
         BrokerMessage[] messages = [new(new TestOffset("test", "1")), new(new TestOffset("test", "2"))];
-        messages.ForEach(incarnation.Ledger.Add);
+        messages.ForEach(message => incarnation.Ledger.Add(message));
 
         if (isChunked)
         {

@@ -210,6 +210,27 @@ internal class ConsumerChannel : ConsumerChannel<ConsumedApplicationMessage>
     }
 
     /// <summary>
+    ///     Gets the last delivery of each message read so far that would be replayed by an incarnation started now (see
+    ///     <see cref="PrepareReplay" />).
+    /// </summary>
+    /// <returns>
+    ///     The deliveries.
+    /// </returns>
+    public IReadOnlyCollection<Delivery> GetReplayedDeliveries()
+    {
+        lock (_messagesLock)
+        {
+            return
+            [
+                .. _pendingMessages
+                    .Where(message => !message.IsAcknowledging)
+                    .Select(message => message.Delivery)
+                    .OfType<Delivery>()
+            ];
+        }
+    }
+
+    /// <summary>
     ///     Removes the message after it was acknowledged and completes its task.
     /// </summary>
     /// <param name="message">

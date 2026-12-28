@@ -514,6 +514,133 @@ public partial class BatchProcessingTests
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
     }
 
+    // The message refused by a batch that the subscriber left early belongs to the next batch, even if the consumer is stopped before the
+    // left batch is acknowledged
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Used only while the first batch is enumerated")]
+    public async Task Batch_ShouldConsumeRefusedMessageAgain_WhenConsumerIsStoppedWhileCommittingBatchLeftEarly()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        TestingCollection<List<string?>> receivedBatches = [];
+        ConcurrentQueue<string?> readMessages = new();
+        LogEventsCollector logEventsCollector = new();
+        using CancellationTokenSource leaveTokenSource = new();
+        TaskCompletionSource secondMessageAdded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource left = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource thirdMessagePushed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource subscriberReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource committing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource commitReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging(logging => logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace))
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .ConnectViaTcp("e2e-mqtt-broker")
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId)
+                    .Produce<TestEventOne>(endpoint => endpoint
+                        .ProduceTo(DefaultTopicName)
+                        .WithAtLeastOnceQoS())
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .WithAtLeastOnceQoS()
+                        .EnableBatchProcessing(3, TimeSpan.FromMinutes(5)))))
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync)
+            .AddSingletonBrokerBehavior(
+                new DelegateConsumerBehavior(BrokerBehaviorsSortIndexes.Consumer.TransactionHandler + 1, HoldCommitAsync))
+            .AddSingletonBrokerBehavior(
+                new DelegateConsumerBehavior(BrokerBehaviorsSortIndexes.Consumer.Sequencer - 1, TrackMessageAsync)));
+
+        async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch)
+        {
+            List<string?> list = [];
+            receivedBatches.Add(list);
+            bool isFirstBatch = receivedBatches.Count == 1;
+
+            try
+            {
+                await foreach (TestEventOne message in batch.WithCancellation(isFirstBatch ? leaveTokenSource.Token : CancellationToken.None))
+                {
+                    list.Add(message.ContentEventOne);
+                }
+            }
+            catch (OperationCanceledException) when (isFirstBatch)
+            {
+                left.TrySetResult();
+                await subscriberReleased.Task.WaitAsync(timeout);
+            }
+        }
+
+        // Holds the commit before anything is acknowledged
+        ValueTask HoldCommitAsync(ConsumerPipelineContext context, ConsumerBehaviorHandler next, CancellationToken cancellationToken)
+        {
+            context.TransactionManager.Committing.AddHandler(async _ =>
+            {
+                committing.TrySetResult();
+                await commitReleased.Task.WaitAsync(timeout, CancellationToken.None);
+            });
+
+            return next(context, cancellationToken);
+        }
+
+        async ValueTask TrackMessageAsync(ConsumerPipelineContext context, ConsumerBehaviorHandler next, CancellationToken cancellationToken)
+        {
+            string? content = ((IInboundEnvelope<TestEventOne>)context.Envelope).Message?.ContentEventOne;
+            readMessages.Enqueue(content);
+
+            ValueTask adding = next(context, cancellationToken);
+
+            // The call returns once the message was pushed and waits for the subscriber
+            if (content == "3")
+                thirdMessagePushed.TrySetResult();
+
+            await adding;
+
+            if (content == "2")
+                secondMessageAdded.TrySetResult();
+        }
+
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        IPublisher publisher = Host.ServiceProvider.GetRequiredService<IPublisher>();
+
+        // The subscriber leaves while waiting for the third message
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "1" });
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "2" });
+        await secondMessageAdded.Task.WaitAsync(timeout);
+        await leaveTokenSource.CancelAsync();
+        await left.Task.WaitAsync(timeout);
+
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "3" });
+        await thirdMessagePushed.Task.WaitAsync(timeout);
+        logEventsCollector.ContainsSequenceAddCanceled("BatchSequence").ShouldBeFalse();
+
+        subscriberReleased.SetResult();
+        await AsyncTestingUtil.WaitAsync(() => logEventsCollector.ContainsSequenceAddCanceled("BatchSequence"), timeout);
+        logEventsCollector.ContainsSequenceAddCanceled("BatchSequence").ShouldBeTrue();
+
+        await committing.Task.WaitAsync(timeout);
+        await consumer.StopAsync(false).AsTask().WaitAsync(timeout);
+        commitReleased.SetResult();
+        await consumer.StopAsync().AsTask().WaitAsync(timeout);
+
+        // Only the messages of the batch are acknowledged
+        await AsyncTestingUtil.WaitAsync(() => DefaultClientSession.GetPendingMessagesCount() == 1, timeout);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(1);
+        receivedBatches.ShouldBe([["1", "2"]]);
+        readMessages.ShouldBe(["1", "2", "3"]);
+
+        await consumer.StartAsync().AsTask().WaitAsync(timeout);
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "4" });
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "5" });
+        await Helper.WaitUntilAllMessagesAreConsumedAsync(timeout);
+
+        receivedBatches.ShouldBe([["1", "2"], ["3", "4", "5"]]);
+        readMessages.ShouldBe(["1", "2", "3", "3", "4", "5"]);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

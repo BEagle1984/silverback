@@ -96,7 +96,7 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
                 processingToken,
                 subscribersCancellation.GetChannelTokenSource(channel.TopicPartition),
                 channel.ResolveRecords,
-                OnUnexplained));
+                onCheckFailed: _logger.LogDeliveryCheckFailed));
     }
 
     public void Unregister(PartitionChannel channel) =>
@@ -214,11 +214,6 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
             _messagesLimiterSemaphoreSlim.Release();
         }
     }
-
-    private void OnUnexplained(BrokerMessage message) =>
-        _logger.LogDeliveryCheckFailed(
-            $"The message {message.Identifier.ToVerboseLogString()}, and maybe others after it, was processed by {_consumer.DisplayName} " +
-            "without an outcome.");
 
     // A stopping reader leaves its pending sequences to be aborted: the records are consumed again by the next reader
     private ValueTask OnRecordReadAsync(PartitionChannel channel, TopicPartition topicPartition, Offset? offset) =>

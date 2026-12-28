@@ -31,7 +31,8 @@ internal sealed class DeliveryLedger
     ///     Initializes a new instance of the <see cref="DeliveryLedger" /> class.
     /// </summary>
     /// <param name="onResolved">
-    ///     The function to be called with the messages that were resolved, on the thread that reports their outcome.
+    ///     The function to be called with the messages that aren't tracked anymore, on the thread that reports their outcome: the ones that
+    ///     were resolved, and the ones removed by <see cref="LeaveUnexplained" />.
     /// </param>
     public DeliveryLedger(Action<IReadOnlyCollection<BrokerMessage>>? onResolved = null)
     {
@@ -44,14 +45,20 @@ internal sealed class DeliveryLedger
     /// <param name="message">
     ///     The message.
     /// </param>
-    public void Add(BrokerMessage message)
+    /// <returns>
+    ///     The delivery, or the unresolved one of the same message.
+    /// </returns>
+    public Delivery Add(BrokerMessage message)
     {
         lock (_gate)
         {
-            LinkedListNode<Delivery> node = new(new Delivery(message));
+            if (_nodes.TryGetValue(message.Identifier, out LinkedListNode<Delivery>? unresolvedNode))
+                return unresolvedNode.Value;
 
-            if (_nodes.TryAdd(message.Identifier, node))
-                _unresolved.AddLast(node);
+            LinkedListNode<Delivery> node = _unresolved.AddLast(new Delivery(message));
+            _nodes.Add(message.Identifier, node);
+
+            return node.Value;
         }
     }
 
@@ -161,7 +168,7 @@ internal sealed class DeliveryLedger
     /// </param>
     public void LeaveUnexplained(IBrokerMessageIdentifier identifier)
     {
-        List<BrokerMessage> resolvedMessages = [];
+        List<BrokerMessage> removedMessages = [];
 
         lock (_gate)
         {
@@ -169,12 +176,12 @@ internal sealed class DeliveryLedger
                 return;
 
             if (_hasUnexplained)
-                ResolveCore(node.Value, resolvedMessages);
+                RemoveCore(node.Value, removedMessages);
 
             _hasUnexplained = true;
         }
 
-        NotifyResolved(resolvedMessages);
+        NotifyResolved(removedMessages);
     }
 
     /// <summary>
@@ -188,6 +195,20 @@ internal sealed class DeliveryLedger
         lock (_gate)
         {
             return [.. _unresolved.Where(delivery => delivery.Transaction == null).Select(delivery => delivery.Message)];
+        }
+    }
+
+    /// <summary>
+    ///     Gets the deliveries that aren't resolved yet, in receive order.
+    /// </summary>
+    /// <returns>
+    ///     The deliveries.
+    /// </returns>
+    public IReadOnlyList<Delivery> GetUnresolved()
+    {
+        lock (_gate)
+        {
+            return [.. _unresolved];
         }
     }
 
@@ -227,13 +248,19 @@ internal sealed class DeliveryLedger
 
     private void ResolveCore(Delivery delivery, List<BrokerMessage> resolvedMessages)
     {
+        RemoveCore(delivery, resolvedMessages);
+        delivery.IsResolved = true;
+    }
+
+    private void RemoveCore(Delivery delivery, List<BrokerMessage> removedMessages)
+    {
         // Already resolved on its own, and possibly received again since
         if (!_nodes.TryGetValue(delivery.Message.Identifier, out LinkedListNode<Delivery>? node) || node.Value != delivery)
             return;
 
         _nodes.Remove(delivery.Message.Identifier);
         _unresolved.Remove(node);
-        resolvedMessages.Add(delivery.Message);
+        removedMessages.Add(delivery.Message);
     }
 
     private void NotifyResolved(List<BrokerMessage> resolvedMessages)

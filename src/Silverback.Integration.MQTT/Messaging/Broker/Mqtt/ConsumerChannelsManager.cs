@@ -249,6 +249,10 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
         ConsumedApplicationMessage consumedMessage = await channel.ReadNextAsync().ConfigureAwait(false);
         consumedMessage.Incarnation = channel.Incarnation;
 
+        DeliveryLedger ledger = channel.Incarnation!.Ledger;
+        BrokerMessage brokerMessage = new(new MqttMessageIdentifier(_consumer.Configuration.ClientId, consumedMessage.Id));
+        consumedMessage.Delivery = ledger.Add(brokerMessage);
+
         // Clear the current activity to ensure we don't propagate the previous traceId
         Activity.Current = null;
 
@@ -256,15 +260,21 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
 
         try
         {
-            context = await _consumer.HandleMessageAsync(consumedMessage, channel.SequenceStore).ConfigureAwait(false);
+            context = await ProcessMessageAsync(channel, consumedMessage).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (consumedMessage.TaskCompletionSource.Task.IsFaulted)
+        catch (Exception)
         {
-            // The acknowledgment of the message failed while the reader awaited its sequence (e.g. timed out) and surfaced as a
-            // cancellation through the failed processing (e.g. stopped by the error policy): rethrow the acknowledgment failure, for
-            // the reader to exit as failed, otherwise it would exit as canceled, leaving the deliveries pending
-            context = await RethrowAcknowledgmentFailureAsync(consumedMessage.TaskCompletionSource.Task).ConfigureAwait(false);
+            ledger.Leave(brokerMessage.Identifier, channel.IsReadingStopping ? DeliveryOutcome.Released : DeliveryOutcome.Stopped);
+            throw;
         }
+
+        // Ignored by the ledger if the message has an outcome, or belongs to a transaction that decides it later. Any acknowledgment that
+        // follows is for a message that has an outcome already, or that nothing is known about: it must not be reported here, for the
+        // check of the acknowledgments to fail in the latter case.
+        if (channel.IsReadingStopping)
+            ledger.Leave(brokerMessage.Identifier, DeliveryOutcome.Released);
+        else
+            ledger.LeaveUnexplained(brokerMessage.Identifier);
 
         // The chunk stays pending until its message is committed or rolled back
         if (context.BufferedChunk != null)
@@ -331,6 +341,21 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
         throw new InvalidOperationException("The acknowledgment didn't fail.");
     }
 
+    private async Task<ConsumerPipelineContext> ProcessMessageAsync(ConsumerChannel channel, ConsumedApplicationMessage consumedMessage)
+    {
+        try
+        {
+            return await _consumer.HandleMessageAsync(consumedMessage, channel.SequenceStore).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (consumedMessage.TaskCompletionSource.Task.IsFaulted)
+        {
+            // The acknowledgment of the message failed while the reader awaited its sequence (e.g. timed out) and surfaced as a
+            // cancellation through the failed processing (e.g. stopped by the error policy): rethrow the acknowledgment failure, for
+            // the reader to exit as failed, otherwise it would exit as canceled, leaving the deliveries pending
+            return await RethrowAcknowledgmentFailureAsync(consumedMessage.TaskCompletionSource.Task).ConfigureAwait(false);
+        }
+    }
+
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
     private async Task AcknowledgeAfterSequenceAsync(ConsumedApplicationMessage consumedMessage, ISequence sequence)
     {
@@ -394,7 +419,13 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
 
         channel.PrepareReplay();
 
-        StartReading(channel, new ChannelIncarnation(_consumer, processingToken));
+        StartReading(
+            channel,
+            new ChannelIncarnation(
+                _consumer,
+                processingToken,
+                getReplayedDeliveries: channel.GetReplayedDeliveries,
+                onCheckFailed: _logger.LogDeliveryCheckFailed));
 
         return true;
     }

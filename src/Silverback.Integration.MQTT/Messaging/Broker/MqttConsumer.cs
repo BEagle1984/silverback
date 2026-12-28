@@ -395,6 +395,8 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>, IChunkAssemblingCon
         if (!Client.IsConnected)
             return;
 
+        CheckAcknowledgment(consumedMessage);
+
         try
         {
             using CancellationTokenSource cancellationTokenSource = new(Configuration.AcknowledgmentTimeout);
@@ -413,6 +415,23 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>, IChunkAssemblingCon
             }
 
             _logger.LogAcknowledgeFailed(consumedMessage, this, ex);
+        }
+    }
+
+    // The message is acknowledged in any case: the ledger only observes
+    private void CheckAcknowledgment(ConsumedApplicationMessage consumedMessage)
+    {
+        // Not looked up in the ledger, which doesn't tell a resolved delivery from an unknown one
+        if (!consumedMessage.Delivery!.IsResolved)
+        {
+            _logger.LogDeliveryCheckFailed(
+                $"The message {consumedMessage.Id} is being acknowledged by {DisplayName} without being resolved.");
+        }
+
+        if (!consumedMessage.TryRecordAcknowledgment())
+        {
+            _logger.LogDeliveryCheckFailed(
+                $"The message {consumedMessage.Id} is being acknowledged by {DisplayName} more than once.");
         }
     }
 }

@@ -2,8 +2,10 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -408,39 +410,110 @@ public class ChannelIncarnationTests
     [Fact]
     public async Task Dead_ShouldCompleteBeforeReportingFirstUnexplainedMessage()
     {
-        TaskCompletionSource<BrokerMessage> reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<string> reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<Task> dead = new(TaskCreationOptions.RunContinuationsAsynchronously);
         bool? isDead = null;
+        IConsumer consumer = Substitute.For<IConsumer>();
+        consumer.DisplayName.Returns("consumer1");
         ChannelIncarnation incarnation = new(
-            Substitute.For<IConsumer>(),
+            consumer,
             CancellationToken.None,
-            onUnexplained: message =>
+            onCheckFailed: failure =>
             {
                 isDead = dead.Task.Result.IsCompleted;
-                reported.TrySetResult(message);
+                reported.TrySetResult(failure);
             });
         dead.SetResult(incarnation.Dead);
-        BrokerMessage unexplainedMessage = new(new TestOffset("test", "2"));
 
         await incarnation.RunAsync(() =>
         {
             incarnation.Ledger.Add(new BrokerMessage(new TestOffset("test", "1")));
-            incarnation.Ledger.Add(unexplainedMessage);
+            incarnation.Ledger.Add(new BrokerMessage(new TestOffset("test", "2")));
             incarnation.Ledger.Add(new BrokerMessage(new TestOffset("test", "3")));
             incarnation.Ledger.Leave(new TestOffset("test", "1"), DeliveryOutcome.Stopped);
 
             return Task.CompletedTask;
         }).WaitAsync(Timeout);
 
-        (await reported.Task.WaitAsync(Timeout)).ShouldBe(unexplainedMessage);
+        (await reported.Task.WaitAsync(Timeout)).ShouldBe(
+            $"The message {new TestOffset("test", "2").ToVerboseLogString()}, and maybe others after it, was processed by consumer1 " +
+            "without an outcome.");
         isDead.ShouldBe(true);
+    }
+
+    [Fact]
+    public async Task Dead_ShouldReportFirstUnresolvedMessage_WhenNotReplayed()
+    {
+        TaskCompletionSource reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConcurrentQueue<string> failures = new();
+        List<Delivery> replayedDeliveries = [];
+        IConsumer consumer = Substitute.For<IConsumer>();
+        consumer.DisplayName.Returns("consumer1");
+        ChannelIncarnation incarnation = new(
+            consumer,
+            CancellationToken.None,
+            getReplayedDeliveries: () => replayedDeliveries,
+            onCheckFailed: failure =>
+            {
+                failures.Enqueue(failure);
+                reported.TrySetResult();
+            });
+        Delivery[] deliveries =
+        [
+            .. Enumerable.Range(1, 4).Select(number => incarnation.Ledger.Add(new BrokerMessage(new TestOffset("test", $"{number}"))))
+        ];
+        replayedDeliveries.Add(deliveries[1]);
+
+        await incarnation.RunAsync(() =>
+        {
+            incarnation.Ledger.Leave(new TestOffset("test", "1"), DeliveryOutcome.Skipped);
+            incarnation.Ledger.Leave(new TestOffset("test", "2"), DeliveryOutcome.Released);
+            incarnation.Ledger.Leave(new TestOffset("test", "3"), DeliveryOutcome.Released);
+            incarnation.Ledger.Leave(new TestOffset("test", "4"), DeliveryOutcome.Released);
+
+            return Task.CompletedTask;
+        }).WaitAsync(Timeout);
+
+        await reported.Task.WaitAsync(Timeout);
+
+        // Leaves a wrong report of the fourth message the time to be made
+        await Task.Delay(50);
+
+        failures.ShouldBe(
+        [
+            $"The message {new TestOffset("test", "3").ToVerboseLogString()}, and maybe others after it, is unresolved but isn't " +
+            "processed again by consumer1."
+        ]);
+    }
+
+    [Fact]
+    public async Task Dead_ShouldCheckReplayBeforeCompleting()
+    {
+        TaskCompletionSource<Task> dead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool? isDead = null;
+        ChannelIncarnation incarnation = new(
+            Substitute.For<IConsumer>(),
+            CancellationToken.None,
+            getReplayedDeliveries: () =>
+            {
+                isDead = dead.Task.Result.IsCompleted;
+
+                return [];
+            });
+        dead.SetResult(incarnation.Dead);
+
+        await incarnation.RunAsync(() => Task.CompletedTask).WaitAsync(Timeout);
+        await incarnation.Dead.WaitAsync(Timeout);
+
+        // The next incarnation can resolve the same message once this one is dead
+        isDead.ShouldBe(false);
     }
 
     [Fact]
     public async Task Dead_ShouldNotReportUnexplainedMessages_WhenOtherTaskIsStillPending()
     {
         int reportsCount = 0;
-        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>(), CancellationToken.None, onUnexplained: _ => reportsCount++);
+        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>(), CancellationToken.None, onCheckFailed: _ => reportsCount++);
         TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         incarnation.Ledger.Add(new BrokerMessage(new TestOffset("test", "1")));
 
@@ -478,9 +551,9 @@ public class ChannelIncarnationTests
     }
 
     [Fact]
-    public async Task Dead_ShouldComplete_WhenUnexplainedMessagesAreNotObserved()
+    public async Task Dead_ShouldComplete_WhenFailedChecksAreNotObserved()
     {
-        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
+        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>(), CancellationToken.None, getReplayedDeliveries: () => []);
         incarnation.Ledger.Add(new BrokerMessage(new TestOffset("test", "1")));
 
         await incarnation.RunAsync(() => Task.CompletedTask).WaitAsync(Timeout);

@@ -330,6 +330,59 @@ public class DeliveryLedgerTests
         }
     }
 
+    [Fact]
+    public void GetUnresolved_ShouldReturnUnresolvedDeliveriesInReceiveOrder()
+    {
+        DeliveryTransaction transaction = new();
+        Add("1", "2", "3", "4", "5");
+        _ledger.Leave(Id("1"), DeliveryOutcome.Released);
+        _ledger.Leave(Id("2"), DeliveryOutcome.Skipped);
+        _ledger.Report(new DeliveryTransaction(), Id("3"), DeliveryOutcome.Committed);
+        _ledger.Join(Id("4"), transaction);
+
+        _ledger.GetUnresolved().Select(delivery => delivery.Message.Identifier.ToLogString()).ShouldBe(["1", "4", "5"]);
+    }
+
+    [Fact]
+    public void Add_ShouldReturnNewDelivery_WhenMessageIsNotTracked()
+    {
+        BrokerMessage message = new(Id("1"));
+
+        Delivery delivery = _ledger.Add(message);
+        _ledger.Add(new BrokerMessage(Id("1"))).ShouldBeSameAs(delivery);
+        _ledger.Leave(Id("1"), DeliveryOutcome.Committed);
+        Delivery nextDelivery = _ledger.Add(new BrokerMessage(Id("1")));
+
+        delivery.Message.ShouldBeSameAs(message);
+        delivery.IsResolved.ShouldBeTrue();
+        nextDelivery.ShouldNotBeSameAs(delivery);
+        nextDelivery.IsResolved.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void IsResolved_ShouldBeSetOnlyForCommittedAndSkippedDeliveries()
+    {
+        DeliveryTransaction transaction = new();
+        Delivery[] deliveries = [.. Enumerable.Range(1, 7).Select(number => _ledger.Add(new BrokerMessage(Id($"{number}"))))];
+
+        _ledger.Join(Id("1"), transaction);
+        _ledger.Join(Id("2"), transaction);
+        _ledger.Skip([Id("3")]);
+        _ledger.Leave(Id("4"), DeliveryOutcome.Released);
+        _ledger.LeaveUnexplained(Id("5"));
+        _ledger.LeaveUnexplained(Id("6"));
+        GetResolved().ShouldBe(["3"]);
+
+        _ledger.Report(transaction, Id("1"), DeliveryOutcome.Committed);
+
+        // The sixth one was removed, but nothing resolved it
+        GetResolved().ShouldBe(["1", "2", "3"]);
+        _ledger.GetUnresolved().ShouldBe([deliveries[3], deliveries[4], deliveries[6]]);
+
+        IEnumerable<string> GetResolved() =>
+            deliveries.Where(delivery => delivery.IsResolved).Select(delivery => delivery.Message.Identifier.ToLogString());
+    }
+
     [Theory]
     [InlineData(DeliveryOutcome.Committed)]
     [InlineData(DeliveryOutcome.Skipped)]
