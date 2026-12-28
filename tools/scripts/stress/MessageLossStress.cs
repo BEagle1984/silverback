@@ -97,7 +97,8 @@ public class MessageLossStress
 
         async Task HandleAsync(int id)
         {
-            int delay = (id * 7919 + delaySeed) % 11;
+            int delay = (int)((id * 7919L + delaySeed) % 11);
+
             if (delay < 4)
                 await Task.Delay(delay);
 
