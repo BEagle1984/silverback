@@ -2,6 +2,8 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using NSubstitute;
@@ -23,36 +25,36 @@ public class ChannelIncarnationTests
         TaskCompletionSource release1 = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource release2 = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        incarnation.HasPendingTasks.ShouldBeFalse();
-
         Task task1 = incarnation.RunAsync(() => release1.Task);
         Task task2 = incarnation.RunAsync(() => release2.Task);
 
-        incarnation.HasPendingTasks.ShouldBeTrue();
+        incarnation.Dead.IsCompleted.ShouldBeFalse();
 
         release1.SetResult();
         await task1.WaitAsync(Timeout);
-        incarnation.HasPendingTasks.ShouldBeTrue();
+        incarnation.Dead.IsCompleted.ShouldBeFalse();
 
         // A failed task is completed as well
         release2.SetException(new InvalidOperationException("test"));
         await Should.ThrowAsync<InvalidOperationException>(task2.WaitAsync(Timeout));
-        await AsyncTestingUtil.WaitAsync(() => !incarnation.HasPendingTasks, Timeout);
-        incarnation.HasPendingTasks.ShouldBeFalse();
+        await incarnation.Dead.WaitAsync(Timeout);
     }
 
     [Fact]
     public async Task RunAsync_ShouldTrackTaskBeforeStartingIt()
     {
-        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
+        IConsumer consumer = Substitute.For<IConsumer>();
         int untrackedCount = 0;
+        Stopwatch stopwatch = Stopwatch.StartNew();
 
         // Repeated, since a task tracked too late would only sometimes be executed before
-        for (int i = 0; i < 10_000; i++)
+        for (int i = 0; i < 100_000 && stopwatch.Elapsed < TimeSpan.FromSeconds(1); i++)
         {
+            ChannelIncarnation incarnation = new(consumer);
+
             await incarnation.RunAsync(() =>
             {
-                if (!incarnation.HasPendingTasks)
+                if (GetPendingTasksCount(incarnation) == 0)
                     untrackedCount++;
 
                 return Task.CompletedTask;
@@ -69,8 +71,8 @@ public class ChannelIncarnationTests
 
         await incarnation.RunAsync(() => Task.CompletedTask).WaitAsync(Timeout);
 
-        await AsyncTestingUtil.WaitAsync(() => !incarnation.HasPendingTasks, Timeout);
-        incarnation.HasPendingTasks.ShouldBeFalse();
+        await incarnation.Dead.WaitAsync(Timeout);
+        incarnation.Dead.IsCompletedSuccessfully.ShouldBeTrue();
     }
 
     [Fact]
@@ -119,29 +121,6 @@ public class ChannelIncarnationTests
     }
 
     [Fact]
-    public async Task HasPendingTasks_ShouldReturnFalseOnlyOnceLastTaskIsCompleted()
-    {
-        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
-        TaskCompletionSource releaseLoop = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource releaseTask = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        incarnation.HasPendingTasks.ShouldBeFalse();
-
-        Task loop = incarnation.RunAsync(() => releaseLoop.Task);
-        Task task = incarnation.RunAsync(() => releaseTask.Task);
-        incarnation.HasPendingTasks.ShouldBeTrue();
-
-        releaseLoop.SetResult();
-        await loop.WaitAsync(Timeout);
-        incarnation.HasPendingTasks.ShouldBeTrue();
-
-        releaseTask.SetResult();
-        await task.WaitAsync(Timeout);
-        await AsyncTestingUtil.WaitAsync(() => !incarnation.HasPendingTasks, Timeout);
-        incarnation.HasPendingTasks.ShouldBeFalse();
-    }
-
-    [Fact]
     public async Task Dead_ShouldCompleteOnlyOnceLastTaskIsCompleted()
     {
         ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
@@ -163,7 +142,6 @@ public class ChannelIncarnationTests
         releaseTask.SetException(new InvalidOperationException("test"));
 
         await incarnation.Dead.WaitAsync(Timeout);
-        incarnation.HasPendingTasks.ShouldBeFalse();
         task.ShouldNotBeNull().IsFaulted.ShouldBeTrue();
     }
 
@@ -189,7 +167,7 @@ public class ChannelIncarnationTests
 
             return Task.CompletedTask;
         }).WaitAsync(Timeout);
-        await AsyncTestingUtil.WaitAsync(() => !incarnation.HasPendingTasks, Timeout);
+        await incarnation.Dead.WaitAsync(Timeout);
         releaseWork.SetResult();
 
         // The work outlives the incarnation
@@ -434,4 +412,8 @@ public class ChannelIncarnationTests
 
         return consumer;
     }
+
+    // Not by reflection, which is slow enough to hide a task tracked too late
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_pendingTasksCount")]
+    private static extern ref int GetPendingTasksCount(ChannelIncarnation incarnation);
 }

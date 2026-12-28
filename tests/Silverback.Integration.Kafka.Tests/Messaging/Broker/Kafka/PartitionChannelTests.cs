@@ -21,6 +21,17 @@ public class PartitionChannelTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
     [Fact]
+    public void InstanceId_ShouldDistinguishChannelsOfSamePartition()
+    {
+        using PartitionChannel first = CreateChannel();
+        using PartitionChannel second = CreateChannel();
+
+        first.InstanceId.ShouldNotBe(Guid.Empty);
+        second.InstanceId.ShouldNotBe(first.InstanceId);
+        second.Id.ShouldBe(first.Id);
+    }
+
+    [Fact]
     public void TrackRollback_ShouldKeepLowestOffsetOfEachPartition()
     {
         using PartitionChannel channel = CreateChannel();

@@ -277,7 +277,7 @@ public partial class MqttConsumerTests
         // The first message is tracked by the pending batch: its rollback ends the reading, and the restart waits for the processing of
         // the second message
         await harness.Consumer.RollbackAsync([harness.Behavior.Identifiers[0]]);
-        channel.IsReadCanceled.ShouldBeTrue();
+        channel.IsEnding.ShouldBeTrue();
 
         Task stopTask = harness.Consumer.StopAsync().AsTask();
         await Task.Delay(10);
@@ -287,8 +287,8 @@ public partial class MqttConsumerTests
         await stopTask.WaitAsync(BatchTimeout);
 
         // The restart overtaken by the stop doesn't start a new reader
-        await AsyncTestingUtil.WaitAsync(() => !channel.IsReadCanceled, TimeSpan.FromMilliseconds(200));
-        channel.IsReadCanceled.ShouldBeTrue();
+        await AsyncTestingUtil.WaitAsync(() => !channel.IsEnding, TimeSpan.FromMilliseconds(200));
+        channel.IsEnding.ShouldBeTrue();
         harness.Behavior.Processed.ShouldBe([0, 1]);
 
         // Both messages are replayed in order once started again

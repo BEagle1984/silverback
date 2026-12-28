@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Confluent.Kafka;
@@ -26,9 +27,9 @@ internal sealed class PartitionChannel : ConsumerChannel<ConsumeResult<byte[]?, 
     public TopicPartition TopicPartition { get; }
 
     /// <summary>
-    ///     Gets a value indicating whether the channel is ending. Its restart then waits for the incarnation to be dead.
+    ///     Gets the identifier that distinguishes the channel from the ones that replace it.
     /// </summary>
-    public bool IsEnding => IsReadCanceled;
+    public Guid InstanceId { get; } = Guid.NewGuid();
 
     /// <summary>
     ///     Gets the partitions that the consumer lost, instead of having them revoked, since the channel was started. Their messages read by

@@ -32,17 +32,6 @@ public class ConsumerChannelTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
     [Fact]
-    public void InstanceId_ShouldDistinguishChannelsWithSameId()
-    {
-        using ConsumerChannel<TestMessage> first = new(10, "test", Substitute.For<ISilverbackLogger>());
-        using ConsumerChannel<TestMessage> second = new(10, "test", Substitute.For<ISilverbackLogger>());
-
-        first.InstanceId.ShouldNotBe(Guid.Empty);
-        second.InstanceId.ShouldNotBe(first.InstanceId);
-        second.Id.ShouldBe(first.Id);
-    }
-
-    [Fact]
     public void StartReading_ShouldSetIncarnation()
     {
         using ConsumerChannel<TestMessage> channel = new(10, "test", Substitute.For<ISilverbackLogger>());
@@ -64,7 +53,7 @@ public class ConsumerChannelTests
         incarnation.RequestStop();
 
         channel.IsStopRequested.ShouldBeTrue();
-        channel.IsReadCanceled.ShouldBeFalse();
+        channel.IsEnding.ShouldBeFalse();
         channel.IsReadingStopping.ShouldBeTrue();
         sequenceStore.IsReadingCanceled.ShouldBeTrue();
     }
@@ -75,7 +64,6 @@ public class ConsumerChannelTests
         using ConsumerChannel<TestMessage> channel = new(10, "test", Substitute.For<ISilverbackLogger>());
         ChannelIncarnation incarnation1 = CreateIncarnation();
         ChannelIncarnation incarnation2 = CreateIncarnation();
-        Guid instanceId = channel.InstanceId;
 
         channel.StartReading(incarnation1);
         SequenceStore sequenceStore1 = channel.SequenceStore.ShouldBeOfType<SequenceStore>();
@@ -85,7 +73,6 @@ public class ConsumerChannelTests
         channel.StartReading(incarnation2);
 
         channel.Incarnation.ShouldBeSameAs(incarnation2);
-        channel.InstanceId.ShouldBe(instanceId);
         channel.IsReadingStopping.ShouldBeFalse();
         incarnation1.IsEnding.ShouldBeTrue();
         incarnation2.IsEnding.ShouldBeFalse();
@@ -97,19 +84,6 @@ public class ConsumerChannelTests
         sequenceStore2.Incarnation.ShouldBeSameAs(incarnation2);
         sequenceStore2.IsReadingCanceled.ShouldBeFalse();
         sequenceStore1.Incarnation.ShouldBeSameAs(incarnation1);
-    }
-
-    [Fact]
-    public void Reset_ShouldReplaceInstanceId()
-    {
-        using ConsumerChannel<TestMessage> channel = new(10, "test", Substitute.For<ISilverbackLogger>());
-        Guid instanceId = channel.InstanceId;
-
-        channel.Reset();
-
-        channel.InstanceId.ShouldNotBe(instanceId);
-        channel.InstanceId.ShouldNotBe(Guid.Empty);
-        channel.Id.ShouldBe("test");
     }
 
     [Fact]
@@ -299,7 +273,7 @@ public class ConsumerChannelTests
         // Returns without waiting for the callback
         await Task.Run(channel.CancelReading).WaitAsync(Timeout);
 
-        channel.IsReadCanceled.ShouldBeTrue();
+        channel.IsEnding.ShouldBeTrue();
         incarnation.IsEnding.ShouldBeTrue();
         releaseCallback.IsSet.ShouldBeFalse();
         releaseCallback.Set();

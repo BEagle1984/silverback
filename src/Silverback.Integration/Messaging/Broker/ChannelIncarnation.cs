@@ -27,14 +27,12 @@ internal sealed class ChannelIncarnation
 
     private readonly CancellationToken _processingToken;
 
-    private readonly System.Threading.Lock _tasksLock = new();
-
     private readonly TaskCompletionSource _deadTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     [SuppressMessage("Blocker Bug", "S2930:\"IDisposables\" should be disposed", Justification = "Can be canceled after the processing completed and holds no resources")]
     private readonly CancellationTokenSource _delaysCancellationTokenSource = new();
 
-    private int _pendingTasksCount; // Guarded by the tasks lock
+    private int _pendingTasksCount;
 
     public ChannelIncarnation(IConsumer consumer)
         : this(consumer, (consumer as IConsumerRequestHandler)?.ProcessingToken ?? CancellationToken.None)
@@ -54,23 +52,9 @@ internal sealed class ChannelIncarnation
 
     /// <summary>
     ///     Gets the incarnation that the calling code belongs to: the one whose task (see <see cref="RunAsync" />) executes it or started
-    ///     it, or <c>null</c>. The code can outlive the incarnation (see <see cref="HasPendingTasks" />).
+    ///     it, or <c>null</c>. The code can outlive the incarnation (see <see cref="Dead" />).
     /// </summary>
     public static ChannelIncarnation? Current => CurrentIncarnation.Value;
-
-    /// <summary>
-    ///     Gets a value indicating whether any of the tracked tasks, including the reading, isn't completed yet.
-    /// </summary>
-    public bool HasPendingTasks
-    {
-        get
-        {
-            lock (_tasksLock)
-            {
-                return _pendingTasksCount > 0;
-            }
-        }
-    }
 
     /// <summary>
     ///     Gets a <see cref="Task" /> that completes when the last tracked task is completed. The reading is the first task to be tracked
@@ -138,7 +122,7 @@ internal sealed class ChannelIncarnation
 
     /// <summary>
     ///     Gets the incarnation that the calling code belongs to (see <see cref="Current" />), if it's one of the consumer that uses the
-    ///     specified client and it isn't dead yet (see <see cref="HasPendingTasks" />). The stop and the disconnection of the client wait
+    ///     specified client and it isn't dead yet (see <see cref="Dead" />). The stop and the disconnection of the client wait
     ///     for the processing of this incarnation, which therefore must not wait for its lifecycle calls.
     /// </summary>
     /// <param name="client">
@@ -148,7 +132,7 @@ internal sealed class ChannelIncarnation
     ///     The incarnation, or <c>null</c>.
     /// </returns>
     public static ChannelIncarnation? GetCallingProcessing(IBrokerClient client) =>
-        Current is { HasPendingTasks: true } incarnation && incarnation._consumer.Client == client ? incarnation : null;
+        Current is { Dead.IsCompleted: false } incarnation && incarnation._consumer.Client == client ? incarnation : null;
 
     /// <summary>
     ///     Carries out a lifecycle call of a consumer or client, without the current incarnation, which must not reach the code of the call
@@ -250,10 +234,7 @@ internal sealed class ChannelIncarnation
     // Requires a task that isn't started yet, or it could be executing without being tracked
     private void Track(Task task)
     {
-        lock (_tasksLock)
-        {
-            _pendingTasksCount++;
-        }
+        Interlocked.Increment(ref _pendingTasksCount);
 
         _ = task.ContinueWith(
             _ => Untrack(),
@@ -264,12 +245,7 @@ internal sealed class ChannelIncarnation
 
     private void Untrack()
     {
-        lock (_tasksLock)
-        {
-            _pendingTasksCount--;
-
-            if (_pendingTasksCount == 0)
-                _deadTaskCompletionSource.TrySetResult();
-        }
+        if (Interlocked.Decrement(ref _pendingTasksCount) == 0)
+            _deadTaskCompletionSource.TrySetResult();
     }
 }

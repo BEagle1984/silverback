@@ -1394,7 +1394,7 @@ public class ConsumerChannelsManagerTests
         harness.ChannelsManager.DiscardEndedSession(() => throw new InvalidOperationException("Not expected."));
 
         channel.IsPending(message).ShouldBeTrue();
-        channel.IsReadCanceled.ShouldBeFalse();
+        channel.IsEnding.ShouldBeFalse();
     }
 
     [Fact]
@@ -1412,7 +1412,7 @@ public class ConsumerChannelsManagerTests
         channel.IsPending(message).ShouldBeFalse();
         await harness.DeliverMoreThanBufferedAsync();
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
-        harness.Channels.Single().IsReadCanceled.ShouldBeTrue();
+        harness.Channels.Single().IsEnding.ShouldBeTrue();
 
         harness.ChannelsManager.OpenSession(2);
         await harness.DeliverAsync(2);
@@ -1474,7 +1474,7 @@ public class ConsumerChannelsManagerTests
         harness.Channels[1].Incarnation.ShouldNotBeNull().RunAsync(() => releaseTask.Task).FireAndForget();
 
         harness.LoseConnection();
-        await AsyncTestingUtil.WaitAsync(() => harness.Channels.All(channel => channel.IsReadCanceled), Timeout);
+        await AsyncTestingUtil.WaitAsync(() => harness.Channels.All(channel => channel.IsEnding), Timeout);
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
 
         // Leaves a channel started too early the time to run
@@ -1649,7 +1649,7 @@ public class ConsumerChannelsManagerTests
         if (isConnectionLost)
         {
             harness.LoseConnection();
-            await AsyncTestingUtil.WaitAsync(() => channel.IsReadCanceled, Timeout);
+            await AsyncTestingUtil.WaitAsync(() => channel.IsEnding, Timeout);
         }
 
         // With a lost connection, its end is being handled twice
@@ -1757,7 +1757,7 @@ public class ConsumerChannelsManagerTests
         }
 
         harness.LoseConnection();
-        await AsyncTestingUtil.WaitAsync(() => channel.IsReadCanceled, Timeout);
+        await AsyncTestingUtil.WaitAsync(() => channel.IsEnding, Timeout);
 
         if (stoppedWhen == "while handled")
             stopping = harness.Consumer.StopAsync().AsTask();
@@ -1792,7 +1792,7 @@ public class ConsumerChannelsManagerTests
         });
 
         harness.LoseConnection();
-        await AsyncTestingUtil.WaitAsync(() => harness.Channels.Single().IsReadCanceled, Timeout);
+        await AsyncTestingUtil.WaitAsync(() => harness.Channels.Single().IsEnding, Timeout);
 
         // Notified as soon as the connection is lost, without waiting for the processing
         await disconnected.Task.WaitAsync(Timeout);
@@ -1947,7 +1947,7 @@ public class ConsumerChannelsManagerTests
         await harness.ConnectAsync();
         ConsumerChannel channel = harness.Channels[1 - lastChannelIndex];
         ChannelIncarnation incarnation = channel.Incarnation.ShouldNotBeNull();
-        Guid instanceId = channel.InstanceId;
+        object buffer = GetBuffer(channel);
         TaskCompletionSource<bool> releaseProcessing = harness.CreateGate();
         TaskCompletionSource<bool> releaseLateProcessing = harness.CreateGate();
         TaskCompletionSource<bool> releaseOtherProcessing = harness.CreateGate();
@@ -1985,20 +1985,27 @@ public class ConsumerChannelsManagerTests
 
         bool isReconnecting = trigger is "reconnect by processing" or "connection lost";
         ClientStatus expectedStatus = isReconnecting ? ClientStatus.Initialized : ClientStatus.Disconnected;
-        await AsyncTestingUtil.WaitAsync(() => channel.InstanceId != instanceId && harness.Client.Status == expectedStatus, Timeout);
+        await AsyncTestingUtil.WaitAsync(() => GetBuffer(channel) != buffer && harness.Client.Status == expectedStatus, Timeout);
         await disconnecting.WaitAsync(Timeout);
-        channel.InstanceId.ShouldNotBe(instanceId);
+        GetBuffer(channel).ShouldNotBeSameAs(buffer);
         harness.Client.Status.ShouldBe(expectedStatus);
 
         async Task ShouldNotBeResetAsync()
         {
-            await AsyncTestingUtil.WaitAsync(() => channel.IsReadCanceled, Timeout);
+            await AsyncTestingUtil.WaitAsync(() => channel.IsEnding, Timeout);
             await Task.Delay(50);
 
-            channel.IsReadCanceled.ShouldBeTrue();
-            channel.InstanceId.ShouldBe(instanceId);
+            channel.IsEnding.ShouldBeTrue();
+            GetBuffer(channel).ShouldBeSameAs(buffer);
             harness.Connections.ShouldBe(1);
         }
+
+        // Replaced by the reset
+        static object GetBuffer(ConsumerChannel channel) => typeof(ConsumerChannel<ConsumedApplicationMessage>)
+            .GetField("_channel", BindingFlags.Instance | BindingFlags.NonPublic)
+            .ShouldNotBeNull()
+            .GetValue(channel)
+            .ShouldNotBeNull();
     }
 
     [Fact]
@@ -2010,7 +2017,7 @@ public class ConsumerChannelsManagerTests
         harness.Channels.Single().Incarnation.ShouldNotBeNull().RunAsync(() => releaseTask.Task).FireAndForget();
 
         Task disposing = Task.Run(harness.Consumer.Dispose);
-        await AsyncTestingUtil.WaitAsync(() => harness.Channels.Single().IsReadCanceled, Timeout);
+        await AsyncTestingUtil.WaitAsync(() => harness.Channels.Single().IsEnding, Timeout);
         await Task.Delay(50);
 
         disposing.IsCompleted.ShouldBeFalse();

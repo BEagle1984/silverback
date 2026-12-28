@@ -44,12 +44,8 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
 
     public CancellationToken ReadCancellationToken => _readCancellationTokenSource.Token;
 
-    public bool IsReadCanceled => _readCancellationTokenSource.IsCancellationRequested;
-
-    /// <summary>
-    ///     Gets the identity of the current channel buffers and processing state. Resetting the channel replaces this identity.
-    /// </summary>
-    public Guid InstanceId { get; private set; } = Guid.NewGuid();
+    // The reading was canceled, which ends the current incarnation
+    public bool IsEnding => _readCancellationTokenSource.IsCancellationRequested;
 
     public ISequenceStore SequenceStore => _sequenceStore;
 
@@ -61,7 +57,7 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
     public bool IsStopRequested => Incarnation is { IsStopRequested: true };
 
     // The messages being processed are consumed again and must not start new sequences
-    public bool IsReadingStopping => IsReadCanceled || IsStopRequested;
+    public bool IsReadingStopping => IsEnding || IsStopRequested;
 
     public void Complete()
     {
@@ -170,8 +166,6 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
             _channel.Writer.TryComplete();
             OpenCore();
         }
-
-        InstanceId = Guid.NewGuid();
     }
 
     /// <summary>
