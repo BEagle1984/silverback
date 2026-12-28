@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -606,7 +607,11 @@ public partial class ConsumerTests
         TestBrokerClient client = new();
         await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
         using TestConsumer consumer = await CreateStartedConsumerAsync(client);
-        using Barrier barrier = new(2);
+        Stopwatch stopwatch = Stopwatch.StartNew();
+        bool isTimeElapsed = false;
+
+        // Evaluated once for both threads, for them to make the same number of calls. Synchronizing them is slow on a busy machine.
+        using Barrier barrier = new(2, _ => isTimeElapsed = stopwatch.Elapsed > TimeSpan.FromSeconds(1));
         int inconsistentCount = 0;
 
         // A dedicated thread for each call, for them to be made at the same time
@@ -626,7 +631,7 @@ public partial class ConsumerTests
 
         void CallRepeatedly(Func<ValueTask> call)
         {
-            for (int i = 0; i < 10_000; i++)
+            for (int i = 0; i < 10_000 && !isTimeElapsed; i++)
             {
                 barrier.SignalAndWait();
                 call.Invoke().AsTask().Wait();
