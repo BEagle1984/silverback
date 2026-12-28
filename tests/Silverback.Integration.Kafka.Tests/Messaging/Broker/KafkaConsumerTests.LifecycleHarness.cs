@@ -308,10 +308,17 @@ public partial class KafkaConsumerTests
             await PollAsync(() => null);
         }
 
-        public void AssignOffsets(IReadOnlyCollection<TopicPartitionOffset> offsets) => Consumer.OnPartitionsAssigned(offsets);
+        public void AssignOffsets(IReadOnlyCollection<TopicPartitionOffset> offsets)
+        {
+            Consumer.OnPartitionsAssigning([.. offsets.Select(offset => offset.TopicPartition)]);
+            Consumer.OnPartitionsAssigned(offsets);
+        }
 
         public void Revoke(params int[] partitions) =>
             Consumer.OnPartitionsRevoked([.. partitions.Select(partition => new TopicPartitionOffset("topic", partition, Offset.Unset))]);
+
+        public void Lose(params int[] partitions) =>
+            Consumer.OnPartitionsLost([.. partitions.Select(partition => new TopicPartitionOffset("topic", partition, Offset.Unset))]);
 
         public Task PollAsync(Func<ConsumeResult<byte[]?, byte[]?>?> poll)
         {

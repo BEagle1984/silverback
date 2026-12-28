@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
@@ -135,6 +136,75 @@ public class OffsetStoreInMemoryTests : KafkaTests
 
         // Both offsets were stored: only the new message is consumed after reconnecting
         tryCount.ShouldBe(4);
+    }
+
+    // Without a committed offset, the client would start from the beginning of the partition
+    [Theory]
+    [InlineData(1)] // Nothing is stored yet
+    [InlineData(2)]
+    public async Task OffsetStore_ShouldConsumeAgainFromLostMessage_WhenPartitionIsLostWhileProcessing(int lostMessageNumber)
+    {
+        ConcurrentQueue<string?> receivedMessages = new();
+        TaskCompletionSource lostProcessingCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        RevokedPartitionsCallback callback = new();
+        IReadOnlyCollection<KafkaOffset>? storedOffsets = null;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1))
+                .AddInMemoryKafkaOffsetStore())
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .AutoResetOffsetToEarliest()
+                    .DisableOffsetsCommit()
+                    .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory())
+                    .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
+            .AddSingletonBrokerClientCallback(callback)
+            .AddDelegateSubscriber<TestEventOne, KafkaOffsetStoreScope, CancellationToken>(HandleMessageAsync));
+
+        async Task HandleMessageAsync(TestEventOne message, KafkaOffsetStoreScope offsetStoreScope, CancellationToken cancellationToken)
+        {
+            receivedMessages.Enqueue(message.ContentEventOne);
+
+            if (receivedMessages.Count == lostMessageNumber)
+            {
+                // The partition is assigned again while the message is still being processed, and the client reconnects
+                await using CancellationTokenRegistration registration = cancellationToken.Register(() => lostProcessingCanceled.TrySetResult());
+                await lostProcessingCanceled.Task.WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+                await offsetStoreScope.StoreOffsetsAsync();
+
+                KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+                storedOffsets = [.. GetStoredOffsets(consumer)];
+
+                return;
+            }
+
+            await offsetStoreScope.StoreOffsetsAsync();
+        }
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "1" });
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "2" });
+        await AsyncTestingUtil.WaitAsync(() => receivedMessages.Count == lostMessageNumber);
+
+        ((IInternalMockedConsumerGroup)DefaultConsumerGroup).LoseAssignment(new TopicPartition(DefaultTopicName, 0));
+
+        await AsyncTestingUtil.WaitAsync(() => lostProcessingCanceled.Task.IsCompleted);
+        lostProcessingCanceled.Task.IsCompleted.ShouldBeTrue();
+        callback.RevocationsCount.ShouldBeGreaterThanOrEqualTo(1);
+
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "3" });
+        await AsyncTestingUtil.WaitAsync(() => receivedMessages.Count == 4);
+
+        receivedMessages.ShouldBe(lostMessageNumber == 1 ? ["1", "1", "2", "3"] : ["1", "2", "2", "3"]);
+
+        // Read right after the lost processing tried to store the offset of its message
+        storedOffsets.ShouldNotBeNull();
+        storedOffsets.Select(offset => offset.Offset.Value).ShouldBe(lostMessageNumber == 1 ? [] : [0L]);
     }
 
     [Fact]
@@ -1468,5 +1538,15 @@ public class OffsetStoreInMemoryTests : KafkaTests
             if (Interlocked.Increment(ref _commitCount) == 1)
                 throw new InvalidOperationException("Commit failed.");
         }
+    }
+
+    private sealed class RevokedPartitionsCallback : IKafkaPartitionsRevokedCallback
+    {
+        private int _revocationsCount;
+
+        public int RevocationsCount => _revocationsCount;
+
+        public void OnPartitionsRevoked(IReadOnlyCollection<TopicPartitionOffset> topicPartitionsOffset, IKafkaConsumer consumer) =>
+            Interlocked.Increment(ref _revocationsCount);
     }
 }

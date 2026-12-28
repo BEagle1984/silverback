@@ -80,6 +80,14 @@ internal static partial class KafkaLoggerExtensions
             topicPartitionOffset.Offset,
             consumer.DisplayName);
 
+    public static void LogPartitionLost(this ISilverbackLogger logger, TopicPartitionOffset topicPartitionOffset, KafkaConsumer consumer) =>
+        PartitionLost(
+            logger.InnerLogger,
+            topicPartitionOffset.Topic,
+            topicPartitionOffset.Partition,
+            topicPartitionOffset.Offset,
+            consumer.DisplayName);
+
     public static void LogPartitionPaused(this ISilverbackLogger logger, TopicPartitionOffset topicPartitionOffset, KafkaConsumer consumer) =>
         PartitionPaused(
             logger.InnerLogger,
@@ -665,6 +673,20 @@ internal static partial class KafkaLoggerExtensions
         " again after a restart or rebalance | Offsets: {Offsets}, ConsumerName: {ConsumerName}",
         EventName = "Silverback.Integration.Kafka_SkippedOffsetsStoreError")]
     private static partial void SkippedOffsetsStoreError(ILogger logger, string offsets, string consumerName, Exception exception);
+
+    /// <summary>
+    ///     Gets the <see cref="LogEvent" /> representing the log that is written when a partition is lost instead of being
+    ///     revoked (e.g. after a session timeout).
+    /// </summary>
+    /// <remarks>
+    ///     An event will be logged for each lost partition.
+    /// </remarks>
+    [LoggerMessage(
+        2047,
+        LogLevel.Warning,
+        "Lost partition {Topic}[{Partition}]@{Offset} | ConsumerName: {ConsumerName}",
+        EventName = "Silverback.Integration.Kafka_PartitionLost")]
+    private static partial void PartitionLost(ILogger logger, string topic, int partition, long offset, string consumerName);
 
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when a poll timeout is notified.

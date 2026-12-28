@@ -103,7 +103,7 @@ internal sealed class ProgressProbe : ILoggerProvider
         if (eventId.Id == 2032)
             Interlocked.Increment(ref _assignments);
 
-        if (eventId.Id == 2034)
+        if (eventId.Id is 2034 or 2047)
             Interlocked.Increment(ref _revocations);
 
         string text = formatter(state, exception);

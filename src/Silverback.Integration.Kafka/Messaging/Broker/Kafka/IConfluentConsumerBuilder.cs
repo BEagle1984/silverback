@@ -79,6 +79,18 @@ public interface IConfluentConsumerBuilder
     IConfluentConsumerBuilder SetPartitionsRevokedHandler(Action<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>> partitionsRevokedHandler);
 
     /// <summary>
+    ///     Sets the handler to call when the consumer lost its partitions, instead of having them revoked (e.g. after a session timeout). If
+    ///     not specified, the partitions revoked handler is called.
+    /// </summary>
+    /// <param name="partitionsLostHandler">
+    ///     The event handler.
+    /// </param>
+    /// <returns>
+    ///     The <see cref="IConfluentConsumerBuilder" /> so that additional calls can be chained.
+    /// </returns>
+    IConfluentConsumerBuilder SetPartitionsLostHandler(Action<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>> partitionsLostHandler);
+
+    /// <summary>
     ///     Sets the handler to call on offsets committed events.
     /// </summary>
     /// <param name="offsetsCommittedHandler">

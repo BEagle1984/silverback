@@ -83,6 +83,9 @@ public sealed partial class ContainerLogParser : IDisposable
     [GeneratedRegex(@"Revoked partition (?<topicName>.+)\[(?<partition>\d+)\]")]
     private static partial Regex PartitionRevokedRegex();
 
+    [GeneratedRegex(@"Lost partition (?<topicName>.+)\[(?<partition>\d+)\]")]
+    private static partial Regex PartitionLostRegex();
+
     [GeneratedRegex(@"Consumer subscribed to (?<topicName>.+?) \| ")]
     private static partial Regex TopicSubscribedRegex();
 
@@ -155,6 +158,7 @@ public sealed partial class ContainerLogParser : IDisposable
             case "WRN":
                 _container.Statistics.IncrementWarningsCount();
                 _mainViewModel.Logs.AddWarning(timestamp, message, _container);
+                MatchPartitionLost(message, timestamp);
                 break;
             case "ERR":
                 _container.Statistics.IncrementErrorsCount();
@@ -366,6 +370,22 @@ public sealed partial class ContainerLogParser : IDisposable
         if (!match.Success)
             return false;
 
+        TrackReleasedPartition(match, timestamp);
+        _mainViewModel.Logs.AddInformation(timestamp, message, _container);
+
+        return true;
+    }
+
+    private void MatchPartitionLost(string message, DateTime timestamp)
+    {
+        Match match = PartitionLostRegex().Match(message);
+
+        if (match.Success)
+            TrackReleasedPartition(match, timestamp);
+    }
+
+    private void TrackReleasedPartition(Match match, DateTime timestamp)
+    {
         TopicPartition topicPartition = new(match.Groups["topicName"].Value, int.Parse(match.Groups["partition"].Value, CultureInfo.InvariantCulture));
         Application.Current.Dispatcher.Invoke(() => _container.AssignedKafkaPartitions.Remove(topicPartition));
 
@@ -374,10 +394,6 @@ public sealed partial class ContainerLogParser : IDisposable
         {
             kafkaTopicViewModel.TrackPartitionRevoked(timestamp, topicPartition.Partition, _container);
         }
-
-        _mainViewModel.Logs.AddInformation(timestamp, message, _container);
-
-        return true;
     }
 
     private bool MatchTopicSubscribed(string message, DateTime timestamp)

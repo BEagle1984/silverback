@@ -54,6 +54,13 @@ internal interface IInternalMockedConsumerGroup : IMockedConsumerGroup
     void Remove(IMockedConfluentConsumer consumer);
 
     /// <summary>
+    ///     Makes the consumer that owns the specified partition lose its whole assignment, like when its session expires. The partitions
+    ///     are assigned again, also to the other consumers, before the consumer knows it.
+    /// </summary>
+    /// <param name="topicPartition">The partition.</param>
+    void LoseAssignment(TopicPartition topicPartition);
+
+    /// <summary>
     ///     Commits the specified offsets.
     /// </summary>
     /// <param name="offsets">The offsets.</param>

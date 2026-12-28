@@ -181,6 +181,53 @@ public class ConfluentConsumerBuilderTests
         revokedPartitions.Select(partition => partition.TopicPartition).ShouldBe(assignedPartitions, ignoreOrder: true);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Build_ShouldSetPartitionsLostHandler(bool setLostHandler)
+    {
+        using LibrdkafkaMockCluster mockCluster = new();
+        TopicPartition topicPartition = new("topic1", 0);
+        mockCluster.Produce(topicPartition);
+        List<string> handlersInvoked = [];
+        List<TopicPartitionOffset> handledPartitions = [];
+        ConsumerConfig config = GetConfig(mockCluster.BootstrapServers);
+
+        // The partitions are lost when the consumer doesn't poll for longer than the maximum interval. With the consumer
+        // protocol the partitions are assigned without waiting for the rebalance delay of the group.
+        config.GroupProtocol = GroupProtocol.Consumer;
+        config.AutoOffsetReset = AutoOffsetReset.Earliest;
+        config.MaxPollIntervalMs = 1000;
+        ConfluentConsumerBuilder builder = new();
+        builder
+            .SetConfig(config)
+            .SetPartitionsRevokedHandler((_, partitions) =>
+            {
+                handlersInvoked.Add("revoked");
+                handledPartitions.AddRange(partitions);
+            });
+
+        if (setLostHandler)
+        {
+            builder.SetPartitionsLostHandler((_, partitions) =>
+            {
+                handlersInvoked.Add("lost");
+                handledPartitions.AddRange(partitions);
+            });
+        }
+
+        using IConsumer<byte[]?, byte[]?> consumer = builder.Build();
+        consumer.Subscribe("topic1");
+        TopicPartition assignedPartition = Consume(consumer).TopicPartition;
+        await Task.Delay(TimeSpan.FromSeconds(2.5));
+
+        Should.Throw<ConsumeException>(() => consumer.Consume(TimeSpan.FromSeconds(30))).Error.Code.ShouldBe(ErrorCode.Local_MaxPollExceeded);
+        consumer.Close();
+
+        handlersInvoked.ShouldBe([setLostHandler ? "lost" : "revoked"]);
+        handledPartitions.Select(partition => partition.TopicPartition).ShouldContain(assignedPartition);
+    }
+
     [Fact]
     public void Build_ShouldStartFromOffsetsReturnedByPartitionsAssignedHandler()
     {

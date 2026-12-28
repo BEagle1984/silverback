@@ -57,7 +57,9 @@ public sealed class KafkaOffsetStoreScope
     ///     rolled back to a preceding message) aren't stored. If the consumer is stopped before the partition is consumed again, the offsets
     ///     preceding the rolled back message are stored. Unlike the consumer commit, the offsets are stored even if the partition was
     ///     revoked while the message was being processed: the message was processed and the offsets are stored atomically with the changes
-    ///     done by the subscriber, so that it isn't processed again after the partition is assigned again.
+    ///     done by the subscriber, so that it isn't processed again after the partition is assigned again. They aren't stored anymore once
+    ///     the consumer is notified that it lost the partition instead (e.g. after a session timeout), since another consumer might be
+    ///     processing it already.
     /// </remarks>
     /// <returns>
     ///     A <see cref="Task" /> representing the asynchronous operation.

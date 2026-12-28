@@ -1682,6 +1682,41 @@ public class MockedConfluentConsumerTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Not an issue")]
+    public void EnsurePartitionsAssigned_ShouldAssignPartitionsAgain_WhenLostWhileAssignedHandlerIsRunning()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        List<string> callbacks = [];
+        consumer.PartitionsLostHandler = (_, _) => callbacks.Add("lost");
+        consumer.PartitionsAssignedHandler = (_, partitions) =>
+        {
+            if (!callbacks.Contains("assigned"))
+                consumer.OnAssignmentLost();
+
+            callbacks.Add("assigned");
+            return partitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset));
+        };
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeFalse();
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        callbacks.ShouldBe(["assigned", "lost", "assigned"]);
+        consumer.Assignment.ShouldBe([Partition0]);
+    }
+
+    [Fact]
+    public void Consume_ShouldThrow_WhenAssignedHandlerIsCanceled()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        OperationCanceledException exception = new("test");
+        consumer.PartitionsAssignedHandler = (_, _) => throw exception;
+
+        Should.Throw<OperationCanceledException>(() => consumer.Consume(TimeSpan.FromSeconds(5))).ShouldBeSameAs(exception);
+    }
+
+    [Fact]
     public void OnPartitionsRevoked_ShouldReleaseWholeAssignment_WhenRevokedHandlerFails()
     {
         FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0, Partition1] };
@@ -2262,6 +2297,10 @@ public class MockedConfluentConsumerTests
         public void Unassign(IMockedConfluentConsumer consumer) => Assignment = [];
 
         public void Remove(IMockedConfluentConsumer consumer)
+        {
+        }
+
+        public void LoseAssignment(TopicPartition topicPartition)
         {
         }
 

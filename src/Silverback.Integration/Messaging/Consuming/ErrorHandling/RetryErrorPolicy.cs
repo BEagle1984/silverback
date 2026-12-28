@@ -145,8 +145,9 @@ public record RetryErrorPolicy : ErrorPolicyBase
                 return true;
             }
 
-            // The delay is canceled by the stop and by the revocation of the partitions, which wait for this processing to complete. The
-            // message isn't retried until the consumer is started again or the partition is read again (by this or another consumer).
+            // The delay is canceled by the stop and by the revocation of the partitions, which wait for this processing to complete, and by the
+            // loss of the partitions. The message isn't retried until the consumer is started again or the partition is read again (by this or
+            // another consumer).
             using CancellationTokenSource cancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(
                 context.StoppingToken,
                 context.Incarnation.DelaysCancellationToken);

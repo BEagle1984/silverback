@@ -236,6 +236,18 @@ public sealed class KafkaLoggerExtensionsTests : IDisposable
     }
 
     [Fact]
+    public void LogPartitionLost_ShouldLog()
+    {
+        _silverbackLogger.LogPartitionLost(new TopicPartitionOffset("test", 2, 42), _consumer);
+
+        _loggerSubstitute.Received(
+            LogLevel.Warning,
+            null,
+            "Lost partition test[2]@42 | ConsumerName: consumer1",
+            2047);
+    }
+
+    [Fact]
     public void LogPartitionRevoked_ShouldLog()
     {
         _silverbackLogger.LogPartitionRevoked(new TopicPartitionOffset("test", 2, 42), _consumer);

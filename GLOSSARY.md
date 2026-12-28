@@ -65,9 +65,14 @@ _Avoid_: Partition channel
 
 **Channel incarnation**:
 One life of a channel. It decides and carries out the outcome of each of its consumer transactions; the incarnations of a channel never
-overlap. It is live while it reads, ending once a rollback, stop, seek, revocation, lost connection or disposal stops its reading, and
-dead once all its consumer transactions are completed and all its work has finished.
+overlap. It is live while it reads, ending once a rollback, stop, seek, revocation, loss of the partition, lost connection or disposal
+stops its reading, and dead once all its consumer transactions are completed and all its work has finished.
 _Avoid_: Outcome owner, generation
+
+**Lost partition**:
+A Kafka partition taken away from the consumer without a revocation, e.g. after a session timeout. Another consumer may already own it, so
+the processing in progress isn't waited for and its offsets aren't committed or stored anymore.
+_Avoid_: Revoked partition
 
 **Delivery**:
 One broker message received by a channel incarnation. Each chunk is its own delivery, and a message replayed or redelivered is a new

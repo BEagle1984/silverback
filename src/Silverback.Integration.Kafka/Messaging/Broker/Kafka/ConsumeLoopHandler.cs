@@ -177,13 +177,13 @@ internal sealed class ConsumeLoopHandler : IDisposable
 
             _consumer.DispatchPolledResult(consumeResult);
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException ex) when (IsStopping(processingToken, cancellationToken))
         {
             _logger.LogConsumingCanceled(_consumer, ex);
         }
         catch (Exception ex)
         {
-            HandleFailure(ex, processingToken, cancellationToken);
+            _consumer.HandleFailure(ex, processingToken);
             return false;
         }
 
@@ -210,7 +210,7 @@ internal sealed class ConsumeLoopHandler : IDisposable
                 return true;
             }
 
-            HandleFailure(ex, processingToken, cancellationToken);
+            _consumer.HandleFailure(ex, processingToken);
             return false;
         }
     }
@@ -250,21 +250,5 @@ internal sealed class ConsumeLoopHandler : IDisposable
         _consumer.RequestHandler.RequestReconnect(processingToken);
 
         return false;
-    }
-
-    private void HandleFailure(Exception ex, CancellationToken processingToken, CancellationToken cancellationToken)
-    {
-        if (_consumer.Configuration.EnableAutoRecovery)
-        {
-            _logger.LogKafkaExceptionAutoRecovery(_consumer, ex);
-            _consumer.RequestHandler.RequestReconnect(processingToken);
-            return;
-        }
-
-        _logger.LogKafkaExceptionNoAutoRecovery(_consumer, ex);
-
-        // The exceptions thrown while stopping can be caused by the stop itself
-        if (!IsStopping(processingToken, cancellationToken))
-            _consumer.RequestHandler.RequestStop(null, processingToken);
     }
 }

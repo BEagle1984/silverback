@@ -168,13 +168,8 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
             return;
         }
 
-        bool semaphoreWaited = false;
-
-        if (_channels.Count > _consumer.Configuration.MaxDegreeOfParallelism)
-        {
-            await _messagesLimiterSemaphoreSlim.WaitAsync(channel.ReadCancellationToken).ConfigureAwait(false);
-            semaphoreWaited = true;
-        }
+        // Even if there are fewer channels than slots: other partitions can be assigned while the message is being processed
+        await _messagesLimiterSemaphoreSlim.WaitAsync(channel.ReadCancellationToken).ConfigureAwait(false);
 
         try
         {
@@ -190,8 +185,7 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
         }
         finally
         {
-            if (semaphoreWaited)
-                _messagesLimiterSemaphoreSlim.Release();
+            _messagesLimiterSemaphoreSlim.Release();
         }
 
         await OnRecordReadAsync(channel, consumeResult.TopicPartition, consumeResult.Offset).ConfigureAwait(false);

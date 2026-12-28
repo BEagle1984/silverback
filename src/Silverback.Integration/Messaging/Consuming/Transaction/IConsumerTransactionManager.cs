@@ -45,8 +45,8 @@ public interface IConsumerTransactionManager
     ///     <para>
     ///         It's fired right before the consumer is committed (after <see cref="Aborting" /> and before <see cref="Aborted" />) and
     ///         only if the commit actually happens. The commit is deferred, and the event isn't fired, when other sequences are pending
-    ///         or still being processed, or when the consumer is stopping or, with Kafka, the partition was sought, is being revoked or its
-    ///         messages are being rolled back. With MQTT, the commit of a sequence (e.g. a batch) or of an incomplete chunked
+    ///         or still being processed, or when the consumer is stopping or, with Kafka, the partition was sought or lost, is being revoked or
+    ///         its messages are being rolled back. With MQTT, the commit of a sequence (e.g. a batch) or of an incomplete chunked
     ///         message is never deferred, and the one of a complete chunked message only when the consumer is stopping.
     ///         <see cref="Committing" /> and <see cref="Committed" /> aren't fired in this case.
     ///     </para>

@@ -1039,7 +1039,7 @@ public partial class KafkaConsumerTests
         PartitionChannel channel = harness.GetChannel(0);
 
         // The client dropped the whole assignment because a rebalance callback failed: the partition wasn't revoked
-        harness.Consumer.ResetAssignment([]);
+        harness.Consumer.TryHandleRebalanceFailure(new InvalidOperationException("test")).ShouldBeFalse();
         await harness.Consumer.RollbackAsync(harness.Handled.Single());
         channel.IsEnding.ShouldBeTrue();
         gate.Release.TrySetResult(true);
@@ -1050,6 +1050,7 @@ public partial class KafkaConsumerTests
         harness.Pauses.ShouldBeEmpty();
         harness.Seeks.ShouldBeEmpty();
 
+        harness.Consumer.ResetAssignment([]); // By the reconnection
         await harness.PollAsync(() =>
         {
             harness.AssignOffsets([ToOffset(0, 0)]);

@@ -31,6 +31,12 @@ internal sealed class PartitionChannel : ConsumerChannel<ConsumeResult<byte[]?, 
     public bool IsEnding => IsReadCanceled;
 
     /// <summary>
+    ///     Gets the partitions that the consumer lost, instead of having them revoked, since the channel was started. Their messages read by
+    ///     the channel must be neither committed nor rolled back anymore, not even if the partitions are assigned again.
+    /// </summary>
+    public HashSet<TopicPartition> LostPartitions { get; } = [];
+
+    /// <summary>
     ///     Gets a value indicating whether the channel was ended by a stop and nothing is being processed anymore. Its restart can still be
     ///     loading the stored offsets, which aren't needed after a stop.
     /// </summary>

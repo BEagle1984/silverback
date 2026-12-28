@@ -46,8 +46,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
     private readonly System.Threading.Lock _assignmentLock = new(); // serializes partition state transitions and updates to the commit counter
 
-    // Not the opposite of the assigned ones: a failed rebalance callback empties the assignment, while the messages of the partitions that
-    // weren't revoked can still be committed and rolled back
+    // Not the opposite of the assigned ones: with the eager protocol, a failed rebalance callback empties the assignment, while the messages of
+    // the partitions that weren't revoked can still be committed and rolled back
     private readonly HashSet<TopicPartition> _revokedPartitions = [];
 
     // The partitions assigned to the native consumer, remembered from the rebalance callbacks (or from the connection, if static) also
@@ -77,6 +77,10 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // The partitions sought via Seek, until a channel starts from the new position, which is tracked already. Until then what's left of the
     // previous channel can still be committed, but moves neither the position nor the restart.
     private readonly HashSet<TopicPartition> _soughtPartitions = [];
+
+    // Whether the client must reconnect before the assignment is read. Guarded by the assignment lock. The request alone isn't
+    // enough: a stop supersedes it, and the consumer can then be started again with the same connection.
+    private bool _mustReconnect;
 
     private Task _channelsStopping = Task.CompletedTask;
 
@@ -270,8 +274,26 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     internal static long? GetLastCommittedOffset(KafkaOffset? rollbackOffset) =>
         rollbackOffset is { IsSpecial: false } ? rollbackOffset.Offset.Value - 1 : null;
 
+    // Adds the partitions to the ones to catch up with, before the callbacks of the user are invoked and also if they are read only after the
+    // next start or reconnection: without them, the consumer could be caught up with the others, and disconnect. With the eager protocol there
+    // are no others, and the callbacks can still change the partitions: they are added once the assignment is accepted.
+    internal void OnPartitionsAssigning(IReadOnlyCollection<TopicPartition> topicPartitions)
+    {
+        if (IsCooperative)
+            _catchUp.AddPartitions(topicPartitions);
+    }
+
     internal IReadOnlyCollection<TopicPartitionOffset> OnPartitionsAssigned(IReadOnlyCollection<TopicPartitionOffset> topicPartitionOffsets)
     {
+        // The processing of the lost messages can still complete a store that began before the loss: the reconnection waits for it, and the
+        // assignment that follows reads the store. The store isn't read before, since that could wait for the transaction of the subscriber.
+        // Until then the assignment is accepted without being tracked, and its records are dropped.
+        if (RequireReconnectIfLost(topicPartitionOffsets, out CancellationToken processingToken))
+        {
+            RequestHandler.RequestReconnect(processingToken);
+            return topicPartitionOffsets;
+        }
+
         // The assignment is never rejected: Confluent.Kafka requires the cooperative one to be returned unchanged, and a rejected
         // eager one would remain unconsumed until the next rebalance. The disconnect revokes it right away, unless it fails and leaves
         // the client connected: the next start then reads the whole assignment.
@@ -291,13 +313,14 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
                 _offsets.TrackAssignedOffset(topicPartitionOffset);
             }
 
+            TopicPartition[] partitions = [.. topicPartitionOffsets.Select(offset => offset.TopicPartition)];
+
+            // Also without a current start: a channel that restarts can read them before the next start does
+            _catchUp.AddPartitions(partitions);
+
             // Accepted without being read: the next start reads the whole assignment
             if (!TryGetStartToken(out _))
                 return topicPartitionOffsets;
-
-            TopicPartition[] partitions = [.. topicPartitionOffsets.Select(offset => offset.TopicPartition)];
-
-            NotifyIfCaughtUp(_catchUp.AddPartitions(partitions));
 
             // The native pause survives the revocation and the new assignment of a partition (with both the eager and the
             // cooperative assignors): resume the partitions paused by a channel that ended meanwhile (or at their end while catching up),
@@ -316,30 +339,12 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     internal void OnPartitionsRevoked(IReadOnlyList<TopicPartitionOffset> topicPartitionOffsets)
     {
         HashSet<TopicPartition> revokedPartitions = [.. topicPartitionOffsets.Select(offset => offset.TopicPartition)];
-        PartitionChannel[] channels;
+        IReadOnlyCollection<PartitionChannel> channels;
 
         lock (_assignmentLock)
         {
-            channels = [.. revokedPartitions.Select(_channelsManager.GetChannel).OfType<PartitionChannel>().Distinct()];
-            PartitionChannel[] liveChannels = [.. channels.Where(channel => !channel.IsEnding)];
-
-            // Before pausing the retained partitions and releasing the lock, for a cancellation caused by the revocation to never be handled as
-            // a failure of the processing
-            liveChannels.ForEach(CancelChannelCore);
-
-            ForgetRevokedPartitionsCore(revokedPartitions);
-
-            foreach (TopicPartition partition in revokedPartitions)
-            {
-                _revokedPartitions.Add(partition);
-                ForgetCommitsCore(partition);
-            }
-
-            // The partitions that aren't revoked but share the channel, whose records are consumed again
-            liveChannels.ForEach(PauseForRestartCore);
-
-            // The revocation of a stopping consumer (e.g. disconnecting) doesn't make it caught up
-            NotifyIfCaughtUp(_catchUp.RemovePartitions(revokedPartitions, IsStartedAndNotStopping()));
+            _revokedPartitions.UnionWith(revokedPartitions);
+            channels = EndReleasedChannelsCore(revokedPartitions);
         }
 
         RevertConnectedStatus();
@@ -371,11 +376,53 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     }
 
     /// <summary>
+    ///     Handles the partitions that were lost instead of being revoked (e.g. after a session timeout). Another consumer might be processing
+    ///     them already: nothing is waited for or committed, and the messages still being processed can't be committed or stored anymore, not
+    ///     even if the partitions are assigned again.
+    /// </summary>
+    /// <param name="topicPartitionOffsets">
+    ///     The lost partitions.
+    /// </param>
+    internal void OnPartitionsLost(IReadOnlyList<TopicPartitionOffset> topicPartitionOffsets)
+    {
+        HashSet<TopicPartition> lostPartitions = [.. topicPartitionOffsets.Select(offset => offset.TopicPartition)];
+        IReadOnlyCollection<PartitionChannel> channels;
+
+        lock (_assignmentLock)
+        {
+            // The eager protocol loses every partition, including the ones that a callback added to the assignment, which aren't listed. The
+            // cooperative one can lose only some, e.g. when their topic is deleted.
+            if (!IsCooperative)
+                lostPartitions.UnionWith(_assignedPartitions);
+
+            foreach (TopicPartition partition in lostPartitions)
+            {
+                _channelsManager.GetChannel(partition)?.LostPartitions.Add(partition);
+                _restartOffsets.Remove(partition);
+            }
+
+            channels = EndReleasedChannelsCore(lostPartitions);
+
+            // Not left to their restart, which might still be loading the stored offsets
+            foreach (PartitionChannel channel in channels.Where(channel => channel.Incarnation!.Dead.IsCompleted))
+            {
+                if (GetAssignedPartitionsCore(channel.TopicPartition).Count == 0)
+                    _channelsManager.Unregister(channel);
+            }
+        }
+
+        RevertConnectedStatus();
+
+        // For the partitions to be read again sooner, if they are assigned again. Only after the reading was canceled, not to process another
+        // message once the delays are interrupted.
+        channels.ForEach(channel => channel.Incarnation!.CancelDelays());
+    }
+
+    /// <summary>
     ///     Replaces the remembered assignment with the one of the native consumer, when it changes without a rebalance callback.
     /// </summary>
     /// <remarks>
-    ///     Called when a native consumer is statically assigned, when it's released, and when a rebalance callback fails, since
-    ///     Confluent.Kafka then drops the whole assignment. The partitions aren't read until the next start.
+    ///     Called when a native consumer is statically assigned and when it's released. The partitions aren't read until the next start.
     /// </remarks>
     /// <param name="partitions">
     ///     The partitions assigned statically, if any.
@@ -386,7 +433,75 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         {
             _assignedPartitions.Clear();
             _assignedPartitions.UnionWith(partitions);
+            _mustReconnect = false;
         }
+    }
+
+    /// <summary>
+    ///     Handles the failure of a rebalance callback: the client must reconnect, now or at the next start, to get the partitions assigned
+    ///     again. The partitions being assigned aren't read before that.
+    /// </summary>
+    /// <remarks>
+    ///     If the callback throws, Confluent.Kafka drops the whole assignment without revoking it. That's not acceptable with a cooperative
+    ///     rebalance: librdkafka still has partitions to be revoked, but it can't subtract them from an empty assignment, and closing the
+    ///     consumer might never return.
+    /// </remarks>
+    /// <param name="exception">
+    ///     The exception thrown by the callback.
+    /// </param>
+    /// <returns>
+    ///     <c>true</c> if the failure was handled and the callback must accept the rebalance, or <c>false</c> if it must throw the exception,
+    ///     which is then handled by the consume loop.
+    /// </returns>
+    internal bool TryHandleRebalanceFailure(Exception exception)
+    {
+        CancellationToken processingToken;
+
+        lock (_assignmentLock)
+        {
+            _mustReconnect = true;
+
+            if (!IsCooperative)
+            {
+                _assignedPartitions.Clear();
+                return false;
+            }
+
+            if (!TryGetStartToken(out processingToken))
+            {
+                // Expected while stopping, like the failure of a poll. The reconnection is left to the next start.
+                _logger.LogConsumingCanceled(this, exception);
+                return true;
+            }
+        }
+
+        HandleFailure(exception, processingToken);
+        return true;
+    }
+
+    /// <summary>
+    ///     Requests a reconnection after a failure that prevents the consumer from polling, or a stop if the auto recovery is disabled.
+    /// </summary>
+    /// <param name="exception">
+    ///     The exception.
+    /// </param>
+    /// <param name="processingToken">
+    ///     The processing token of the start that failed.
+    /// </param>
+    internal void HandleFailure(Exception exception, CancellationToken processingToken)
+    {
+        if (Configuration.EnableAutoRecovery)
+        {
+            _logger.LogKafkaExceptionAutoRecovery(this, exception);
+            RequestHandler.RequestReconnect(processingToken);
+            return;
+        }
+
+        _logger.LogKafkaExceptionNoAutoRecovery(this, exception);
+
+        // The exceptions thrown while stopping can be caused by the stop itself
+        if (!processingToken.IsCancellationRequested)
+            RequestHandler.RequestStop(null, processingToken);
     }
 
     /// <summary>
@@ -398,33 +513,21 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     /// </remarks>
     internal void StartReadingAssignment()
     {
+        CancellationToken processingToken;
+
         lock (_assignmentLock)
         {
-            if (!TryGetStartToken(out _))
+            if (!TryGetStartToken(out processingToken))
                 return;
 
-            _revokedPartitions.ExceptWith(_assignedPartitions);
-
-            // The dynamic assignment is received by the poll, after the start
-            if (_assignedPartitions.Count > 0 || Configuration.IsStaticAssignment)
-                NotifyIfCaughtUp(_catchUp.AddPartitions(_assignedPartitions));
-
-            if (_assignedPartitions.Count > 0)
-                SetConnectedStatus();
-
-            foreach (TopicPartition partition in _assignedPartitions)
+            if (!_mustReconnect)
             {
-                // The end of the partition might have been discarded by the stop: it's reported again only after a seek. The special offsets
-                // aren't sought, since they would be looked up again, skipping the records produced in the meantime. The offsets passed to
-                // Seek are left to the start of the channel.
-                if (!_soughtPartitions.Contains(partition) && _offsets.GetNotPolledOffset(partition) is { } assignedOffset)
-                {
-                    SeekCore(assignedOffset.AsTopicPartitionOffset());
-                }
+                StartReadingAssignmentCore();
+                return;
             }
-
-            StartMissingChannelsCore(_assignedPartitions);
         }
+
+        RequestHandler.RequestReconnect(processingToken);
     }
 
     /// <summary>
@@ -510,9 +613,10 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     ///     Used by the client side offset store, to store the same offsets that the consumer commits. The only exception are the offsets
     ///     of the messages processed while their partition is being revoked (see <see cref="KafkaOffsetStoreScope.StoreOffsetsAsync" />):
     ///     the consumer doesn't commit them, but they're stored atomically with the changes done by the subscribers, so that the next
-    ///     owner of the partition doesn't process them again. No offset is stored, nor committed, while a rolled back channel is about to be
-    ///     restarted. If the consumer is stopped instead, only the ones preceding the rolled back offset are: the stored offset must not skip
-    ///     the rolled back messages, which are consumed again by the next start.
+    ///     owner of the partition doesn't process them again. The offsets of the messages read before losing their partition are never
+    ///     stored, since its next owner might have stored later ones already. No offset is stored, nor committed, while a rolled back channel
+    ///     is about to be restarted. If the consumer is stopped instead, only the ones preceding the rolled back offset are: the stored
+    ///     offset must not skip the rolled back messages, which are consumed again by the next start.
     /// </remarks>
     /// <param name="offsets">
     ///     The offsets to be stored.
@@ -530,8 +634,37 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             return
             [
                 .. offsets.Where(offset => IsCommittableOffsetCore(offset) ||
-                                           includeRevokedPartitions && !IsNotRevoked(offset.TopicPartition))
+                                           includeRevokedPartitions && !IsNotRevoked(offset.TopicPartition) && !IsLostCore(offset))
             ];
+        }
+    }
+
+    /// <summary>
+    ///     Returns the metadata needed to send the specified offsets to a transaction.
+    /// </summary>
+    /// <param name="offsets">
+    ///     The offsets to be sent.
+    /// </param>
+    /// <returns>
+    ///     The metadata of the membership that the offsets belong to.
+    /// </returns>
+    /// <exception cref="InvalidOperationException">
+    ///     The partition of any of the offsets was lost.
+    /// </exception>
+    internal IConsumerGroupMetadata GetTransactionMetadata(IReadOnlyCollection<KafkaOffset> offsets)
+    {
+        // In a single section: the metadata read after a loss can already be the one of a new membership, and the broker would accept the
+        // offsets. If the partitions are lost afterwards, it refuses the outdated metadata.
+        lock (_assignmentLock)
+        {
+            if (offsets.FirstOrDefault(IsLostCore) is { } lostOffset)
+            {
+                throw new InvalidOperationException(
+                    $"The transaction can't be committed because the partition {lostOffset.TopicPartition} was lost while its messages " +
+                    "were being processed.");
+            }
+
+            return Client.GetConsumerGroupMetadata();
         }
     }
 
@@ -654,7 +787,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         lock (_assignmentLock)
         {
-            if (_assignedPartitions.Count > 0)
+            if (_assignedPartitions.Count > 0 && !_mustReconnect)
                 SetConnectedStatus();
         }
 
@@ -1068,6 +1201,78 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         NotifyIfCaughtUp(notification);
     }
 
+    // Requires a reconnection if the messages that any of the assigned partitions had before being lost might still be being processed, and
+    // storing their offsets. Returns whether a reconnection is required, also by a previous failure. A dead channel can still be registered
+    // while its restart loads the stored offsets.
+    private bool RequireReconnectIfLost(IReadOnlyCollection<TopicPartitionOffset> assignedOffsets, out CancellationToken processingToken)
+    {
+        lock (_assignmentLock)
+        {
+            TryGetStartToken(out processingToken);
+
+            if (Configuration.ClientSideOffsetStore != null &&
+                assignedOffsets.Any(offset =>
+                    _channelsManager.GetChannel(offset.TopicPartition) is { Incarnation.Dead.IsCompleted: false } channel &&
+                    channel.LostPartitions.Contains(offset.TopicPartition)))
+            {
+                _mustReconnect = true;
+            }
+
+            return _mustReconnect;
+        }
+    }
+
+    // Must be called while holding the assignment lock. Ends the channels of the revoked or lost partitions, and returns them together with
+    // the ones that were ending already.
+    private PartitionChannel[] EndReleasedChannelsCore(HashSet<TopicPartition> releasedPartitions)
+    {
+        PartitionChannel[] channels = [.. releasedPartitions.Select(_channelsManager.GetChannel).OfType<PartitionChannel>().Distinct()];
+        PartitionChannel[] liveChannels = [.. channels.Where(channel => !channel.IsEnding)];
+
+        // Before pausing the retained partitions and releasing the lock, for a cancellation caused by the release to never be handled as
+        // a failure of the processing
+        liveChannels.ForEach(CancelChannelCore);
+
+        ForgetReleasedPartitionsCore(releasedPartitions);
+        releasedPartitions.ForEach(ForgetCommitsCore);
+
+        // The partitions that aren't released but share the channel, whose records are consumed again
+        liveChannels.ForEach(PauseForRestartCore);
+
+        // A consumer that is stopping (e.g. disconnecting) or must reconnect doesn't necessarily read the partitions left: neither the release
+        // nor the messages completed afterward make it caught up
+        if (_mustReconnect || !TryGetStartToken(out _))
+            _catchUp.Suspend();
+
+        NotifyIfCaughtUp(_catchUp.RetainPartitions(_assignedPartitions));
+
+        return channels;
+    }
+
+    // Must be called while holding the assignment lock
+    private void StartReadingAssignmentCore()
+    {
+        _revokedPartitions.ExceptWith(_assignedPartitions);
+
+        NotifyIfCaughtUp(_catchUp.StartReading(_assignedPartitions));
+
+        if (_assignedPartitions.Count > 0)
+            SetConnectedStatus();
+
+        foreach (TopicPartition partition in _assignedPartitions)
+        {
+            // The end of the partition might have been discarded by the stop: it's reported again only after a seek. The special offsets
+            // aren't sought, since they would be looked up again, skipping the records produced in the meantime. The offsets passed to
+            // Seek are left to the start of the channel.
+            if (!_soughtPartitions.Contains(partition) && _offsets.GetNotPolledOffset(partition) is { } assignedOffset)
+            {
+                SeekCore(assignedOffset.AsTopicPartitionOffset());
+            }
+        }
+
+        StartMissingChannelsCore(_assignedPartitions);
+    }
+
     // Must be called while holding the assignment lock. The channels that are still ending are left to their restart.
     private void StartMissingChannelsCore(IEnumerable<TopicPartition> topicPartitions)
     {
@@ -1163,6 +1368,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         if (Configuration.ProcessPartitionsIndependently &&
             endedChannel is { RolledBackOffsets: { } rolledBackOffsets } &&
+            !endedChannel.LostPartitions.Contains(topicPartition) &&
             rolledBackOffsets.TryGetValue(topicPartition, out Offset rolledBackOffset))
         {
             return new TopicPartitionOffset(topicPartition, rolledBackOffset);
@@ -1457,9 +1663,17 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     }
 
     // Must be called while holding the assignment lock. Returns the channel that the message belongs to, or null if the message is outdated: its
-    // partition was revoked or its channel was replaced.
+    // partition was revoked or lost, or its channel was replaced.
     private PartitionChannel? GetOwnerChannelCore(KafkaOffset offset) =>
-        IsNotRevoked(offset.TopicPartition) && _channelsManager.GetChannel(offset.TopicPartition) is { } channel &&
+        IsNotRevoked(offset.TopicPartition) && !IsLostCore(offset) ? GetSourceChannelCore(offset) : null;
+
+    // Must be called while holding the assignment lock. Whether the partition was lost since the message was read, even if it was assigned
+    // again in the meantime. The channel stays registered until the processing of its messages is completed.
+    private bool IsLostCore(KafkaOffset offset) => GetSourceChannelCore(offset)?.LostPartitions.Contains(offset.TopicPartition) == true;
+
+    // Must be called while holding the assignment lock. Returns the channel that the message was read by, or null if it was replaced.
+    private PartitionChannel? GetSourceChannelCore(KafkaOffset offset) =>
+        _channelsManager.GetChannel(offset.TopicPartition) is { } channel &&
         (!offset.HasSourceChannel || offset.BelongsToChannel(channel.InstanceId))
             ? channel
             : null;
@@ -1560,12 +1774,12 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         _offsets.GetRollbackOffset(topicPartition) is not { IsSpecial: false };
 
     // Must be called while holding the assignment lock
-    private void ForgetRevokedPartitionsCore(HashSet<TopicPartition> revokedPartitions)
+    private void ForgetReleasedPartitionsCore(HashSet<TopicPartition> releasedPartitions)
     {
         // With the eager protocol the native consumer unassigns every partition, including the ones that a callback added to the
         // assignment, which aren't listed
         if (IsCooperative)
-            _assignedPartitions.ExceptWith(revokedPartitions);
+            _assignedPartitions.ExceptWith(releasedPartitions);
         else
             _assignedPartitions.Clear();
     }
