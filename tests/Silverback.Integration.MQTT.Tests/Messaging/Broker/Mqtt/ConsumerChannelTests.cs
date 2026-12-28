@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -422,6 +423,49 @@ public class ConsumerChannelTests
 
         channel.BeginAcknowledgment(messages[chunkIndex]).ShouldBeFalse();
         messages.ShouldAllBe(message => !message.IsAcknowledging && message.IsReplayPending);
+    }
+
+    [Fact]
+    public async Task GetReplayedDeliveries_ShouldReturnReadMessagesReplayedByPrepareReplay()
+    {
+        using ConsumerChannel channel = CreateStartedChannel();
+        ConsumedApplicationMessage[] messages = await WriteMessagesAsync(channel, 6);
+
+        foreach (ConsumedApplicationMessage message in await ReadMessagesAsync(channel, 5))
+        {
+            message.Delivery = new Delivery(new BrokerMessage(new MqttMessageIdentifier("client1", message.Id)));
+        }
+
+        Acknowledge(channel, messages[0]);
+        channel.BeginAcknowledgment(messages[1]).ShouldBeTrue();
+        channel.BeginAcknowledgment(messages[2]).ShouldBeTrue();
+        channel.FailAcknowledgment(messages[2], new InvalidOperationException("test"));
+        channel.MarkForReplay([messages[3]]);
+
+        IReadOnlyCollection<Delivery> replayedDeliveries = channel.GetReplayedDeliveries();
+
+        // The last message is still in the buffer
+        replayedDeliveries.ShouldBe([messages[3].Delivery!, messages[4].Delivery!]);
+
+        StartAgain(channel);
+
+        messages.Where(message => message.IsReplayPending && message.Delivery != null)
+            .Select(message => message.Delivery)
+            .ShouldBe(replayedDeliveries);
+    }
+
+    [Fact]
+    public async Task GetReplayedDeliveries_ShouldReturnNothing_WhenChannelIsReset()
+    {
+        using ConsumerChannel channel = CreateStartedChannel();
+        ConsumedApplicationMessage message = await WriteMessageAsync(channel, 1);
+        await ReadNextAsync(channel);
+        message.Delivery = new Delivery(new BrokerMessage(new MqttMessageIdentifier("client1", message.Id)));
+        channel.GetReplayedDeliveries().ShouldBe([message.Delivery]);
+
+        channel.Reset();
+
+        channel.GetReplayedDeliveries().ShouldBeEmpty();
     }
 
     [Fact]

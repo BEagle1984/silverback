@@ -13,6 +13,8 @@ internal sealed class ConsumedApplicationMessage
 {
     private readonly MqttApplicationMessageReceivedEventArgs _eventArgs;
 
+    private int _acknowledgmentsCount;
+
     public ConsumedApplicationMessage(MqttApplicationMessageReceivedEventArgs eventArgs, ConsumerChannel channel, long position)
     {
         _eventArgs = eventArgs;
@@ -85,6 +87,20 @@ internal sealed class ConsumedApplicationMessage
     ///     or discarded. Guarded by the messages lock.
     /// </summary>
     public LinkedListNode<ConsumedApplicationMessage>? PendingNode { get; set; }
+
+    /// <summary>
+    ///     Gets or sets the delivery tracked by the <see cref="DeliveryLedger" /> of the incarnation that read the message last, i.e. a new
+    ///     one each time that the message is replayed. The ledger must not reference this instance, since it can outlive the acknowledgment.
+    /// </summary>
+    public Delivery? Delivery { get; set; }
+
+    /// <summary>
+    ///     Records that the message is about to be acknowledged. Used only to check that it's acknowledged once.
+    /// </summary>
+    /// <returns>
+    ///     <c>true</c> if it's the first acknowledgment, otherwise <c>false</c>.
+    /// </returns>
+    public bool TryRecordAcknowledgment() => Interlocked.Increment(ref _acknowledgmentsCount) == 1;
 
     public Task AcknowledgeAsync(CancellationToken cancellationToken) => _eventArgs.AcknowledgeAsync(cancellationToken);
 

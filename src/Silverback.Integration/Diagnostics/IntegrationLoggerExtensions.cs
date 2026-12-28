@@ -1115,8 +1115,9 @@ internal static partial class IntegrationLoggerExtensions
 
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when the internal check of the consumed messages fails,
-    ///     because an offset is stored past a message that isn't completely processed yet, or because a message was processed without being
-    ///     committed, skipped or rolled back. The check only logs and doesn't affect the consumer.
+    ///     because an offset is stored past a message that isn't completely processed yet, because a message is acknowledged before being
+    ///     completely processed or more than once, or because a message was processed without being committed, skipped or rolled back, or
+    ///     wouldn't be processed again after a rollback or stop. The check only logs and doesn't affect the consumer.
     /// </summary>
     [LoggerMessage(
         1998,

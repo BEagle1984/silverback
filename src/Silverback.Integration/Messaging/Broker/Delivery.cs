@@ -7,7 +7,7 @@ namespace Silverback.Messaging.Broker;
 ///     A <see cref="BrokerMessage" /> read by a channel incarnation. A message that is read again is a new delivery.
 /// </summary>
 /// <remarks>
-///     Guarded by the gate of the <see cref="DeliveryLedger" />.
+///     Changed only by the <see cref="DeliveryLedger" />, while holding its gate.
 /// </remarks>
 internal sealed class Delivery
 {
@@ -22,4 +22,9 @@ internal sealed class Delivery
     ///     Gets or sets the transaction that decides the outcome of the delivery, or <c>null</c> if it didn't join any yet.
     /// </summary>
     public DeliveryTransaction? Transaction { get; set; }
+
+    /// <summary>
+    ///     Gets or sets a value indicating whether the delivery was committed or skipped. It's never reset.
+    /// </summary>
+    public bool IsResolved { get; set; }
 }

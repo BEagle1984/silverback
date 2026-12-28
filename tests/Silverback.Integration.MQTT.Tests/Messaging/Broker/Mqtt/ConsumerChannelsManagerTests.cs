@@ -471,6 +471,179 @@ public class ConsumerChannelsManagerTests
     }
 
     [Fact]
+    public async Task Read_ShouldLogFailedCheckForEachMessage_WhenManyAreAcknowledgedWithoutOutcome()
+    {
+        await using ConsumerHarness harness = new();
+
+        // Not committed by the behavior, but by the reader, which knows nothing about them
+        harness.Behavior.OnProcessing = (_, _, _) => Task.FromResult(false);
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await harness.DeliverAsync(1);
+        await harness.WaitUntilAcknowledgedAsync(2);
+
+        harness.Logger.GetMessages(IntegrationLogEvents.DeliveryCheckFailed.EventId.Id)
+            .Count(message => message.Contains("without being resolved.", StringComparison.Ordinal))
+            .ShouldBe(2);
+
+        // There can be any number of them: the ledger keeps only the first one
+        harness.Channels.Single().Incarnation.ShouldNotBeNull().Ledger.GetUnexplained().Count.ShouldBe(1);
+    }
+
+    // The outcome belongs to the previous incarnation
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing")]
+    public async Task Read_ShouldLogFailedCheck_WhenMessageResolvedBeforeReplayIsAcknowledgedWithoutOutcome()
+    {
+        await using ConsumerHarness harness = new();
+        string messageId = "";
+        harness.Behavior.OnProcessing = async (context, _, attempt) =>
+        {
+            IBrokerMessageIdentifier identifier = context.Envelope.BrokerMessageIdentifier;
+
+            if (attempt > 0)
+                return true;
+
+            messageId = harness.GetConsumedMessage(identifier).Id;
+            context.Incarnation.Ledger.Leave(identifier, DeliveryOutcome.Committed);
+            await context.Consumer.RollbackAsync(identifier);
+
+            return false;
+        };
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await harness.WaitUntilAcknowledgedAsync(1);
+
+        harness.Behavior.Processed.ShouldBe([0, 0]);
+        harness.Logger.GetMessages(IntegrationLogEvents.DeliveryCheckFailed.EventId.Id).ShouldHaveSingleItem().ShouldContain(
+            $"The message {messageId} is being acknowledged by {harness.Consumer.DisplayName} without being resolved.");
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing")]
+    public async Task Read_ShouldLogFailedCheck_WhenUnresolvedMessageIsLost()
+    {
+        await using ConsumerHarness harness = new();
+        TaskCompletionSource processed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        string messageId = "";
+        harness.Behavior.OnProcessing = (context, _, _) =>
+        {
+            IBrokerMessageIdentifier identifier = context.Envelope.BrokerMessageIdentifier;
+            messageId = identifier.ToVerboseLogString();
+            context.Incarnation.Ledger.Leave(identifier, DeliveryOutcome.RolledBack);
+
+            // Removed from the messages to be replayed, but not acknowledged
+            ConsumedApplicationMessage message = harness.GetConsumedMessage(identifier);
+            message.Channel.Acknowledged(message);
+            context.BufferedChunk = new BufferedChunk();
+            processed.TrySetResult();
+
+            return Task.FromResult(false);
+        };
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await processed.Task.WaitAsync(Timeout);
+
+        (await StopAndGetFailedChecksAsync(harness, isFailureExpected: true)).ShouldHaveSingleItem().ShouldContain(
+            $"The message {messageId}, and maybe others after it, is unresolved but isn't processed again by " +
+            $"{harness.Consumer.DisplayName}.");
+        harness.Acknowledged.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Read_ShouldLogFailedCheck_WhenMessageIsProcessedWithoutOutcome()
+    {
+        await using ConsumerHarness harness = new();
+        string messageId = "";
+        harness.Behavior.OnProcessing = (context, number, _) =>
+        {
+            if (number == 0)
+                messageId = context.Envelope.BrokerMessageIdentifier.ToVerboseLogString();
+
+            // Left unacknowledged by the reader
+            context.BufferedChunk = new BufferedChunk();
+
+            return Task.FromResult(false);
+        };
+        await harness.ConnectAsync();
+
+        // The second message is read only once the reader is done with the first one, which otherwise could be released by the stop
+        await harness.DeliverAsync(0);
+        await harness.DeliverAsync(1);
+        await AsyncTestingUtil.WaitAsync(() => harness.Behavior.Processed.Count == 2, Timeout);
+
+        (await StopAndGetFailedChecksAsync(harness, isFailureExpected: true)).ShouldHaveSingleItem().ShouldContain(
+            $"The message {messageId}, and maybe others after it, was processed by {harness.Consumer.DisplayName} without an outcome.");
+        harness.Acknowledged.ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Read_ShouldNotLogFailedCheck_WhenMessageIsReleasedByStop(bool isThrowing)
+    {
+        await using ConsumerHarness harness = new();
+        TaskCompletionSource processing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<bool> released = harness.CreateGate();
+        harness.Behavior.OnProcessing = async (context, _, attempt) =>
+        {
+            if (attempt > 0)
+            {
+                context.Incarnation.Ledger.Leave(context.Envelope.BrokerMessageIdentifier, DeliveryOutcome.Committed);
+
+                return true;
+            }
+
+            processing.TrySetResult();
+            await released.Task.WaitAsync(Timeout);
+
+            if (isThrowing)
+                throw new OperationCanceledException();
+
+            context.BufferedChunk = new BufferedChunk();
+
+            return false;
+        };
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await processing.Task.WaitAsync(Timeout);
+        ChannelIncarnation incarnation = harness.Channels.Single().Incarnation.ShouldNotBeNull();
+
+        await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+        released.TrySetResult(true);
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await incarnation.Dead.WaitAsync(Timeout);
+
+        // Unresolved, but consumed again
+        incarnation.Ledger.GetUnresolved().Count.ShouldBe(1);
+        incarnation.Ledger.GetUnexplained().ShouldBeEmpty();
+
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        await harness.WaitUntilAcknowledgedAsync(1);
+
+        harness.Behavior.Processed.ShouldBe([0, 0]);
+        (await StopAndGetFailedChecksAsync(harness)).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Read_ShouldLeaveMessageUnresolvedButExplained_WhenProcessingFails()
+    {
+        await using ConsumerHarness harness = new();
+        harness.Behavior.OnProcessing = (_, _, _) => throw new InvalidOperationException("test");
+        await harness.ConnectAsync();
+        ChannelIncarnation incarnation = harness.Channels.Single().Incarnation.ShouldNotBeNull();
+
+        await harness.DeliverAsync(0);
+        await incarnation.Dead.WaitAsync(Timeout);
+
+        incarnation.Ledger.GetUnresolved().Count.ShouldBe(1);
+        incarnation.Ledger.GetUnexplained().ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task Read_ShouldLogFatalError_WhenAcknowledgmentAfterStartedSequenceFails()
     {
         await using ConsumerHarness harness = new(qualityOfServiceLevel: MqttQualityOfServiceLevel.ExactlyOnce);
@@ -2057,6 +2230,17 @@ public class ConsumerChannelsManagerTests
         return sequence;
     }
 
+    // The checks of the ended incarnation are logged after it's reported as dead, while a stop doesn't wait for them
+    private static async Task<IReadOnlyList<string>> StopAndGetFailedChecksAsync(ConsumerHarness harness, bool isFailureExpected = false)
+    {
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await AsyncTestingUtil.WaitAsync(
+            () => harness.Logger.Count(IntegrationLogEvents.DeliveryCheckFailed.EventId.Id) > 0,
+            isFailureExpected ? Timeout : TimeSpan.FromMilliseconds(200));
+
+        return harness.Logger.GetMessages(IntegrationLogEvents.DeliveryCheckFailed.EventId.Id);
+    }
+
     private static T GetFieldValue<T>(object target, Type type, string fieldName)
     {
         FieldInfo? field = type.GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
@@ -2487,6 +2671,9 @@ public class ConsumerChannelsManagerTests
             _records.Count(record => record.Message.StartsWith(messageStart, StringComparison.Ordinal));
 
         public int Count(int eventId) => _records.Count(record => record.EventId == eventId);
+
+        public IReadOnlyList<string> GetMessages(int eventId) =>
+            [.. _records.Where(record => record.EventId == eventId).Select(record => record.Message)];
 
         public Task<LogRecord> WaitForAsync(Func<LogRecord, bool> predicate)
         {
