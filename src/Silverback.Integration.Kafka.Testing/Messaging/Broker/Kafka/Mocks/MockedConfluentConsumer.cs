@@ -1048,11 +1048,14 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         }
     }
 
+    // Like in librdkafka, the first commit occurs once the first interval elapsed
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Ensures retry in next iteration")]
     private async Task AutoCommitAsync()
     {
         while (!IsDisposed)
         {
+            await Task.Delay(_autoCommitIntervalMs).ConfigureAwait(false);
+
             try
             {
                 CommitCore(true);
@@ -1061,8 +1064,6 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
             {
                 // Ignore
             }
-
-            await Task.Delay(_autoCommitIntervalMs).ConfigureAwait(false);
         }
     }
 

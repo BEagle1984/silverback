@@ -504,6 +504,7 @@ public partial class MockedConsumerGroupTests
         MockedKafkaOptions options = new()
         {
             DefaultPartitionsCount = 1,
+            OverriddenAutoCommitIntervalMs = 3_600_000,
             PartitionsAssignmentDelay = TimeSpan.Zero
         };
         InMemoryTopicCollection topics = new(options, TimeProvider.System);
@@ -513,8 +514,7 @@ public partial class MockedConsumerGroupTests
             {
                 BootstrapServers = BootstrapServers,
                 GroupId = "group",
-                EnableAutoCommit = true,
-                AutoCommitIntervalMs = 3_600_000
+                EnableAutoCommit = true
             },
             topics,
             group,
