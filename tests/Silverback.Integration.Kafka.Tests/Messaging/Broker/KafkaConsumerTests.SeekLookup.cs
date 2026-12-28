@@ -1096,37 +1096,64 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldHaveSingleItem().ShouldStartWith(RestartFailedLog);
     }
 
-    // The client doesn't accept any call once it started disconnecting, e.g. because the application is shutting down
+    // The position would be lost with the connection, without notice
     [Theory]
-    [InlineData(End, false)]
-    [InlineData(Beginning, false)]
-    [InlineData(Beginning, true)]
-    public async Task Seek_ShouldNotUseClient_WhenItStartsDisconnectingBeforeRunningPollReturns(long offset, bool isEndOfPartition)
+    [InlineData(0)]
+    [InlineData(1)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The action is executed before the harness is disposed")]
+    public async Task Seek_ShouldThrow_WhenClientIsDisconnecting(int partition)
     {
         await using LifecycleHarness harness = new();
         await harness.StartAsync(0);
+        harness.Status = ClientStatus.Disconnecting;
+
+        Action act = () => harness.Consumer.Seek(ToOffset(partition, End));
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The consumer is not connected.");
+        harness.Seeks.ShouldBeEmpty();
+        harness.GetChannel(0).IsEnding.ShouldBeFalse();
+    }
+
+    // The client starts disconnecting before the running poll returns, but a Disconnecting handler fails and the connection survives
+    [Theory]
+    [InlineData(End, false, new[] { "Seek" }, new[] { 20L, 21L })]
+    [InlineData(End, true, new[] { "Seek" }, new[] { 21L })]
+    [InlineData(Beginning, false, new[] { "Seek", "Seek" }, new[] { 21L })]
+    [InlineData(Beginning, true, new[] { "Seek" }, new[] { 21L })]
+    public async Task StartAgain_ShouldContinueFromSoughtPosition_WhenDisconnectStartedDuringPollFailed(
+        long offset,
+        bool isReturnedBeforeSeek,
+        string[] expectedNativeCalls,
+        long[] expectedHandledOffsets)
+    {
+        await using LifecycleHarness harness = new();
+        await harness.StartAsync(0);
+        ConsumeResult<byte[]?, byte[]?> polledResult = CreatePolledResult(0, 20);
+
+        if (isReturnedBeforeSeek)
+            harness.Positions.ReturnBeforeSeek(polledResult);
 
         await harness.PollAsync(() =>
         {
             harness.Seek(ToOffset(0, offset));
-            harness.Status = ClientStatus.Disconnecting;
-            harness.Client.ClearReceivedCalls();
+            BeginDisconnect(harness);
 
-            return CreatePolledResult(0, 20, isEndOfPartition);
+            return polledResult;
         });
-        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(PolledMessageDroppedLog));
+        await StartAgainAfterFailedDisconnectAsync(harness);
 
-        GetNativeCalls(harness).ShouldBeEmpty();
-        harness.Client.DidNotReceiveWithAnyArgs().GetPosition(null!);
-        harness.Handled.ShouldBeEmpty();
+        GetNativeCalls(harness).ShouldBe(expectedNativeCalls);
+
+        await ProcessRecordAsync(harness, 0, 21);
+
+        harness.Handled.Select(handledOffset => handledOffset.Offset.Value).ShouldBe(expectedHandledOffsets);
         harness.Errors.ShouldBeEmpty();
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
-    public async Task Seek_ShouldNotUseClient_WhenItStartsDisconnectingWhileRecordIsHeld(bool isEndOfPartition)
+    public async Task StartAgain_ShouldFetchResultPolledAfterHeldRecordAgain_WhenDisconnectStartedDuringPollFailed(bool isEndOfPartition)
     {
         await using LifecycleHarness harness = new();
         Gate processing = HoldFirstDelivery(harness, 0, 0);
@@ -1142,16 +1169,34 @@ public partial class KafkaConsumerTests
         });
         await harness.PollAsync(() =>
         {
-            harness.Status = ClientStatus.Disconnecting;
-            harness.Client.ClearReceivedCalls();
+            BeginDisconnect(harness);
 
             return CreatePolledResult(0, 21, isEndOfPartition);
         });
-        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(PolledMessageDroppedLog));
-
-        GetNativeCalls(harness).ShouldBeEmpty();
-        harness.Errors.ShouldBeEmpty();
         processing.Release.TrySetResult(true);
+        await StartAgainAfterFailedDisconnectAsync(harness);
+        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
+
+        harness.Seeks.ShouldBe([ToOffset(0, End), ToOffset(0, 21)]);
+        harness.Paused.ShouldBeEmpty();
+
+        await ProcessRecordAsync(harness, 0, 21);
+
+        harness.Handled.Select(handledOffset => handledOffset.Offset.Value).ShouldBe([0L, 20L, 21L]);
+        harness.Errors.ShouldBeEmpty();
+    }
+
+    private static void BeginDisconnect(LifecycleHarness harness)
+    {
+        harness.Status = ClientStatus.Disconnecting;
+        harness.Consumer.StopAsync(false).AsTask().Wait(Timeout).ShouldBeTrue();
+    }
+
+    private static async Task StartAgainAfterFailedDisconnectAsync(LifecycleHarness harness)
+    {
+        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
+        harness.Status = ClientStatus.Initialized;
+        await harness.StartAgainAsync();
     }
 
     // The partition is sought while the poll that returns the result is running

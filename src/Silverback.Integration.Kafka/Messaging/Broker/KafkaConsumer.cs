@@ -226,6 +226,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         lock (_assignmentLock)
         {
+            ThrowIfNotConnected();
+
             // Not assigned yet, or being revoked: there's no channel to be restarted
             if (!_assignedPartitions.Contains(topicPartition))
             {
@@ -1114,10 +1116,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // The client returned a record, so the lookup is completed and the partition can be paused and sought.
     private void FetchAgainAfterHeldRecordCore(ConsumeResult<byte[]?, byte[]?> consumeResult, ConsumeResult<byte[]?, byte[]?> heldRecord)
     {
-        // The client is being disconnected and can't be used anymore: the position is lost with it
-        if (Client.Status != ClientStatus.Initialized)
-            return;
-
         if (GetLiveChannelCore(consumeResult.TopicPartition) == null)
             PauseCore([consumeResult.TopicPartition]);
 
@@ -1137,10 +1135,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         TopicPartitionOffset soughtOffset,
         bool isFirstAttempt)
     {
-        // The client is being disconnected and can't be used anymore: the position is lost with it
-        if (Client.Status != ClientStatus.Initialized)
-            return false;
-
         TopicPartition topicPartition = consumeResult.TopicPartition;
         bool isBeginning = soughtOffset.Offset == Offset.Beginning ||
                            soughtOffset.Offset == Offset.Unset && Configuration.AutoOffsetReset == AutoOffsetReset.Earliest;
