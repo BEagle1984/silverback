@@ -2055,23 +2055,44 @@ public class MockedConfluentConsumerTests
             true,
             autoCommitIntervalMs: configuredIntervalMs,
             options: options);
-        TaskCompletionSource firstCommit = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource secondCommit = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        consumer.OffsetsCommittedHandler = (_, committedOffsets) =>
-        {
-            if (committedOffsets.Offsets.Any(offset => offset.Offset == 1))
-                firstCommit.TrySetResult();
-
-            if (committedOffsets.Offsets.Any(offset => offset.Offset == 2))
-                secondCommit.TrySetResult();
-        };
+        TaskCompletionSource committed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.OffsetsCommittedHandler = (_, _) => committed.TrySetResult();
 
         consumer.StoreOffset(new TopicPartitionOffset(Partition0, 1));
-        await firstCommit.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        // The first commit might be the one at startup, the second one requires an interval to elapse
-        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 2));
-        await Should.NotThrowAsync(secondCommit.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+        // Less than the default interval of the client
+        await Should.NotThrowAsync(committed.Task.WaitAsync(TimeSpan.FromSeconds(3)));
+    }
+
+    [Fact]
+    public async Task AutoCommit_ShouldNotCommitBeforeFirstIntervalElapses()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new();
+        MockedKafkaOptions options = new()
+        {
+            OverriddenAutoCommitIntervalMs = 3_600_000,
+            PartitionsAssignmentDelay = TimeSpan.Zero
+        };
+        List<MockedConfluentConsumer> consumers = [];
+
+        try
+        {
+            // Many consumers, since a commit at startup would include the offset only if it ran after the offset is stored
+            for (int i = 0; i < 100; i++)
+            {
+                MockedConfluentConsumer consumer = GetConsumer(consumerGroup, true, options: options);
+                consumers.Add(consumer);
+                consumer.StoreOffset(new TopicPartitionOffset(Partition0, 1));
+            }
+
+            await Task.Delay(100);
+
+            consumerGroup.Commits.ShouldBeEmpty();
+        }
+        finally
+        {
+            consumers.ForEach(consumer => consumer.Dispose());
+        }
     }
 
     [Fact]
