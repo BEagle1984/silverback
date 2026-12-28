@@ -20,8 +20,6 @@ internal sealed class ConsumeLoopHandler : IDisposable
 
     private readonly System.Threading.Lock _lock = new(); // serializes the loop start and stop
 
-    private CancellationTokenSource _cancellationTokenSource = new();
-
     private TaskCompletionSource<bool>? _consumeTaskCompletionSource;
 
     private DateTime _lastSuccessfulConsume = DateTime.UtcNow;
@@ -46,7 +44,6 @@ internal sealed class ConsumeLoopHandler : IDisposable
 
         Task previousLoop;
         TaskCompletionSource<bool> taskCompletionSource = new();
-        CancellationToken cancellationToken;
         CancellationToken processingToken = _consumer.RequestHandler.ProcessingToken;
 
         lock (_lock)
@@ -56,14 +53,9 @@ internal sealed class ConsumeLoopHandler : IDisposable
 
             IsConsuming = true;
 
-            // The canceled source is disposed by the stop that canceled it, since its callbacks may still be running
-            if (_cancellationTokenSource.IsCancellationRequested)
-                _cancellationTokenSource = new CancellationTokenSource();
-
             // A previous loop may still be inside Consume after a non-blocking stop, so the new loop must wait for it to exit
             previousLoop = Stopping;
             _consumeTaskCompletionSource = taskCompletionSource;
-            cancellationToken = _cancellationTokenSource.Token;
         }
 
         // The loop outlives the caller, which may be processing a message (even of another consumer): it must not inherit its async
@@ -71,7 +63,7 @@ internal sealed class ConsumeLoopHandler : IDisposable
         using (ExecutionContext.SuppressFlow())
         {
             Task.Factory.StartNew(
-                    () => ConsumeUntilStopped(previousLoop, taskCompletionSource, processingToken, cancellationToken),
+                    () => ConsumeUntilStopped(previousLoop, taskCompletionSource, processingToken),
                     CancellationToken.None,
                     TaskCreationOptions.LongRunning,
                     TaskScheduler.Default)
@@ -79,39 +71,31 @@ internal sealed class ConsumeLoopHandler : IDisposable
         }
     }
 
-    public async Task StopAsync()
+    /// <summary>
+    ///     Stops the loop, canceling the processing token of the consumer. A later start creates a new loop, even if this one didn't exit yet.
+    /// </summary>
+    /// <returns>
+    ///     A <see cref="Task" /> that completes when the loop exits.
+    /// </returns>
+    public Task StopAsync()
     {
-        Check.ThrowObjectDisposedIf(_isDisposed, this);
-
-        CancellationTokenSource? canceledTokenSource = null;
-        Task cancellation = Task.CompletedTask;
+        bool wasConsuming;
         Task stopping;
 
         lock (_lock)
         {
             stopping = Stopping;
-
-            // Flag the loop as stopped as soon as it is canceled, without waiting for the cancellation callbacks: a start following a
-            // non-blocking stop must create a new loop
-            if (IsConsuming)
-            {
-                IsConsuming = false;
-                canceledTokenSource = _cancellationTokenSource;
-                cancellation = canceledTokenSource.CancelAsync();
-            }
+            wasConsuming = IsConsuming;
+            IsConsuming = false;
         }
 
-        if (canceledTokenSource != null)
-        {
+        if (wasConsuming)
             _logger.LogConsumeLoopHandlerStopping(_consumer, Id);
 
-            await cancellation.ConfigureAwait(false);
-            canceledTokenSource.Dispose();
+        // Even if the caller cancels it as well: a loop started while the consumer is being disposed would never exit
+        _consumer.CancelProcessingToken();
 
-            _logger.LogConsumeLoopHandlerAwaitingStoppingToken(_consumer, Id);
-        }
-
-        await stopping.ConfigureAwait(false);
+        return stopping;
     }
 
     public void Dispose()
@@ -122,23 +106,16 @@ internal sealed class ConsumeLoopHandler : IDisposable
         _logger.LogConsumeLoopHandlerDisposing(_consumer, Id);
 
         StopAsync().SafeWait();
-        _cancellationTokenSource.Dispose();
 
         _logger.LogConsumeLoopHandlerDisposed(_consumer, Id);
 
         _isDisposed = true;
     }
 
-    // The processing token is canceled as soon as a stop or a reconnection is requested, when the client can't be polled anymore, while the
-    // loop is canceled later
-    private static bool IsStopping(CancellationToken processingToken, CancellationToken cancellationToken) =>
-        processingToken.IsCancellationRequested || cancellationToken.IsCancellationRequested;
-
     private void ConsumeUntilStopped(
         Task previousLoop,
         TaskCompletionSource<bool> taskCompletionSource,
-        CancellationToken processingToken,
-        CancellationToken cancellationToken)
+        CancellationToken processingToken)
     {
         // Wait synchronously to keep polling on this long-running thread; the Confluent consumer must not be polled concurrently
         if (!previousLoop.IsCompleted)
@@ -149,11 +126,11 @@ internal sealed class ConsumeLoopHandler : IDisposable
         // Reset the last successful consume time to avoid false stall detection
         _lastSuccessfulConsume = DateTime.UtcNow;
 
-        bool continueConsuming = StartReadingAssignment(processingToken, cancellationToken);
+        bool continueConsuming = StartReadingAssignment(processingToken);
 
-        while (continueConsuming && !IsStopping(processingToken, cancellationToken))
+        while (continueConsuming && !processingToken.IsCancellationRequested)
         {
-            continueConsuming = ConsumeOnce(processingToken, cancellationToken);
+            continueConsuming = ConsumeOnce(processingToken);
         }
 
         _logger.LogConsumeLoopStopped(_consumer, Id, taskCompletionSource.Task.Id);
@@ -162,12 +139,11 @@ internal sealed class ConsumeLoopHandler : IDisposable
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    private bool ConsumeOnce(CancellationToken processingToken, CancellationToken cancellationToken)
+    private bool ConsumeOnce(CancellationToken processingToken)
     {
         try
         {
-            ConsumeResult<byte[]?, byte[]?>? consumeResult =
-                _consumer.PrepareToPoll() ?? Consume(_consumer.Client, processingToken, cancellationToken);
+            ConsumeResult<byte[]?, byte[]?>? consumeResult = _consumer.PrepareToPoll() ?? Consume(_consumer.Client, processingToken);
 
             if (consumeResult == null)
                 return CheckConsumerStall(processingToken);
@@ -177,7 +153,7 @@ internal sealed class ConsumeLoopHandler : IDisposable
 
             _consumer.DispatchPolledResult(consumeResult);
         }
-        catch (OperationCanceledException ex) when (IsStopping(processingToken, cancellationToken))
+        catch (OperationCanceledException ex) when (processingToken.IsCancellationRequested)
         {
             _logger.LogConsumingCanceled(_consumer, ex);
         }
@@ -191,9 +167,9 @@ internal sealed class ConsumeLoopHandler : IDisposable
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    private bool StartReadingAssignment(CancellationToken processingToken, CancellationToken cancellationToken)
+    private bool StartReadingAssignment(CancellationToken processingToken)
     {
-        if (IsStopping(processingToken, cancellationToken))
+        if (processingToken.IsCancellationRequested)
             return true;
 
         try
@@ -204,7 +180,7 @@ internal sealed class ConsumeLoopHandler : IDisposable
         catch (Exception ex)
         {
             // Handled like a failing poll
-            if (IsStopping(processingToken, cancellationToken))
+            if (processingToken.IsCancellationRequested)
             {
                 _logger.LogConsumingCanceled(_consumer, ex);
                 return true;
@@ -216,10 +192,7 @@ internal sealed class ConsumeLoopHandler : IDisposable
     }
 
     [SuppressMessage("Performance", "CA1848:Use the LoggerMessage delegates", Justification = "Temporary tracing")]
-    private ConsumeResult<byte[]?, byte[]?>? Consume(
-        IConfluentConsumerWrapper client,
-        CancellationToken processingToken,
-        CancellationToken cancellationToken)
+    private ConsumeResult<byte[]?, byte[]?>? Consume(IConfluentConsumerWrapper client, CancellationToken processingToken)
     {
         try
         {
@@ -233,7 +206,6 @@ internal sealed class ConsumeLoopHandler : IDisposable
         {
             // Ignore exceptions if the client is being disconnected
             processingToken.ThrowIfCancellationRequested();
-            cancellationToken.ThrowIfCancellationRequested();
             throw;
         }
     }

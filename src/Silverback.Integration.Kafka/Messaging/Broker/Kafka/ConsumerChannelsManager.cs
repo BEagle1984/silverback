@@ -141,8 +141,6 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
 
     protected override async Task ReadChannelOnceAsync(PartitionChannel channel)
     {
-        channel.ReadCancellationToken.ThrowIfCancellationRequested();
-
         ConsumeResult<byte[]?, byte[]?> consumeResult = await channel.ReadAsync().ConfigureAwait(false);
 
         // Like the buffered records, the record taken by a stopping reader is consumed again after the seek performed by a

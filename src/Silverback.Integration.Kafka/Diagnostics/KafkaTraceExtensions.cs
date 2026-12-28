@@ -14,9 +14,6 @@ internal static partial class KafkaTraceExtensions
     public static void LogConsumeLoopHandlerStopping(this ISilverbackLogger logger, IConsumer consumer, string instanceId) =>
         ConsumeLoopHandlerStopping(logger.InnerLogger, instanceId, consumer.DisplayName);
 
-    public static void LogConsumeLoopHandlerAwaitingStoppingToken(this ISilverbackLogger logger, IConsumer consumer, string instanceId) =>
-        ConsumeLoopHandlerAwaitingStoppingToken(logger.InnerLogger, instanceId, consumer.DisplayName);
-
     public static void LogConsumeLoopHandlerDisposing(this ISilverbackLogger logger, IConsumer consumer, string instanceId) =>
         ConsumeLoopHandlerDisposing(logger.InnerLogger, instanceId, consumer.DisplayName);
 
@@ -80,13 +77,6 @@ internal static partial class KafkaTraceExtensions
         "Stopping ConsumeLoopHandler | InstanceId: {InstanceId} | ConsumerName: {ConsumerName}",
         EventName = "Silverback.Integration.Kafka_Tracing_ConsumeLoopHandlerStopping")]
     private static partial void ConsumeLoopHandlerStopping(ILogger logger, string instanceId, string consumerName);
-
-    [LoggerMessage(
-        IntegrationLogEvents.TracingEventId,
-        LogLevel.Trace,
-        "Stopping ConsumeLoopHandler, awaiting stopping token | InstanceId: {InstanceId} | ConsumerName: {ConsumerName}",
-        EventName = "Silverback.Integration.Kafka_Tracing_ConsumeLoopHandlerAwaitingStoppingToken")]
-    private static partial void ConsumeLoopHandlerAwaitingStoppingToken(ILogger logger, string instanceId, string consumerName);
 
     [LoggerMessage(
         IntegrationLogEvents.TracingEventId,

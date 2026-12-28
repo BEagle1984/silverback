@@ -123,17 +123,17 @@ public partial class KafkaConsumerTests
         await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
         await PollHarness.WaitUntilAsync(() => harness.GetChannel(0) == null);
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
-        Task secondStop = consumeLoopHandler.StopAsync();
+        await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
 
         releasePoll.Set();
-        await Task.WhenAll(heldPoll, secondStop).WaitAsync(Timeout);
+        await Task.WhenAll(heldPoll, consumeLoopHandler.Stopping).WaitAsync(Timeout);
 
         harness.GetChannel(0).ShouldBeNull();
         harness.Seeks.ShouldBeEmpty();
         harness.Logs.Count(log => log.StartsWith("Consume loop stopped", StringComparison.Ordinal)).ShouldBe(2);
 
         // A loop that isn't stopped in the meantime seeks back to the uncommitted record before its first poll
-        consumeLoopHandler.Start();
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
         await harness.PollAsync(() => null);
 
         harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0)]);

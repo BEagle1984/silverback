@@ -272,7 +272,7 @@ public partial class ConsumerTests
 
             return Task.CompletedTask;
         });
-        await WaitUntilAsync(() => !incarnation.HasPendingTasks);
+        await incarnation.Dead.WaitAsync(Timeout);
         consumer.DrainGate = releaseDrain.Task;
         releaseWork.SetResult();
         await WaitUntilAsync(() => consumer.DrainCalls == 1);
@@ -306,7 +306,7 @@ public partial class ConsumerTests
 
                 return Task.CompletedTask;
             });
-        await WaitUntilAsync(() => !incarnation.HasPendingTasks);
+        await incarnation.Dead.WaitAsync(Timeout);
         consumer.StartGate = releaseStart.Task;
         releaseWork.SetResult();
         await WaitUntilAsync(() => consumer.StartCalls == 2);
@@ -383,9 +383,10 @@ public partial class ConsumerTests
 
             return Task.CompletedTask;
         });
-        await WaitUntilAsync(() => !incarnation.HasPendingTasks);
+        await incarnation.Dead.WaitAsync(Timeout);
         await consumer.StopAsync().AsTask().WaitAsync(Timeout);
         await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        reconnected.IsCompleted.ShouldBeFalse();
         releaseWork.SetResult();
 
         await work.WaitAsync(Timeout);

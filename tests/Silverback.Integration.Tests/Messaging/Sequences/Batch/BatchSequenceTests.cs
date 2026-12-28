@@ -153,8 +153,9 @@ public class BatchSequenceTests
 
         await batch.AddAsync(context.Envelope, false).WaitAsync(Timeout);
 
-        // The timer would be tracked before the add returns
-        context.Incarnation.HasPendingTasks.ShouldBeFalse();
+        // The timer would be tracked before the add returns, and still be pending once this task is completed
+        await context.Incarnation.RunAsync(() => Task.CompletedTask).WaitAsync(Timeout);
+        await context.Incarnation.Dead.WaitAsync(Timeout);
         batch.IsPending.ShouldBeTrue();
     }
 

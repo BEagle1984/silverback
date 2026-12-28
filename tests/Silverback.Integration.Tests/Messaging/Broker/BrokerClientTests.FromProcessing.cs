@@ -198,8 +198,7 @@ public partial class BrokerClientTests
 
             return Task.CompletedTask;
         });
-        await AsyncTestingUtil.WaitAsync(() => !harness.Incarnation.HasPendingTasks, Timeout);
-        harness.Incarnation.HasPendingTasks.ShouldBeFalse();
+        await harness.Incarnation.Dead.WaitAsync(Timeout);
 
         releaseWork.SetResult();
         await work.WaitAsync(Timeout);
@@ -232,8 +231,7 @@ public partial class BrokerClientTests
             });
             await disconnectCalled.Task;
         });
-        await AsyncTestingUtil.WaitAsync(() => !harness.Incarnation.HasPendingTasks, Timeout);
-        harness.Incarnation.HasPendingTasks.ShouldBeFalse();
+        await harness.Incarnation.Dead.WaitAsync(Timeout);
 
         releaseWork.SetResult();
         await work.WaitAsync(Timeout);

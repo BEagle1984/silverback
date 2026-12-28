@@ -69,7 +69,7 @@ internal sealed class ConsumedApplicationMessage
 
     /// <summary>
     ///     Gets or sets the chunks of the same message, in the order they were received, which are committed or rolled back together. It
-    ///     contains only this message until its chunks are grouped (see <see cref="ConsumerChannel.SetChunks" />). Guarded by the channel
+    ///     contains only this message until its chunks are grouped (see <see cref="ConsumerChannel.SetChunks" />). Guarded by the messages
     ///     lock.
     /// </summary>
     public IReadOnlyList<ConsumedApplicationMessage> Chunks { get; set; }

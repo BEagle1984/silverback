@@ -765,7 +765,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
             cancellationTokenSource.Token).AsTask().WaitAsync(Timeout);
 
         // The awaiter of the sequence is running in the background
-        context.Incarnation.HasPendingTasks.ShouldBeTrue();
+        context.Incarnation.Dead.IsCompleted.ShouldBeFalse();
 
         // The subscriber fails while no message is being added (e.g., after the batch was completed by its max wait time), or the sequence
         // is aborted by an error while the subscriber returns (e.g., when the max wait time elapses, see BatchSequence): the stop error
@@ -828,7 +828,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
             CancellationToken.None).AsTask().WaitAsync(Timeout);
 
         await aborting.Task.WaitAsync(Timeout);
-        context.Incarnation.HasPendingTasks.ShouldBeTrue();
+        context.Incarnation.Dead.IsCompleted.ShouldBeFalse();
 
         releaseAbort.SetResult(true);
         await WaitPendingTasksAsync(context);

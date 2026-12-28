@@ -900,7 +900,7 @@ public class PublisherConsumerBehaviorTests
         await behavior.HandleAsync(context, (_, _) => default, CancellationToken.None).AsTask().WaitAsync(Timeout);
 
         // The subscriber and the task closing the sequence once processed
-        context.Incarnation.HasPendingTasks.ShouldBeTrue();
+        context.Incarnation.Dead.IsCompleted.ShouldBeFalse();
 
         // The subscriber fails while waiting for the next message: no pipeline rethrows the error, which is handled by the abort,
         // applying the error policies to the message that started the sequence and stopping the consumer

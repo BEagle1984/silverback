@@ -1065,7 +1065,7 @@ public partial class KafkaConsumerTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Start_ShouldResumeConsumeLoop_WhenNonBlockingStopIsStillCancelingWrite(bool independent)
+    public async Task Start_ShouldResumeConsumeLoop_WhenNonBlockingStopIsCancelingWrite(bool independent)
     {
         await using PollHarness harness = new(independent, backpressure: 1);
         await harness.StartAsync(0);
@@ -1083,19 +1083,8 @@ public partial class KafkaConsumerTests
 
         barrier.IsCompleted.ShouldBeFalse();
 
-        // The cancellation callbacks are still running when the consumer is restarted
-        TaskCompletionSource<bool> releaseCancellation = NewSignal();
-        harness.HoldConsumeLoopCancellation(releaseCancellation.Task);
-
-        try
-        {
-            await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
-            await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
-        }
-        finally
-        {
-            releaseCancellation.TrySetResult(true);
-        }
+        await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
 
         // A new loop polls once the stopping one exited, and the record whose processing was canceled is sought
         await barrier;
@@ -2551,19 +2540,6 @@ public partial class KafkaConsumerTests
             ((ConsumeLoopHandler)typeof(KafkaConsumer)
                 .GetField("_consumeLoopHandler", BindingFlags.Instance | BindingFlags.NonPublic)!
                 .GetValue(Consumer)!).StopAsync();
-
-        // Keeps the cancellation of the current consume loop pending, as if its callbacks were still running
-        public void HoldConsumeLoopCancellation(Task release)
-        {
-            ConsumeLoopHandler consumeLoopHandler = (ConsumeLoopHandler)typeof(KafkaConsumer)
-                .GetField("_consumeLoopHandler", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .GetValue(Consumer)!;
-            CancellationTokenSource cancellationTokenSource = (CancellationTokenSource)typeof(ConsumeLoopHandler)
-                .GetField("_cancellationTokenSource", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .GetValue(consumeLoopHandler)!;
-
-            cancellationTokenSource.Token.Register(() => release.Wait(Timeout));
-        }
 
         public Task PollAsync(Func<ConsumeResult<byte[]?, byte[]?>?> poll)
         {
