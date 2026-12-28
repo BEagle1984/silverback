@@ -175,7 +175,7 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
 
     public void Seek(TopicPartitionOffset topicPartitionOffset)
     {
-        if (Status != ClientStatus.Initialized)
+        if (Status is not (ClientStatus.Initialized or ClientStatus.Disconnecting))
             throw new InvalidOperationException(NotConnectedMessage);
 
         lock (_confluentConsumerLock)
@@ -186,7 +186,7 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
 
     public void Pause(IEnumerable<TopicPartition> partitions)
     {
-        if (Status != ClientStatus.Initialized)
+        if (Status is not (ClientStatus.Initialized or ClientStatus.Disconnecting))
             throw new InvalidOperationException(NotConnectedMessage);
 
         lock (_confluentConsumerLock)
@@ -220,7 +220,7 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
 
     public Offset GetPosition(TopicPartition topicPartition)
     {
-        if (Status != ClientStatus.Initialized)
+        if (Status is not (ClientStatus.Initialized or ClientStatus.Disconnecting))
             throw new InvalidOperationException(NotConnectedMessage);
 
         lock (_confluentConsumerLock)

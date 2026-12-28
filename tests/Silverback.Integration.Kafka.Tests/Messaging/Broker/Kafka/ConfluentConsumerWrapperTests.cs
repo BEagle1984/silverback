@@ -1203,6 +1203,34 @@ public class ConfluentConsumerWrapperTests
         consumer.GetPosition(topicPartition).ShouldBe(new Offset(42));
     }
 
+    // The consume loop, which is awaited before closing the client, can still have to handle the last polled record
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handler runs before the consumer is disposed")]
+    public async Task DisconnectAsync_ShouldLetHandlersUsePositionAndSeekAndPause()
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
+        TopicPartition topicPartition = new("topic", 0);
+        TopicPartition[] partitions = [topicPartition];
+        TopicPartitionOffset offset = new("topic", 0, 42);
+        _confluentConsumer.Position(topicPartition).Returns(new Offset(42));
+        Offset position = Offset.Unset;
+
+        consumer.Disconnecting.AddHandler(_ =>
+        {
+            position = consumer.GetPosition(topicPartition);
+            consumer.Pause(partitions);
+            consumer.Seek(offset);
+
+            return ValueTask.CompletedTask;
+        });
+
+        await consumer.DisconnectAsync();
+
+        position.ShouldBe(new Offset(42));
+        _confluentConsumer.Received(1).Pause(partitions);
+        _confluentConsumer.Received(1).Seek(offset);
+    }
+
     [Fact]
     public async Task DisconnectAsync_ShouldPollWithPollingTimeout_WhenShorterThanLeaveGroupPollTimeout()
     {
