@@ -33,6 +33,11 @@ public sealed class TestApplicationHost : IDisposable
     public IServiceProvider ServiceProvider =>
         _applicationFactory?.Services ?? throw new InvalidOperationException();
 
+    /// <summary>
+    ///     Gets the collector of the failed internal checks, which fail the test (see <see cref="E2ETests" />).
+    /// </summary>
+    public DeliveryChecksCollector DeliveryChecks { get; } = new();
+
     public HttpClient HttpClient => _httpClient ?? throw new InvalidOperationException();
 
     public ValueTask ConfigureServicesAndRunAsync(
@@ -68,6 +73,9 @@ public sealed class TestApplicationHost : IDisposable
             .WithWebHostBuilder(builder => builder
                 .ConfigureServices(services =>
                 {
+                    // Before the other provider, which could delay the event past the end of the test
+                    services.AddLogging(configure => configure.AddProvider(DeliveryChecks));
+
                     if (_testOutputHelper != null)
                     {
                         services.AddLogging(configure =>

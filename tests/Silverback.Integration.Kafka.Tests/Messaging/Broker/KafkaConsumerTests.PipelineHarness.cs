@@ -357,6 +357,7 @@ public partial class KafkaConsumerTests
 
             if (_uncommitted.ContainsKey(key))
             {
+                context.ReportOutcome(DeliveryOutcome.Skipped);
                 context.Dispose();
                 Handled.Enqueue(key);
 

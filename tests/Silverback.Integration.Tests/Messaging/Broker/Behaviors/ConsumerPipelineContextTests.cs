@@ -387,6 +387,15 @@ public class ConsumerPipelineContextTests
         context.GetRollbackIdentifiers().Contains(new TestOffset("test", "1")).ShouldBe(isExpected);
     }
 
+    [Fact]
+    public void Clone_ShouldShareDeliveryTransaction()
+    {
+        ConsumerPipelineContext context = CreateContext();
+
+        context.Clone(Substitute.For<IInboundEnvelope>()).DeliveryTransaction.ShouldBeSameAs(context.DeliveryTransaction);
+        CreateContext().DeliveryTransaction.ShouldNotBeSameAs(context.DeliveryTransaction);
+    }
+
     private static CumulativeChunkAssemblingConsumer CreateCumulativeConsumer() =>
         RequestHandlingConsumer.CreateSubstitute<CumulativeChunkAssemblingConsumer>();
 

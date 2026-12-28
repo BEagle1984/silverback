@@ -274,6 +274,10 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
         _logger.LogConsumerTransactionCommitting(_context.Envelope);
 
         await Committing.InvokeAsync(_context).ConfigureAwait(false);
+
+        // Before committing the consumer, which checks that the committed messages were reported
+        _context.ReportOutcome(DeliveryOutcome.Committed);
+
         await _context.Consumer.CommitAsync(_context.GetCommitIdentifiers()).ConfigureAwait(false);
 
         lock (_syncLock)
@@ -324,13 +328,19 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
             {
                 await Skipping.InvokeAsync(_context).ConfigureAwait(false);
 
+                _context.ReportOutcome(DeliveryOutcome.Skipped);
+
                 await _context.Consumer.CommitAsync(_context.GetCommitIdentifiers()).ConfigureAwait(false);
             }
-            else if (IsStoppingOrEnding())
+            else
             {
+                // Also when the consumer is stopping: the commit of another message that is still being processed can cover it
+                _context.ReportOutcome(DeliveryOutcome.Skipped);
+
                 // Only when the message is certainly consumed again because of the stop or the ending: while another sequence is just
                 // pending, each retry of a later message would otherwise repeat all the retries of the skipped ones
-                (_context.Consumer as IConsumerRequestHandler)?.ResetFailedAttempts(_context.Envelope.BrokerMessageIdentifier);
+                if (IsStoppingOrEnding())
+                    (_context.Consumer as IConsumerRequestHandler)?.ResetFailedAttempts(_context.Envelope.BrokerMessageIdentifier);
             }
         }
         else
@@ -347,6 +357,8 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
 
     private ValueTask RollbackConsumerAsync(bool stopConsuming)
     {
+        _context.ReportOutcome(stopConsuming ? DeliveryOutcome.Stopped : DeliveryOutcome.RolledBack);
+
         if (stopConsuming)
             RequestConsumerStop();
 

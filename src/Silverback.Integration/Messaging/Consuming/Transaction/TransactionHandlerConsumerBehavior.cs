@@ -115,6 +115,8 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
     {
         if (CanCommit(context))
             await context.TransactionManager.CommitAsync().ConfigureAwait(false);
+        else
+            context.ReportOutcome(DeliveryOutcome.Skipped);
 
         context.Dispose();
     }

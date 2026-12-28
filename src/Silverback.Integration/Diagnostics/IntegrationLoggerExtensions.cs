@@ -464,6 +464,9 @@ internal static partial class IntegrationLoggerExtensions
     public static void LogEndpointBuilderError(this ISilverbackLogger logger, string? endpointName, Exception exception) =>
         EndpointBuilderError(logger.InnerLogger, endpointName, exception);
 
+    public static void LogDeliveryCheckFailed(this ISilverbackLogger logger, string failure) =>
+        DeliveryCheckFailed(logger.InnerLogger, failure);
+
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when a consumed message is being processed.
     /// </summary>
@@ -1109,4 +1112,16 @@ internal static partial class IntegrationLoggerExtensions
         "Failed to configure endpoint {EndpointName}",
         EventName = "Silverback.Integration_EndpointBuilderError")]
     private static partial void EndpointBuilderError(ILogger logger, string? endpointName, Exception exception);
+
+    /// <summary>
+    ///     Gets the <see cref="LogEvent" /> representing the log that is written when the internal check of the consumed messages fails,
+    ///     because an offset is stored past a message that isn't completely processed yet, or because a message was processed without being
+    ///     committed, skipped or rolled back. The check only logs and doesn't affect the consumer.
+    /// </summary>
+    [LoggerMessage(
+        1998,
+        LogLevel.Error,
+        "Internal check failed: {Failure}",
+        EventName = "Silverback.Integration_DeliveryCheckFailed")]
+    private static partial void DeliveryCheckFailed(ILogger logger, string failure);
 }

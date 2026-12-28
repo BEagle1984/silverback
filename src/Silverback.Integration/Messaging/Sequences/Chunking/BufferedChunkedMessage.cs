@@ -130,7 +130,11 @@ internal sealed class BufferedChunkedMessage
     /// <param name="brokerMessageIdentifier">
     ///     The identifier of the other message.
     /// </param>
-    public void ShareOutcomeWith(IBrokerMessageIdentifier brokerMessageIdentifier) => _identifiers.Add(brokerMessageIdentifier);
+    public void ShareOutcomeWith(IBrokerMessageIdentifier brokerMessageIdentifier)
+    {
+        _identifiers.Add(brokerMessageIdentifier);
+        Context.JoinTransaction(brokerMessageIdentifier);
+    }
 
     public void ReduceRemainingTime(TimeSpan waitedTime) => RemainingTime -= waitedTime;
 
@@ -158,6 +162,10 @@ internal sealed class BufferedChunkedMessage
         RunAsync(async () =>
         {
             _logger.LogIncompleteChunkedMessageSkipped(Context.Envelope, LastIndex);
+
+            // Even if the rollback fails, since the next commit covers the message
+            if (Context.Consumer is ICumulativeCommitConsumer)
+                Context.ReportOutcome(DeliveryOutcome.Skipped);
 
             try
             {

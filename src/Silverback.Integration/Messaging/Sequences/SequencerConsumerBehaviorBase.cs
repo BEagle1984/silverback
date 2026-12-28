@@ -260,9 +260,16 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
             // continue before the abort and miss the exception
             if (addToSequenceResult.AbortTask != null)
                 await addToSequenceResult.AbortTask.ConfigureAwait(false);
+
+            // The message shares the outcome of the sequence, even if it wasn't pushed
+            sequence.Context.JoinTransaction(originalEnvelope.BrokerMessageIdentifier);
         }
         else
         {
+            // Ignored by the sequence (e.g. filtered or unhandled)
+            if (addToSequenceResult.PushedStreamsCount == 0)
+                context.Incarnation.Ledger.Skip(context.ChunkedMessage?.BrokerMessageIdentifiers ?? [originalEnvelope.BrokerMessageIdentifier]);
+
             _logger.LogMessageAddedToSequence(context.Envelope, sequence);
         }
 

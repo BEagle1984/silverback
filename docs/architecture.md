@@ -46,7 +46,10 @@ through a lowest common denominator. Kafka and MQTT, which differ a lot, are the
   long-running consume loop (`ConsumeLoopHandler`). The loop writes into per-partition `PartitionChannel`s, which are processed
   concurrently up to `MaxDegreeOfParallelism`. A stop, a rollback, a seek, a revocation or a loss ends a channel, which stays registered
   until all its processing has completed. Only then can the next channel seek and read the same partition, so the two never overlap.
-  `OffsetsTracker` tracks the offsets to commit or roll back. Consumer and producer settings are fluent builders, such as
+  `OffsetsTracker` tracks the offsets to commit or roll back. Next to it, each channel incarnation records the outcome of its messages in a
+  `DeliveryLedger`, which decides nothing: it's used to check that no offset is stored past a message without a final outcome, and that no
+  message was forgotten once the incarnation ended, i.e. has neither an outcome nor a transaction. A failed check is logged as an error
+  (event 1998), which fails the E2E tests. MQTT doesn't fill the ledger. Consumer and producer settings are fluent builders, such as
   `KafkaConsumerConfigurationBuilder`, that produce immutable configuration records validated on build.
 - **Silverback.Integration.MQTT** follows the same structure, with MQTTnet behind `IMqttNetClientFactory`/`IMqttClientWrapper`. The
   messages are distributed to a fixed number of `ConsumerChannel`s, which last as long as the consumer: each one keeps its queue and the

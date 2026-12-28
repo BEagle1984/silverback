@@ -912,6 +912,7 @@ public class PublisherConsumerBehaviorTests
         // Not requested for a specific message, since the failure of the stream must stop the consumer in any case
         consumer.ShouldHaveReceivedStopRequest(null);
         context.Incarnation.IsStopRequested.ShouldBeTrue();
+        context.DeliveryTransaction.Outcome.ShouldBe(DeliveryOutcome.Stopped);
         await consumer.DidNotReceive().StopAsync(Arg.Any<bool>());
         await consumer.Client.DidNotReceive().DisconnectAsync();
 

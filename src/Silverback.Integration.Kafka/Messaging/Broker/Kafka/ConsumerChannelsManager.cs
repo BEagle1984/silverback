@@ -1,6 +1,7 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
@@ -93,7 +94,9 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
             new ChannelIncarnation(
                 _consumer,
                 processingToken,
-                subscribersCancellation.GetChannelTokenSource(channel.TopicPartition)));
+                subscribersCancellation.GetChannelTokenSource(channel.TopicPartition),
+                channel.ResolveRecords,
+                OnUnexplained));
     }
 
     public void Unregister(PartitionChannel channel) =>
@@ -166,6 +169,31 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
             return;
         }
 
+        KafkaOffset offset = new(consumeResult.TopicPartitionOffset, channel.InstanceId);
+        DeliveryLedger ledger = channel.Incarnation!.Ledger;
+        ledger.Add(new BrokerMessage(offset));
+
+        try
+        {
+            await ProcessRecordAsync(channel, consumeResult).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            ledger.Leave(offset, channel.IsReadingStopping ? DeliveryOutcome.Released : DeliveryOutcome.Stopped);
+            throw;
+        }
+
+        // Ignored by the ledger if the message has an outcome, or belongs to a transaction that decides it later
+        if (channel.IsReadingStopping)
+            ledger.Leave(offset, DeliveryOutcome.Released);
+        else
+            ledger.LeaveUnexplained(offset);
+
+        await OnRecordReadAsync(channel, consumeResult.TopicPartition, consumeResult.Offset).ConfigureAwait(false);
+    }
+
+    private async Task ProcessRecordAsync(PartitionChannel channel, ConsumeResult<byte[]?, byte[]?> consumeResult)
+    {
         // Even if there are fewer channels than slots: other partitions can be assigned while the message is being processed
         await _messagesLimiterSemaphoreSlim.WaitAsync(channel.ReadCancellationToken).ConfigureAwait(false);
 
@@ -185,9 +213,12 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
         {
             _messagesLimiterSemaphoreSlim.Release();
         }
-
-        await OnRecordReadAsync(channel, consumeResult.TopicPartition, consumeResult.Offset).ConfigureAwait(false);
     }
+
+    private void OnUnexplained(BrokerMessage message) =>
+        _logger.LogDeliveryCheckFailed(
+            $"The message {message.Identifier.ToVerboseLogString()}, and maybe others after it, was processed by {_consumer.DisplayName} " +
+            "without an outcome.");
 
     // A stopping reader leaves its pending sequences to be aborted: the records are consumed again by the next reader
     private ValueTask OnRecordReadAsync(PartitionChannel channel, TopicPartition topicPartition, Offset? offset) =>

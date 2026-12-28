@@ -126,5 +126,35 @@ public class PartitionChannelTests
         channel.IsStoppedAndDead.ShouldBeFalse();
     }
 
+    [Fact]
+    public void CheckStoredOffset_ShouldReturnFirstUnresolvedOffsetOfPartition_WhenOffsetIsPastIt()
+    {
+        using PartitionChannel channel = CreateChannel();
+        channel.TrackRecord(new TopicPartitionOffset("topic", 0, 10));
+        channel.TrackRecord(new TopicPartitionOffset("topic", 0, 11));
+        channel.TrackRecord(new TopicPartitionOffset("topic", 1, 20));
+
+        channel.CheckStoredOffset(new TopicPartitionOffset("topic", 0, 10)).ShouldBeNull();
+        channel.CheckStoredOffset(new TopicPartitionOffset("topic", 1, 21)).ShouldBe(20);
+
+        channel.ResolveRecords([Message(0, 10), Message(1, 20)]);
+
+        channel.CheckStoredOffset(new TopicPartitionOffset("topic", 0, 11)).ShouldBeNull();
+        channel.CheckStoredOffset(new TopicPartitionOffset("topic", 0, 12)).ShouldBe(11);
+        channel.CheckStoredOffset(new TopicPartitionOffset("topic", 1, 21)).ShouldBeNull();
+    }
+
+    [Fact]
+    public void ResolveRecordsAndCheckStoredOffset_ShouldIgnorePartition_WhenNoRecordIsTracked()
+    {
+        using PartitionChannel channel = CreateChannel();
+
+        Should.NotThrow(() => channel.ResolveRecords([Message(0, 10)]));
+
+        channel.CheckStoredOffset(new TopicPartitionOffset("topic", 0, 11)).ShouldBeNull();
+    }
+
+    private static BrokerMessage Message(int partition, long offset) => new(new KafkaOffset("topic", partition, offset));
+
     private static PartitionChannel CreateChannel() => new(10, new TopicPartition("topic", 0), Substitute.For<ISilverbackLogger>());
 }

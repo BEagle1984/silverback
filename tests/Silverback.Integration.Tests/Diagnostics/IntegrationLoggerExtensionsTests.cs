@@ -881,6 +881,14 @@ public class IntegrationLoggerExtensionsTests
             1104);
     }
 
+    [Fact]
+    public void LogDeliveryCheckFailed_ShouldLog()
+    {
+        _silverbackLogger.LogDeliveryCheckFailed("Something is wrong.");
+
+        _loggerSubstitute.Received(LogLevel.Error, null, "Internal check failed: Something is wrong.", 1998);
+    }
+
     [Theory]
     [MemberData(nameof(GuardedLogMethods))]
     public void GuardedLogMethod_ShouldNotEvaluateArguments_WhenLogEventIsDisabled(string methodName)

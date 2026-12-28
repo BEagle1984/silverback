@@ -1095,6 +1095,91 @@ public class ConsumerTransactionManagerTests
         }
     }
 
+    [Theory]
+    [InlineData("commit", "Committed")]
+    [InlineData("skip", "Skipped")]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callback runs before the disposal.")]
+    public async Task CommitAsyncAndRollbackAsync_ShouldReportOutcomeRightBeforeCommittingConsumer(string operation, string expectedOutcome)
+    {
+        await using SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(sequenceStore: store);
+        ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+        DeliveryOutcome? outcomeInHandlers = null;
+        DeliveryOutcome? outcomeInCommit = null;
+
+        transaction.Committing.AddHandler(_ =>
+        {
+            outcomeInHandlers = context.DeliveryTransaction.Outcome;
+            return ValueTask.CompletedTask;
+        });
+
+        transaction.Skipping.AddHandler(_ =>
+        {
+            outcomeInHandlers = context.DeliveryTransaction.Outcome;
+            return ValueTask.CompletedTask;
+        });
+
+        context.Consumer.CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>()).Returns(_ =>
+        {
+            outcomeInCommit = context.DeliveryTransaction.Outcome;
+            return ValueTask.CompletedTask;
+        });
+
+        if (operation == "commit")
+            await transaction.CommitAsync();
+        else
+            await transaction.RollbackAsync(null, commitConsumer: true);
+
+        // The handlers can still fail, in which case nothing is committed
+        outcomeInHandlers.ShouldBeNull();
+        outcomeInCommit.ToString().ShouldBe(expectedOutcome);
+    }
+
+    [Theory]
+    [InlineData("rollback", "RolledBack")]
+    [InlineData("stop", "Stopped")]
+    [InlineData("handler failed", "RolledBack")]
+    public async Task RollbackAsync_ShouldReportOutcome_WhenNotCommittingConsumer(string scenario, string expectedOutcome)
+    {
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
+        ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+        context.Incarnation.Ledger.Add(new BrokerMessage(context.Envelope.BrokerMessageIdentifier));
+
+        if (scenario == "handler failed")
+        {
+            transaction.Aborting.AddHandler(_ => ValueTask.FromException(new InvalidOperationException("Handler failed.")));
+            await Should.ThrowAsync<AggregateException>(() => transaction.RollbackAsync(null, stopConsuming: false));
+        }
+        else
+        {
+            await transaction.RollbackAsync(null, stopConsuming: scenario == "stop");
+        }
+
+        context.DeliveryTransaction.Outcome.ToString().ShouldBe(expectedOutcome);
+        context.Incarnation.Ledger.GetUnexplained().ShouldBeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RollbackAsync_ShouldReportSkipped_WhenOtherSequencePreventsCommit(bool isEnding)
+    {
+        await using SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        CumulativeCommitConsumer consumer = RequestHandlingConsumer.CreateSubstitute<CumulativeCommitConsumer>();
+        await store.AddAsync(new TestSequence(ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer)));
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer, sequenceStore: store);
+        ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+
+        if (isEnding)
+            context.Incarnation.ReadCancellationToken = new CancellationToken(true);
+
+        await transaction.RollbackAsync(null, commitConsumer: true);
+
+        await consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+        context.DeliveryTransaction.Outcome.ShouldBe(DeliveryOutcome.Skipped);
+    }
+
     private sealed class TestSequence : SequenceBase<IInboundEnvelope>
     {
         public TestSequence(ConsumerPipelineContext context)

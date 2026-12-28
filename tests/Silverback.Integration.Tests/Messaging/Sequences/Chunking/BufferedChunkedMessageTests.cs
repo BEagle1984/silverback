@@ -151,6 +151,49 @@ public class BufferedChunkedMessageTests
     }
 
     [Fact]
+    public void ShareOutcomeWith_ShouldJoinTransactionOfMessage()
+    {
+        TestOffset[] identifiers = [new("test", "10"), new("test", "11"), new("test", "12")];
+        BufferedChunkedMessage message = CreateMessage();
+
+        foreach (TestOffset identifier in identifiers)
+        {
+            _context.Incarnation.Ledger.Add(new BrokerMessage(identifier));
+        }
+
+        message.Add(new BufferedChunk(message, 0, [1]), identifiers[0]);
+        message.Add(new BufferedChunk(message, 1, [2]), identifiers[1]);
+        message.ShareOutcomeWith(identifiers[2]);
+
+        _context.DeliveryTransaction.Deliveries.Select(delivery => delivery.Message.Identifier).ShouldBe(identifiers);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task SkipAsync_ShouldReportSkippedBeforeRollingBack_WhenCommitIsCumulative(bool isCommitCumulative, bool isEnding)
+    {
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: isCommitCumulative ? RequestHandlingConsumer.CreateSubstitute<CumulativeChunkAssemblingConsumer>() : _consumer,
+            transactionManager: _transactionManager);
+        context.Incarnation.ReadCancellationToken = new CancellationToken(isEnding);
+        BufferedChunkedMessage message = new(new ChunkedMessageKey("test", "key"), 3, context, Substitute.For<ISilverbackLogger>());
+        message.Add(new BufferedChunk(message, 0, [1]), new TestOffset("a", "1"));
+        DeliveryOutcome? outcome = null;
+        _transactionManager.RollbackAsync(null, true).Returns(_ =>
+        {
+            outcome = context.DeliveryTransaction.Outcome;
+            return Task.FromResult(true);
+        });
+
+        await message.SkipAsync().WaitAsync(Timeout);
+
+        // Otherwise it's reported by the transaction manager
+        outcome.ShouldBe(isCommitCumulative ? DeliveryOutcome.Skipped : null);
+    }
+
+    [Fact]
     public async Task SkipAsync_ShouldLogWithoutStoppingConsumer_WhenCommitFailsButIsCumulative()
     {
         CumulativeChunkAssemblingConsumer consumer = RequestHandlingConsumer.CreateSubstitute<CumulativeChunkAssemblingConsumer>();

@@ -2,9 +2,11 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -20,6 +22,7 @@ using Silverback.Messaging.Sequences.Batch;
 using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Tests.Integration.TestTypes;
 using Silverback.Tests.Types;
+using Silverback.Util;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Messaging.Sequences;
@@ -156,6 +159,10 @@ public class SequencerConsumerBehaviorTests
         using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
         TaskCompletionSource abortTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ISequence sequence = CreateSequence("aborted", AddToSequenceResult.Aborted(abortTaskCompletionSource.Task));
+        using ConsumerPipelineContext sequenceContext = ConsumerPipelineContextHelper.CreateSubstitute(
+            sequenceStore: new SequenceStore(Substitute.For<ISilverbackLogger>()) { Incarnation = context.Incarnation });
+        sequence.Context.Returns(sequenceContext);
+        context.Incarnation.Ledger.Add(new BrokerMessage(context.Envelope.BrokerMessageIdentifier));
 
         SequencerConsumerBehavior behavior = new(
             [CreateSequenceReader(context, sequence)],
@@ -169,6 +176,54 @@ public class SequencerConsumerBehaviorTests
         await handleTask.WaitAsync(Timeout);
 
         await sequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<bool>());
+
+        // The message shares the outcome of the sequence
+        sequenceContext.DeliveryTransaction.Deliveries.ShouldHaveSingleItem()
+            .Message.Identifier.ShouldBe(context.Envelope.BrokerMessageIdentifier);
+    }
+
+    [Theory]
+    [InlineData(0, false, new[] { "1" })]
+    [InlineData(0, true, new[] { "1", "2" })]
+    [InlineData(1, false, new string[0])]
+    public async Task HandleAsync_ShouldReportMessageSkippedWithItsChunks_WhenIgnoredBySequence(
+        int pushedStreamsCount,
+        bool isChunked,
+        string[] expectedResolvedOffsets)
+    {
+        List<BrokerMessage> resolvedMessages = [];
+        ChunkAssemblingConsumer consumer = RequestHandlingConsumer.CreateSubstitute<ChunkAssemblingConsumer>();
+        ChannelIncarnation incarnation = new(
+            consumer,
+            CancellationToken.None,
+            onResolved: resolvedMessages.AddRange);
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: consumer,
+            sequenceStore: new SequenceStore(Substitute.For<ISilverbackLogger>()) { Incarnation = incarnation },
+            identifier: new TestOffset("test", "1"));
+        BrokerMessage[] messages = [new(new TestOffset("test", "1")), new(new TestOffset("test", "2"))];
+        messages.ForEach(incarnation.Ledger.Add);
+
+        if (isChunked)
+        {
+            BufferedChunkedMessage chunkedMessage = new(
+                new ChunkedMessageKey("test", "key"),
+                2,
+                context,
+                Substitute.For<ISilverbackLogger>());
+            chunkedMessage.Add(new BufferedChunk(chunkedMessage, 0, [1]), messages[0].Identifier);
+            chunkedMessage.Add(new BufferedChunk(chunkedMessage, 1, [2]), messages[1].Identifier);
+            chunkedMessage.Assemble();
+        }
+
+        ISequence sequence = CreateSequence("sequence", AddToSequenceResult.Success(pushedStreamsCount));
+        SequencerConsumerBehavior behavior = new(
+            [CreateSequenceReader(context, sequence)],
+            Substitute.For<ISilverbackLogger<SequencerConsumerBehavior>>());
+
+        await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        resolvedMessages.Select(message => ((TestOffset)message.Identifier).Value).ShouldBe(expectedResolvedOffsets);
     }
 
     [Fact]
