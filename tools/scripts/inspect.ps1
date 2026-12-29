@@ -4,21 +4,23 @@
 
 .DESCRIPTION
     Reports the findings that Rider's solution-wide analysis window shows: the inspection warnings and errors, which the build doesn't
-    report. Suggestions and hints don't count. With -Changed, only the findings in the C# files changed since the base are reported,
-    so that a finding that predates the change (e.g. one that a newer jb version reports) doesn't fail it. The analysis itself always
-    covers the whole solution: limiting it to the changed files saves little, since loading the solution takes most of the time.
+    report. Suggestions and hints don't count. With -Changed, only the findings in the C# files changed since the base fail it. The
+    others are listed separately: a change can cause a finding in a file it doesn't touch (e.g. a member it leaves unused), but the
+    finding can also predate it. The analysis itself always covers the whole solution: limiting it to the changed files saves little,
+    since loading the solution takes most of the time.
 
-    Exits with code 1 if there are findings. In GitHub Actions, each finding is also an error annotation and the result is added to
-    the job summary.
+    Exits with code 1 if there are findings, other than the ones that -Changed only lists. In GitHub Actions, each finding is also an
+    annotation (an error, or a warning if it's only listed) and the result is added to the job summary.
 
 .EXAMPLE
     ./tools/scripts/inspect.ps1 -Changed
 
-    Inspects the files changed since the release line the branch was cut from (origin/main or origin/release/<major>.x).
+    Fails only on the findings in the files changed since the release line the branch was cut from (origin/main or
+    origin/release/<major>.x), and lists the others.
 #>
 [CmdletBinding()]
 param(
-    # Report only the findings in the C# files changed since the base: committed, staged, unstaged or untracked
+    # Fail only on the findings in the C# files changed since the base (committed, staged, unstaged or untracked) and list the others
     [switch] $Changed,
 
     # The base of -Changed: the merge base of HEAD and this ref. By default, the closest of origin/main and origin/release/*.
@@ -46,13 +48,8 @@ if ($Changed) {
     $changedFiles = [Collections.Generic.HashSet[string]]::new(
         [string[]] @(Get-ChangedFile -Base $Base -Pathspec "*.cs"),
         [StringComparer]::OrdinalIgnoreCase)
-    if ($changedFiles.Count -eq 0) {
-        Write-Host "No C# file changed since $(if ($Base) { $Base } else { Get-DefaultBase })."
-        Write-MarkdownReport -Path $ReportPath -Markdown "## Inspection`n`n:white_check_mark: No C# file changed."
-        exit 0
-    }
 
-    Write-Host "Inspecting the solution and reporting the findings in $($changedFiles.Count) changed C# files."
+    Write-Host "Inspecting the solution: only the findings in the $($changedFiles.Count) changed C# files fail the inspection."
 }
 
 $sarifPath = Join-Path ([IO.Path]::GetTempPath()) "silverback-inspect-$([Guid]::NewGuid().ToString('N')).sarif"
@@ -101,9 +98,6 @@ $findings = @(
             }
 
             $path = $path.Replace('\', '/')
-            if ($null -ne $changedFiles -and -not $changedFiles.Contains($path)) {
-                continue
-            }
 
             [pscustomobject] @{
                 Path = $path
@@ -111,32 +105,85 @@ $findings = @(
                 Rule = $result.ruleId
                 Level = $result.level
                 Message = $result.message.text
+                Blocking = $null -eq $changedFiles -or $changedFiles.Contains($path)
             }
         }
     }
 )
 
-if ($findings.Count -eq 0) {
-    Write-Host "No inspection findings." -ForegroundColor Green
-    Write-MarkdownReport -Path $ReportPath -Markdown "## Inspection`n`n:white_check_mark: No findings."
-    exit 0
+$blockingFindings = @($findings | Where-Object Blocking | Sort-Object Path, Line)
+$otherFindings = @($findings | Where-Object { -not $_.Blocking } | Sort-Object Path, Line)
+
+function Write-Finding {
+    param(
+        [object[]] $Findings,
+        [string] $AnnotationLevel
+    )
+
+    foreach ($finding in $Findings) {
+        Write-Host "$($finding.Path):$($finding.Line): $($finding.Level) $($finding.Rule): $($finding.Message)"
+        Write-GitHubAnnotation -Level $AnnotationLevel -Path $finding.Path -Line $finding.Line -Title "Inspection $($finding.Rule)" `
+            -Message $finding.Message
+    }
+}
+
+function ConvertTo-FindingTable {
+    param([object[]] $Findings)
+
+    "| Location | Inspection | Message |"
+    "|---|---|---|"
+    foreach ($finding in $Findings) {
+        $cells = @("$($finding.Path):$($finding.Line)", $finding.Rule, $finding.Message) | ForEach-Object { ConvertTo-MarkdownCode $_ }
+        "| $($cells -join ' | ') |"
+    }
 }
 
 $suppression = '[SuppressMessage("ReSharper", "<InspectionId>", Justification = "...")]'
-$markdown = [Text.StringBuilder]::new()
-$markdown.AppendLine("## Inspection").AppendLine() | Out-Null
-$markdown.AppendLine(":x: Findings: $($findings.Count). Fix them, or suppress the false positives with ``$suppression``.") | Out-Null
-$markdown.AppendLine().AppendLine("| Location | Inspection | Message |").AppendLine("|---|---|---|") | Out-Null
+$scope = if ($Changed) { " in the changed C# files" } else { "" }
 
-foreach ($finding in $findings | Sort-Object Path, Line) {
-    Write-Host "$($finding.Path):$($finding.Line): $($finding.Level) $($finding.Rule): $($finding.Message)"
-    Write-GitHubAnnotation -Level error -Path $finding.Path -Line $finding.Line -Title "Inspection $($finding.Rule)" `
-        -Message $finding.Message
+$markdown = @(
+    "## Inspection"
+    ""
+    if ($blockingFindings.Count -eq 0) {
+        ":white_check_mark: No findings$scope."
+    }
+    else {
+        ":x: Findings${scope}: $($blockingFindings.Count). Fix them, or suppress the false positives with ``$suppression``."
+    }
 
-    $cells = @("$($finding.Path):$($finding.Line)", $finding.Rule, $finding.Message) | ForEach-Object { ConvertTo-MarkdownCode $_ }
-    $markdown.AppendLine("| $($cells -join ' | ') |") | Out-Null
+    # Before the tables, since the comment on the pull request truncates a long report
+    if ($otherFindings.Count -gt 0) {
+        ""
+        ":warning: Findings in other files (not blocking): $($otherFindings.Count). The change may have caused them, and the nightly " +
+            "inspection fails on them once merged."
+    }
+
+    if ($blockingFindings.Count -gt 0) {
+        ""
+        ConvertTo-FindingTable $blockingFindings
+    }
+
+    if ($otherFindings.Count -gt 0) {
+        ""
+        "### Other files (not blocking)"
+        ""
+        ConvertTo-FindingTable $otherFindings
+    }
+) -join "`n"
+
+Write-MarkdownReport -Path $ReportPath -Markdown $markdown
+
+if ($otherFindings.Count -gt 0) {
+    Write-Host "Findings in the other files (not blocking): $($otherFindings.Count)." -ForegroundColor Yellow
+    Write-Finding -Findings $otherFindings -AnnotationLevel warning
 }
 
-Write-MarkdownReport -Path $ReportPath -Markdown $markdown.ToString()
-Write-Host "$($findings.Count) inspection findings. Fix them, or suppress the false positives with $suppression." -ForegroundColor Red
+if ($blockingFindings.Count -eq 0) {
+    Write-Host "No inspection findings$scope." -ForegroundColor Green
+    exit 0
+}
+
+Write-Finding -Findings $blockingFindings -AnnotationLevel error
+Write-Host "$($blockingFindings.Count) inspection findings$scope. Fix them, or suppress the false positives with $suppression." `
+    -ForegroundColor Red
 exit 1

@@ -15,8 +15,9 @@ dotnet build Silverback.slnx
 - The development scripts are in `tools/scripts` (PowerShell 7, catalog in its `README.md`). CI runs `inspect.ps1`, `line-length.ps1`
   and `pack.ps1` from there:
   - `test.ps1`: builds and tests the working tree, once or repeatedly (`-Repeat`), and stops if the build fails.
-  - `inspect.ps1 -Changed`: Rider's inspection warnings in the changed C# files, which the build doesn't report. CI fails a pull request
-    on any finding, and the nightly run on any finding in the whole solution.
+  - `inspect.ps1 -Changed`: Rider's inspection warnings, which the build doesn't report. CI fails a pull request on any finding in its
+    changed C# files and only lists the ones in the other files, which the change can cause too: tell the user about them. The nightly
+    run fails on any finding in the whole solution.
   - `line-length.ps1 -Changed`: the changed lines over the 140-character guideline. CI only lists them as warnings, and
     comments them on the pull request together with the result of `inspect.ps1` (except on the ones from forks).
   - `coverage.ps1`: tests with coverage and opens an HTML report. `-UnitOnly` leaves out the E2E tests, `-ChangedSince <ref>` lists the
