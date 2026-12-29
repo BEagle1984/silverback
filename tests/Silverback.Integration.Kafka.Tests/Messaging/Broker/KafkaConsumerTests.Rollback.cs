@@ -359,7 +359,7 @@ public partial class KafkaConsumerTests
             });
 
             if (assignBeforeRestart)
-                await AssignAsync();
+                await ReassignAsync();
 
             releaseRestart.TrySetResult(true);
 
@@ -379,7 +379,7 @@ public partial class KafkaConsumerTests
                 // The native pause survives the revocation
                 harness.Paused.ShouldContain(new TopicPartition("topic", 0));
 
-                await AssignAsync();
+                await ReassignAsync();
             }
         }
         finally
@@ -409,7 +409,7 @@ public partial class KafkaConsumerTests
 
         return;
 
-        Task AssignAsync() => harness.PollAsync(() =>
+        Task ReassignAsync() => harness.PollAsync(() =>
         {
             harness.Assign(reassigned);
 
