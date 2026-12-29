@@ -35,7 +35,7 @@ from (`origin/main` or `origin/release/<major>.x`), while `-ChangedSince` takes 
 ./tools/scripts/coverage.ps1 -UnitOnly
 ./tools/scripts/coverage.ps1 -ChangedSince origin/main
 
-# Inspections of the whole solution (as the nightly run does), or of the changed files only (as the pull requests do)
+# Inspections, failing on any finding (as the nightly run does), or only on the ones in the changed files (as the pull requests do)
 ./tools/scripts/inspect.ps1
 ./tools/scripts/inspect.ps1 -Changed
 

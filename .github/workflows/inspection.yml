@@ -1,7 +1,8 @@
 name: inspection
 
-# Runs Rider's inspections on the whole solution and fails on any warning or error. The pull requests inspect only their changed files,
-# while a change can cause a finding in a file it doesn't touch (e.g. a member it leaves unused, or a changed inspection severity).
+# Runs Rider's inspections on the whole solution and fails on any warning or error. The pull requests fail only on the findings in their
+# changed files and just list the others, while a change can cause a finding in a file it doesn't touch (e.g. a member it leaves unused,
+# or a changed inspection severity).
 # Started nightly by the nightly workflow on main and on the next major's line, and on demand.
 on:
   workflow_dispatch:
