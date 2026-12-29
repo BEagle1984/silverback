@@ -1136,6 +1136,30 @@ public class ConsumerTransactionManagerTests
         outcomeInCommit.ToString().ShouldBe(expectedOutcome);
     }
 
+    // The message that started the sequence is resolved nevertheless
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CommitAsync_ShouldCommitFirstMessageIfCommitIsCumulative_WhenSequenceWasNeverEnumerated(bool isCommitCumulative)
+    {
+        TestOffset offset = new("test", "1");
+        IConsumer consumer = isCommitCumulative
+            ? RequestHandlingConsumer.CreateSubstitute<CumulativeCommitConsumer>()
+            : RequestHandlingConsumer.CreateSubstitute();
+        ISequence sequence = Substitute.For<ISequence>();
+        sequence.GetCommitIdentifiers().Returns([]);
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: consumer,
+            identifier: offset,
+            sequence: sequence);
+        ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+
+        await transaction.CommitAsync();
+
+        await consumer.Received(1).CommitAsync(
+            Arg.Is<IReadOnlyCollection<IBrokerMessageIdentifier>>(identifiers => identifiers.Contains(offset) == isCommitCumulative));
+    }
+
     [Theory]
     [InlineData("rollback", "RolledBack")]
     [InlineData("stop", "Stopped")]
@@ -1163,6 +1187,7 @@ public class ConsumerTransactionManagerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The assertion runs before the context is disposed")]
     public async Task RollbackAsync_ShouldReportSkipped_WhenOtherSequencePreventsCommit(bool isEnding)
     {
         await using SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
@@ -1177,7 +1202,107 @@ public class ConsumerTransactionManagerTests
         await transaction.RollbackAsync(null, commitConsumer: true);
 
         await consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+        await consumer.Received(1).CommitSkippedAsync(Arg.Is<IReadOnlyCollection<IBrokerMessageIdentifier>>(identifiers =>
+            identifiers.Single() == context.Envelope.BrokerMessageIdentifier));
         context.DeliveryTransaction.Outcome.ShouldBe(DeliveryOutcome.Skipped);
+    }
+
+    // Skipped only if nothing consumes the message again: the ending alone might be caused by the rollback of another message, and the token
+    // passed along the pipeline might be canceled by a behavior (e.g. applying a timeout). The incomplete ones are never processed.
+    [Theory]
+    [InlineData("stop requested", "message", "Released")]
+    [InlineData("stop requested", "sequence", "Released")]
+    [InlineData("stop requested", "chunked message", "Released")]
+    [InlineData("stop requested", "incomplete sequence", "Skipped")]
+    [InlineData("stop requested", "incomplete chunked message", "Skipped")]
+    [InlineData("stopping", "message", "Released")]
+    [InlineData("stopping", "sequence", "Released")]
+    [InlineData("repositioned", "message", "Released")]
+    [InlineData("repositioned", "sequence", "Released")]
+    [InlineData("revoked", "message", "Released")]
+    [InlineData("revoked", "sequence", "Released")]
+    [InlineData("revoked", "incomplete chunked message", "Skipped")]
+    [InlineData("ending", "message", "Skipped")]
+    [InlineData("ending", "sequence", "Skipped")]
+    [InlineData("pipeline token canceled", "message", "Skipped")]
+    [InlineData("pipeline token canceled", "sequence", "Skipped")]
+    public async Task RollbackAsync_ShouldReportReleasedInsteadOfSkipped_WhenMessageIsConsumedAgain(
+        string state,
+        string kind,
+        string expectedOutcome)
+    {
+        CumulativeChunkAssemblingConsumer consumer = RequestHandlingConsumer.CreateSubstitute<CumulativeChunkAssemblingConsumer>();
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: consumer,
+            stoppingToken: new CancellationToken(state == "stopping"));
+        ConsumerTransactionManager transaction = new(
+            context,
+            Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>(),
+            new CancellationToken(state == "pipeline token canceled"));
+        EventsCounter counter = new(transaction);
+
+        if (kind.EndsWith("sequence", StringComparison.Ordinal))
+        {
+            ISequence sequence = Substitute.For<ISequence>();
+            sequence.AbortReason.Returns(kind == "sequence" ? SequenceAbortReason.Error : SequenceAbortReason.IncompleteSequence);
+            context.SetSequence(sequence, true);
+        }
+        else if (kind.EndsWith("chunked message", StringComparison.Ordinal))
+        {
+            BufferedChunkedMessage chunkedMessage = new(new ChunkedMessageKey("test", "key"), 2, context, Substitute.For<ISilverbackLogger>());
+            chunkedMessage.Add(new BufferedChunk(chunkedMessage, 0, [1]), context.Envelope.BrokerMessageIdentifier);
+            context.ChunkedMessage = chunkedMessage;
+
+            if (kind == "chunked message")
+                chunkedMessage.Assemble();
+        }
+
+        switch (state)
+        {
+            case "stop requested":
+                context.Incarnation.RequestStop();
+                break;
+            case "repositioned":
+                context.Incarnation.NotifyRepositioned();
+                break;
+            case "revoked":
+                context.Incarnation.NotifyPartitionTakenAway();
+                break;
+        }
+
+        if (state is "repositioned" or "revoked" or "ending")
+            context.Incarnation.ReadCancellationToken = new CancellationToken(true);
+
+        await transaction.RollbackAsync(null, commitConsumer: true);
+
+        context.DeliveryTransaction.Outcome.ToString().ShouldBe(expectedOutcome);
+        await consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+        await consumer.Received(expectedOutcome == "Skipped" ? 1 : 0)
+            .CommitSkippedAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+        consumer.Received(1).ResetFailedAttempts(context.Envelope.BrokerMessageIdentifier);
+        counter.SkippingCount.ShouldBe(0);
+    }
+
+    // It's skipped before the reading is canceled, but it's consumed again anyway
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RollbackAsync_ShouldReportReleased_WhenReadingIsNotCanceledYet(bool isRevoked)
+    {
+        CumulativeCommitConsumer consumer = RequestHandlingConsumer.CreateSubstitute<CumulativeCommitConsumer>();
+        await using SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer, sequenceStore: store);
+        ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+
+        if (isRevoked)
+            context.Incarnation.NotifyPartitionTakenAway();
+        else
+            context.Incarnation.NotifyRepositioned();
+
+        await transaction.RollbackAsync(null, commitConsumer: true);
+
+        context.DeliveryTransaction.Outcome.ShouldBe(DeliveryOutcome.Released);
+        await consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
     }
 
     private sealed class TestSequence : SequenceBase<IInboundEnvelope>

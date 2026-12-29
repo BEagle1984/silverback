@@ -163,6 +163,28 @@ public partial class RawSequencerConsumerBehaviorTests
         context.IsSequenceEnd.ShouldBeTrue();
     }
 
+    // The sequence is passed on in background: it isn't known yet whether the next behaviors drop it
+    [Fact]
+    public async Task HandleAsync_ShouldAddMessage_WhenSequenceIsNotPublishedYet()
+    {
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(pipeline: [Substitute.For<IConsumerBehavior>()]);
+        ISequence sequence = CreateSequence();
+        sequence.IsNew.Returns(true);
+        sequence.Context.Returns(context);
+        TaskCompletionSource next = new();
+        RawSequencerConsumerBehavior behavior = new(
+            [CreateSequenceReader(context, sequence)],
+            Substitute.For<ISilverbackLogger<RawSequencerConsumerBehavior>>());
+
+        await behavior.HandleAsync(context, (_, _) => new ValueTask(next.Task), CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        await sequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<bool>());
+        await sequence.DidNotReceive().AbortAsync(Arg.Any<SequenceAbortReason>(), Arg.Any<Exception?>());
+
+        next.SetResult();
+        await context.ProcessingTask.ShouldNotBeNull().WaitAsync(Timeout);
+    }
+
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     private static ISequenceReader CreateSequenceReader(ConsumerPipelineContext context, ISequence sequence)
     {
@@ -175,7 +197,9 @@ public partial class RawSequencerConsumerBehaviorTests
 
     private static ISequence CreateSequence()
     {
+        ConsumerPipelineContext sequenceContext = ConsumerPipelineContextHelper.CreateSubstitute();
         ISequence sequence = Substitute.For<ISequence>();
+        sequence.Context.Returns(sequenceContext);
         ConfigureSequence(sequence);
         return sequence;
     }

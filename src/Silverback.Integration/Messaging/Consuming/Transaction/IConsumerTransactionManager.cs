@@ -44,15 +44,17 @@ public interface IConsumerTransactionManager
     /// <remarks>
     ///     <para>
     ///         It's fired right before the consumer is committed (after <see cref="Aborting" /> and before <see cref="Aborted" />) and
-    ///         only if the commit actually happens. The commit is deferred, and the event isn't fired, when other sequences are pending
-    ///         or still being processed, or when the consumer is stopping or, with Kafka, the partition was sought or lost, is being revoked or
-    ///         its messages are being rolled back. With MQTT, the commit of a sequence (e.g. a batch) or of an incomplete chunked
-    ///         message is never deferred, and the one of a complete chunked message only when the consumer is stopping.
-    ///         <see cref="Committing" /> and <see cref="Committed" /> aren't fired in this case.
+    ///         not if the message is consumed again, because the consumer is stopping or, with Kafka, the partition was sought or lost, or
+    ///         is being revoked. It isn't fired either when other sequences are pending or still being processed or, with Kafka, the
+    ///         messages of the partition are being rolled back, even though the skipped message is committed (with Kafka, as soon as the
+    ///         previous ones are). With MQTT, it's always fired for a sequence (e.g. a batch) or an incomplete chunked message, and for a
+    ///         complete chunked message unless the consumer is stopping. <see cref="Committing" /> and <see cref="Committed" /> are never
+    ///         fired for a skipped message.
     ///     </para>
     ///     <para>
     ///         The transaction failed: the handlers must not rely on the storage transaction enlisted by the subscribers, which is
-    ///         rolled back. An exception thrown by a handler fails the rollback and the consumer isn't committed.
+    ///         rolled back. An exception thrown by a handler fails the rollback and the consumer isn't committed. With Kafka, the messages
+    ///         of an incomplete sequence whose timeout elapsed count as skipped nevertheless.
     ///     </para>
     /// </remarks>
     AsyncEvent<ConsumerPipelineContext> Skipping { get; }

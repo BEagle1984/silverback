@@ -185,9 +185,6 @@ public sealed record KafkaOffset : IBrokerMessageIdentifier, IComparable<KafkaOf
     /// </summary>
     internal bool BelongsToChannel(Guid channelInstanceId) => _sourceChannelInstanceId == channelInstanceId;
 
-    // Keep the originating channel when a tracker advances the position after committing a message
-    internal KafkaOffset GetNextOffset() => new(TopicPartition, Offset + 1, _sourceChannelInstanceId);
-
     // The offset to be committed once the message is processed, which isn't its own if it's a chunked message
     internal KafkaOffset GetCommitOffset() =>
         LastChunkOffset is { } lastChunkOffset ? new KafkaOffset(TopicPartition, lastChunkOffset, _sourceChannelInstanceId) : this;

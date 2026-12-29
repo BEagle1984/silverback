@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
@@ -19,6 +20,7 @@ using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Kafka.Mocks;
 using Silverback.Messaging.Configuration;
+using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Consuming.KafkaOffsetStore;
 using Silverback.Messaging.Messages;
 using Silverback.Tests.Integration.E2E.TestHost;
@@ -26,6 +28,7 @@ using Silverback.Tests.Integration.E2E.TestTypes;
 using Silverback.Tests.Integration.E2E.TestTypes.Logging;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
 using Silverback.Tests.Integration.E2E.Util;
+using Silverback.Util;
 using Xunit;
 
 namespace Silverback.Tests.Integration.E2E.Kafka;
@@ -1282,7 +1285,7 @@ public class OffsetStoreInMemoryTests : KafkaTests
     }
 
     [Fact]
-    public async Task OffsetStore_ShouldNotStoreOffsets_WhenPartitionIsRolledBackWhileProcessing()
+    public async Task OffsetStore_ShouldStoreOffsetOfCompletedBatch_WhenPartitionIsRolledBackWhileProcessing()
     {
         TestingCollection<List<string?>> batches = [];
         TaskCompletionSource firstBatchCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1359,10 +1362,11 @@ public class OffsetStoreInMemoryTests : KafkaTests
         await AsyncTestingUtil.WaitAsync(() => consumer.StatusInfo.Status == ConsumerStatus.Stopped);
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
 
-        // Like it isn't committed to Kafka, the offset of the batch completed while the partition was being rolled back isn't stored
+        // The offset of the batch completed while the partition was being rolled back is stored and committed, since it precedes the message
+        // that failed
         batches.ShouldBe([["1"]]);
-        GetStoredOffsets(consumer).ShouldBeEmpty();
-        GetCommittedOffset().ShouldBe(-1);
+        GetStoredOffsets(consumer).ShouldHaveSingleItem().Offset.Value.ShouldBe(0);
+        GetCommittedOffset().ShouldBe(1);
     }
 
     [Fact]
@@ -1466,6 +1470,272 @@ public class OffsetStoreInMemoryTests : KafkaTests
         GetCommittedOffset().ShouldBe(3);
     }
 
+    // The rest of the message would be missing, if the offset of the first chunk were stored
+    [Fact]
+    public async Task OffsetStore_ShouldNotStoreOffset_WhenSubscriberLeavesMessageHalfReadDuringRevocation()
+    {
+        TestingCollection<int> received = [];
+        TaskCompletionSource reading = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        LogEventsCollector logEventsCollector = new();
+        RecordingKafkaOffsetStore offsetStore = new();
+
+        await RunOffsetStoreConsumerAsync(
+            offsetStore,
+            builder => builder.AddDelegateSubscriber<BinaryMessage>(HandleMessageAsync),
+            logEventsCollector);
+
+        async Task HandleMessageAsync(BinaryMessage message)
+        {
+            if (reading.TrySetResult())
+            {
+                await message.Content!.ReadExactlyAsync(new byte[2]);
+                await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                return;
+            }
+
+            received.Add((await message.Content.ReadAllAsync())!.Length);
+        }
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.RawProduceAsync([1, 2, 3, 4], HeadersHelper.GetChunkHeaders("1", 0, 2, typeof(BinaryMessage)));
+        await reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        DefaultConsumerGroup.Rebalance();
+        await AsyncTestingUtil.WaitAsync(logEventsCollector.ContainsChannelStopping);
+        release.SetResult();
+        await AsyncTestingUtil.WaitAsync(() => logEventsCollector.Count(KafkaLogEvents.PartitionAssigned.EventId) == 2);
+        offsetStore.StoredOffsets.ShouldBeEmpty();
+        GetCommittedOffset().ShouldBe(-1);
+
+        await producer.RawProduceAsync([5, 6, 7, 8], HeadersHelper.GetChunkHeaders("1", 1, 2, typeof(BinaryMessage)));
+        await AsyncTestingUtil.WaitAsync(() => offsetStore.StoredOffsets.Count == 1);
+
+        received.ShouldBe([8]);
+        offsetStore.StoredOffsets.ShouldBe([1]);
+    }
+
+    // The chunks belong to the transaction of the batch already, but the message wasn't added to the batch yet
+    [Fact]
+    public async Task OffsetStore_ShouldNotStoreOffsets_WhenStoringBeforeReadingBatchStartingWithChunkedMessage()
+    {
+        TestingCollection<int> batches = [];
+        RecordingKafkaOffsetStore offsetStore = new();
+
+        await RunOffsetStoreConsumerAsync(
+            offsetStore,
+            builder => builder.AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>, KafkaOffsetStoreScope>(HandleBatchAsync),
+            configureEndpoint: endpoint => endpoint.EnableBatchProcessing(2));
+
+        async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch, KafkaOffsetStoreScope offsetStoreScope)
+        {
+            await offsetStoreScope.StoreOffsetsAsync();
+            batches.Add(offsetStore.StoredOffsets.Count);
+
+            await batch.ToListAsync();
+        }
+
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new TestEventOne { ContentEventOne = "chunked message" });
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.RawProduceAsync(payload[..10], HeadersHelper.GetChunkHeaders("1", 0, 2, typeof(TestEventOne)));
+        await producer.RawProduceAsync(payload[10..], HeadersHelper.GetChunkHeaders("1", 1, 2, typeof(TestEventOne)));
+        await AsyncTestingUtil.WaitAsync(() => batches.Count == 1);
+
+        batches.ShouldBe([0]);
+    }
+
+    // The messages held by the sequence belong to its transaction, but the subscriber didn't receive them yet
+    [Fact]
+    public async Task OffsetStore_ShouldNotStoreOffsetsOfHeldMessages_WhenStoringInMiddleOfCustomSequence()
+    {
+        TestingCollection<long> offsetsStoredBySubscriber = [];
+        RecordingKafkaOffsetStore offsetStore = new();
+
+        await RunOffsetStoreConsumerAsync(
+            offsetStore,
+            builder => builder
+                .AddTransientSequenceReader<HoldingSequenceReader>()
+                .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>, KafkaOffsetStoreScope>(HandleSequenceAsync));
+
+        async Task HandleSequenceAsync(IAsyncEnumerable<TestEventOne> messages, KafkaOffsetStoreScope offsetStoreScope)
+        {
+            await foreach (TestEventOne message in messages)
+            {
+                if (message.ContentEventOne != "1")
+                    continue;
+
+                await offsetStoreScope.StoreOffsetsAsync();
+                offsetStore.StoredOffsets.ForEach(offsetsStoredBySubscriber.Add);
+            }
+        }
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+
+        for (int i = 0; i < 3; i++)
+        {
+            await producer.ProduceAsync(new TestEventOne { ContentEventOne = i.ToString(CultureInfo.InvariantCulture) });
+        }
+
+        await Helper.WaitUntilAllMessagesAreCommittedAsync();
+
+        offsetsStoredBySubscriber.ShouldBe([0]);
+        offsetStore.StoredOffsets[^1].ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task OffsetStore_ShouldNotStoreOffsetOfHeldFirstMessage_WhenStoringMessagesOfOtherPartition()
+    {
+        LogEventsCollector logEventsCollector = new();
+        TestingCollection<string?> received = [];
+        TestingCollection<long> offsetsStoredBySubscriber = [];
+        RecordingKafkaOffsetStore offsetStore = new();
+
+        await RunOffsetStoreConsumerAsync(
+            offsetStore,
+            builder => builder
+                .AddTransientSequenceReader<ReorderingSequenceReader>()
+                .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>, KafkaOffsetStoreScope>(HandleSequenceAsync),
+            logEventsCollector,
+            configureConsumer: consumer => consumer.ProcessAllPartitionsTogether(),
+            partitionsCount: 2);
+
+        async Task HandleSequenceAsync(IAsyncEnumerable<TestEventOne> messages, KafkaOffsetStoreScope offsetStoreScope)
+        {
+            await foreach (TestEventOne message in messages)
+            {
+                received.Add(message.ContentEventOne);
+
+                if (message.ContentEventOne != "2")
+                    continue;
+
+                await offsetStoreScope.StoreOffsetsAsync();
+                offsetStore.StoredOffsets.ForEach(offsetsStoredBySubscriber.Add);
+            }
+        }
+
+        IProducer heldProducer = GetProducerForPartition(0);
+        IProducer producer = GetProducerForPartition(1);
+
+        await heldProducer.ProduceAsync(new TestEventOne { ContentEventOne = "held" });
+        await AsyncTestingUtil.WaitAsync(() => logEventsCollector.CountChannelReadings() >= 2);
+
+        for (int i = 1; i <= 3; i++)
+        {
+            await producer.ProduceAsync(new TestEventOne { ContentEventOne = i.ToString(CultureInfo.InvariantCulture) });
+        }
+
+        await Helper.WaitUntilAllMessagesAreCommittedAsync();
+
+        received.ShouldBe(["1", "2", "held", "3"]);
+        offsetsStoredBySubscriber.ShouldBe([0]);
+        offsetStore.StoredOffsets.Skip(1).ShouldBe([0, 2], true);
+    }
+
+    [Fact]
+    public async Task OffsetStore_ShouldStoreOffsetsReceivedSoFar_WhenSubscriberLeavesCustomSequenceEarly()
+    {
+        TestingCollection<string> sequences = [];
+        TestingCollection<long> offsetsStoredBySubscriber = [];
+        RecordingKafkaOffsetStore offsetStore = new();
+
+        await RunOffsetStoreConsumerAsync(
+            offsetStore,
+            builder => builder
+                .AddTransientSequenceReader<TestEventOneSequenceReader>()
+                .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>, KafkaOffsetStoreScope>(HandleSequenceAsync));
+
+        async Task HandleSequenceAsync(IAsyncEnumerable<TestEventOne> messages, KafkaOffsetStoreScope offsetStoreScope)
+        {
+            List<string?> contents = [];
+
+            await foreach (TestEventOne message in messages)
+            {
+                contents.Add(message.ContentEventOne);
+
+                if (contents.Count == 2)
+                    break;
+            }
+
+            // The commit stores the offsets too, once the subscriber returned
+            await offsetStoreScope.StoreOffsetsAsync();
+            offsetsStoredBySubscriber.Add(offsetStore.StoredOffsets[^1]);
+            sequences.Add(string.Join("+", contents));
+        }
+
+        KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "one" });
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "two" });
+        await Helper.WaitUntilAllMessagesAreCommittedAsync();
+        offsetStore.StoredOffsets[^1].ShouldBe(1);
+
+        await consumer.Client.ReconnectAsync();
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "three" });
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "four" });
+        await Helper.WaitUntilAllMessagesAreCommittedAsync();
+
+        sequences.ShouldBe(["one+two", "three+four"]);
+        offsetsStoredBySubscriber.ShouldBe([0, 2]);
+        offsetStore.StoredOffsets[^1].ShouldBe(3);
+    }
+
+    [Fact]
+    public async Task OffsetStore_ShouldNotStoreOffsetsOfIncompleteCustomSequence_WhenSubscriberIgnoresCancellation()
+    {
+        TestingCollection<string> sequences = [];
+        TaskCompletionSource received = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        RecordingKafkaOffsetStore offsetStore = new();
+
+        await RunOffsetStoreConsumerAsync(
+            offsetStore,
+            builder => builder
+                .AddTransientSequenceReader<TestEventOneSequenceReader>()
+                .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>, KafkaOffsetStoreScope, CancellationToken>(HandleSequenceAsync));
+
+        async Task HandleSequenceAsync(
+            IAsyncEnumerable<TestEventOne> messages,
+            KafkaOffsetStoreScope offsetStoreScope,
+            CancellationToken cancellationToken)
+        {
+            List<string?> contents = [];
+
+            try
+            {
+                await foreach (TestEventOne message in messages)
+                {
+                    contents.Add(message.ContentEventOne);
+
+                    if (contents.Count == 2 && received.TrySetResult())
+                        await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Stores the offsets of the messages received so far
+            }
+
+            await offsetStoreScope.StoreOffsetsAsync();
+            sequences.Add(string.Join("+", contents));
+        }
+
+        KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "one" });
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "two" });
+        await received.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await consumer.Client.DisconnectAsync();
+        offsetStore.StoredOffsets.ShouldBeEmpty();
+
+        await consumer.Client.ConnectAsync();
+        await producer.ProduceAsync(new TestEventOne { ContentEventOne = "three" });
+        await AsyncTestingUtil.WaitAsync(() => offsetStore.StoredOffsets.Count == 1);
+
+        sequences.ShouldBe(["one+two", "one+two+three"]);
+        offsetStore.StoredOffsets.ShouldBe([2]);
+    }
+
     private static void ConfigureSkipOrMovePolicy(IErrorPolicyBuilder policy, bool move)
     {
         if (move)
@@ -1478,6 +1748,51 @@ public class OffsetStoreInMemoryTests : KafkaTests
     private static void OverrideOffsetStore(IServiceCollection services, IKafkaOffsetStore offsetStore) =>
         ((KafkaOffsetStoreFactory)services.Single(descriptor => descriptor.ServiceType == typeof(KafkaOffsetStoreFactory)).ImplementationInstance!)
         .OverrideFactories((_, _) => offsetStore);
+
+    private async Task RunOffsetStoreConsumerAsync(
+        IKafkaOffsetStore offsetStore,
+        Action<SilverbackBuilder> configure,
+        LogEventsCollector? logEventsCollector = null,
+        Action<KafkaConsumerEndpointConfigurationBuilder<object>>? configureEndpoint = null,
+        Action<KafkaConsumerConfigurationBuilder>? configureConsumer = null,
+        int partitionsCount = 1) =>
+        await Host.ConfigureServicesAndRunAsync(services =>
+        {
+            SilverbackBuilder builder = services
+                .AddLogging(logging =>
+                {
+                    if (logEventsCollector != null)
+                        logging.AddProvider(logEventsCollector).SetMinimumLevel(LogLevel.Trace);
+                })
+                .AddSilverback()
+                .WithConnectionToMessageBroker(options => options
+                    .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(partitionsCount))
+                    .AddInMemoryKafkaOffsetStore())
+                .AddKafkaClients(clients => clients
+                    .WithBootstrapServers("PLAINTEXT://e2e")
+                    .AddConsumer(consumer =>
+                    {
+                        consumer
+                            .WithGroupId(DefaultGroupId)
+                            .CommitOffsetEach(1)
+                            .StoreOffsetsClientSide(offsetStoreBuilder => offsetStoreBuilder.UseMemory())
+                            .Consume(endpoint =>
+                            {
+                                endpoint.ConsumeFrom(DefaultTopicName);
+                                configureEndpoint?.Invoke(endpoint);
+                            });
+
+                        configureConsumer?.Invoke(consumer);
+                    }));
+
+            configure.Invoke(builder);
+            OverrideOffsetStore(services, offsetStore);
+        });
+
+    private IProducer GetProducerForPartition(int partition) =>
+        Helper.GetProducer(configuration => configuration
+            .WithBootstrapServers("PLAINTEXT://e2e")
+            .Produce<object>(endpoint => endpoint.ProduceTo(DefaultTopicName, partition)));
 
     private long GetStoredOffset(KafkaConsumer consumer) => GetStoredOffsets(consumer).Single().Offset.Value;
 

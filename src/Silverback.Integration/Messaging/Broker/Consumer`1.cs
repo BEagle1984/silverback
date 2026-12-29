@@ -244,6 +244,20 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     void IConsumerRequestHandler.ResetFailedAttempts(IBrokerMessageIdentifier brokerMessageIdentifier) =>
         _failedAttemptsDictionary.TryRemove(brokerMessageIdentifier, out _);
 
+    /// <inheritdoc cref="IConsumerRequestHandler.CommitSkippedAsync" />
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Logged, and the next commit includes the messages")]
+    async ValueTask IConsumerRequestHandler.CommitSkippedAsync(IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers)
+    {
+        try
+        {
+            await CommitCoreAsync([.. brokerMessageIdentifiers.Cast<TIdentifier>()]).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogConsumerCommitError(this, brokerMessageIdentifiers, ex);
+        }
+    }
+
     /// <inheritdoc cref="IConsumer.CommitAsync(IBrokerMessageIdentifier)" />
     public ValueTask CommitAsync(IBrokerMessageIdentifier brokerMessageIdentifier)
     {

@@ -14,11 +14,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.KafkaOffsetStore;
+using Silverback.Messaging.Messages;
 using Silverback.Storage;
 using Silverback.Tests.Integration.E2E.TestHost;
 using Silverback.Tests.Integration.E2E.TestHost.Database;
+using Silverback.Tests.Integration.E2E.TestTypes;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
 using Silverback.Util;
 using Xunit;
@@ -220,6 +223,105 @@ public class OffsetStoreSqliteTests : KafkaTests
 
         await AsyncTestingUtil.WaitAsync(() => received >= 13);
         received.ShouldBe(13);
+    }
+
+    // The offset can be stored only from then on, but the transaction of the subscriber is completed
+    [Fact]
+    public async Task OffsetStore_ShouldLeaveOffsetToNextMessage_WhenPreviousSequenceIsCommittedAfterSubscriberTransaction()
+    {
+        using SqliteDatabase database = await SqliteDatabase.StartAsync();
+        using CancellationTokenSource endSequence = new();
+        TaskCompletionSource sequenceCommitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TestingCollection<long[]> storedOffsets = [];
+        TestingCollection<string?> received = [];
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .InitDatabase(storageInitializer => storageInitializer.CreateSqliteKafkaOffsetStoreAsync(database.ConnectionString))
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1))
+                .AddSqliteKafkaOffsetStore())
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .DisableOffsetsCommit()
+                    .StoreOffsetsClientSide(offsetStore => offsetStore.UseSqlite(database.ConnectionString))
+                    .Consume(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
+            .AddTransientSequenceReader<TestEventOneSequenceReader>()
+            .AddSingletonBrokerBehavior(
+                new DelegateConsumerBehavior(
+                    BrokerBehaviorsSortIndexes.Consumer.Sequencer - 1,
+                    (context, next, cancellationToken) =>
+                    {
+                        if (context.Envelope is IInboundEnvelope<TestEventOne>)
+                            context.TransactionManager.Committed.AddHandler(SignalCommitted);
+
+                        return next(context, cancellationToken);
+                    }))
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleSequenceAsync)
+            .AddDelegateSubscriber<TestEventTwo, KafkaOffsetStoreScope>(HandleMessageAsync));
+
+        ValueTask SignalCommitted(ConsumerPipelineContext context)
+        {
+            sequenceCommitted.TrySetResult();
+
+            return ValueTask.CompletedTask;
+        }
+
+        async Task HandleSequenceAsync(IAsyncEnumerable<TestEventOne> messages)
+        {
+            try
+            {
+                await messages.ToListAsync(endSequence.Token);
+            }
+            catch (OperationCanceledException) when (endSequence.IsCancellationRequested)
+            {
+                // Doesn't wait for the rest of the sequence
+            }
+        }
+
+        async Task HandleMessageAsync(TestEventTwo message, KafkaOffsetStoreScope offsetStoreScope)
+        {
+            await using SqliteConnection connection = new(database.ConnectionString);
+            await connection.OpenAsync();
+            await using DbTransaction transaction = await connection.BeginTransactionAsync();
+            offsetStoreScope.EnlistTransaction(transaction);
+            await offsetStoreScope.StoreOffsetsAsync();
+            await transaction.CommitAsync();
+            storedOffsets.Add(GetStoredOffsets());
+
+            await endSequence.CancelAsync();
+            await sequenceCommitted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            received.Add(message.ContentEventTwo);
+        }
+
+        long[] GetStoredOffsets()
+        {
+            KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+
+            return
+            [
+                .. Host.ServiceProvider.GetRequiredService<IKafkaOffsetStoreFactory>()
+                    .GetStore(consumer.Configuration.ClientSideOffsetStore!, Host.ServiceProvider)
+                    .GetStoredOffsets(DefaultGroupId)
+                    .Select(offset => offset.Offset.Value)
+            ];
+        }
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await producer.RawProduceAsync("{}"u8.ToArray(), HeadersHelper.GetHeaders("one", typeof(TestEventOne)));
+
+        // Unlike the other messages, a chunked one doesn't break the sequence
+        await producer.RawProduceAsync("{\"ContentEvent"u8.ToArray(), HeadersHelper.GetChunkHeaders("1", 0, 2, typeof(TestEventTwo)));
+        await producer.RawProduceAsync("Two\":\"1\"}"u8.ToArray(), HeadersHelper.GetChunkHeaders("1", 1, 2, typeof(TestEventTwo)));
+        await AsyncTestingUtil.WaitAsync(() => received.Count == 1);
+        await producer.RawProduceAsync("{\"ContentEventTwo\":\"2\"}"u8.ToArray(), HeadersHelper.GetHeaders("2", typeof(TestEventTwo)));
+        await AsyncTestingUtil.WaitAsync(() => received.Count == 2);
+
+        received.ShouldBe(["1", "2"]);
+        storedOffsets.ShouldBe([[], [3]]);
     }
 
     [Fact]

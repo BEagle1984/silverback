@@ -40,7 +40,8 @@ public interface ISequenceStore : IReadOnlyCollection<ISequence>, IAsyncDisposab
         where TSequence : class, ISequence;
 
     /// <summary>
-    ///     Adds the specified sequence to the store.
+    ///     Adds the specified sequence to the store, replacing the one with the same id. The replaced sequence is aborted if it's
+    ///     incomplete, otherwise its processing goes on.
     /// </summary>
     /// <typeparam name="TSequence">
     ///     The type of the sequence to be added.
@@ -65,6 +66,17 @@ public interface ISequenceStore : IReadOnlyCollection<ISequence>, IAsyncDisposab
     ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
     ValueTask RemoveAsync(string sequenceId);
+
+    /// <summary>
+    ///     Removes the specified sequence, unless it was replaced by another one with the same id.
+    /// </summary>
+    /// <param name="sequence">
+    ///     The sequence to be removed.
+    /// </param>
+    /// <returns>
+    ///     A <see cref="Task" /> representing the asynchronous operation.
+    /// </returns>
+    ValueTask RemoveAsync(ISequence sequence);
 
     /// <summary>
     ///     Returns the pending sequences currently in the store.

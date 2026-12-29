@@ -163,7 +163,7 @@ public abstract class SequenceReaderBase : ISequenceReader
         // The unbounded sequence aborted by an error stays in the store until its error is handled (see UnboundedSequence)
         await sequences
             .Where(sequence => !sequence.IsPending && sequence is not UnboundedSequence)
-            .ForEachAsync(sequence => sequenceStore.RemoveAsync(sequence.SequenceId))
+            .ForEachAsync(sequenceStore.RemoveAsync)
             .ConfigureAwait(false);
     }
 }

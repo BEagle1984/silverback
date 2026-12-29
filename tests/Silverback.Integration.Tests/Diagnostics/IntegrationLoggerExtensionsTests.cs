@@ -78,6 +78,8 @@ public class IntegrationLoggerExtensionsTests
             (logger, arguments) => logger.LogIncompleteChunkedMessageSkipped(arguments.InboundEnvelope, 1),
         [nameof(IntegrationLoggerExtensions.LogStrayChunkSkipped)] =
             (logger, arguments) => logger.LogStrayChunkSkipped(arguments.InboundEnvelope, 1),
+        [nameof(IntegrationLoggerExtensions.LogDroppedMessageSkipped)] =
+            (logger, arguments) => logger.LogDroppedMessageSkipped(arguments.Consumer, Substitute.For<IBrokerMessageIdentifier>()),
         [nameof(IntegrationLoggerExtensions.LogIncompleteChunkedMessageDiscardError)] =
             (logger, arguments) => logger.LogIncompleteChunkedMessageDiscardError(arguments.InboundEnvelope, new InvalidOperationException())
     };
@@ -791,6 +793,21 @@ public class IntegrationLoggerExtensionsTests
             null,
             "Skipped incomplete chunked message | LastChunkIndex: 3, EndpointName: test, BrokerMessageId: 42",
             1083);
+    }
+
+    [Fact]
+    public void LogDroppedMessageSkipped_ShouldLog()
+    {
+        IConsumer consumer = Substitute.For<IConsumer>();
+        consumer.DisplayName.Returns("consumer1");
+
+        _silverbackLogger.LogDroppedMessageSkipped(consumer, new TestOffset("a", "42"));
+
+        _loggerSubstitute.Received(
+            LogLevel.Warning,
+            null,
+            "Skipped message dropped by a behavior | ConsumerName: consumer1, BrokerMessageId: 42",
+            1086);
     }
 
     [Fact]

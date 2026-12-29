@@ -38,6 +38,7 @@ public partial class KafkaConsumerTests
         await harness.StartAsync(0);
         await harness.DeliverAsync((0, 3), (0, 4), (0, 5));
         await processing.Task.WaitAsync(Timeout);
+        await harness.Consumer.CommitAsync([.. harness.Handled.Take(2)]);
 
         try
         {
@@ -133,6 +134,7 @@ public partial class KafkaConsumerTests
         await harness.DeliverAsync((0, 4), (0, 5));
         await secondProcessing.Task.WaitAsync(Timeout);
         KafkaOffset[] secondHandled = [.. harness.Handled.Skip(2)];
+        await harness.Consumer.CommitAsync(secondHandled[0]);
 
         try
         {

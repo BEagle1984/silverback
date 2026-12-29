@@ -17,6 +17,7 @@ using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Consuming.KafkaOffsetStore;
 using Silverback.Messaging.Consuming.Transaction;
+using Silverback.Messaging.Sequences;
 using Silverback.Tests.Logging;
 using Xunit;
 
@@ -84,9 +85,9 @@ public class KafkaOffsetStoreConsumerBehaviorTests
     [Fact]
     public async Task HandleAsync_ShouldOnlyCallNext_WhenClientSideOffsetStoreIsNotConfigured()
     {
-        await using AssignedKafkaConsumer kafkaConsumer = new(new KafkaConsumerConfiguration { GroupId = "group1" }, ConsumedOffset.TopicPartition);
+        await using AssignedKafkaConsumer kafkaConsumer = new(new KafkaConsumerConfiguration { GroupId = "group1" }, ConsumedOffset);
         await kafkaConsumer.StartAsync();
-        ConsumerPipelineContext context = CreateContext(kafkaConsumer.Consumer);
+        ConsumerPipelineContext context = CreateContext(kafkaConsumer.Consumer, kafkaConsumer.SequenceStore);
         bool nextCalled = false;
 
         await new KafkaOffsetStoreConsumerBehavior().HandleAsync(
@@ -111,7 +112,7 @@ public class KafkaOffsetStoreConsumerBehaviorTests
     {
         await using AssignedKafkaConsumer kafkaConsumer = CreateConsumerWithOffsetStore();
         await kafkaConsumer.StartAsync();
-        ConsumerPipelineContext context = CreateContext(kafkaConsumer.Consumer);
+        ConsumerPipelineContext context = CreateContext(kafkaConsumer.Consumer, kafkaConsumer.SequenceStore);
         KafkaOffsetStoreScope? scopeInNext = null;
 
         await new KafkaOffsetStoreConsumerBehavior().HandleAsync(
@@ -138,7 +139,7 @@ public class KafkaOffsetStoreConsumerBehaviorTests
     {
         await using AssignedKafkaConsumer kafkaConsumer = CreateConsumerWithOffsetStore();
         await kafkaConsumer.StartAsync();
-        ConsumerPipelineContext context = CreateContext(kafkaConsumer.Consumer);
+        ConsumerPipelineContext context = CreateContext(kafkaConsumer.Consumer, kafkaConsumer.SequenceStore);
 
         await new KafkaOffsetStoreConsumerBehavior().HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None);
         await _transactionManager.Committing.InvokeAsync(context);
@@ -149,12 +150,41 @@ public class KafkaOffsetStoreConsumerBehaviorTests
             _serviceProvider.GetRequiredService<SilverbackContext>());
     }
 
+    // The offset that can be stored might have changed in the meantime, but the storage transaction of the subscriber is completed
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HandleAsync_ShouldNotStoreOffsetsWhenCommitting_WhenSubscriberAlreadyDid(bool isStoredBySubscriber)
+    {
+        await using AssignedKafkaConsumer kafkaConsumer = new(
+            new KafkaConsumerConfiguration { GroupId = "group1", ClientSideOffsetStore = _offsetStoreSettings },
+            ConsumedOffset,
+            new KafkaOffset(ConsumedOffset.TopicPartition, 43));
+        await kafkaConsumer.StartAsync();
+        ConsumerPipelineContext context = CreateContext(kafkaConsumer.Consumer, kafkaConsumer.SequenceStore);
+
+        await new KafkaOffsetStoreConsumerBehavior().HandleAsync(
+            context,
+            async (nextContext, _) =>
+            {
+                if (isStoredBySubscriber)
+                    await nextContext.SilverbackContext.GetKafkaOffsetStoreScope().StoreOffsetsAsync();
+            },
+            CancellationToken.None);
+        await kafkaConsumer.Consumer.CommitAsync(new KafkaOffset(ConsumedOffset.TopicPartition, 43));
+        await _transactionManager.Committing.InvokeAsync(context);
+
+        _offsetStore.ReceivedCalls().Where(call => call.GetMethodInfo().Name == nameof(IKafkaOffsetStore.StoreOffsetsAsync))
+            .Select(call => ((IEnumerable<KafkaOffset>)call.GetArguments()[1]!).Single().Offset.Value)
+            .ShouldBe([isStoredBySubscriber ? 42 : 43]);
+    }
+
     [Fact]
     public async Task HandleAsync_ShouldStoreOffsetsOutsideTransaction_WhenSkipping()
     {
         await using AssignedKafkaConsumer kafkaConsumer = CreateConsumerWithOffsetStore();
         await kafkaConsumer.StartAsync();
-        ConsumerPipelineContext context = CreateContext(kafkaConsumer.Consumer);
+        ConsumerPipelineContext context = CreateContext(kafkaConsumer.Consumer, kafkaConsumer.SequenceStore);
 
         await new KafkaOffsetStoreConsumerBehavior().HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None);
         await _transactionManager.Skipping.InvokeAsync(context);
@@ -173,7 +203,7 @@ public class KafkaOffsetStoreConsumerBehaviorTests
             .Returns(Task.FromException(new InvalidOperationException("Store failed.")), Task.CompletedTask);
         await using AssignedKafkaConsumer kafkaConsumer = CreateConsumerWithOffsetStore();
         await kafkaConsumer.StartAsync();
-        ConsumerPipelineContext context = CreateContext(kafkaConsumer.Consumer);
+        ConsumerPipelineContext context = CreateContext(kafkaConsumer.Consumer, kafkaConsumer.SequenceStore);
 
         await new KafkaOffsetStoreConsumerBehavior().HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None);
         await _transactionManager.Skipping.InvokeAsync(context);
@@ -192,7 +222,7 @@ public class KafkaOffsetStoreConsumerBehaviorTests
             .ThrowsAsync(new InvalidOperationException("Store failed."));
         await using AssignedKafkaConsumer kafkaConsumer = CreateConsumerWithOffsetStore();
         await kafkaConsumer.StartAsync();
-        ConsumerPipelineContext context = CreateContext(kafkaConsumer.Consumer);
+        ConsumerPipelineContext context = CreateContext(kafkaConsumer.Consumer, kafkaConsumer.SequenceStore);
 
         await new KafkaOffsetStoreConsumerBehavior().HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None);
         await _transactionManager.Skipping.InvokeAsync(context);
@@ -214,12 +244,13 @@ public class KafkaOffsetStoreConsumerBehaviorTests
                 GroupId = "group1",
                 ClientSideOffsetStore = _offsetStoreSettings
             },
-            ConsumedOffset.TopicPartition);
+            ConsumedOffset);
 
-    private ConsumerPipelineContext CreateContext(IConsumer consumer) =>
+    private ConsumerPipelineContext CreateContext(IConsumer consumer, ISequenceStore? sequenceStore = null) =>
         ConsumerPipelineContextHelper.CreateSubstitute(
             serviceProvider: _serviceProvider,
             transactionManager: _transactionManager,
             consumer: consumer,
+            sequenceStore: sequenceStore,
             identifier: ConsumedOffset);
 }

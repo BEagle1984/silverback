@@ -116,19 +116,21 @@ public partial class KafkaConsumerTests
 
         harness.Starts.Where(item => item.Partition == 1).ShouldBe([new Delivery(1, 0, 1), new Delivery(1, 1, 1), new Delivery(1, 2, 1), new Delivery(1, 3, 1)]);
         harness.Starts.Where(item => item.Partition == 0).ShouldBe([new Delivery(0, 0, 1)]);
-        harness.CommittedOffset(0).ShouldBe(0);
+
+        // Completed before the partition was revoked
+        harness.CommittedOffset(0).ShouldBe(1);
 
         await harness.PollAsync(() =>
         {
             harness.Assign(0);
 
-            return harness.Record(0, 0);
+            return harness.Record(0, 1);
         });
 
-        await harness.DeliverAsync((0, 1), (0, 2));
+        await harness.DeliverAsync((0, 2));
         await harness.WaitForCommitAsync(0, 3);
 
-        harness.Starts.Where(item => item.Partition == 0).ShouldBe([new Delivery(0, 0, 1), new Delivery(0, 0, 2), new Delivery(0, 1, 2), new Delivery(0, 2, 2)]);
+        harness.Starts.Where(item => item.Partition == 0).ShouldBe([new Delivery(0, 0, 1), new Delivery(0, 1, 2), new Delivery(0, 2, 2)]);
         harness.UnsafeCommits.ShouldBeEmpty();
         harness.Errors.ShouldBeEmpty();
     }
@@ -1622,6 +1624,8 @@ public partial class KafkaConsumerTests
 
         await Should.ThrowAsync<KafkaException>(() => harness.Consumer.CommitAsync(offset).AsTask());
 
+        // Rolled back by its error policies
+        await harness.Consumer.RollbackAsync(offset);
         harness.BeforeStore = null;
         active.Release.TrySetResult(true);
 
@@ -1915,8 +1919,9 @@ public partial class KafkaConsumerTests
 
             _output.WriteLine("Ownership transition completed.");
 
-            // The restart seeks back to the record discarded by the stop
-            TopicPartitionOffset[] transitionSeeks = transition == "reconnect" ? [new TopicPartitionOffset("topic", 0, 0)] : [];
+            // The restart seeks back to the record discarded by the stop, but not if it was skipped with the incomplete sequence
+            TopicPartitionOffset[] transitionSeeks =
+                transition == "reconnect" && (unbounded || !commit) ? [new TopicPartitionOffset("topic", 0, 0)] : [];
             harness.Seeks.ShouldBe(transitionSeeks);
 
             PartitionChannel? replacement = harness.GetChannel(0);
@@ -2495,7 +2500,7 @@ public partial class KafkaConsumerTests
             await WaitUntilAsync(() => Channels.GetRegisteredChannels().All(channel => !channel.IsEnding));
 
             // The ended channel is unregistered and replaced while holding the lock that this call waits for
-            Consumer.GetStorableOffsets([], false).ShouldBeEmpty();
+            LifecycleHarness.WaitForAssignmentLock(Consumer);
 
             await PollAsync(() => null);
         }
@@ -2675,7 +2680,8 @@ public partial class KafkaConsumerTests
 
                     if (gate.SkipCommit)
                     {
-                        context.ReportOutcome(DeliveryOutcome.Skipped);
+                        // Consumed again, like after a rollback
+                        context.ReportOutcome(DeliveryOutcome.Released);
                         return;
                     }
                 }

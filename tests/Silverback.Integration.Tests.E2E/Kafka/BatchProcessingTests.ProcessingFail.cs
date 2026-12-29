@@ -1229,14 +1229,14 @@ public partial class BatchProcessingTests
         isBatchAbortedBeforeSkip.ShouldBeTrue();
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(0);
 
-        // The batch is consumed again after the restart, followed by the skipped message
+        // The batch is consumed again after the restart, followed by the skipped message, which is committed with it
         await consumer.StartAsync();
         await AsyncTestingUtil.WaitAsync(() => successfulBatches.Count > 0);
-        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) >= 3);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) >= 4);
 
         successfulBatches.ShouldHaveSingleItem().ShouldBe(["1", "2", "3"]);
         skipsCount.ShouldBe(2);
-        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
+        DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(4);
     }
 
     [Fact]

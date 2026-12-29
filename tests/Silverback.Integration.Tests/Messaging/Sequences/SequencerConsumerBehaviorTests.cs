@@ -15,6 +15,7 @@ using Shouldly;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
+using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Diagnostics;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
@@ -43,7 +44,7 @@ public class SequencerConsumerBehaviorTests
         ISequence refusingSequence = CreateSequence("refusing", AddToSequenceResult.Failed);
         ISequence newSequence = CreateSequence("new", AddToSequenceResult.Success(1));
         bool isRefusingSequenceRemoved = false;
-        sequenceStore.RemoveAsync("refusing").Returns(_ =>
+        sequenceStore.RemoveAsync(refusingSequence).Returns(_ =>
         {
             isRefusingSequenceRemoved = true;
             return ValueTask.CompletedTask;
@@ -61,7 +62,7 @@ public class SequencerConsumerBehaviorTests
 
         // Removed only after refusing the message twice (a single failure is a legitimate retry case, e.g. completed by its timeout)
         await refusingSequence.Received(2).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<bool>());
-        await sequenceStore.Received(1).RemoveAsync("refusing");
+        await sequenceStore.Received(1).RemoveAsync(refusingSequence);
         await newSequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<bool>());
     }
 
@@ -183,11 +184,11 @@ public class SequencerConsumerBehaviorTests
     }
 
     [Theory]
-    [InlineData(0, false, new[] { "1" })]
-    [InlineData(0, true, new[] { "1", "2" })]
-    [InlineData(1, false, new string[0])]
+    [InlineData(true, false, new[] { "1" })]
+    [InlineData(true, true, new[] { "1", "2" })]
+    [InlineData(false, false, new string[0])]
     public async Task HandleAsync_ShouldReportMessageSkippedWithItsChunks_WhenIgnoredBySequence(
-        int pushedStreamsCount,
+        bool isIgnored,
         bool isChunked,
         string[] expectedResolvedOffsets)
     {
@@ -216,7 +217,7 @@ public class SequencerConsumerBehaviorTests
             chunkedMessage.Assemble();
         }
 
-        ISequence sequence = CreateSequence("sequence", AddToSequenceResult.Success(pushedStreamsCount));
+        ISequence sequence = CreateSequence("sequence", isIgnored ? AddToSequenceResult.Ignored : AddToSequenceResult.Success(1));
         SequencerConsumerBehavior behavior = new(
             [CreateSequenceReader(context, sequence)],
             Substitute.For<ISilverbackLogger<SequencerConsumerBehavior>>());
@@ -224,6 +225,186 @@ public class SequencerConsumerBehaviorTests
         await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None).AsTask().WaitAsync(Timeout);
 
         resolvedMessages.Select(message => ((TestOffset)message.Identifier).Value).ShouldBe(expectedResolvedOffsets);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HandleAsync_ShouldCommitIgnoredMessageWithItsChunks_WhenCommitIsCumulative(bool isChunked)
+    {
+        CumulativeChunkAssemblingConsumer consumer = RequestHandlingConsumer.CreateSubstitute<CumulativeChunkAssemblingConsumer>();
+        TestOffset[] offsets = isChunked ? [new TestOffset("test", "1"), new TestOffset("test", "2")] : [new TestOffset("test", "1")];
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer, identifier: offsets[0]);
+
+        if (isChunked)
+        {
+            BufferedChunkedMessage chunkedMessage = new(new ChunkedMessageKey("test", "key"), 2, context, Substitute.For<ISilverbackLogger>());
+            chunkedMessage.Add(new BufferedChunk(chunkedMessage, 0, [1]), offsets[0]);
+            chunkedMessage.Add(new BufferedChunk(chunkedMessage, 1, [2]), offsets[1]);
+            chunkedMessage.Assemble();
+        }
+
+        SequencerConsumerBehavior behavior = new(
+            [CreateSequenceReader(context, CreateSequence("sequence", AddToSequenceResult.Ignored))],
+            Substitute.For<ISilverbackLogger<SequencerConsumerBehavior>>());
+
+        await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        await consumer.Received(1).CommitSkippedAsync(Arg.Is<IReadOnlyCollection<IBrokerMessageIdentifier>>(identifiers =>
+            identifiers.SequenceEqual(offsets)));
+        await consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+    }
+
+    // A behavior that waits (e.g. a rate limiter) can return without publishing the sequence just because it was canceled. Its token can
+    // also be canceled by another behavior (e.g. to apply a timeout), and the messages aren't consumed again then.
+    [Theory]
+    [InlineData("canceled", true)]
+    [InlineData("canceled after being published", false)]
+    [InlineData("canceled without being consumed again", false)]
+    [InlineData("canceled without cumulative commit", false)]
+    [InlineData("consumed again without being canceled", false)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited before the disposal")]
+    public async Task HandleAsync_ShouldThrowCancellation_WhenBehaviorReturnsBecauseOfIt(string scenario, bool isThrowing)
+    {
+        IConsumerBehavior publisher = Substitute.For<IConsumerBehavior>();
+        publisher.SortIndex.Returns(BrokerBehaviorsSortIndexes.Consumer.Publisher);
+        IConsumer consumer = scenario == "canceled without cumulative commit"
+            ? RequestHandlingConsumer.CreateSubstitute()
+            : RequestHandlingConsumer.CreateSubstitute<CumulativeCommitConsumer>();
+        using ConsumerPipelineContext otherContext = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: consumer,
+            pipeline: [Substitute.For<IConsumerBehavior>(), publisher]);
+        using CancellationTokenSource cancellationTokenSource = new();
+        using ConsumerPipelineContext context = otherContext.Clone();
+        context.TransactionManager = new ConsumerTransactionManager(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+        ISequence sequence = CreateSequence("sequence", AddToSequenceResult.Success(0));
+        sequence.IsNew.Returns(true);
+        SequencerConsumerBehavior behavior = new(
+            [CreateSequenceReader(context, sequence)],
+            Substitute.For<ISilverbackLogger<SequencerConsumerBehavior>>());
+
+        Task handleTask = behavior.HandleAsync(
+            context,
+            async (pipelineContext, _) =>
+            {
+                if (scenario == "canceled after being published")
+                    pipelineContext.CurrentStepIndex = 1;
+
+                if (scenario != "canceled without being consumed again")
+                    pipelineContext.Incarnation.NotifyRepositioned();
+
+                if (scenario != "consumed again without being canceled")
+                    await cancellationTokenSource.CancelAsync();
+            },
+            cancellationTokenSource.Token).AsTask().WaitAsync(Timeout);
+
+        if (isThrowing)
+            await Should.ThrowAsync<OperationCanceledException>(() => handleTask);
+        else
+            await handleTask;
+
+        await sequence.Received(scenario == "canceled after being published" ? 1 : 0).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<bool>());
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldAddMessageToSequenceTransaction_WhenSequenceHoldsItWithoutPushingIt()
+    {
+        CumulativeCommitConsumer consumer = RequestHandlingConsumer.CreateSubstitute<CumulativeCommitConsumer>();
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer);
+        IBrokerMessageIdentifier identifier = context.Envelope.BrokerMessageIdentifier;
+        context.Incarnation.Ledger.Add(new BrokerMessage(identifier));
+        using ConsumerPipelineContext sequenceContext = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: consumer,
+            sequenceStore: new SequenceStore(Substitute.For<ISilverbackLogger>()) { Incarnation = context.Incarnation });
+        using HoldingSequence sequence = new("custom", sequenceContext);
+        sequenceContext.SetSequence(sequence, true);
+        SequencerConsumerBehavior behavior = new(
+            [CreateSequenceReader(context, sequence)],
+            Substitute.For<ISilverbackLogger<SequencerConsumerBehavior>>());
+
+        await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        sequenceContext.DeliveryTransaction.Deliveries.Select(delivery => delivery.Message.Identifier).ShouldBe([identifier]);
+        await consumer.DidNotReceive().CommitSkippedAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+    }
+
+    // Otherwise the next message could be added to the sequence, which nobody receives
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HandleAsync_ShouldEndSequenceWithoutAddingMessage_WhenDroppedByBehavior(bool isDropped)
+    {
+        IConsumerBehavior publisher = Substitute.For<IConsumerBehavior>();
+        publisher.SortIndex.Returns(BrokerBehaviorsSortIndexes.Consumer.Publisher);
+        using ConsumerPipelineContext otherContext = ConsumerPipelineContextHelper.CreateSubstitute(
+            pipeline: [Substitute.For<IConsumerBehavior>(), publisher]);
+        using ConsumerPipelineContext context = otherContext.Clone();
+        context.TransactionManager = new ConsumerTransactionManager(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+        ISequence sequence = CreateSequence("sequence", AddToSequenceResult.Success(1));
+        sequence.Context.Returns(context);
+        sequence.IsNew.Returns(true);
+        TaskCompletionSource abort = new();
+        sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).Returns(abort.Task);
+        SequencerConsumerBehavior behavior = new(
+            [CreateSequenceReader(context, sequence)],
+            Substitute.For<ISilverbackLogger<SequencerConsumerBehavior>>());
+
+        Task handleTask = behavior.HandleAsync(
+            context,
+            (pipelineContext, _) =>
+            {
+                if (!isDropped)
+                    pipelineContext.CurrentStepIndex = 1;
+
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None).AsTask();
+
+        // The next message is read only once the sequence ended
+        handleTask.IsCompleted.ShouldBe(!isDropped);
+        abort.SetResult();
+        await handleTask.WaitAsync(Timeout);
+
+        await sequence.Received(isDropped ? 1 : 0).AbortAsync(SequenceAbortReason.EnumerationAborted);
+        await sequence.Received(isDropped ? 0 : 1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<bool>());
+    }
+
+    // The sequences deriving from SequenceBase join their messages on their own, but nothing prevents implementing the interface directly.
+    // The one that was aborted decides the outcome of the message that it refused as well, and might have been committed already.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task HandleAsync_ShouldLetSequenceDecideOutcomeOfMessage(bool isSequenceAborted, bool isTransactionCompleted)
+    {
+        CumulativeCommitConsumer consumer = RequestHandlingConsumer.CreateSubstitute<CumulativeCommitConsumer>();
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer);
+        using ConsumerPipelineContext sequenceContext = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: consumer,
+            sequenceStore: new SequenceStore(Substitute.For<ISilverbackLogger>()) { Incarnation = context.Incarnation });
+        IBrokerMessageIdentifier identifier = context.Envelope.BrokerMessageIdentifier;
+        context.Incarnation.Ledger.Add(new BrokerMessage(identifier));
+        ISequence sequence = CreateSequence(
+            "custom",
+            isSequenceAborted ? AddToSequenceResult.Aborted(Task.CompletedTask) : AddToSequenceResult.Success(1));
+        sequence.Context.Returns(sequenceContext);
+
+        if (isTransactionCompleted)
+            sequenceContext.DeliveryTransaction.Outcome = DeliveryOutcome.Committed;
+
+        SequencerConsumerBehavior behavior = new(
+            [CreateSequenceReader(context, sequence)],
+            Substitute.For<ISilverbackLogger<SequencerConsumerBehavior>>());
+
+        await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        sequenceContext.DeliveryTransaction.Deliveries.Select(delivery => delivery.Message.Identifier)
+            .ShouldBe(isTransactionCompleted ? [] : [identifier]);
+
+        // Nothing else would commit the message
+        await consumer.Received(isTransactionCompleted ? 1 : 0).CommitSkippedAsync(
+            Arg.Is<IReadOnlyCollection<IBrokerMessageIdentifier>>(identifiers => identifiers.Single() == identifier));
     }
 
     [Fact]
@@ -247,10 +428,10 @@ public class SequencerConsumerBehaviorTests
 
         await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None).AsTask().WaitAsync(Timeout);
 
-        await sequenceStore.Received(1).RemoveAsync("refusing");
+        await sequenceStore.Received(1).RemoveAsync(refusingSequence);
         refusingSequence.Received(1).Dispose();
         await newSequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<bool>());
-        await sequenceStore.DidNotReceive().RemoveAsync("new");
+        await sequenceStore.DidNotReceive().RemoveAsync(newSequence);
         newSequence.DidNotReceive().Dispose();
     }
 
@@ -377,12 +558,12 @@ public class SequencerConsumerBehaviorTests
     [InlineData(false)]
     [InlineData(true)]
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
-    public async Task HandleAsync_ShouldCallNextAndAbortPendingSequencesUnlessChunked_WhenNoReaderCanHandleMessage(bool isChunked)
+    public async Task HandleAsync_ShouldAbortPendingSequencesUnlessChunkedBeforeCallingNext_WhenNoReaderCanHandleMessage(bool isChunked)
     {
         ISequenceStore sequenceStore = Substitute.For<ISequenceStore>();
         ISequence pendingSequence1 = CreateSequence("pending-1", AddToSequenceResult.Success(1));
         ISequence pendingSequence2 = CreateSequence("pending-2", AddToSequenceResult.Success(1));
-        sequenceStore.GetPendingSequences().Returns([pendingSequence1, pendingSequence2]);
+        sequenceStore.GetPendingSequences().Returns([pendingSequence1, pendingSequence2], []);
         using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(sequenceStore: sequenceStore);
 
         if (isChunked)
@@ -402,18 +583,18 @@ public class SequencerConsumerBehaviorTests
 
         await behavior.HandleAsync(
             context,
-            (pipelineContext, _) =>
+            async (pipelineContext, _) =>
             {
                 nextContext = pipelineContext;
-                return ValueTask.CompletedTask;
+
+                // A message that doesn't belong to a sequence interrupts the pending ones, which can't be completed anymore, unless it's chunked
+                await pendingSequence1.Received(isChunked ? 0 : 1).AbortIfIncompleteAsync();
+                await pendingSequence2.Received(isChunked ? 0 : 1).AbortIfIncompleteAsync();
             },
             CancellationToken.None).AsTask().WaitAsync(Timeout);
 
-        // A message that doesn't belong to a sequence interrupts the pending sequences, which can't be completed anymore, unless it's chunked
         nextContext.ShouldBeSameAs(context);
         await sequenceReader.DidNotReceive().GetSequenceAsync(Arg.Any<ConsumerPipelineContext>());
-        await pendingSequence1.Received(isChunked ? 0 : 1).AbortAsync(SequenceAbortReason.IncompleteSequence);
-        await pendingSequence2.Received(isChunked ? 0 : 1).AbortAsync(SequenceAbortReason.IncompleteSequence);
     }
 
     [Fact]
@@ -675,6 +856,8 @@ public class SequencerConsumerBehaviorTests
 
     private static void ConfigureSequence(ISequence sequence, string sequenceId, AddToSequenceResult addToSequenceResult)
     {
+        ConsumerPipelineContext sequenceContext = ConsumerPipelineContextHelper.CreateSubstitute();
+        sequence.Context.Returns(sequenceContext);
         sequence.SequenceId.Returns(sequenceId);
         sequence.IsNew.Returns(false);
         sequence.IsPending.Returns(true);
@@ -689,5 +872,17 @@ public class SequencerConsumerBehaviorTests
         }
 
         public Task CompleteFromTestAsync() => CompleteAsync();
+    }
+
+    // Like a custom sequence that pushes each message to the subscribers only once the next one is added
+    private sealed class HoldingSequence : Sequence
+    {
+        public HoldingSequence(string sequenceId, ConsumerPipelineContext context)
+            : base(sequenceId, context, false)
+        {
+        }
+
+        protected override Task<AddToSequenceResult> AddCoreAsync(IInboundEnvelope envelope, bool throwIfUnhandled) =>
+            Task.FromResult(AddToSequenceResult.Success(0));
     }
 }

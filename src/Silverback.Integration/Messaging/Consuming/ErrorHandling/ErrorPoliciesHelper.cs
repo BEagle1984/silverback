@@ -93,11 +93,11 @@ internal static class ErrorPoliciesHelper
 
     // Stop the consumer when the error handling fails, before rethrowing the exception: no reader rethrows it when no reader awaits the
     // failed sequence (e.g., a batch completed by its max wait time), and the stop must be requested before the next sequence can start:
-    // from then on the channel neither processes nor commits any other message, which would commit the failed one with it (Kafka). The
-    // transaction is rolled back first, without committing the consumer, as when the error policies don't handle the error, raising the
-    // Aborting and Aborted events: it would otherwise be left neither committed nor rolled back. It's just stopped if the transaction was
-    // already completed or aborted (e.g., by the error policy, before failing). It throws only if the consumer can't be stopped by the
-    // processing (see ChannelIncarnation): the rollback logs its own failure and the stop is only requested.
+    // from then on the channel doesn't process any other message. The transaction is rolled back first, without committing the consumer,
+    // as when the error policies don't handle the error, raising the Aborting and Aborted events: it would otherwise be left neither
+    // committed nor rolled back. It's just stopped if the transaction was already completed or aborted (e.g., by the error policy, before
+    // failing). It throws only if the consumer can't be stopped by the processing (see ChannelIncarnation): the rollback logs its own
+    // failure and the stop is only requested.
     private static async Task RollbackAndStopConsumerAsync(ConsumerPipelineContext context, Exception exception, bool isRollbackOnFailure)
     {
         if (isRollbackOnFailure && context.TransactionManager is ConsumerTransactionManager transactionManager)

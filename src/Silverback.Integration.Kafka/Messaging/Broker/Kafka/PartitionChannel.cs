@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using Confluent.Kafka;
 using Silverback.Diagnostics;
+using Silverback.Util;
 
 namespace Silverback.Messaging.Broker.Kafka;
 
@@ -18,7 +19,7 @@ namespace Silverback.Messaging.Broker.Kafka;
 /// </remarks>
 internal sealed class PartitionChannel : ConsumerChannel<ConsumeResult<byte[]?, byte[]?>>
 {
-    private readonly ConcurrentDictionary<TopicPartition, ResolvedPrefixTracker> _resolvedPrefixTrackers = new();
+    private readonly ConcurrentDictionary<TopicPartition, ResolvedPrefixTracker> _trackers = new();
 
     public PartitionChannel(int capacity, TopicPartition topicPartition, ISilverbackLogger logger)
         : base(capacity, $"{topicPartition.Topic}[{topicPartition.Partition.Value}]", logger)
@@ -46,9 +47,9 @@ internal sealed class PartitionChannel : ConsumerChannel<ConsumeResult<byte[]?, 
     public bool IsStoppedAndDead => IsStopRequested && Incarnation!.Dead.IsCompleted;
 
     /// <summary>
-    ///     Gets the lowest offset rolled back in each partition, or <c>null</c> if the channel wasn't ended by a rollback.
+    ///     Gets or sets a value indicating whether a message read by the channel was rolled back.
     /// </summary>
-    public Dictionary<TopicPartition, Offset>? RolledBackOffsets { get; private set; }
+    public bool IsRolledBack { get; set; }
 
     /// <summary>
     ///     Gets the ends of partition handed over to the channel that weren't read yet.
@@ -56,13 +57,32 @@ internal sealed class PartitionChannel : ConsumerChannel<ConsumeResult<byte[]?, 
     public ConcurrentDictionary<TopicPartition, ConsumeResult<byte[]?, byte[]?>> UnreadEnds { get; } = new();
 
     /// <summary>
-    ///     Tracks a record that is about to be written to the channel, until it's resolved.
+    ///     Gets the partitions that any record written to the channel belongs to.
     /// </summary>
-    /// <param name="offset">
-    ///     The offset of the record.
+    public IEnumerable<TopicPartition> TrackedPartitions => _trackers.Keys;
+
+    /// <summary>
+    ///     Gets the tracker of the records of the specified partition that were written to the channel.
+    /// </summary>
+    /// <param name="topicPartition">
+    ///     The partition.
     /// </param>
-    public void TrackRecord(TopicPartitionOffset offset) =>
-        _resolvedPrefixTrackers.GetOrAdd(offset.TopicPartition, static _ => new ResolvedPrefixTracker()).Track(offset.Offset);
+    /// <returns>
+    ///     The tracker, or <c>null</c> if no record was written.
+    /// </returns>
+    public ResolvedPrefixTracker? GetTracker(TopicPartition topicPartition) => _trackers.GetValueOrDefault(topicPartition);
+
+    /// <summary>
+    ///     Sets the tracker of the records of a partition, before the first one is written to the channel. The channel keeps using it after the
+    ///     position of the partition is moved, for what's left of its processing not to resolve the records of the next channel.
+    /// </summary>
+    /// <param name="topicPartition">
+    ///     The partition.
+    /// </param>
+    /// <param name="tracker">
+    ///     The tracker.
+    /// </param>
+    public void SetTracker(TopicPartition topicPartition, ResolvedPrefixTracker tracker) => _trackers[topicPartition] = tracker;
 
     /// <summary>
     ///     Marks the records as resolved.
@@ -70,42 +90,14 @@ internal sealed class PartitionChannel : ConsumerChannel<ConsumeResult<byte[]?, 
     /// <param name="messages">
     ///     The messages read by the channel.
     /// </param>
-    public void ResolveRecords(IReadOnlyCollection<BrokerMessage> messages)
-    {
-        foreach (BrokerMessage message in messages)
-        {
-            KafkaOffset offset = (KafkaOffset)message.Identifier;
-            _resolvedPrefixTrackers.GetValueOrDefault(offset.TopicPartition)?.Resolve(offset.Offset);
-        }
-    }
+    public void ResolveRecords(IReadOnlyCollection<BrokerMessage> messages) =>
+        messages.ForEach(message => ResolveRecord((KafkaOffset)message.Identifier));
 
     /// <summary>
-    ///     Checks whether the offset to be stored would commit a record that isn't resolved.
+    ///     Marks the record as resolved.
     /// </summary>
     /// <param name="offset">
-    ///     The offset to be stored.
+    ///     The offset of the record read by the channel.
     /// </param>
-    /// <returns>
-    ///     The resolved prefix that the offset is past, or <c>null</c> (see <see cref="ResolvedPrefixTracker.CheckStoredOffset" />).
-    /// </returns>
-    public long? CheckStoredOffset(TopicPartitionOffset offset) =>
-        _resolvedPrefixTrackers.GetValueOrDefault(offset.TopicPartition)?.CheckStoredOffset(offset.Offset);
-
-    /// <summary>
-    ///     Tracks a rolled back offset.
-    /// </summary>
-    /// <param name="offset">
-    ///     The offset.
-    /// </param>
-    public void TrackRollback(KafkaOffset offset)
-    {
-        RolledBackOffsets ??= [];
-
-        // The special offsets (e.g. unset) compare lower than any actual offset
-        if (!offset.IsSpecial &&
-            (!RolledBackOffsets.TryGetValue(offset.TopicPartition, out Offset lowestOffset) || offset.Offset < lowestOffset))
-        {
-            RolledBackOffsets[offset.TopicPartition] = offset.Offset;
-        }
-    }
+    public void ResolveRecord(KafkaOffset offset) => GetTracker(offset.TopicPartition)?.Resolve(offset.Offset);
 }

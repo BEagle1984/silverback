@@ -32,6 +32,18 @@ public readonly record struct AddToSequenceResult(
     public static AddToSequenceResult Failed { get; } = new(false);
 
     /// <summary>
+    ///     Gets a static instance representing a message that the sequence ignored (e.g. filtered or unhandled), and that therefore isn't
+    ///     covered by its commit.
+    /// </summary>
+    internal static AddToSequenceResult Ignored { get; } = new(true, 0) { IsIgnored = true };
+
+    /// <summary>
+    ///     Gets a value indicating whether the message was ignored. A custom sequence can push no stream also because it holds the message
+    ///     until a later one is added.
+    /// </summary>
+    internal bool IsIgnored { get; private init; }
+
+    /// <summary>
     ///     Returns a new instance representing a failed call to <see cref="ISequence.AddAsync" /> for the specific case of an aborted
     ///     sequence.
     /// </summary>

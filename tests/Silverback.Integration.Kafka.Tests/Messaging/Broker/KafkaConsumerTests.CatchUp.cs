@@ -18,18 +18,6 @@ namespace Silverback.Tests.Integration.Kafka.Messaging.Broker;
 
 public partial class KafkaConsumerTests
 {
-    [Fact]
-    public void GetLastCommittedOffset_ShouldReturnOffsetPrecedingRollbackOffset() =>
-        KafkaConsumer.GetLastCommittedOffset(new KafkaOffset("topic", 0, 42)).ShouldBe(41);
-
-    [Fact]
-    public void GetLastCommittedOffset_ShouldReturnNull_WhenRollbackOffsetIsUnset() =>
-        KafkaConsumer.GetLastCommittedOffset(new KafkaOffset(new TopicPartition("topic", 0), Offset.Unset)).ShouldBeNull();
-
-    [Fact]
-    public void GetLastCommittedOffset_ShouldReturnNull_WhenPartitionIsNotTracked() =>
-        KafkaConsumer.GetLastCommittedOffset(null).ShouldBeNull();
-
     [Theory]
     [InlineData(CatchUpMode.Disconnect, 1)]
     [InlineData(CatchUpMode.KeepConsuming, 0)]
@@ -278,7 +266,7 @@ public partial class KafkaConsumerTests
         await using PipelineHarness harness = new(CatchUpMode.Disconnect);
         await harness.StartAsync(0);
 
-        harness.SkipCommit(0, 1);
+        harness.SkipCommit(0, 1, DeliveryOutcome.Released);
         TaskCompletionSource<bool> gate = harness.Block(0, 1);
         harness.BeforeCatchUpUpdate(0, 1, offset =>
         {

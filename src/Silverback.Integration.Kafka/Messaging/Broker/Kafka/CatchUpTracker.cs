@@ -28,7 +28,7 @@ internal sealed class CatchUpTracker
 {
     private readonly bool _isStaticAssignment;
 
-    private readonly OffsetsTracker _offsetsTracker;
+    private readonly PartitionPositions _positions;
 
     private readonly System.Threading.Lock _lock = new();
 
@@ -42,11 +42,11 @@ internal sealed class CatchUpTracker
 
     private int _generation;
 
-    public CatchUpTracker(CatchUpMode mode, bool isStaticAssignment, OffsetsTracker offsetsTracker)
+    public CatchUpTracker(CatchUpMode mode, bool isStaticAssignment, PartitionPositions positions)
     {
         Mode = mode;
         _isStaticAssignment = isStaticAssignment;
-        _offsetsTracker = Check.NotNull(offsetsTracker);
+        _positions = Check.NotNull(positions);
     }
 
     public CatchUpMode Mode { get; }
@@ -310,9 +310,9 @@ internal sealed class CatchUpTracker
     }
 
     /// <summary>
-    ///     Moves the end of the partition before the specified offset, because the records from there on won't be committed while
-    ///     catching up: they belong to a sequence that doesn't complete at the end of the partition (e.g. an incomplete chunked
-    ///     message), or they're committed only with a later batch (e.g. filtered out or unhandled at the end of a batch).
+    ///     Moves the end of the partition before the specified offset, because the records from there on don't have to be processed to
+    ///     catch up: they belong to a sequence that doesn't complete at the end of the partition (e.g. an incomplete chunked message),
+    ///     or to no sequence at all (e.g. filtered out or unhandled at the end of a batch).
     /// </summary>
     /// <param name="topicPartition">
     ///     The partition.
@@ -426,13 +426,10 @@ internal sealed class CatchUpTracker
         if (state.LastPolledOffset == null)
             return true;
 
-        KafkaOffset? rollbackOffset = _offsetsTracker.GetRollbackOffset(topicPartition);
+        Offset? position = _positions.GetPosition(topicPartition);
 
         // Sought to the end (see IKafkaConsumer.Seek): the records before it are skipped on purpose
-        if (rollbackOffset?.Offset == Offset.End)
-            return true;
-
-        return rollbackOffset is { IsSpecial: false } && rollbackOffset.Offset.Value > state.LastPolledOffset;
+        return position == Offset.End || position?.Value > state.LastPolledOffset;
     }
 
     public sealed record CaughtUpNotification(int Generation, TaskCompletionSource TaskCompletionSource);

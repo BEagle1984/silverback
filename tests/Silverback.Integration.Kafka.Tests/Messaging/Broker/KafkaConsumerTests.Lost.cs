@@ -11,6 +11,7 @@ using Confluent.Kafka;
 using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
 using Xunit;
@@ -43,9 +44,10 @@ public partial class KafkaConsumerTests
         // The reading was already canceled when a pending retry delay is interrupted, or another message could be processed
         isEndingOnceDelaysAreCanceled.ShouldBe(true);
         incarnation.IsEnding.ShouldBeTrue();
+        incarnation.IsPartitionTakenAway.ShouldBeTrue();
         incarnation.Dead.IsCompleted.ShouldBeFalse();
         harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
-        harness.Consumer.GetStorableOffsets(harness.Handled, true).ShouldBeEmpty();
+        harness.Consumer.GetStorableOffsets(harness.Contexts.Single(), true).ShouldBeEmpty();
 
         gate.Release.TrySetResult(true);
         await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1 && harness.Channels.GetRegisteredChannels().Count == 0);
@@ -325,12 +327,12 @@ public partial class KafkaConsumerTests
         await harness.StartAsync(0, 1);
         await harness.DeliverAsync((1, 0));
         await gate.Started.Task.WaitAsync(Timeout);
-        KafkaOffset offset = harness.Handled.Single();
+        ConsumerPipelineContext context = harness.Contexts.Single();
 
         await LoseAsync(harness, 0);
 
-        harness.Consumer.GetStorableOffsets([offset], true).ShouldBe([offset]);
-        harness.Consumer.GetTransactionMetadata([offset]).ShouldBeSameAs(metadata);
+        harness.Consumer.GetStorableOffsets(context, true).ShouldBe([harness.Handled.Single()]);
+        harness.Consumer.GetTransactionOffsets(context).GroupMetadata.ShouldBeSameAs(metadata);
 
         gate.Release.TrySetResult(true);
         await LifecycleHarness.WaitUntilAsync(() =>
@@ -553,7 +555,7 @@ public partial class KafkaConsumerTests
             return null;
         });
         await LifecycleHarness.WaitUntilAsync(() => harness.Consumer.StatusInfo.Status == ConsumerStatus.Started);
-        KafkaOffset[] storableOffsets = [.. harness.Consumer.GetStorableOffsets(harness.Handled, true)];
+        KafkaOffset[] storableOffsets = [.. harness.Consumer.GetStorableOffsets(harness.Contexts.Single(), true)];
         gate.Release.TrySetResult(true);
         await revocation;
 
@@ -632,7 +634,7 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
-    public async Task GetTransactionMetadata_ShouldThrow_WhenPartitionWasLost()
+    public async Task GetTransactionOffsets_ShouldThrow_WhenPartitionWasLost()
     {
         await using LifecycleHarness harness = new();
         IConsumerGroupMetadata metadata = Substitute.For<IConsumerGroupMetadata>();
@@ -641,14 +643,17 @@ public partial class KafkaConsumerTests
         await harness.StartAsync(0, 1);
         await harness.DeliverAsync((0, 0));
         await gate.Started.Task.WaitAsync(Timeout);
-        KafkaOffset offset = harness.Handled.Single();
+        ConsumerPipelineContext context = harness.Contexts.Single();
 
-        harness.Consumer.GetTransactionMetadata([offset]).ShouldBeSameAs(metadata);
+        (IReadOnlyCollection<TopicPartitionOffset> offsets, IConsumerGroupMetadata groupMetadata) =
+            harness.Consumer.GetTransactionOffsets(context);
+        offsets.ShouldBe([ToOffset(0, 1)]);
+        groupMetadata.ShouldBeSameAs(metadata);
 
         await LoseAsync(harness, 0, 1);
         await AssignAsync(harness, ToOffset(0, 0));
 
-        Should.Throw<InvalidOperationException>(() => harness.Consumer.GetTransactionMetadata([offset])).Message.ShouldContain("topic [[0]]");
+        Should.Throw<InvalidOperationException>(() => harness.Consumer.GetTransactionOffsets(context)).Message.ShouldContain("topic [[0]]");
         gate.Release.TrySetResult(true);
     }
 
@@ -666,12 +671,15 @@ public partial class KafkaConsumerTests
         await harness.DeliverAsync((1, 0), (0, 0));
         await LifecycleHarness.WaitUntilAsync(() => harness.Handled.Count == 2);
         KafkaOffset retainedOffset = harness.Handled.Single(offset => offset.TopicPartition.Partition == 1);
-        KafkaOffset lostOffset = harness.Handled.Single(offset => offset.TopicPartition.Partition == 0);
+        ConsumerPipelineContext retainedContext = harness.GetContext(1, 0);
+        ConsumerPipelineContext lostContext = harness.GetContext(0, 0);
 
         await LoseAsync(harness, 0);
 
-        harness.Consumer.GetStorableOffsets([retainedOffset, lostOffset], true).ShouldBe([retainedOffset]);
-        Should.Throw<InvalidOperationException>(() => harness.Consumer.GetTransactionMetadata([retainedOffset, lostOffset]))
+        harness.Consumer.GetStorableOffsets(retainedContext, true).ShouldBe([retainedOffset]);
+        harness.Consumer.GetTransactionOffsets(retainedContext).Offsets.ShouldBe([ToOffset(1, 1)]);
+        harness.Consumer.GetStorableOffsets(lostContext, true).ShouldBeEmpty();
+        Should.Throw<InvalidOperationException>(() => harness.Consumer.GetTransactionOffsets(lostContext))
             .Message.ShouldContain("topic [[0]]");
         release.TrySetResult(true);
     }
@@ -679,7 +687,7 @@ public partial class KafkaConsumerTests
     // Read after a loss, it could be the metadata of the next membership, which the broker accepts
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The thread is joined before the harness is disposed")]
-    public async Task GetTransactionMetadata_ShouldReadMetadataBeforePartitionCanBeLost()
+    public async Task GetTransactionOffsets_ShouldReadMetadataBeforePartitionCanBeLost()
     {
         await using LifecycleHarness harness = new();
         IConsumerGroupMetadata metadata = Substitute.For<IConsumerGroupMetadata>();
@@ -687,7 +695,7 @@ public partial class KafkaConsumerTests
         await harness.StartAsync(0);
         await harness.DeliverAsync((0, 0));
         await gate.Started.Task.WaitAsync(Timeout);
-        KafkaOffset offset = harness.Handled.Single();
+        ConsumerPipelineContext context = harness.Contexts.Single();
         Thread losing = new(() => harness.Lose(0)) { IsBackground = true };
         bool isLostBeforeMetadata = true;
 
@@ -699,11 +707,11 @@ public partial class KafkaConsumerTests
             return metadata;
         });
 
-        harness.Consumer.GetTransactionMetadata([offset]).ShouldBeSameAs(metadata);
+        harness.Consumer.GetTransactionOffsets(context).GroupMetadata.ShouldBeSameAs(metadata);
 
         losing.Join(Timeout).ShouldBeTrue();
         isLostBeforeMetadata.ShouldBeFalse();
-        Should.Throw<InvalidOperationException>(() => harness.Consumer.GetTransactionMetadata([offset]));
+        Should.Throw<InvalidOperationException>(() => harness.Consumer.GetTransactionOffsets(context));
         gate.Release.TrySetResult(true);
     }
 
@@ -775,7 +783,7 @@ public partial class KafkaConsumerTests
     {
         await LifecycleHarness.WaitUntilAsync(() =>
             harness.Channels.GetChannel(LifecycleHarness.ToTopicPartition(0)) is { IsEnding: false });
-        harness.Consumer.GetStorableOffsets([], false).ShouldBeEmpty();
+        LifecycleHarness.WaitForAssignmentLock(harness.Consumer);
         await harness.PollAsync(() => null);
     }
 }

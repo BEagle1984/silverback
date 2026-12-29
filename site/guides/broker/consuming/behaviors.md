@@ -60,7 +60,11 @@ services
 ```
 
 > [!Important]
-> A behavior sorted before the <xref:Silverback.Messaging.Sequences.RawSequencerConsumerBehavior> (500) is executed for each single chunk of a [chunked message](xref:consuming-chunking). It must await the next behavior, call it at most once per message, and pass the same context it received, not a `Clone()` of it. Otherwise the chunked messages can be lost or processed incomplete. To retry a failed message, use the [error policies](xref:error-policies) instead.
+> A behavior must pass to `next` the same context it received, not a `Clone()` of it: with Kafka the message could be logged as dropped and be processed again. To change the message, set the `Envelope` of the context.
+>
+> A behavior sorted before the <xref:Silverback.Messaging.Sequences.RawSequencerConsumerBehavior> (500) is executed for each single chunk of a [chunked message](xref:consuming-chunking). It must also await the next behavior, and call it at most once per message. Otherwise the chunked messages can be lost or processed incomplete. To retry a failed message, use the [error policies](xref:error-policies) instead.
+
+A behavior that doesn't call `next` drops the message: the message is skipped, i.e. committed (Kafka) or acknowledged (MQTT) without being processed. With Kafka it's also logged as a warning (`DroppedMessageSkipped`), unless the consumer is stopping, or the partition was sought or is being revoked: the message is then consumed again. With MQTT, a behavior that waits (e.g. a rate limiter) must let the `OperationCanceledException` through when the consumer stops: if it returns instead, the message can be acknowledged and lost. A behavior sorted after the <xref:Silverback.Messaging.Sequences.SequencerConsumerBehavior> (1100) is called only for the first message of a batch or custom sequence. If it doesn't call `next`, the batch or sequence ends with that message: the next message starts another batch, while the rest of a custom sequence is usually skipped as incomplete, depending on its <xref:Silverback.Messaging.Sequences.ISequenceReader>. If your behavior drops messages on purpose, lower the level of that event with `WithLogLevels` (see <xref:logging>), or use a [filter](xref:consuming#filtering) instead.
 
 Additional services can be injected into the behavior constructor or resolved from the `ServiceProvider` available on the <xref:Silverback.Messaging.Broker.Behaviors.ConsumerPipelineContext> when a scoped instance is required.
 

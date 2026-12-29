@@ -111,32 +111,15 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
         chunk.Message.Add(chunk, context.Envelope.BrokerMessageIdentifier);
     }
 
-    private static async Task CommitAndDisposeAsync(ConsumerPipelineContext context)
-    {
-        if (CanCommit(context))
-            await context.TransactionManager.CommitAsync().ConfigureAwait(false);
-        else
-            context.ReportOutcome(DeliveryOutcome.Skipped);
-
-        context.Dispose();
-    }
-
-    // The message that doesn't belong to a sequence and is discarded before being published (e.g., a duplicated chunk or a chunk of an
-    // incomplete sequence, skipped by the sequencer) isn't committed while other sequences are pending or unresolved (e.g., a batch), or
-    // while the consumer is stopping or the incarnation is ending, when the commit is cumulative (Kafka): it would implicitly commit
-    // their messages before they're processed. As when the error policies skip a message (see
-    // ConsumerTransactionManager.RollbackCoreAsync), it's committed by the next commit or it's consumed, and discarded, again. With MQTT,
-    // the message must be acknowledged anyway, since nothing else would acknowledge it.
+    // The transaction of the message that doesn't belong to a sequence and is discarded before being published (e.g., a duplicated chunk or
+    // a chunk of an incomplete sequence, skipped by the sequencer) isn't committed while other sequences are pending or unresolved (e.g., a
+    // batch), as when the error policies skip a message (see ConsumerTransactionManager.RollbackCoreAsync). With MQTT, the message must be
+    // acknowledged anyway, since nothing else would acknowledge it.
     private static bool CanCommit(ConsumerPipelineContext context) =>
-        IsPublished(context) ||
+        context.IsPublished ||
         context.Consumer is not ICumulativeCommitConsumer ||
         context.TransactionManager is not ConsumerTransactionManager transactionManager ||
         transactionManager.CanCommitUnprocessedMessage();
-
-    // The pipeline steps are never stepped back, so the current one is the last step that the message reached
-    private static bool IsPublished(ConsumerPipelineContext context) =>
-        context.CurrentStepIndex >= context.Pipeline.Count ||
-        context.Pipeline[context.CurrentStepIndex].SortIndex >= BrokerBehaviorsSortIndexes.Consumer.Publisher;
 
     // Check IsCompleting first, since it's reset only after the state is switched to complete. If the incarnation was repositioned in the
     // meantime, the completion in progress leaves the sequence pending.
@@ -196,6 +179,34 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
 
         if (!await HandleFailureAsync(context, exception, isSequenceProcessingAwaiterStarted, cancellationToken).ConfigureAwait(false))
             ExceptionDispatchInfo.Throw(exception);
+    }
+
+    private async Task CommitAndDisposeAsync(ConsumerPipelineContext context)
+    {
+        if (CanCommit(context))
+        {
+            LogIfDropped(context);
+            await context.TransactionManager.CommitAsync().ConfigureAwait(false);
+        }
+        else if (context.TransactionManager is ConsumerTransactionManager transactionManager && transactionManager.IsSkippedAgain())
+        {
+            // Discarded again, or dropped by a behavior only because it was canceled
+            context.ReportOutcome(DeliveryOutcome.Released);
+        }
+        else
+        {
+            LogIfDropped(context);
+            context.ReportOutcome(DeliveryOutcome.Skipped);
+            await context.CommitSkippedAsync(context.GetCommitIdentifiers()).ConfigureAwait(false);
+        }
+
+        context.Dispose();
+    }
+
+    private void LogIfDropped(ConsumerPipelineContext context)
+    {
+        if (context.Consumer is ICumulativeCommitConsumer && context.IsDropped)
+            _logger.LogDroppedMessageSkipped(context.Consumer, context.Envelope.BrokerMessageIdentifier);
     }
 
     // Returns false if the failure couldn't be handled and must be rethrown
@@ -281,6 +292,7 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
 
             if (IsCompletingOrComplete(sequence) && !sequence.IsAborted)
             {
+                LogIfDropped(context);
                 await context.TransactionManager.CommitAsync().ConfigureAwait(false);
 
                 if (sequence is ISequenceImplementation sequenceImpl)
@@ -294,6 +306,10 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
                 // for the pending add, to commit the message being pushed when the enumeration stopped as well. The abort also commits, or
                 // handles the failure of the commit, and notifies the processing completion.
                 await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).ConfigureAwait(false);
+
+                // Not rolled back to be consumed again
+                if (sequence.AbortReason == SequenceAbortReason.EnumerationAborted)
+                    LogIfDropped(context);
             }
         }
         catch (Exception exception)

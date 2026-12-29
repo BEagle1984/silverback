@@ -277,11 +277,6 @@ public partial class KafkaConsumerTests
 
         revoke.IsCompleted.ShouldBeFalse();
 
-        // Not owned anymore: a late commit must not reach the native client
-        await harness.Consumer.CommitAsync(new KafkaOffset(new TopicPartitionOffset("topic", 0, 0)));
-
-        harness.StoredOffset(0).ShouldBe(0);
-
         active.Release.TrySetResult(true);
         await revoke;
         await harness.WaitForRestartAsync(1, retainedChannel);

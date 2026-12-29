@@ -11,8 +11,8 @@ namespace Silverback.Messaging.Broker;
 ///     The deliveries of a <see cref="ChannelIncarnation" /> that aren't resolved yet, in receive order.
 /// </summary>
 /// <remarks>
-///     It only observes the outcomes decided by the consumer, which doesn't rely on it. The unknown identifiers are ignored, such as the
-///     ones of the deliveries already resolved.
+///     It only observes the outcomes decided by the consumer. Kafka relies on it to never commit past an unresolved message. The unknown
+///     identifiers are ignored, such as the ones of the deliveries already resolved.
 /// </remarks>
 internal sealed class DeliveryLedger
 {
@@ -72,20 +72,25 @@ internal sealed class DeliveryLedger
     /// <param name="transaction">
     ///     The transaction, which may have an outcome already.
     /// </param>
-    public void Join(IBrokerMessageIdentifier identifier, DeliveryTransaction transaction)
+    /// <returns>
+    ///     <c>true</c> if the delivery was resolved, because the transaction is completed already, otherwise <c>false</c>.
+    /// </returns>
+    public bool Join(IBrokerMessageIdentifier identifier, DeliveryTransaction transaction)
     {
         List<BrokerMessage> resolvedMessages = [];
 
         lock (_gate)
         {
             if (!_nodes.TryGetValue(identifier, out LinkedListNode<Delivery>? node))
-                return;
+                return false;
 
             JoinCore(node.Value, transaction);
             ResolveIfCompletedCore(transaction, resolvedMessages);
         }
 
         NotifyResolved(resolvedMessages);
+
+        return resolvedMessages.Count > 0;
     }
 
     /// <summary>
@@ -156,6 +161,33 @@ internal sealed class DeliveryLedger
         Report(new DeliveryTransaction(), identifier, outcome);
 
     /// <summary>
+    ///     Reports a message whose pipeline returned as skipped, if it was dropped: it has neither an outcome nor a transaction, because a
+    ///     behavior didn't pass it on.
+    /// </summary>
+    /// <param name="identifier">
+    ///     The identifier of the message.
+    /// </param>
+    /// <returns>
+    ///     <c>true</c> if the message was dropped, otherwise <c>false</c>.
+    /// </returns>
+    public bool TryDrop(IBrokerMessageIdentifier identifier)
+    {
+        List<BrokerMessage> resolvedMessages = [];
+
+        lock (_gate)
+        {
+            if (!_nodes.TryGetValue(identifier, out LinkedListNode<Delivery>? node) || node.Value.Transaction != null)
+                return false;
+
+            ResolveCore(node.Value, resolvedMessages);
+        }
+
+        NotifyResolved(resolvedMessages);
+
+        return true;
+    }
+
+    /// <summary>
     ///     Reports a message that leaves the consumer without a transaction, for an unknown reason. It's ignored if the message belongs to a
     ///     transaction or was resolved already.
     /// </summary>
@@ -185,16 +217,31 @@ internal sealed class DeliveryLedger
     }
 
     /// <summary>
-    ///     Gets the messages whose delivery neither has an outcome nor belongs to a transaction, in receive order.
+    ///     Gets the messages of a transaction that aren't resolved yet.
     /// </summary>
+    /// <param name="transaction">
+    ///     The transaction.
+    /// </param>
+    /// <param name="identifier">
+    ///     The identifier of the message that the transaction was created for, which is included unless it belongs to another one, or
+    ///     <c>null</c> to get only the messages that joined the transaction already.
+    /// </param>
     /// <returns>
-    ///     The messages.
+    ///     The identifiers of the messages.
     /// </returns>
-    public IReadOnlyList<BrokerMessage> GetUnexplained()
+    public IReadOnlyCollection<IBrokerMessageIdentifier> GetUnresolved(DeliveryTransaction transaction, IBrokerMessageIdentifier? identifier)
     {
         lock (_gate)
         {
-            return [.. _unresolved.Where(delivery => delivery.Transaction == null).Select(delivery => delivery.Message)];
+            List<IBrokerMessageIdentifier> identifiers =
+            [
+                .. transaction.Deliveries.Where(delivery => !delivery.IsResolved).Select(delivery => delivery.Message.Identifier)
+            ];
+
+            if (identifier != null && _nodes.TryGetValue(identifier, out LinkedListNode<Delivery>? node) && node.Value.Transaction == null)
+                identifiers.Add(identifier);
+
+            return identifiers;
         }
     }
 
@@ -209,6 +256,20 @@ internal sealed class DeliveryLedger
         lock (_gate)
         {
             return [.. _unresolved];
+        }
+    }
+
+    /// <summary>
+    ///     Gets the messages whose delivery neither has an outcome nor belongs to a transaction, in receive order.
+    /// </summary>
+    /// <returns>
+    ///     The messages.
+    /// </returns>
+    public IReadOnlyList<BrokerMessage> GetUnexplained()
+    {
+        lock (_gate)
+        {
+            return [.. _unresolved.Where(delivery => delivery.Transaction == null).Select(delivery => delivery.Message)];
         }
     }
 

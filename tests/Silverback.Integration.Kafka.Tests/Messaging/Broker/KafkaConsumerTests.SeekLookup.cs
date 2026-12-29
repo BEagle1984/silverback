@@ -120,7 +120,7 @@ public partial class KafkaConsumerTests
     [InlineData(End, true)]
     [InlineData(Unset, false)]
     [InlineData(ThirdLast, false)]
-    public async Task Seek_ShouldHoldRecordReturnedByRunningPollUntilRestart_WhenOffsetIsLookedUpByClient(long offset, bool isStopped)
+    public async Task Seek_ShouldStartFromRecordReturnedByRunningPoll_WhenOffsetIsLookedUpByClient(long offset, bool isStopped)
     {
         await using LifecycleHarness harness = new();
         Gate processing = HoldFirstDelivery(harness, 0, 0);
@@ -145,19 +145,21 @@ public partial class KafkaConsumerTests
         harness.Handled.Count.ShouldBe(1);
 
         processing.Release.TrySetResult(true);
-        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
-        await harness.DeliverAsync((0, 21));
+        await harness.WaitUntilRestartedAsync();
+
+        // The lookup isn't started over
+        harness.Seeks.ShouldBe([ToOffset(0, offset), ToOffset(0, 20)]);
+        harness.Paused.ShouldBeEmpty();
+
+        await harness.DeliverAsync((0, 20), (0, 21));
         await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 2);
 
-        // Neither paused nor sought again
-        GetNativeCalls(harness).ShouldBe(["Seek"]);
         harness.Handled.Select(handledOffset => handledOffset.Offset.Value).ShouldBe([0L, 20L, 21L]);
         harness.Errors.ShouldBeEmpty();
     }
 
-    // An old record can be taken for the first one of the new position: it's processed once, but the partition isn't moved back to it
     [Fact]
-    public async Task Seek_ShouldDispatchHeldRecordBeforeLaterOne_WhenBothArePolledBeforeRestart()
+    public async Task Seek_ShouldStartFromFirstRecord_WhenTwoArePolledBeforeRestart()
     {
         await using LifecycleHarness harness = new();
         Gate processing = HoldFirstDelivery(harness, 0, 0);
@@ -169,23 +171,22 @@ public partial class KafkaConsumerTests
         {
             harness.Seek(ToOffset(0, End));
 
-            return CreatePolledResult(0, 1);
+            return CreatePolledResult(0, 20);
         });
-        await harness.DeliverAsync((0, 20));
+        await harness.DeliverAsync((0, 21));
 
         harness.Paused.ShouldBe([LifecycleHarness.ToTopicPartition(0)]);
 
         processing.Release.TrySetResult(true);
-        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
         await harness.WaitUntilRestartedAsync();
 
         harness.Seeks.ShouldBe([ToOffset(0, End), ToOffset(0, 20)]);
         harness.Paused.ShouldBeEmpty();
 
-        await harness.DeliverAsync((0, 20));
+        await harness.DeliverAsync((0, 20), (0, 21));
         await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 2);
 
-        harness.Handled.Select(handledOffset => handledOffset.Offset.Value).ShouldBe([0L, 1L, 20L]);
+        harness.Handled.Select(handledOffset => handledOffset.Offset.Value).ShouldBe([0L, 20L, 21L]);
         harness.Errors.ShouldBeEmpty();
     }
 
@@ -193,7 +194,7 @@ public partial class KafkaConsumerTests
     [Theory]
     [InlineData(20)]
     [InlineData(21)]
-    public async Task Seek_ShouldDispatchHeldRecordBeforeEndOfPartition_WhenBothArePolledBeforeRestart(long endOffset)
+    public async Task Seek_ShouldStartFromRecord_WhenEndOfPartitionIsPolledAfterItBeforeRestart(long endOffset)
     {
         await using LifecycleHarness harness = new();
         Func<int> getCallbacksCount = CountEndOfPartitionCallbacks(harness);
@@ -211,14 +212,14 @@ public partial class KafkaConsumerTests
         await harness.DeliverEndOfPartitionAsync(0, endOffset);
 
         processing.Release.TrySetResult(true);
-        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
         await harness.WaitUntilRestartedAsync();
 
         // Reported again after being sought
         getCallbacksCount.Invoke().ShouldBe(0);
-        harness.Seeks.ShouldBe([ToOffset(0, End), ToOffset(0, 21)]);
+        harness.Seeks.ShouldBe([ToOffset(0, End), ToOffset(0, 20)]);
         harness.Paused.ShouldBeEmpty();
 
+        await harness.DeliverAsync((0, 20));
         await harness.DeliverEndOfPartitionAsync(0, endOffset);
         await LifecycleHarness.WaitUntilAsync(() => getCallbacksCount.Invoke() == 1);
 
@@ -228,7 +229,7 @@ public partial class KafkaConsumerTests
 
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
-    public async Task Seek_ShouldNotCatchUpBeforeProcessingHeldRecord_WhenEndOfPartitionIsPolledWhileStopping()
+    public async Task Seek_ShouldNotCatchUpBeforeProcessingFirstRecord_WhenEndOfPartitionIsPolledWhileStopping()
     {
         await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
         Func<int> getCallbacksCount = CountEndOfPartitionCallbacks(harness);
@@ -252,6 +253,7 @@ public partial class KafkaConsumerTests
         });
         processing.Release.TrySetResult(true);
         await harness.StartAgainAsync();
+        await harness.DeliverAsync((0, 20));
         await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
 
         caughtUpTask.IsCompleted.ShouldBeFalse();
@@ -265,14 +267,13 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldBeEmpty();
     }
 
-    // The channel is started while the poll is running, when the held record can't be dispatched yet. The mocked client reports the end of
-    // the partition at the offset of the last record.
+    // The mocked client reports the end of the partition at the offset of the last record
     [Theory]
     [InlineData(21, false)]
     [InlineData(21, true)]
     [InlineData(20, true)]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
-    public async Task Seek_ShouldDispatchHeldRecordBeforeLaterResult_WhenChannelIsStartedWhilePolling(
+    public async Task Seek_ShouldDropLaterResult_WhenChannelIsStartedFromFirstRecordWhilePolling(
         long laterOffset,
         bool isEndOfPartition)
     {
@@ -299,13 +300,13 @@ public partial class KafkaConsumerTests
 
             return CreatePolledResult(0, laterOffset, isEndOfPartition);
         });
-        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
+        await harness.PollAsync(() => null);
 
         // Not lost: it's fetched (or reported) again
-        harness.Seeks.ShouldBe([ToOffset(0, End), ToOffset(0, 21)]);
+        harness.Seeks.ShouldBe([ToOffset(0, End), ToOffset(0, 20), ToOffset(0, 20)]);
         harness.Paused.ShouldBeEmpty();
 
-        await harness.DeliverAsync((0, 21));
+        await harness.DeliverAsync((0, 20), (0, 21));
         await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 2);
 
         harness.Handled.Select(handledOffset => handledOffset.Offset.Value).ShouldBe([0L, 20L, 21L]);
@@ -509,7 +510,7 @@ public partial class KafkaConsumerTests
 
     // The eager revocation doesn't list the partitions added to the assignment by a callback
     [Fact]
-    public async Task Seek_ShouldForgetHeldRecord_WhenPartitionIsUnassignedWithoutBeingRevoked()
+    public async Task Seek_ShouldForgetPolledRecord_WhenPartitionIsUnassignedWithoutBeingRevoked()
     {
         await using LifecycleHarness harness = new(configuration => configuration with { ProcessPartitionsIndependently = false });
         Gate processing = HoldFirstDelivery(harness, 0, 0);
@@ -628,7 +629,7 @@ public partial class KafkaConsumerTests
     [InlineData("seek")]
     [InlineData("revocation")]
     [InlineData("reconnection")]
-    public async Task Seek_ShouldForgetHeldRecord_WhenPositionIsReplaced(string replacement)
+    public async Task Seek_ShouldForgetPolledRecord_WhenPositionIsReplaced(string replacement)
     {
         await using LifecycleHarness harness = new();
         Gate processing = HoldFirstDelivery(harness, 0, 0);
@@ -1062,7 +1063,7 @@ public partial class KafkaConsumerTests
     // The failed restart of the shared channel is about to reconnect the client
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
-    public async Task Seek_ShouldNotDispatchHeldRecord_WhenRestartOfSharedChannelFailed()
+    public async Task Seek_ShouldNotDispatchPolledRecord_WhenRestartOfSharedChannelFailed()
     {
         await using LifecycleHarness harness = new(configuration => configuration with { ProcessPartitionsIndependently = false });
         Gate processing = HoldFirstDelivery(harness, 0, 0);
@@ -1116,15 +1117,14 @@ public partial class KafkaConsumerTests
 
     // The client starts disconnecting before the running poll returns, but a Disconnecting handler fails and the connection survives
     [Theory]
-    [InlineData(End, false, new[] { "Seek" }, new[] { 20L, 21L })]
-    [InlineData(End, true, new[] { "Seek" }, new[] { 21L })]
-    [InlineData(Beginning, false, new[] { "Seek", "Seek" }, new[] { 21L })]
-    [InlineData(Beginning, true, new[] { "Seek" }, new[] { 21L })]
+    [InlineData(End, false, new[] { End, 20 })]
+    [InlineData(End, true, new[] { End })]
+    [InlineData(Beginning, false, new[] { Beginning, Beginning })]
+    [InlineData(Beginning, true, new[] { Beginning })]
     public async Task StartAgain_ShouldContinueFromSoughtPosition_WhenDisconnectStartedDuringPollFailed(
         long offset,
         bool isReturnedBeforeSeek,
-        string[] expectedNativeCalls,
-        long[] expectedHandledOffsets)
+        long[] expectedSeeks)
     {
         await using LifecycleHarness harness = new();
         await harness.StartAsync(0);
@@ -1142,18 +1142,17 @@ public partial class KafkaConsumerTests
         });
         await StartAgainAfterFailedDisconnectAsync(harness);
 
-        GetNativeCalls(harness).ShouldBe(expectedNativeCalls);
+        harness.Seeks.ShouldBe(expectedSeeks.Select(expectedSeek => ToOffset(0, expectedSeek)));
+        harness.Paused.ShouldBeEmpty();
 
-        await ProcessRecordAsync(harness, 0, 21);
-
-        harness.Handled.Select(handledOffset => handledOffset.Offset.Value).ShouldBe(expectedHandledOffsets);
+        await ProcessRecordAsync(harness, 0, 20);
         harness.Errors.ShouldBeEmpty();
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task StartAgain_ShouldFetchResultPolledAfterHeldRecordAgain_WhenDisconnectStartedDuringPollFailed(bool isEndOfPartition)
+    public async Task StartAgain_ShouldStartFromFirstRecord_WhenDisconnectStartedDuringLaterPollFailed(bool isEndOfPartition)
     {
         await using LifecycleHarness harness = new();
         Gate processing = HoldFirstDelivery(harness, 0, 0);
@@ -1175,15 +1174,47 @@ public partial class KafkaConsumerTests
         });
         processing.Release.TrySetResult(true);
         await StartAgainAfterFailedDisconnectAsync(harness);
-        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
 
-        harness.Seeks.ShouldBe([ToOffset(0, End), ToOffset(0, 21)]);
+        harness.Seeks.ShouldBe([ToOffset(0, End), ToOffset(0, 20)]);
         harness.Paused.ShouldBeEmpty();
 
+        await ProcessRecordAsync(harness, 0, 20);
         await ProcessRecordAsync(harness, 0, 21);
 
         harness.Handled.Select(handledOffset => handledOffset.Offset.Value).ShouldBe([0L, 20L, 21L]);
         harness.Errors.ShouldBeEmpty();
+    }
+
+    // The client returned the record already, and wouldn't return it again with the same connection
+    [Theory]
+    [InlineData(End)]
+    [InlineData(Beginning)]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task Seek_ShouldReconnect_WhenCheckingPositionFailsWhileStopping(long offset)
+    {
+        await using LifecycleHarness harness = new();
+        TaskCompletionSource<bool> reconnecting = NewSignal();
+        harness.Client.ReconnectAsync().Returns(_ =>
+        {
+            reconnecting.TrySetResult(true);
+
+            return ValueTask.CompletedTask;
+        });
+        await harness.StartAsync(0);
+        harness.Client.GetPosition(Arg.Any<TopicPartition>()).Returns(_ => throw new KafkaException(ErrorCode.Local_State));
+
+        await harness.PollAsync(() =>
+        {
+            harness.Seek(ToOffset(0, offset));
+            harness.Consumer.StopAsync(false).AsTask().Wait(Timeout).ShouldBeTrue();
+
+            return CreatePolledResult(0, 20);
+        });
+        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+        await reconnecting.Task.WaitAsync(Timeout);
+        harness.Handled.ShouldBeEmpty();
     }
 
     private static void BeginDisconnect(LifecycleHarness harness)

@@ -86,7 +86,7 @@ public class UnboundedSequenceTests
 
         await sequence.AbortAsync(SequenceAbortReason.Error, new InvalidOperationException("Test"));
 
-        await context.SequenceStore.DidNotReceiveWithAnyArgs().RemoveAsync(null!);
+        await context.SequenceStore.DidNotReceiveWithAnyArgs().RemoveAsync(Arg.Any<ISequence>());
     }
 
     [Fact]
@@ -97,7 +97,7 @@ public class UnboundedSequenceTests
 
         await sequence.AbortAsync(SequenceAbortReason.ConsumerAborted);
 
-        await context.SequenceStore.Received(1).RemoveAsync("unbounded|test");
+        await context.SequenceStore.Received(1).RemoveAsync(sequence);
     }
 
     [Fact]

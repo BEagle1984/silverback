@@ -6,7 +6,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using Shouldly;
-using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
 using Xunit;
@@ -21,7 +20,7 @@ public class CatchUpTrackerTests
 
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
-    private readonly OffsetsTracker _offsetsTracker = new();
+    private readonly PartitionPositions _positions = new();
 
     [Theory]
     [InlineData(CatchUpMode.None, false)]
@@ -29,7 +28,7 @@ public class CatchUpTrackerTests
     [InlineData(CatchUpMode.Disconnect, true)]
     public void IsEnabled_ShouldReflectMode(CatchUpMode mode, bool expected)
     {
-        CatchUpTracker tracker = new(mode, false, _offsetsTracker);
+        CatchUpTracker tracker = new(mode, false, _positions);
 
         tracker.Mode.ShouldBe(mode);
         tracker.IsEnabled.ShouldBe(expected);
@@ -38,7 +37,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void Methods_ShouldReturnNeutralResults_WhenDisabled()
     {
-        CatchUpTracker tracker = new(CatchUpMode.None, true, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.None, true, _positions);
 
         tracker.Reset();
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 1));
@@ -59,7 +58,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void StartReading_ShouldReturnNull_WhenEndOfPartitionsNotReached()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
 
         CatchUpTracker.CaughtUpNotification? notification = tracker.StartReading([Partition0]);
 
@@ -70,7 +69,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void StartReading_ShouldReturnNull_WhenDynamicAssignmentIsEmpty()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
 
         CatchUpTracker.CaughtUpNotification? notification = tracker.StartReading([]);
 
@@ -80,7 +79,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void StartReading_ShouldReturnNotification_WhenStaticAssignmentIsEmpty()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true, _positions);
 
         CatchUpTracker.CaughtUpNotification? notification = tracker.StartReading([]);
 
@@ -91,7 +90,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void StartReading_ShouldIgnorePartitions_WhenAlreadyCaughtUp()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true, _positions);
         tracker.StartReading([]).ShouldNotBeNull();
 
         CatchUpTracker.CaughtUpNotification? notification = tracker.StartReading([Partition0]);
@@ -103,7 +102,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void StartReading_ShouldKeepPartitionState_WhenPartitionAddedAgain()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0, Partition1]);
         tracker.OnEndOfPartitionPolled(Partition0).IsEndReached.ShouldBeTrue();
 
@@ -115,7 +114,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void AddPartitions_ShouldRequireNewPartitionToBeCaughtUp()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.AddPartitions([Partition1]);
 
@@ -126,7 +125,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void AddPartitions_ShouldIgnorePartitions_WhenAlreadyCaughtUp()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true, _positions);
         tracker.StartReading([]).ShouldNotBeNull();
 
         tracker.AddPartitions([Partition0]);
@@ -138,7 +137,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void Suspend_ShouldPreventConsumerFromCatchingUpUntilNextStart()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0, Partition1]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
         tracker.OnEndOfPartitionPolled(Partition0).Notification.ShouldBeNull();
@@ -146,7 +145,7 @@ public class CatchUpTrackerTests
         tracker.Suspend();
         tracker.RetainPartitions([Partition0]).ShouldBeNull();
         tracker.AddPartitions([]);
-        _offsetsTracker.Commit(new KafkaOffset(Partition0, 3));
+        SetPosition(Partition0, 4);
         tracker.CheckPartition(Partition0).ShouldBeNull();
 
         tracker.StartReading([Partition0]).ShouldNotBeNull();
@@ -155,7 +154,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void RetainPartitions_ShouldReturnNull_WhenNotAssigned()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true, _positions);
 
         CatchUpTracker.CaughtUpNotification? notification = tracker.RetainPartitions([]);
 
@@ -165,7 +164,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void RetainPartitions_ShouldReturnNotification_WhenRemainingPartitionsAreCaughtUp()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0, Partition1]);
         tracker.OnEndOfPartitionPolled(Partition0).Notification.ShouldBeNull();
 
@@ -179,7 +178,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void RetainPartitions_ShouldReturnNull_WhenAlreadyCaughtUp()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnEndOfPartitionPolled(Partition0).Notification.ShouldNotBeNull();
 
@@ -191,7 +190,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void RetainPartitions_ShouldReturnNull_WhenDynamicAssignmentIsEmpty()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
 
         CatchUpTracker.CaughtUpNotification? notification = tracker.RetainPartitions([]);
@@ -202,7 +201,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void OnEndOfPartitionPolled_ShouldReturnNotification_WhenNoRecordPolled()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
 
         (bool isEndReached, CatchUpTracker.CaughtUpNotification? notification) = tracker.OnEndOfPartitionPolled(Partition0);
@@ -215,7 +214,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void OnEndOfPartitionPolled_ShouldReturnFalse_WhenPartitionNotTracked()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
 
         (bool isEndReached, CatchUpTracker.CaughtUpNotification? notification) = tracker.OnEndOfPartitionPolled(Partition1);
@@ -227,7 +226,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void OnEndOfPartitionPolled_ShouldReturnFalse_WhenEndAlreadyReached()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 5));
         tracker.OnEndOfPartitionPolled(Partition0).ShouldBe((true, null));
@@ -241,7 +240,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void OnEndOfPartitionPolled_ShouldReturnNull_WhenAnotherPartitionIsLagging()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0, Partition1]);
 
         (bool isEndReached, CatchUpTracker.CaughtUpNotification? notification) = tracker.OnEndOfPartitionPolled(Partition0);
@@ -255,7 +254,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void OnEndOfPartitionPolled_ShouldReturnNull_WhenPolledRecordsNotCommitted()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
 
@@ -269,9 +268,9 @@ public class CatchUpTrackerTests
     [Fact]
     public void OnEndOfPartitionPolled_ShouldReturnNull_WhenRollbackOffsetIsSpecial()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
-        _offsetsTracker.TrackAssignedOffset(new TopicPartitionOffset(Partition0, Offset.Unset));
+        SetPosition(Partition0, Offset.Unset);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
 
         (bool isEndReached, CatchUpTracker.CaughtUpNotification? notification) = tracker.OnEndOfPartitionPolled(Partition0);
@@ -283,10 +282,10 @@ public class CatchUpTrackerTests
     [Fact]
     public void OnEndOfPartitionPolled_ShouldReturnNotification_WhenPolledRecordsCommitted()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
-        _offsetsTracker.Commit(new KafkaOffset(Partition0, 3));
+        SetPosition(Partition0, 4);
 
         (bool isEndReached, CatchUpTracker.CaughtUpNotification? notification) = tracker.OnEndOfPartitionPolled(Partition0);
 
@@ -297,10 +296,10 @@ public class CatchUpTrackerTests
     [Fact]
     public void OnEndOfPartitionPolled_ShouldReturnNotification_WhenSoughtToEnd()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
-        _offsetsTracker.TrackOffset(new KafkaOffset(Partition0, Offset.End));
+        SetPosition(Partition0, Offset.End);
 
         (bool isEndReached, CatchUpTracker.CaughtUpNotification? notification) = tracker.OnEndOfPartitionPolled(Partition0);
 
@@ -311,38 +310,38 @@ public class CatchUpTrackerTests
     [Fact]
     public void OnRecordPolled_ShouldTrackHighestOffset()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 7));
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 5));
         tracker.OnEndOfPartitionPolled(Partition0).Notification.ShouldBeNull();
 
-        _offsetsTracker.Commit(new KafkaOffset(Partition0, 6));
+        SetPosition(Partition0, 7);
         tracker.CheckPartition(Partition0).ShouldBeNull();
 
-        _offsetsTracker.Commit(new KafkaOffset(Partition0, 7));
+        SetPosition(Partition0, 8);
         tracker.CheckPartition(Partition0).ShouldNotBeNull();
     }
 
     [Fact]
     public void OnRecordPolled_ShouldIgnoreRecords_WhenEndAlreadyReached()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
         tracker.OnEndOfPartitionPolled(Partition0).Notification.ShouldBeNull();
 
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 10));
 
-        _offsetsTracker.Commit(new KafkaOffset(Partition0, 3));
+        SetPosition(Partition0, 4);
         tracker.CheckPartition(Partition0).ShouldNotBeNull();
     }
 
     [Fact]
     public void OnRecordPolled_ShouldIgnoreRecords_WhenPartitionNotTracked()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
 
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition1, 3));
@@ -354,10 +353,10 @@ public class CatchUpTrackerTests
     [Fact]
     public void CheckPartition_ShouldReturnNull_WhenEndNotReached()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
-        _offsetsTracker.Commit(new KafkaOffset(Partition0, 3));
+        SetPosition(Partition0, 4);
 
         CatchUpTracker.CaughtUpNotification? notification = tracker.CheckPartition(Partition0);
 
@@ -367,7 +366,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void CheckPartition_ShouldReturnNull_WhenPartitionNotTracked()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
 
         CatchUpTracker.CaughtUpNotification? notification = tracker.CheckPartition(Partition1);
@@ -378,12 +377,12 @@ public class CatchUpTrackerTests
     [Fact]
     public void CheckPartition_ShouldReturnNotification_WhenCommittedAfterEnd()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
-        _offsetsTracker.TrackOffset(new TopicPartitionOffset(Partition0, 3));
+        SetPosition(Partition0, 3);
         tracker.OnEndOfPartitionPolled(Partition0).Notification.ShouldBeNull();
-        _offsetsTracker.Commit(new KafkaOffset(Partition0, 3));
+        SetPosition(Partition0, 4);
 
         CatchUpTracker.CaughtUpNotification? notification = tracker.CheckPartition(Partition0);
 
@@ -394,7 +393,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void IsLastRecordBeforeEnd_ShouldReturnFalse_WhenPartitionNotTracked()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
 
         bool result = tracker.IsLastRecordBeforeEnd(Partition1, Guid.NewGuid(), null);
@@ -405,7 +404,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void IsLastRecordBeforeEnd_ShouldReturnFalse_WhenEndNotReached()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
 
@@ -417,7 +416,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void IsLastRecordBeforeEnd_ShouldReturnTrue_WhenRecordIsLastPolledBeforeEnd()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         Guid channelInstanceId = Guid.NewGuid();
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 2));
@@ -434,7 +433,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void IsLastRecordBeforeEnd_ShouldReturnTrue_WhenEndReadBySameChannelAfterLastRecord()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         Guid channelInstanceId = Guid.NewGuid();
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
@@ -449,7 +448,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void IsLastRecordBeforeEnd_ShouldReturnFalse_WhenEndReadByAnotherChannel()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
         tracker.IsLastRecordBeforeEnd(Partition0, Guid.NewGuid(), new Offset(3));
@@ -463,7 +462,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void IsLastRecordBeforeEnd_ShouldReturnFalse_WhenEndReadBeforeLastRecord()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         Guid channelInstanceId = Guid.NewGuid();
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
@@ -478,7 +477,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void IsLastRecordBeforeEnd_ShouldReturnFalse_WhenEndReadWithoutAnyRecordRead()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
         tracker.OnEndOfPartitionPolled(Partition0);
@@ -491,7 +490,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void IsPartitionCaughtUp_ShouldReturnTrue_WhenPartitionNotTracked()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
 
         tracker.IsPartitionCaughtUp(Partition1).ShouldBeTrue();
@@ -501,10 +500,10 @@ public class CatchUpTrackerTests
     [Fact]
     public void MoveEndBefore_ShouldReturnNull_WhenEndNotReached()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
-        _offsetsTracker.Commit(new KafkaOffset(Partition0, 1));
+        SetPosition(Partition0, 2);
 
         CatchUpTracker.CaughtUpNotification? notification = tracker.MoveEndBefore(Partition0, 2);
 
@@ -515,7 +514,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void MoveEndBefore_ShouldReturnNull_WhenPartitionNotTracked()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
 
         CatchUpTracker.CaughtUpNotification? notification = tracker.MoveEndBefore(Partition1, 2);
@@ -526,10 +525,10 @@ public class CatchUpTrackerTests
     [Fact]
     public void MoveEndBefore_ShouldReturnNotification_WhenRecordsBeforeOffsetCommitted()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 5));
-        _offsetsTracker.Commit(new KafkaOffset(Partition0, 2));
+        SetPosition(Partition0, 3);
         tracker.OnEndOfPartitionPolled(Partition0).Notification.ShouldBeNull();
 
         CatchUpTracker.CaughtUpNotification? notification = tracker.MoveEndBefore(Partition0, 3);
@@ -540,23 +539,23 @@ public class CatchUpTrackerTests
     [Fact]
     public void MoveEndBefore_ShouldNotMoveEndForward()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 5));
-        _offsetsTracker.Commit(new KafkaOffset(Partition0, 2));
+        SetPosition(Partition0, 3);
         tracker.OnEndOfPartitionPolled(Partition0).Notification.ShouldBeNull();
         tracker.MoveEndBefore(Partition0, 4).ShouldBeNull();
 
         tracker.MoveEndBefore(Partition0, 10).ShouldBeNull();
 
-        _offsetsTracker.Commit(new KafkaOffset(Partition0, 3));
+        SetPosition(Partition0, 4);
         tracker.CheckPartition(Partition0).ShouldNotBeNull();
     }
 
     [Fact]
     public void MarkCaughtUp_ShouldReturnNotification_WhenEndReached()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
         tracker.OnEndOfPartitionPolled(Partition0).Notification.ShouldBeNull();
@@ -570,7 +569,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void MarkCaughtUp_ShouldReturnNull_WhenEndNotReached()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
 
@@ -583,14 +582,14 @@ public class CatchUpTrackerTests
     [Fact]
     public void MarkCaughtUp_ShouldReturnNull_WhenPartitionAlreadyCaughtUp()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0, Partition1]);
         tracker.OnRecordPolled(new TopicPartitionOffset(Partition1, 3));
         tracker.OnEndOfPartitionPolled(Partition0).Notification.ShouldBeNull();
         tracker.OnEndOfPartitionPolled(Partition1).Notification.ShouldBeNull();
 
         // Partition 1 is committed until its end, but not checked again: checking the caught up partition again would notify
-        _offsetsTracker.Commit(new KafkaOffset(Partition1, 3));
+        SetPosition(Partition1, 4);
 
         CatchUpTracker.CaughtUpNotification? notification = tracker.MarkCaughtUp(Partition0);
 
@@ -601,7 +600,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void MarkCaughtUp_ShouldReturnNull_WhenConsumerAlreadyCaughtUp()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         tracker.OnEndOfPartitionPolled(Partition0).Notification.ShouldNotBeNull();
 
@@ -613,7 +612,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void Reset_ShouldIncrementGeneration()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true, _positions);
         tracker.IsCurrent(0).ShouldBeTrue();
 
         tracker.Reset();
@@ -628,7 +627,7 @@ public class CatchUpTrackerTests
     [Fact]
     public void Reset_ShouldClearPartitionsAndAssignment()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true, _positions);
         tracker.StartReading([Partition0]);
 
         tracker.Reset();
@@ -640,7 +639,7 @@ public class CatchUpTrackerTests
     [Fact]
     public async Task Reset_ShouldKeepPendingWaiters_WhenNotCaughtUp()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         Task waitTask = tracker.WaitUntilCaughtUpAsync(CancellationToken.None);
 
@@ -658,7 +657,7 @@ public class CatchUpTrackerTests
     [Fact]
     public async Task Reset_ShouldStartNewCatchUp_WhenCaughtUp()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         tracker.StartReading([Partition0]);
         CatchUpTracker.CaughtUpNotification? firstNotification = tracker.OnEndOfPartitionPolled(Partition0).Notification;
         firstNotification.ShouldNotBeNull();
@@ -689,7 +688,7 @@ public class CatchUpTrackerTests
     [Fact]
     public async Task WaitUntilCaughtUpAsync_ShouldBeCanceled_WhenTokenCanceled()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _offsetsTracker);
+        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false, _positions);
         using CancellationTokenSource cancellationTokenSource = new();
         Task waitTask = tracker.WaitUntilCaughtUpAsync(cancellationTokenSource.Token);
 
@@ -697,4 +696,7 @@ public class CatchUpTrackerTests
 
         await Should.ThrowAsync<OperationCanceledException>(() => waitTask.WaitAsync(Timeout));
     }
+
+    private void SetPosition(TopicPartition topicPartition, Offset offset) =>
+        _positions.Assign(new TopicPartitionOffset(topicPartition, offset));
 }

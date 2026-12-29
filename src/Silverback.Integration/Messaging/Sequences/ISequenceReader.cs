@@ -26,7 +26,8 @@ public interface ISequenceReader
     /// </summary>
     /// <remarks>
     ///     The custom readers handling the raw messages aren't supported with MQTT. With Kafka, they are supported only if each partition
-    ///     is processed independently, without batches, streaming or custom readers of the deserialized messages. The readers are shared
+    ///     is processed independently, without batches, streaming or custom readers of the deserialized messages, and their sequences must
+    ///     derive from <see cref="RawSequence" />, otherwise the messages aren't passed to the subscribers. The readers are shared
     ///     by all the consumers: if any of them doesn't support the reader, the startup fails with a
     ///     <see cref="BrokerConfigurationException" />, even if the reader handles only the messages of another consumer.
     /// </remarks>

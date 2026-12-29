@@ -888,6 +888,8 @@ public partial class ConsumerTests
 
         public Action? DrainCoreCallback { get; set; }
 
+        public Func<IReadOnlyCollection<TestOffset>, ValueTask>? CommitCoreCallback { get; set; }
+
         public Func<ValueTask>? RollbackCoreCallback { get; set; }
 
         public new SubscribersCancellation SubscribersCancellation => base.SubscribersCancellation;
@@ -948,7 +950,7 @@ public partial class ConsumerTests
         }
 
         protected override ValueTask CommitCoreAsync(IReadOnlyCollection<TestOffset> brokerMessageIdentifiers) =>
-            ValueTask.CompletedTask;
+            CommitCoreCallback?.Invoke(brokerMessageIdentifiers) ?? ValueTask.CompletedTask;
 
         protected override ValueTask RollbackCoreAsync(IReadOnlyCollection<TestOffset> brokerMessageIdentifiers) =>
             RollbackCoreCallback?.Invoke() ?? ValueTask.CompletedTask;

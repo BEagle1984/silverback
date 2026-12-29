@@ -2,7 +2,9 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Linq;
 using System.Threading.Tasks;
+using Confluent.Kafka;
 using Shouldly;
 using Silverback.Messaging.Broker.Kafka;
 using Xunit;
@@ -11,68 +13,203 @@ namespace Silverback.Tests.Integration.Kafka.Messaging.Broker.Kafka;
 
 public class ResolvedPrefixTrackerTests
 {
-    private readonly ResolvedPrefixTracker _tracker = new();
-
-    [Fact]
-    public void CheckStoredOffset_ShouldReturnNull_WhenNothingIsTracked() => _tracker.CheckStoredOffset(42).ShouldBeNull();
-
-    [Fact]
-    public void CheckStoredOffset_ShouldReturnFirstUnresolvedOffset()
+    [Theory]
+    [InlineData(42L, 42L)]
+    [InlineData(0L, 0L)]
+    [InlineData(-1L, -1L)] // Offset.End
+    [InlineData(-2L, -1001L)] // Offset.Beginning
+    [InlineData(-1001L, -1001L)] // Offset.Unset
+    [InlineData(-2005L, -1001L)] // Relative to the end
+    public void Prefix_ShouldReturnStartOffset_WhenNothingIsPolled(long startOffset, long expectedOffset)
     {
-        Track(10, 11, 13);
-        _tracker.Resolve(11);
+        ResolvedPrefixTracker tracker = new(startOffset);
 
-        _tracker.CheckStoredOffset(42).ShouldBe(10);
-
-        _tracker.Resolve(10);
-
-        _tracker.CheckStoredOffset(42).ShouldBe(13);
+        tracker.StartOffset.Value.ShouldBe(expectedOffset);
+        tracker.Prefix.Value.ShouldBe(expectedOffset);
+        tracker.IsPolled.ShouldBeFalse();
     }
 
     [Fact]
-    public void CheckStoredOffset_ShouldReturnOffsetAfterLastTrackedOne_WhenAllAreResolved()
+    public void Prefix_ShouldReturnFirstUnresolvedOffset()
     {
-        Track(10, 13);
-        _tracker.Resolve(13);
-        _tracker.Resolve(10);
+        ResolvedPrefixTracker tracker = CreateTracker(10, 10, 11, 13);
+        tracker.Resolve(11);
 
-        _tracker.CheckStoredOffset(14).ShouldBeNull();
-        _tracker.CheckStoredOffset(15).ShouldBe(14);
+        tracker.Prefix.Value.ShouldBe(10);
+
+        tracker.Resolve(10);
+
+        tracker.Prefix.Value.ShouldBe(13);
+    }
+
+    // A stopping consumer drops the first records without tracking them, and must start again from them
+    [Fact]
+    public void Prefix_ShouldReturnStartOffset_UntilFirstRecordIsResolved()
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(5, 10, 11);
+        tracker.Resolve(11);
+
+        tracker.Prefix.Value.ShouldBe(5);
+        tracker.RestartOffset.ShouldBe(new Offset(5));
+
+        tracker.Resolve(10);
+
+        tracker.Prefix.Value.ShouldBe(12);
+        tracker.RestartOffset.ShouldBeNull();
+    }
+
+    [Fact]
+    public void Prefix_ShouldReturnOffsetAfterLastTrackedOne_WhenAllAreResolved()
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(10, 10, 13);
+        tracker.Resolve(13);
+        tracker.Resolve(10);
+
+        tracker.Prefix.Value.ShouldBe(14);
+    }
+
+    [Fact]
+    public void Prefix_ShouldNotPassRolledBackOffset_WhenItIsResolved()
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(10, 10, 11, 12);
+        ResolveAll(tracker, 10, 11, 12);
+
+        tracker.TrackRollback(12);
+        tracker.TrackRollback(11);
+        tracker.TrackRollback(12);
+
+        tracker.Prefix.Value.ShouldBe(11);
+        tracker.RestartOffset.ShouldBe(new Offset(11));
+    }
+
+    [Theory]
+    [InlineData(-1L)]
+    [InlineData(-1001L)]
+    public void TrackRollback_ShouldIgnoreSpecialOffset(long specialOffset)
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(10, 10);
+        tracker.Resolve(10);
+
+        tracker.TrackRollback(specialOffset);
+
+        tracker.Prefix.Value.ShouldBe(11);
+        tracker.RestartOffset.ShouldBeNull();
     }
 
     [Fact]
     public void Resolve_ShouldIgnoreUnknownOffset()
     {
-        Track(10);
+        ResolvedPrefixTracker tracker = CreateTracker(10, 10);
 
-        _tracker.Resolve(42);
+        tracker.Resolve(42);
 
-        _tracker.CheckStoredOffset(11).ShouldBe(10);
+        tracker.Prefix.Value.ShouldBe(10);
     }
 
     [Theory]
-    [InlineData(9)]
-    [InlineData(11)]
-    public void CheckStoredOffset_ShouldReturnNull_WhenOffsetIsNotPastPrefix(long offset)
+    [InlineData(-1L)]
+    [InlineData(-1001L)]
+    public void Track_ShouldReplaceSpecialStartOffset(long startOffset)
     {
-        Track(10, 11);
-        _tracker.Resolve(10);
+        ResolvedPrefixTracker tracker = CreateTracker(startOffset, 10);
 
-        _tracker.CheckStoredOffset(offset).ShouldBeNull();
+        tracker.StartOffset.Value.ShouldBe(10);
+        tracker.IsPolled.ShouldBeTrue();
+
+        tracker.Track(11);
+
+        tracker.StartOffset.Value.ShouldBe(10);
     }
 
     [Fact]
-    public void CheckStoredOffset_ShouldReturnPrefixOnlyOnce_WhenOffsetIsPastIt()
+    public void Track_ShouldKeepActualStartOffset()
     {
-        Track(10, 11, 12, 13);
-        _tracker.Resolve(11);
+        ResolvedPrefixTracker tracker = CreateTracker(5, 10);
 
-        _tracker.CheckStoredOffset(12).ShouldBe(10);
-        _tracker.CheckStoredOffset(13).ShouldBeNull();
+        tracker.StartOffset.Value.ShouldBe(5);
+    }
 
-        _tracker.Resolve(10);
+    [Fact]
+    public void ExpectedOffset_ShouldReturnOffsetAfterLastTrackedOne()
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(5, 10, 12);
 
-        _tracker.CheckStoredOffset(13).ShouldBe(12);
+        tracker.ExpectedOffset.ShouldBe(new Offset(13));
+    }
+
+    [Theory]
+    [InlineData(5L, 5L)]
+    [InlineData(-1L, null)]
+    [InlineData(-1001L, null)]
+    public void ExpectedOffset_ShouldReturnActualStartOffset_WhenNothingIsPolled(long startOffset, long? expectedOffset)
+    {
+        ResolvedPrefixTracker tracker = new(startOffset);
+
+        (tracker.ExpectedOffset?.Value).ShouldBe(expectedOffset);
+    }
+
+    [Theory]
+    [InlineData(5L, 5L)]
+    [InlineData(-1L, null)]
+    [InlineData(-1001L, null)]
+    public void RestartOffset_ShouldReturnActualStartOffset_WhenNothingIsPolledAfterSeek(long startOffset, long? expectedOffset)
+    {
+        ResolvedPrefixTracker tracker = new(startOffset, true);
+
+        (tracker.RestartOffset?.Value).ShouldBe(expectedOffset);
+    }
+
+    // The client might not know the partition yet
+    [Fact]
+    public void RestartOffset_ShouldReturnNull_WhenNothingIsPolledAfterAssignment()
+    {
+        ResolvedPrefixTracker tracker = new(5);
+
+        tracker.RestartOffset.ShouldBeNull();
+    }
+
+    [Fact]
+    public void RestartOffset_ShouldReturnFirstUnresolvedOffset()
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(5, 10, 11, 12);
+        ResolveAll(tracker, 10, 12);
+
+        tracker.RestartOffset.ShouldBe(new Offset(11));
+
+        tracker.Resolve(11);
+
+        tracker.RestartOffset.ShouldBeNull();
+    }
+
+    [Fact]
+    public void GetPrefixIfResolved_ShouldReturnFirstOtherUnresolvedOffset()
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(10, 10, 11, 12, 13);
+        tracker.Resolve(11);
+
+        tracker.GetPrefixIfResolved([10L, 13L]).Value.ShouldBe(12);
+        tracker.GetPrefixIfResolved([12L]).Value.ShouldBe(10);
+        tracker.GetPrefixIfResolved([10L, 12L, 13L]).Value.ShouldBe(14);
+
+        // Nothing is actually resolved
+        tracker.Prefix.Value.ShouldBe(10);
+    }
+
+    [Fact]
+    public void GetPrefixIfResolved_ShouldNotPassRolledBackOffset()
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(5, 10, 11, 12);
+        tracker.TrackRollback(11);
+
+        tracker.GetPrefixIfResolved([10L, 11L, 12L]).Value.ShouldBe(11);
+    }
+
+    [Fact]
+    public void GetPrefixIfResolved_ShouldReturnStartOffset_WhenNothingIsPolled()
+    {
+        ResolvedPrefixTracker tracker = new(5);
+
+        tracker.GetPrefixIfResolved([]).Value.ShouldBe(5);
     }
 
     // The consume loop tracks the records while the processing resolves the previous ones
@@ -80,38 +217,45 @@ public class ResolvedPrefixTrackerTests
     public async Task TrackAndResolve_ShouldKeepUnresolvedOffsets_WhenCalledConcurrently()
     {
         const int count = 50_000;
+        ResolvedPrefixTracker tracker = new(0);
         TrackRange(0);
 
         await Task.WhenAll(Task.Run(() => TrackRange(count)), Task.Run(() => ResolveRange(0))).WaitAsync(TimeSpan.FromSeconds(30));
 
-        _tracker.CheckStoredOffset((count * 2) + 1).ShouldBe(count);
+        tracker.Prefix.Value.ShouldBe(count);
 
         ResolveRange(count);
 
-        _tracker.CheckStoredOffset((count * 2) + 1).ShouldBe(count * 2);
+        tracker.Prefix.Value.ShouldBe(count * 2);
 
         void TrackRange(int start)
         {
-            for (int i = start; i < start + count; i++)
+            foreach (int offset in Enumerable.Range(start, count))
             {
-                _tracker.Track(i);
+                tracker.Track(offset);
             }
         }
 
-        void ResolveRange(int start)
-        {
-            for (int i = start; i < start + count; i++)
-            {
-                _tracker.Resolve(i);
-            }
-        }
+        void ResolveRange(int start) => ResolveAll(tracker, [.. Enumerable.Range(start, count).Select(offset => (long)offset)]);
     }
 
-    private void Track(params long[] offsets)
+    private static ResolvedPrefixTracker CreateTracker(long startOffset, params long[] polledOffsets)
+    {
+        ResolvedPrefixTracker tracker = new(startOffset);
+
+        foreach (long offset in polledOffsets)
+        {
+            tracker.Track(offset);
+        }
+
+        return tracker;
+    }
+
+    private static void ResolveAll(ResolvedPrefixTracker tracker, params long[] offsets)
     {
         foreach (long offset in offsets)
         {
-            _tracker.Track(offset);
+            tracker.Resolve(offset);
         }
     }
 }

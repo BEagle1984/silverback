@@ -28,6 +28,8 @@ internal sealed class MessageStreamProvider<TMessage> : MessageStreamProvider
 
     private readonly TaskCompletionSource _subscribersReturnedTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    private readonly TaskCompletionSource _endedTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     private readonly bool _detachesReturningSubscribers;
 
     private MethodInfo? _genericCreateStreamMethodInfo;
@@ -88,6 +90,9 @@ internal sealed class MessageStreamProvider<TMessage> : MessageStreamProvider
 
     /// <inheritdoc cref="MessageStreamProvider.SubscribersReturnedTask" />
     public override Task SubscribersReturnedTask => _subscribersReturnedTaskCompletionSource.Task;
+
+    /// <inheritdoc cref="MessageStreamProvider.EndedTask" />
+    public override Task EndedTask => _endedTaskCompletionSource.Task;
 
     // The streams were completed or aborted, which makes the push fail (also before the owner, e.g. the sequence, is aborted)
     internal bool IsCompletedOrAborted => _completed || _aborted;
@@ -205,6 +210,7 @@ internal sealed class MessageStreamProvider<TMessage> : MessageStreamProvider
                 .ConfigureAwait(false);
 
             _completed = true;
+            _endedTaskCompletionSource.TrySetResult();
         }
         finally
         {
@@ -399,6 +405,7 @@ internal sealed class MessageStreamProvider<TMessage> : MessageStreamProvider
             _lazyStreams.ForEach(lazyStream => lazyStream.Abort());
 
             _aborted = true;
+            _endedTaskCompletionSource.TrySetResult();
 
             return true;
         }

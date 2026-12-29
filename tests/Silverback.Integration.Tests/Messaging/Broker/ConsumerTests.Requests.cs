@@ -93,15 +93,37 @@ public partial class ConsumerTests
 
         consumer.IncrementFailedAttempts(handledEnvelope).ShouldBe(1);
         consumer.IncrementFailedAttempts(otherEnvelope).ShouldBe(2);
+    }
 
-        static IInboundEnvelope CreateEnvelope(TestOffset offset)
+    // The message is consumed again if a previous one is rolled back
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CommitSkippedAsync_ShouldCommitWithoutThrowingNorForgettingFailedAttempts(bool isFailing)
+    {
+        TestBrokerClient client = new();
+        await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
+        using TestConsumer consumer = await CreateStartedConsumerAsync(client);
+        TestOffset offset = new("test", "1");
+        IInboundEnvelope envelope = CreateEnvelope(offset);
+        List<TestOffset> committedOffsets = [];
+        consumer.CommitCoreCallback = offsets =>
         {
-            IInboundEnvelope envelope = Substitute.For<IInboundEnvelope>();
-            envelope.BrokerMessageIdentifier.Returns(offset);
-            envelope.Headers.Returns([]);
+            committedOffsets.AddRange(offsets);
 
-            return envelope;
-        }
+            return isFailing ? ValueTask.FromException(new InvalidOperationException("Commit failed.")) : ValueTask.CompletedTask;
+        };
+        consumer.IncrementFailedAttempts(envelope).ShouldBe(1);
+
+        await consumer.RequestHandler.CommitSkippedAsync([offset]);
+
+        committedOffsets.ShouldBe([offset]);
+        consumer.IncrementFailedAttempts(envelope).ShouldBe(2);
+
+        if (isFailing)
+            consumer.Logger.Received(LogLevel.Error, typeof(InvalidOperationException), null, 1033);
+        else
+            consumer.Logger.DidNotReceive(LogLevel.Error, null);
     }
 
     [Theory]
@@ -1341,6 +1363,15 @@ public partial class ConsumerTests
 
         isCompleted.ShouldBeTrue();
         await WaitUntilAsync(() => client.Status == ClientStatus.Disconnected);
+    }
+
+    private static IInboundEnvelope CreateEnvelope(TestOffset offset)
+    {
+        IInboundEnvelope envelope = Substitute.For<IInboundEnvelope>();
+        envelope.BrokerMessageIdentifier.Returns(offset);
+        envelope.Headers.Returns([]);
+
+        return envelope;
     }
 
     private static void Request(TestConsumer consumer, bool isReconnect, CancellationToken processingToken)

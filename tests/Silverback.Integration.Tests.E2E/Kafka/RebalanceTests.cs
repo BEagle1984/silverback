@@ -1234,8 +1234,8 @@ public class RebalanceTests : KafkaTests
         released.SetResult();
         await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
 
-        // The next messages are consumed only once the partition is assigned again, together with the one whose commit was refused
-        events.ShouldBe(["0", "processed", "revoked", "0", "1", "2"]);
+        // The message completed during the revocation is committed, while the next ones are consumed only once the partition is assigned again
+        events.ShouldBe(["0", "processed", "revoked", "1", "2"]);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
     }
 

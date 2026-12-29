@@ -47,7 +47,7 @@ public class ChunkSequence : RawSequence
                          throw new InvalidOperationException("Chunk index header not found.");
 
         if (!EnsureOrdering(chunkIndex))
-            return Task.FromResult(AddToSequenceResult.Success(0));
+            return Task.FromResult(AddToSequenceResult.Ignored);
 
         return base.AddCoreAsync(envelope, throwIfUnhandled);
     }
