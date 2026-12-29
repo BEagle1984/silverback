@@ -14,8 +14,9 @@ internal enum DeliveryOutcome
     Committed,
 
     /// <summary>
-    ///     The messages were discarded (e.g. filtered, unhandled or skipped by an error policy), even if the consumer is stopping and
-    ///     consumes and discards them again. The deliveries are resolved.
+    ///     The messages were discarded (e.g. filtered, unhandled or skipped by an error policy). The deliveries are resolved. With a
+    ///     cumulative commit (Kafka), the ones that are certainly consumed again (e.g. because the consumer is stopping) are reported as
+    ///     <see cref="Released" /> instead.
     /// </summary>
     Skipped,
 

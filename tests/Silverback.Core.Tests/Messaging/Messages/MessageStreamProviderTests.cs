@@ -752,6 +752,22 @@ public class MessageStreamProviderTests
         provider.SubscribersReturnedTask.IsCompleted.ShouldBeFalse();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EndedTask_ShouldComplete_WhenCompletedOrAborted(bool isAborted)
+    {
+        MessageStreamProvider<IMessage> provider = new();
+        provider.EndedTask.IsCompleted.ShouldBeFalse();
+
+        if (isAborted)
+            provider.Abort();
+        else
+            await provider.CompleteAsync();
+
+        await provider.EndedTask.WaitAsync(Timeout);
+    }
+
     [Fact]
     public async Task NotifySubscriberCompleted_ShouldAcknowledgeReceivedMessageAndDetachStream_WhenOtherSubscriberIsEnumerating()
     {

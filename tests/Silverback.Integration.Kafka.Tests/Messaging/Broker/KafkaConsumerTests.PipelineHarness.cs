@@ -68,7 +68,7 @@ public partial class KafkaConsumerTests
 
         private readonly ConcurrentDictionary<(int Partition, long Offset), TaskCompletionSource<bool>> _blocked = new();
 
-        private readonly ConcurrentDictionary<(int Partition, long Offset), byte> _uncommitted = new();
+        private readonly ConcurrentDictionary<(int Partition, long Offset), DeliveryOutcome> _uncommitted = new();
 
         private readonly ConcurrentDictionary<(int Partition, long Offset), Action<KafkaOffset>> _endChecks = new();
 
@@ -319,8 +319,9 @@ public partial class KafkaConsumerTests
             return gate;
         }
 
-        // The record skips the pipeline, so it's never committed (like a record filtered out in a batch)
-        public void SkipCommit(int partition, long offset) => _uncommitted[(partition, offset)] = 0;
+        // The record skips the pipeline, so it's never committed: by default it's skipped, like a record filtered out in a batch
+        public void SkipCommit(int partition, long offset, DeliveryOutcome outcome = DeliveryOutcome.Skipped) =>
+            _uncommitted[(partition, offset)] = outcome;
 
         // The record leaves the pipeline once the streams of its batch are aborted (see FailingBatch)
         public void HoldUntilStreamsAborted(int partition, long offset) => _heldUntilStreamsAborted[(partition, offset)] = 0;
@@ -355,9 +356,9 @@ public partial class KafkaConsumerTests
             if (_blocked.TryRemove(key, out TaskCompletionSource<bool>? gate))
                 await gate.Task.WaitAsync(Timeout, cancellationToken);
 
-            if (_uncommitted.ContainsKey(key))
+            if (_uncommitted.TryGetValue(key, out DeliveryOutcome outcome))
             {
-                context.ReportOutcome(DeliveryOutcome.Skipped);
+                context.ReportOutcome(outcome);
                 context.Dispose();
                 Handled.Enqueue(key);
 

@@ -79,9 +79,8 @@ public abstract record ConsumerEndpointConfiguration : EndpointConfiguration
     ///     resolved from the service provider for each message by the consumer pipeline. In that case, the value of this property only
     ///     identifies the filter type and can't be invoked directly.
     ///     <para>
-    ///         With batch processing, the filtered messages aren't part of any batch: Kafka commits them with the next commit of the same
-    ///         partition, so a partition whose latest messages are all filtered out keeps them uncommitted until a message of the
-    ///         partition is processed in a batch.
+    ///         With batch processing, the filtered messages aren't part of any batch: Kafka commits them as soon as the previous messages
+    ///         of the same partition are processed, i.e. right away or together with the batch in progress.
     ///     </para>
     ///     <para>
     ///         A filtered message isn't added to the sequence it belongs to and doesn't count toward its length. A custom

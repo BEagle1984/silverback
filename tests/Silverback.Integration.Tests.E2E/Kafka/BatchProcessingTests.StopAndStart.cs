@@ -406,8 +406,8 @@ public partial class BatchProcessingTests
         await producer.ProduceAsync(new TestEventOne { ContentEventOne = "2" });
         await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
 
-        // The commit of the first batch is refused once the partition is being revoked
-        receivedMessages.ShouldBe(scenario == "stop" ? [0, 1, 2] : [0, 0, 1, 2]);
+        // The first batch is committed, even if it's completed only once the partition is being revoked
+        receivedMessages.ShouldBe([0, 1, 2]);
         overlappingBatchesCount.ShouldBe(0);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
     }

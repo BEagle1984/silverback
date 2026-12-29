@@ -217,8 +217,8 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     ///     Gets a value indicating whether the sequence aborted by an error or because the subscriber stopped enumerating is removed from
     ///     the store only after it was committed or rolled back (by the error policies), instead of before. The next messages wait for
     ///     the sequences in the store before starting a new one (see SequenceReaderBase), so that a sequence started in the meantime
-    ///     (e.g. after a batch completed by the timeout, while the reader moved on) can't be committed first, which with Kafka would
-    ///     implicitly commit the failed one as well (or let its commit move the committed offset back).
+    ///     (e.g. after a batch completed by the timeout, while the reader moved on) isn't processed before the failed one is retried. With
+    ///     Kafka, its offsets would also be left out of the client-side offset store, which never passes the failed one.
     /// </summary>
     private protected virtual bool IsRemovedFromStoreAfterTransaction => false;
 
@@ -354,6 +354,10 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
         try
         {
+            // Completed while waiting for the semaphore: it's processed and committed, as when it's found complete by the ending channel
+            if (IsComplete && reason == SequenceAbortReason.ConsumerAborted && exception == null)
+                return;
+
             isAbortStarted = BeginAbortCore(reason, exception);
         }
         finally
@@ -436,7 +440,6 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
             }
 
             ResetTimeoutIfPending();
-            InitTimeoutTimer();
         }
 
         int pushedStreamsCount;
@@ -446,8 +449,8 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
             // The message rejected by the endpoint filter (see FilterConsumerBehavior) isn't pushed: like a message that no stream
             // accepts (see below), it doesn't count toward the length, doesn't complete the sequence (see the remarks of
-            // ConsumerEndpointConfiguration.Filter) and isn't tracked, so it's committed with the next commit (Kafka) or acknowledged by
-            // the consumer (MQTT). The untracked message neither advances nor blocks the commit of the sequence.
+            // ConsumerEndpointConfiguration.Filter) and isn't tracked: it's committed as soon as the previous messages are (Kafka) or
+            // acknowledged by the consumer (MQTT). The untracked message neither advances nor blocks the commit of the sequence.
             // A batch being completed or aborted concurrently (e.g. by its max wait time) refuses it as when its push fails on the
             // completed streams (see the catch block below), so that it's added to the next batch: it would otherwise share the failure
             // of the batch, which doesn't dispose its context.
@@ -459,24 +462,32 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
                     throw new InvalidOperationException("The sequence is being completed or aborted.");
                 }
 
-                return AddToSequenceResult.Success(0);
+                InitTimeoutTimer();
+
+                return AddToSequenceResult.Ignored;
             }
 
             _pushedEnvelope = envelope;
 
-            pushedStreamsCount = await _streamProvider.PushAsync(
-                    envelope,
-                    throwIfUnhandled,
-                    static sequence => ((SequenceBase<TEnvelope>)sequence!).OnPushedEnvelopePulled(),
-                    this,
-                    _addCancellationTokenSource.Token)
-                .ConfigureAwait(false);
+            Task<int> pushTask = _streamProvider.PushAsync(
+                envelope,
+                throwIfUnhandled,
+                static sequence => ((SequenceBase<TEnvelope>)sequence!).OnPushedEnvelopePulled(),
+                this,
+                _addCancellationTokenSource.Token);
+
+            // Only now that the first message was delivered to the streams, which happens synchronously: a timeout elapsing before could
+            // complete the sequence without the message that started it, which would then be committed without being processed, or wait
+            // forever for the processing of a sequence that nobody consumes
+            InitTimeoutTimer();
+
+            pushedStreamsCount = await pushTask.ConfigureAwait(false);
 
             // If no stream was pushed, the message was ignored (throwIfUnhandled must be false)
             if (pushedStreamsCount == 0)
-                return AddToSequenceResult.Success(0);
+                return AddToSequenceResult.Ignored;
         }
-        catch (OperationCanceledException)
+        catch (Exception exception) when (exception is OperationCanceledException || IsPushedToEndedStreams(exception))
         {
             if (IsAborted && AbortReason == SequenceAbortReason.EnumerationAborted)
             {
@@ -486,7 +497,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
                 // unbounded sequences do (see PublisherConsumerBehavior).
                 if (!IsMessageRefusedByAbortAddedToNextSequence || IsLastPulled(envelope))
                 {
-                    TrackMessage(envelope);
+                    await TrackMessageAsync(envelope).ConfigureAwait(false);
                 }
                 else
                 {
@@ -509,8 +520,11 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
             {
                 // The message that a subscriber was processing when it failed shares the outcome of the sequence. With a cumulative
                 // commit it's committed only if tracked, when the error policies skip the sequence.
-                TrackMessage(envelope);
+                await TrackMessageAsync(envelope).ConfigureAwait(false);
             }
+
+            if (exception is not OperationCanceledException)
+                throw new OperationCanceledException("The sequence was aborted.", exception);
 
             throw;
         }
@@ -544,7 +558,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         Length++; // Increment only after checking that the message was pushed to at least one stream
 
         // Track identifier only after successfully processing to ensure that no message is lost (committing message that was excluded from the batch)
-        TrackMessage(envelope);
+        await TrackMessageAsync(envelope).ConfigureAwait(false);
 
         if (Length == TotalLength || IsLastMessage(envelope))
         {
@@ -674,7 +688,11 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     /// <returns>
     ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
-    protected virtual Task OnTimeoutElapsedAsync() => AbortAsync(SequenceAbortReason.IncompleteSequence);
+    protected virtual Task OnTimeoutElapsedAsync() =>
+        // With a cumulative commit (Kafka), the missing messages might just be left to the next incarnation, which consumes the sequence again
+        Context.Consumer is ICumulativeCommitConsumer && Context.IsConsumedAgain
+            ? AbortAsync(SequenceAbortReason.ConsumerAborted)
+            : AbortIfIncompleteAsync();
 
     /// <summary>
     ///     Disposes the <see cref="Context" />, which the sequence owns.
@@ -697,14 +715,16 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         ActivitySources.UpdateConsumeActivity(_pushedEnvelope!);
     }
 
-    private void TrackMessage(TEnvelope envelope)
+    private ValueTask TrackMessageAsync(TEnvelope envelope)
     {
         // The messages of a sequence that doesn't complete the transaction when it's aborted have their own outcome. The message joins the
         // transaction before being tracked, or the concurrent commit of the sequence could cover it without reporting it.
-        if (CompletesTransactionOnAbort)
-            Context.JoinTransaction(envelope.BrokerMessageIdentifier);
+        bool isResolved = CompletesTransactionOnAbort && Context.JoinTransaction(envelope.BrokerMessageIdentifier);
 
         _identifiersTracker?.TrackIdentifier(envelope.BrokerMessageIdentifier);
+
+        // The sequence was committed without the message, whose subscriber returned before it was added
+        return isResolved ? Context.CommitSkippedAsync([envelope.BrokerMessageIdentifier]) : ValueTask.CompletedTask;
     }
 
     private void WaitAddAndCompleteSemaphores()
@@ -741,6 +761,12 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
             ? new AddToSequenceResult(false, AbortTask: AbortingTaskCompletionSource.Task)
             : AddToSequenceResult.AbortedOrFailed(IsAborted, _abortingTaskCompletionSource?.Task);
     }
+
+    // The streams were completed or aborted after the checks that precede the push, instead of during the push. A batch refuses the message,
+    // and the publisher handles the exception of the unbounded sequence.
+    private bool IsPushedToEndedStreams(Exception exception) =>
+        exception is InvalidOperationException && _streamProvider.IsCompletedOrAborted &&
+        CompletesTransactionOnAbort && !IsMessageRefusedByAbortAddedToNextSequence;
 
     // Completed, or being completed (e.g. by the max wait time), as opposed to aborted
     private bool IsBeingCompleted() => !IsAborted && (IsCompleting || IsComplete);
@@ -847,7 +873,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
     private void InitTimeoutTimer()
     {
-        if (_isTimeoutTimerInitialized)
+        if (!_enforceTimeout || _isTimeoutTimerInitialized)
             return;
 
         _isTimeoutTimerInitialized = true;
@@ -900,12 +926,11 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         // being stopped, reconnected or repositioned (e.g. by the subscribers themselves), which cancels their token only later. The
         // sequence is then rolled back, as when they throw the cancellation, instead of being committed. The unbounded sequence leaves it
         // to the message being added. The sequence left pending because of the repositioning can also be found incomplete by the next
-        // message, if the reader isn't canceled yet.
+        // message, if the reader isn't canceled yet. With Kafka, the end of the incarnation is enough (e.g. a revocation): the messages are
+        // consumed again, possibly by another consumer.
         if (CompletesTransactionOnAbort &&
-            (reason == SequenceAbortReason.EnumerationAborted &&
-             (Context.StoppingToken.IsCancellationRequested || Context.Incarnation.IsStopRequested) ||
-             reason is SequenceAbortReason.EnumerationAborted or SequenceAbortReason.IncompleteSequence &&
-             Context.Incarnation.IsRepositioned))
+            (reason == SequenceAbortReason.EnumerationAborted && Context.IsConsumedAgain ||
+             reason == SequenceAbortReason.IncompleteSequence && Context.Incarnation.IsRepositioned))
         {
             reason = SequenceAbortReason.ConsumerAborted;
         }
@@ -949,14 +974,14 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
                     AbortReason is SequenceAbortReason.Error or SequenceAbortReason.EnumerationAborted;
 
                 if (IsRemovedFromStoreOnAbort && !isRemovedAfterTransaction)
-                    await Context.SequenceStore.RemoveAsync(SequenceId).ConfigureAwait(false);
+                    await Context.SequenceStore.RemoveAsync(this).ConfigureAwait(false);
 
                 if (await RollbackTransactionAndNotifyProcessingCompletedAsync(exception).ConfigureAwait(false))
                     LogAbort();
 
                 // Removed before completing the abort, which the next messages wait for before starting a new sequence
                 if (isRemovedAfterTransaction)
-                    await Context.SequenceStore.RemoveAsync(SequenceId).ConfigureAwait(false);
+                    await Context.SequenceStore.RemoveAsync(this).ConfigureAwait(false);
             }
             finally
             {

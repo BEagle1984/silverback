@@ -2,7 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Linq;
+using System.Collections.Generic;
 using Confluent.Kafka;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
@@ -43,12 +43,11 @@ internal sealed class KafkaTransaction : IKafkaTransaction
             consumerPipelineContext!.Consumer is KafkaConsumer kafkaConsumer &&
             kafkaConsumer.Configuration.SendOffsetsToTransaction)
         {
-            KafkaOffset[] offsets = [.. consumerPipelineContext.GetCommitIdentifiers().Cast<KafkaOffset>()];
-            IConsumerGroupMetadata consumerGroupMetadata = kafkaConsumer.GetTransactionMetadata(offsets);
+            (IReadOnlyCollection<TopicPartitionOffset> offsets, IConsumerGroupMetadata consumerGroupMetadata) =
+                kafkaConsumer.GetTransactionOffsets(consumerPipelineContext);
 
-            confluentProducer.SendOffsetsToTransaction(
-                [.. offsets.Select(offset => new TopicPartitionOffset(offset.TopicPartition, offset.Offset + 1))],
-                consumerGroupMetadata);
+            if (offsets.Count > 0)
+                confluentProducer.SendOffsetsToTransaction(offsets, consumerGroupMetadata);
         }
 
         confluentProducer.CommitTransaction();

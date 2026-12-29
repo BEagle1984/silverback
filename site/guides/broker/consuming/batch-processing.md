@@ -97,7 +97,7 @@ public async Task HandleAsync(IAsyncEnumerable<IInboundEnvelope<MyMessage>> enve
 > [!Important]
 > All messages in the batch are committed once the subscriber successfully completes.
 > If the subscriber throws, the configured error policy applies to the whole batch.
-> If the subscriber returns before the batch is complete while the consumer is stopping, the batch isn't committed and its messages are consumed again. The same applies if the Kafka partition is [sought](xref:kafka-subscription#pause-resume-and-seek), but only the messages from the new offset on are consumed again.
+> If the subscriber returns before the batch is complete while the consumer is stopping, the batch isn't committed and its messages are consumed again. The same applies if the Kafka partition is being revoked, or if it's [sought](xref:kafka-subscription#pause-resume-and-seek), but only the messages from the new offset on are consumed again in this case. Leaving the loop (e.g. with a `break`) counts as returning early even after the last message of the batch: let the loop end instead.
 
 > [!Tip]
 > While the batch is enumerated, the current `Activity` continues the trace of the message being processed. Avoid buffering the batch (e.g. with `ToList()`) if the trace of each message must be preserved. See <xref:consuming-tracing> for details.

@@ -306,7 +306,10 @@ public partial class KafkaConsumerTests
 
         harness.Handled.Select(offset => offset.Offset.Value).ShouldBe([0L, 0L, 1L]);
         harness.Stored.ShouldBe([ToOffset(0, 1), ToOffset(0, 2)]);
-        harness.IsPartitionCaughtUp(0).ShouldBe(isEndOfPartition);
+
+        // Reported again after being sought
+        await harness.DeliverEndOfPartitionAsync(0, 2);
+        await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
         harness.Errors.ShouldBeEmpty();
     }
 
@@ -1194,8 +1197,10 @@ public partial class KafkaConsumerTests
         });
 
         isEndingWhenPausing.ShouldBe(true);
+        incarnation.IsPartitionTakenAway.ShouldBeTrue();
 
         await harness.WaitUntilRestartedAsync();
+        harness.GetChannel(1).Incarnation.ShouldNotBeNull().IsPartitionTakenAway.ShouldBeFalse();
         harness.Resumes.ShouldBe([LifecycleHarness.ToTopicPartition(1)]);
         harness.Errors.ShouldBeEmpty();
     }

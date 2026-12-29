@@ -1,6 +1,7 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -101,6 +102,21 @@ public class SequenceStoreTests
         (await store.GetAsync<ChunkSequence>("abc")).ShouldBeSameAs(newSequence);
     }
 
+    // Its subscriber can still be processing the messages
+    [Fact]
+    public async Task AddAsync_ShouldReplaceSequenceWithoutWaitingNorAbortingIt_WhenComplete()
+    {
+        SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        FakeSequence completeSequence = await store.AddAsync(new FakeSequence("aaa", true, false, store));
+        FakeSequence newSequence = new("aaa", false, false, store);
+
+        await store.AddAsync(newSequence).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+        completeSequence.ProcessingCompletedTask.IsCompleted.ShouldBeFalse();
+        completeSequence.IsAborted.ShouldBeFalse();
+        (await store.GetAsync<FakeSequence>("aaa")).ShouldBeSameAs(newSequence);
+    }
+
     [Fact]
     public async Task AddAsyncAndGetAsync_ShouldHandleIsNewFlag()
     {
@@ -148,6 +164,44 @@ public class SequenceStoreTests
         (await store.GetAsync<ChunkSequence>("aaa")).ShouldNotBeNull();
         (await store.GetAsync<ChunkSequence>("bbb")).ShouldNotBeNull();
         (await store.GetAsync<ChunkSequence>("ccc")).ShouldNotBeNull();
+    }
+
+    [Fact]
+    public async Task Remove_ShouldRemoveSpecifiedSequence()
+    {
+        SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        FakeSequence sequence = await store.AddAsync(new FakeSequence("aaa", false, false, store));
+        FakeSequence otherSequence = await store.AddAsync(new FakeSequence("bbb", false, false, store));
+
+        await store.RemoveAsync(sequence);
+
+        store.ShouldBe([otherSequence]);
+    }
+
+    [Fact]
+    public async Task Remove_ShouldNotRemoveOtherSequenceWithSameId_WhenSequenceWasReplaced()
+    {
+        SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        FakeSequence replacedSequence = await store.AddAsync(new FakeSequence("aaa", true, false, store));
+        FakeSequence newSequence = await store.AddAsync(new FakeSequence("aaa", false, false, store))
+            .AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        await store.RemoveAsync(replacedSequence);
+
+        store.ShouldBe([newSequence]);
+    }
+
+    [Fact]
+    public async Task Remove_ShouldNotThrow_WhenSpecifiedSequenceWasAlreadyRemoved()
+    {
+        SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        FakeSequence sequence = await store.AddAsync(new FakeSequence("aaa", false, false, store));
+
+        await store.RemoveAsync(sequence);
+        await store.RemoveAsync(sequence);
+
+        store.ShouldBeEmpty();
     }
 
     [Fact]

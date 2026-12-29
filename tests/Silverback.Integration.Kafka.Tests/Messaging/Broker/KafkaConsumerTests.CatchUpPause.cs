@@ -210,7 +210,7 @@ public partial class KafkaConsumerTests
                 ]));
 
         await harness.Consumer.OnRecordReadAsync(channel, LifecycleHarness.ToTopicPartition(0), 7);
-        await harness.Consumer.CommitAsync(new KafkaOffset("topic", 0, 3));
+        await harness.Consumer.CommitAsync([.. Enumerable.Range(0, 4).Select(offset => new KafkaOffset("topic", 0, offset))]);
 
         harness.IsPartitionCaughtUp(0).ShouldBeFalse();
 
@@ -220,9 +220,14 @@ public partial class KafkaConsumerTests
         await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
     }
 
-    [Fact]
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(-2, false)] // Beginning
+    [InlineData(-1, true)] // End: there is nothing left to be read
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
-    public async Task ReadingLastRecord_ShouldNotMoveEndBeforeIncompleteSequence_WhenPartitionIsSoughtInTheMeantime()
+    public async Task ReadingLastRecord_ShouldNotMoveEndBeforeIncompleteSequence_WhenPartitionIsSoughtInTheMeantime(
+        long soughtOffset,
+        bool expectedCaughtUp)
     {
         await using LifecycleHarness harness = CreateLifecycleHarnessWithHeldReader();
         await harness.StartAsync(0);
@@ -231,7 +236,7 @@ public partial class KafkaConsumerTests
         PartitionChannel channel = harness.GetChannel(0);
 
         // The previous reader might still be checking the last record
-        await Task.Run(() => harness.Consumer.Seek(ToOffset(0, 0))).WaitAsync(Timeout);
+        await Task.Run(() => harness.Consumer.Seek(ToOffset(0, soughtOffset))).WaitAsync(Timeout);
         await harness.WaitUntilRestartedAsync();
 
         await channel.SequenceStore.AddAsync(
@@ -243,7 +248,7 @@ public partial class KafkaConsumerTests
         await harness.Consumer.OnRecordReadAsync(channel, LifecycleHarness.ToTopicPartition(0), 5);
         await harness.Consumer.CommitAsync(new KafkaOffset("topic", 0, 2));
 
-        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+        harness.IsPartitionCaughtUp(0).ShouldBe(expectedCaughtUp);
     }
 
     [Fact]
@@ -252,7 +257,7 @@ public partial class KafkaConsumerTests
         await using LifecycleHarness harness = CreateLifecycleHarnessWithHeldReader();
         await harness.StartAsync(0);
         await PollLifecycleRecordsAsync(harness, 7);
-        await harness.Consumer.CommitAsync(new KafkaOffset("topic", 0, 1));
+        await harness.Consumer.CommitAsync([new KafkaOffset("topic", 0, 0), new KafkaOffset("topic", 0, 1)]);
         await harness.DeliverEndOfPartitionAsync(0, 7);
 
         // The pending sequence holds the records from 4 on
@@ -366,7 +371,7 @@ public partial class KafkaConsumerTests
         await LifecycleHarness.WaitUntilAsync(() => !harness.Seeks.IsEmpty);
 
         // Waits for the restart, which seeks while holding the lock
-        harness.Consumer.GetStorableOffsets([], false).ShouldBeEmpty();
+        LifecycleHarness.WaitForAssignmentLock(harness.Consumer);
 
         harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0)]);
         harness.Resumes.ShouldBeEmpty();

@@ -119,9 +119,61 @@ public class DeliveryLedgerTests
         Add("1", "2");
         _ledger.Report(transaction, Id("1"), DeliveryOutcome.Committed);
 
-        _ledger.Join(Id("2"), transaction);
+        _ledger.Join(Id("2"), transaction).ShouldBeTrue();
 
         _resolved.ShouldBe(["1", "2"]);
+    }
+
+    [Fact]
+    public void Join_ShouldReturnFalse_WhenDeliveryIsNotResolved()
+    {
+        Add("1");
+
+        _ledger.Join(Id("1"), new DeliveryTransaction()).ShouldBeFalse();
+        _ledger.Join(Id("unknown"), new DeliveryTransaction { Outcome = DeliveryOutcome.Committed }).ShouldBeFalse();
+
+        _resolved.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void GetUnresolved_ShouldReturnUnresolvedMessagesOfTransactionAndOwnOneUnlessInOtherTransaction()
+    {
+        DeliveryTransaction transaction = new();
+        Add("1", "2", "3", "4");
+        _ledger.Join(Id("1"), transaction);
+        _ledger.Join(Id("2"), transaction);
+        _ledger.Join(Id("4"), new DeliveryTransaction());
+        _ledger.Skip([Id("1")]);
+
+        // Received again
+        Add("1");
+
+        _ledger.GetUnresolved(transaction, null).ShouldBe([Id("2")]);
+        _ledger.GetUnresolved(transaction, Id("2")).ShouldBe([Id("2")]);
+        _ledger.GetUnresolved(transaction, Id("3")).ShouldBe([Id("2"), Id("3")]);
+        _ledger.GetUnresolved(transaction, Id("4")).ShouldBe([Id("2")]);
+        _ledger.GetUnresolved(transaction, Id("unknown")).ShouldBe([Id("2")]);
+
+        _ledger.Report(transaction, Id("2"), DeliveryOutcome.Committed);
+
+        _ledger.GetUnresolved(transaction, Id("2")).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void TryDrop_ShouldResolveOnlyDeliveryWithoutTransaction()
+    {
+        Add("1", "2", "3");
+        _ledger.Join(Id("1"), new DeliveryTransaction());
+        _ledger.Leave(Id("2"), DeliveryOutcome.Skipped);
+        _resolved.Clear();
+
+        _ledger.TryDrop(Id("1")).ShouldBeFalse();
+        _ledger.TryDrop(Id("2")).ShouldBeFalse();
+        _resolved.ShouldBeEmpty();
+
+        _ledger.TryDrop(Id("3")).ShouldBeTrue();
+        _ledger.TryDrop(Id("3")).ShouldBeFalse();
+        _resolved.ShouldBe(["3"]);
     }
 
     [Fact]

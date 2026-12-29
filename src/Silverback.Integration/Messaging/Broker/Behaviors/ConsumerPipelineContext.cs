@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Sequences.Batch;
 using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Util;
 
@@ -184,6 +185,28 @@ public sealed class ConsumerPipelineContext : IDisposable
     internal ChannelIncarnation Incarnation { get; private init; }
 
     /// <summary>
+    ///     Gets a value indicating whether the messages that aren't completely processed yet are consumed again: the consumer is being stopped,
+    ///     reconnected or repositioned or, with Kafka, the incarnation is ending for any reason.
+    /// </summary>
+    internal bool IsConsumedAgain =>
+        StoppingToken.IsCancellationRequested || Incarnation.IsStopRequested || Incarnation.IsRepositioned ||
+        Incarnation.IsEnding && Consumer is ICumulativeCommitConsumer;
+
+    /// <summary>
+    ///     Gets a value indicating whether the message, or the sequence that it started, reached the
+    ///     <see cref="Silverback.Messaging.Consuming.PublisherConsumerBehavior" />.
+    ///     The pipeline steps are never stepped back, so the current one is the last step that it reached.
+    /// </summary>
+    internal bool IsPublished =>
+        CurrentStepIndex >= Pipeline.Count || Pipeline[CurrentStepIndex].SortIndex >= BrokerBehaviorsSortIndexes.Consumer.Publisher;
+
+    /// <summary>
+    ///     Gets a value indicating whether a custom behavior didn't pass on the message, or the sequence that it started, once the pipeline
+    ///     returned. The one that was discarded by a sequencer, or added to another sequence, isn't dropped.
+    /// </summary>
+    internal bool IsDropped => !IsPublished && Pipeline[CurrentStepIndex] is not SequencerConsumerBehaviorBase;
+
+    /// <summary>
     ///     Gets the transaction that the message belongs to in the <see cref="DeliveryLedger" />, together with the other messages of the
     ///     sequence that it started or the other chunks of the message.
     /// </summary>
@@ -212,20 +235,18 @@ public sealed class ConsumerPipelineContext : IDisposable
     /// </returns>
     public IReadOnlyCollection<IBrokerMessageIdentifier> GetRollbackIdentifiers()
     {
-        // Roll back the failed message (or its sequence) and all the pending sequences, which are aborted anyway: the consumer rolls
-        // back to the lowest of these identifiers, like a seek. The failed sequence isn't necessarily pending anymore (e.g. a batch
-        // completed by the timeout leaves the store before the error policies are applied, while the next batch may start in the
-        // meantime) and a pending sequence doesn't necessarily track any message (e.g. a batch started by an ignored message).
-        HashSet<IBrokerMessageIdentifier> identifiers = [Envelope.BrokerMessageIdentifier];
-
-        if (Sequence != null)
-            identifiers.UnionWith(Sequence.GetRollbackIdentifiers());
-
-        if (ChunkedMessage != null)
-            identifiers.UnionWith(ChunkedMessage.BrokerMessageIdentifiers);
+        // Roll back the failed message (or its sequence) and all the pending sequences, which are aborted anyway. The failed sequence isn't
+        // necessarily pending anymore (e.g. a batch completed by the timeout leaves the store before the error policies are applied, while
+        // the next batch may start in the meantime) and a pending sequence doesn't necessarily track any message (e.g. a batch started by an
+        // ignored message).
+        HashSet<IBrokerMessageIdentifier> identifiers = GetOwnIdentifiers();
 
         if (GetOpenChunkedMessage() is { } openChunkedMessage)
             identifiers.UnionWith(openChunkedMessage.BrokerMessageIdentifiers);
+
+        // With a cumulative commit (Kafka), the pending sequences are consumed again anyway, unless they are committed in the meantime
+        if (Consumer is ICumulativeCommitConsumer)
+            return identifiers;
 
         foreach (ISequence pendingSequence in SequenceStore.GetPendingSequences().Where(sequence => sequence != Sequence))
             identifiers.UnionWith(pendingSequence.GetRollbackIdentifiers());
@@ -275,8 +296,9 @@ public sealed class ConsumerPipelineContext : IDisposable
     ///     Clones the current context, optionally replacing the envelope.
     /// </summary>
     /// <remarks>
-    ///     The behaviors sorted before the <see cref="RawSequencerConsumerBehavior" /> must not pass a clone to the next behavior, since the
-    ///     chunked messages would be lost: replace the <see cref="Envelope" /> of the current context instead.
+    ///     A behavior must not pass a clone to the next one: with Kafka the message would be taken for dropped, and before the
+    ///     <see cref="RawSequencerConsumerBehavior" /> the chunked messages would be lost. Replace the <see cref="Envelope" /> of the current
+    ///     context instead.
     /// </remarks>
     /// <param name="newEnvelope">
     ///     The new envelope to be used in the cloned context.
@@ -330,8 +352,61 @@ public sealed class ConsumerPipelineContext : IDisposable
     /// <param name="brokerMessageIdentifier">
     ///     The identifier of the other message.
     /// </param>
-    internal void JoinTransaction(IBrokerMessageIdentifier brokerMessageIdentifier) =>
+    /// <returns>
+    ///     <c>true</c> if the other message was resolved, because the transaction is completed already, otherwise <c>false</c>.
+    /// </returns>
+    internal bool JoinTransaction(IBrokerMessageIdentifier brokerMessageIdentifier) =>
         Incarnation.Ledger.Join(brokerMessageIdentifier, DeliveryTransaction);
+
+    /// <summary>
+    ///     Gets the identifiers of the message, its chunks and its sequence. Not all of them if the sequence keeps only the first and the last
+    ///     one of each source.
+    /// </summary>
+    /// <returns>
+    ///     The identifiers.
+    /// </returns>
+    internal HashSet<IBrokerMessageIdentifier> GetOwnIdentifiers()
+    {
+        HashSet<IBrokerMessageIdentifier> identifiers = [Envelope.BrokerMessageIdentifier];
+
+        if (Sequence != null)
+            identifiers.UnionWith(Sequence.GetRollbackIdentifiers());
+
+        if (ChunkedMessage != null)
+            identifiers.UnionWith(ChunkedMessage.BrokerMessageIdentifiers);
+
+        return identifiers;
+    }
+
+    /// <summary>
+    ///     Gets the identifiers of all the messages of the transaction that don't have an outcome yet (see <see cref="DeliveryLedger" />).
+    /// </summary>
+    /// <returns>
+    ///     The identifiers.
+    /// </returns>
+    /// <remarks>
+    ///     A single message joins its transaction only when its outcome is reported, while the ones of a sequence join it once processed.
+    /// </remarks>
+    internal IReadOnlyCollection<IBrokerMessageIdentifier> GetUnresolvedIdentifiers() =>
+        Incarnation.Ledger.GetUnresolved(DeliveryTransaction, Sequence == null ? Envelope.BrokerMessageIdentifier : null);
+
+    /// <summary>
+    ///     Checks whether the message belongs to a sequence that is canceled before being completely received, and is therefore consumed again
+    ///     as a whole, even if its subscriber swallows the cancellation. The messages of a batch are processed one by one instead.
+    /// </summary>
+    /// <returns>
+    ///     <c>true</c> if the sequence is consumed again, otherwise <c>false</c>.
+    /// </returns>
+    internal bool IsInCanceledSequence()
+    {
+        // The subscriber can see the end of the stream before the sequence is switched to complete, but not before IsCompleting is set (which
+        // is reset only after the switch)
+        if (Sequence is null or BatchSequence || Sequence.IsCompleting)
+            return false;
+
+        return Sequence.IsPending && IsConsumedAgain ||
+               Sequence is { IsAborted: true, AbortReason: SequenceAbortReason.ConsumerAborted or SequenceAbortReason.Disposing };
+    }
 
     /// <summary>
     ///     Reports the outcome of the message, or of all the messages of its transaction, to the <see cref="DeliveryLedger" />.
@@ -343,8 +418,25 @@ public sealed class ConsumerPipelineContext : IDisposable
         Incarnation.Ledger.Report(DeliveryTransaction, Envelope.BrokerMessageIdentifier, outcome);
 
     /// <summary>
+    ///     Commits the messages that were reported as skipped, if the commit is cumulative (Kafka), without committing the transaction nor
+    ///     invoking its event handlers. The consumer never commits past the previous messages that aren't resolved yet. The handlers could
+    ///     instead wait for the open sequence that precedes the messages (e.g. to update the stored offsets that its subscriber locked),
+    ///     which waits for the next message.
+    /// </summary>
+    /// <param name="brokerMessageIdentifiers">
+    ///     The identifiers of the messages.
+    /// </param>
+    /// <returns>
+    ///     A <see cref="ValueTask" /> representing the asynchronous operation.
+    /// </returns>
+    internal ValueTask CommitSkippedAsync(IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers) =>
+        Consumer is ICumulativeCommitConsumer
+            ? ((IConsumerRequestHandler)Consumer).CommitSkippedAsync(brokerMessageIdentifiers)
+            : ValueTask.CompletedTask;
+
+    /// <summary>
     ///     Gets the chunked message collected in memory that precedes this message in its source and still waits for its chunks, if the
-    ///     commit is cumulative (Kafka): committing this message would commit its chunks as well.
+    ///     commit is cumulative (Kafka): its chunks hold back the commit of this message.
     /// </summary>
     /// <returns>
     ///     The chunked message, or <c>null</c>.

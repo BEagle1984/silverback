@@ -412,7 +412,47 @@ public class PublisherConsumerBehaviorTests
     }
 
     [Fact]
-    public async Task HandleAsync_ShouldSetCompletedProcessingTask_WhenSequenceHasNoSubscribers()
+    public async Task HandleAsync_ShouldSetCompletedProcessingTask_WhenSequenceHasNoSubscribersAndUnhandledMessagesAreIgnored()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton(Substitute.For<IHostApplicationLifetime>())
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker());
+        ConsumerPipelineContext context = CreateBatchContext(serviceProvider, throwIfUnhandled: false);
+        using BatchSequence batchSequence = new("batch", context); // Disposes the context
+        context.SetSequence(batchSequence, true);
+        PublisherConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<PublisherConsumerBehavior>>());
+
+        await behavior.HandleAsync(context, (_, _) => default, CancellationToken.None);
+
+        context.ProcessingTask.ShouldBe(Task.CompletedTask);
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldSetCompletedProcessingTask_WhenSequenceHasNoSubscribersAndCustomStreamProvider()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddSingleton(Substitute.For<IHostApplicationLifetime>())
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker());
+        using ConsumerPipelineContext context = CreateBatchContext(serviceProvider);
+        IMessageStreamProvider streamProvider = Substitute.For<IMessageStreamProvider>();
+        streamProvider.MessageType.Returns(typeof(IInboundEnvelope));
+        ISequence sequence = Substitute.For<ISequence>();
+        sequence.StreamProvider.Returns(streamProvider);
+        context.SetSequence(sequence, true);
+        PublisherConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<PublisherConsumerBehavior>>());
+
+        await behavior.HandleAsync(context, (_, _) => default, CancellationToken.None);
+
+        context.ProcessingTask.ShouldBe(Task.CompletedTask);
+    }
+
+    // Otherwise, the sequence would be aborted, and committed, while its first message is being added and fails as unhandled
+    [Fact]
+    public async Task HandleAsync_ShouldSetProcessingTaskCompletingWithStreams_WhenSequenceHasNoSubscribers()
     {
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
             .AddSingleton(Substitute.For<IHostApplicationLifetime>())
@@ -435,7 +475,12 @@ public class PublisherConsumerBehaviorTests
             CancellationToken.None);
 
         nextCalled.ShouldBeTrue();
-        context.ProcessingTask.ShouldBe(Task.CompletedTask);
+        Task processingTask = context.ProcessingTask.ShouldNotBeNull();
+        processingTask.IsCompleted.ShouldBeFalse();
+
+        await ((MessageStreamProvider)batchSequence.StreamProvider).CompleteAsync();
+
+        await processingTask.WaitAsync(Timeout);
     }
 
     [Fact]
@@ -1169,14 +1214,15 @@ public class PublisherConsumerBehaviorTests
             sequenceStore: new SequenceStore(new SilverbackLoggerSubstitute<SequenceStore>()));
     }
 
-    private static ConsumerPipelineContext CreateBatchContext(IServiceProvider serviceProvider)
+    private static ConsumerPipelineContext CreateBatchContext(IServiceProvider serviceProvider, bool throwIfUnhandled = true)
     {
         TestConsumerEndpoint endpoint = new TestConsumerEndpointConfiguration("test")
         {
             Batch = new BatchSettings
             {
                 Size = 1
-            }
+            },
+            ThrowIfUnhandled = throwIfUnhandled
         }.GetDefaultEndpoint();
         IConsumer consumer = Substitute.For<IConsumer>();
 

@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -12,10 +13,13 @@ using MQTTnet.Protocol;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Behaviors;
+using Silverback.Messaging.Broker.Mqtt.Mocks;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
 using Silverback.Tests.Integration.E2E.TestHost;
+using Silverback.Tests.Integration.E2E.TestTypes;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
 using Xunit;
 
@@ -428,6 +432,114 @@ public partial class BatchProcessingTests : MqttTests
         receivedBatches[0].Count.ShouldBe(2);
         receivedBatches[1].Count.ShouldBe(2);
         completedBatches.ShouldBe(2);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Batch_ShouldAcknowledgeOnlyIgnoredMessages_WhenThereIsNoSubscriber(bool isIgnored)
+    {
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .ConnectViaTcp("e2e-mqtt-broker")
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId)
+                    .Consume(endpoint =>
+                    {
+                        endpoint
+                            .ConsumeFrom(DefaultTopicName)
+                            .WithAtLeastOnceQoS()
+                            .EnableBatchProcessing(2, TimeSpan.FromMinutes(5));
+
+                        if (isIgnored)
+                            endpoint.IgnoreUnhandledMessages();
+                    }))));
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        IClientSession session = DefaultClientSession;
+
+        for (int i = 0; i < 3; i++)
+        {
+            await producer.ProduceAsync(new TestEventOne());
+        }
+
+        if (isIgnored)
+            await Helper.WaitUntilAllMessagesAreConsumedAsync();
+        else
+            await AsyncTestingUtil.WaitAsync(() => consumer.StatusInfo.Status == ConsumerStatus.Stopped);
+
+        consumer.StatusInfo.Status.ShouldBe(isIgnored ? ConsumerStatus.Consuming : ConsumerStatus.Stopped);
+        session.GetPendingMessagesCount().ShouldBe(isIgnored ? 0 : 3);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Batch_ShouldBeAcknowledgedAndNextOneProcessed_WhenDroppedByCustomBehavior(bool isChunked)
+    {
+        TestingCollection<string?> received = [];
+        int batchesCount = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .ConnectViaTcp("e2e-mqtt-broker")
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId)
+                    .Consume(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .WithAtLeastOnceQoS()
+                        .EnableBatchProcessing(1))))
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync)
+            .AddSingletonBrokerBehavior(
+                new DelegateConsumerBehavior(
+                    BrokerBehaviorsSortIndexes.Consumer.Publisher - 1,
+                    (context, next, cancellationToken) => Interlocked.Increment(ref batchesCount) % 2 == 1
+                        ? ValueTask.CompletedTask
+                        : next(context, cancellationToken))));
+
+        async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch)
+        {
+            await foreach (TestEventOne message in batch)
+            {
+                received.Add(message.ContentEventOne);
+            }
+        }
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+
+        for (int i = 0; i < 4; i++)
+        {
+            TestEventOne message = new() { ContentEventOne = i.ToString(CultureInfo.InvariantCulture) };
+
+            if (!isChunked)
+            {
+                await producer.ProduceAsync(message);
+                continue;
+            }
+
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(message);
+            byte[][] chunks = [payload[..10], payload[10..]];
+
+            for (int chunkIndex = 0; chunkIndex < chunks.Length; chunkIndex++)
+            {
+                MessageHeader[] headers = HeadersHelper.GetChunkHeaders("", chunkIndex, chunks.Length, typeof(TestEventOne));
+                await producer.RawProduceAsync(
+                    chunks[chunkIndex],
+                    [.. headers, new MessageHeader(MqttMessageHeaders.ChunkMessageId, message.ContentEventOne)]);
+            }
+        }
+
+        await Helper.WaitUntilAllMessagesAreConsumedAsync();
+
+        received.ShouldBe(["1", "3"]);
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
     }
 }

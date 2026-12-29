@@ -72,4 +72,6 @@ public abstract class RequestHandlingConsumer : IConsumer, IConsumerRequestHandl
     public abstract void CancelProcessing(CancellationToken processingToken);
 
     public abstract void ResetFailedAttempts(IBrokerMessageIdentifier brokerMessageIdentifier);
+
+    public abstract ValueTask CommitSkippedAsync(IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers);
 }

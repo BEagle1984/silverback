@@ -29,6 +29,11 @@ internal abstract class MessageStreamProvider : IMessageStreamProvider, IDisposa
     /// </summary>
     public abstract Task SubscribersReturnedTask { get; }
 
+    /// <summary>
+    ///     Gets a <see cref="Task" /> that completes when the streams were completed or aborted, whether or not they have any subscriber.
+    /// </summary>
+    public abstract Task EndedTask { get; }
+
     /// <inheritdoc cref="IMessageStreamProvider.CreateStream" />
     public abstract IMessageStreamEnumerable<object> CreateStream(
         Type messageType,

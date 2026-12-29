@@ -366,6 +366,20 @@ public class ChannelIncarnationTests
     }
 
     [Fact]
+    public void NotifyPartitionTakenAway_ShouldSetIsPartitionTakenAwayWithoutEndingOrRequestingStop()
+    {
+        ChannelIncarnation incarnation = new(RequestHandlingConsumer.CreateSubstitute());
+        incarnation.IsPartitionTakenAway.ShouldBeFalse();
+
+        incarnation.NotifyPartitionTakenAway();
+
+        incarnation.IsPartitionTakenAway.ShouldBeTrue();
+        incarnation.IsRepositioned.ShouldBeFalse();
+        incarnation.IsEnding.ShouldBeFalse();
+        incarnation.IsStopRequested.ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task SubscribersToken_ShouldBeSetOnlyWithTokenSource()
     {
         using CancellationTokenSource subscribersTokenSource = new();

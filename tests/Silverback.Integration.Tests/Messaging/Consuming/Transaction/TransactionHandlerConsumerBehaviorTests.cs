@@ -98,7 +98,7 @@ public partial class TransactionHandlerConsumerBehaviorTests
 
         // Reported as aborted and removed from the store, otherwise the sequencer would retry adding to the disposed sequence
         addResult.IsAborted.ShouldBeTrue();
-        await context.SequenceStore.Received(1).RemoveAsync(sequence.SequenceId);
+        await context.SequenceStore.Received(1).RemoveAsync(sequence);
     }
 
     [Theory]
@@ -397,10 +397,11 @@ public partial class TransactionHandlerConsumerBehaviorTests
         using ConsumerPipelineContext context = CreateContext(new TestOffset("test", "1"), callback: callback);
         TestSequence sequence = new(context, 10);
         TransactionHandlerConsumerBehavior behavior = new(Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>());
+        TaskCompletionSource processing = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         Task handling = behavior.HandleAsync(
             context,
-            async (pipelineContext, _) =>
+            (pipelineContext, _) =>
             {
                 pipelineContext.TransactionManager.Committed.AddHandler(_ =>
                 {
@@ -408,18 +409,23 @@ public partial class TransactionHandlerConsumerBehaviorTests
                     throw exception;
                 });
 
-                if (!isSequence)
-                    return;
+                if (isSequence)
+                {
+                    pipelineContext.SetSequence(sequence, true);
+                    pipelineContext.ProcessingTask = processing.Task;
+                }
 
-                pipelineContext.SetSequence(sequence, true);
-                await sequence.CompleteFromTestAsync();
-                pipelineContext.ProcessingTask = Task.CompletedTask;
+                return ValueTask.CompletedTask;
             },
             CancellationToken.None).AsTask();
 
         if (isSequence)
         {
+            // The sequence is committed in the background: if that failed before the handling returns, the handling would fail too
             await handling.WaitAsync(Timeout);
+            await sequence.CompleteFromTestAsync();
+            processing.SetResult();
+
             await sequence.DisposedTask.WaitAsync(Timeout);
             sequence.AbortReason.ShouldBe(SequenceAbortReason.Error);
         }
@@ -1095,12 +1101,131 @@ public partial class TransactionHandlerConsumerBehaviorTests
             },
             CancellationToken.None).AsTask().WaitAsync(Timeout);
 
-        // With Kafka, committing the discarded message would implicitly commit the messages of the pending sequence
+        // With Kafka, the handlers of the transaction aren't invoked while another sequence is pending
         await consumer.Received(expectedOutcome == "Committed" ? 1 : 0).CommitAsync(
             Arg.Is<IReadOnlyCollection<IBrokerMessageIdentifier>>(identifiers => identifiers.Single().Equals(offset)));
+
+        if (consumer is CumulativeCommitConsumer cumulativeCommitConsumer)
+        {
+            await cumulativeCommitConsumer.Received(expectedOutcome == "Skipped" ? 1 : 0).CommitSkippedAsync(
+                Arg.Is<IReadOnlyCollection<IBrokerMessageIdentifier>>(identifiers => identifiers.Single().Equals(offset)));
+        }
+
         await consumer.DidNotReceive().RollbackAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
         scopedService.ShouldNotBeNull().IsDisposed.ShouldBeTrue();
         context.DeliveryTransaction.Outcome.ToString().ShouldBe(expectedOutcome);
+    }
+
+    // A behavior can return just because the processing was canceled
+    [Fact]
+    public async Task HandleAsync_ShouldReleaseMessageThatWasNotPublished_WhenItIsConsumedAgain()
+    {
+        CumulativeCommitConsumer consumer = RequestHandlingConsumer.CreateSubstitute<CumulativeCommitConsumer>();
+        ISilverbackLogger<TransactionHandlerConsumerBehavior> logger = Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>();
+        using ConsumerPipelineContext context = CreateContext(
+            new TestOffset("test", "1"),
+            consumer: consumer,
+            pipeline: [Substitute.For<IConsumerBehavior>()]);
+        TransactionHandlerConsumerBehavior behavior = new(logger);
+
+        await behavior.HandleAsync(
+            context,
+            (pipelineContext, _) =>
+            {
+                pipelineContext.Incarnation.NotifyRepositioned();
+                pipelineContext.Incarnation.ReadCancellationToken = new CancellationToken(true);
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        await consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+        await consumer.DidNotReceive().CommitSkippedAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+        context.DeliveryTransaction.Outcome.ShouldBe(DeliveryOutcome.Released);
+        logger.DidNotReceive().IsEnabled(IntegrationLogEvents.DroppedMessageSkipped);
+    }
+
+    [Theory]
+    [InlineData("dropped", true, true)]
+    [InlineData("dropped", false, false)]
+    [InlineData("discarded by sequencer", true, false)]
+    [InlineData("published", true, false)]
+    public async Task HandleAsync_ShouldLogDroppedMessage_WhenCommitIsCumulative(string scenario, bool isCommitCumulative, bool isLogged)
+    {
+        IConsumer consumer = isCommitCumulative ? Substitute.For<CumulativeCommitConsumer>() : Substitute.For<IConsumer>();
+        IConsumerBehavior publisher = Substitute.For<IConsumerBehavior>();
+        publisher.SortIndex.Returns(BrokerBehaviorsSortIndexes.Consumer.Publisher);
+        ISilverbackLogger<TransactionHandlerConsumerBehavior> logger = Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>();
+        using ConsumerPipelineContext context = CreateContext(
+            new TestOffset("test", "1"),
+            consumer: consumer,
+            pipeline:
+            [
+                Substitute.For<IConsumerBehavior>(),
+                new SequencerConsumerBehavior([], Substitute.For<ISilverbackLogger<SequencerConsumerBehavior>>()),
+                publisher
+            ]);
+        TransactionHandlerConsumerBehavior behavior = new(logger);
+
+        await behavior.HandleAsync(
+            context,
+            (pipelineContext, _) =>
+            {
+                pipelineContext.CurrentStepIndex = scenario switch
+                {
+                    "dropped" => 0,
+                    "discarded by sequencer" => 1,
+                    _ => 2
+                };
+
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        logger.Received(isLogged ? 1 : 0).IsEnabled(IntegrationLogEvents.DroppedMessageSkipped);
+    }
+
+    [Theory]
+    [InlineData(true, SequenceAbortReason.None, 0, true)]
+    [InlineData(true, SequenceAbortReason.None, 1, false)]
+    [InlineData(false, SequenceAbortReason.EnumerationAborted, 0, true)]
+    [InlineData(false, SequenceAbortReason.EnumerationAborted, 1, false)]
+    [InlineData(false, SequenceAbortReason.ConsumerAborted, 0, false)]
+    [InlineData(false, SequenceAbortReason.Error, 0, false)]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task HandleAsync_ShouldLogDroppedSequence_WhenSkipped(
+        bool isComplete,
+        SequenceAbortReason abortReason,
+        int lastStepIndex,
+        bool isLogged)
+    {
+        IConsumerBehavior publisher = Substitute.For<IConsumerBehavior>();
+        publisher.SortIndex.Returns(BrokerBehaviorsSortIndexes.Consumer.Publisher);
+        ISilverbackLogger<TransactionHandlerConsumerBehavior> logger = Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>();
+        using ConsumerPipelineContext context = CreateContext(
+            new TestOffset("test", "1"),
+            consumer: RequestHandlingConsumer.CreateSubstitute<CumulativeCommitConsumer>(),
+            pipeline: [Substitute.For<IConsumerBehavior>(), publisher]);
+        ISequence sequence = Substitute.For<ISequence>();
+        sequence.Context.Returns(context);
+        sequence.IsComplete.Returns(isComplete);
+        sequence.AbortReason.Returns(abortReason);
+        TaskCompletionSource disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        sequence.When(substitute => substitute.Dispose()).Do(_ => disposed.TrySetResult());
+        TransactionHandlerConsumerBehavior behavior = new(logger);
+
+        await behavior.HandleAsync(
+            context,
+            (pipelineContext, _) =>
+            {
+                pipelineContext.SetSequence(sequence, true);
+                pipelineContext.CurrentStepIndex = lastStepIndex;
+                return ValueTask.CompletedTask;
+            },
+            CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        await disposed.Task.WaitAsync(Timeout);
+
+        logger.Received(isLogged ? 1 : 0).IsEnabled(IntegrationLogEvents.DroppedMessageSkipped);
     }
 
     [Theory]

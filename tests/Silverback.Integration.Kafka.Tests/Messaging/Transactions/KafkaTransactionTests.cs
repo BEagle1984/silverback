@@ -22,6 +22,7 @@ using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Serialization;
 using Silverback.Messaging.Transactions;
+using Silverback.Tests.Integration.Kafka.Messaging.Consuming.KafkaOffsetStore;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Transactions;
@@ -43,7 +44,7 @@ public class KafkaTransactionTests
     }
 
     [Fact]
-    public void Commit_ShouldSendConsumedMessageOffsetsToTransaction()
+    public async Task Commit_ShouldSendConsumedMessageOffsetsToTransaction()
     {
         IConfluentProducerWrapper confluentProducer = Substitute.For<IConfluentProducerWrapper>();
         SilverbackContext context = new(Substitute.For<IServiceProvider>());
@@ -51,87 +52,87 @@ public class KafkaTransactionTests
         transaction.BindConfluentProducer(confluentProducer);
         transaction.Begin();
 
-        IConfluentConsumerWrapper confluentConsumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
-        confluentConsumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
-        confluentConsumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
-        confluentConsumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
-        KafkaConsumer consumer = new(
-            "consumer1",
-            confluentConsumerWrapper,
-            new KafkaConsumerConfiguration
-            {
-                SendOffsetsToTransaction = true
-            },
-            Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
-            Substitute.For<IBrokerClientCallbacksInvoker>(),
-            Substitute.For<IKafkaOffsetStoreFactory>(),
-            ServiceProviderHelper.GetSubstitute(),
-            Substitute.For<ISilverbackLogger<KafkaConsumer>>());
+        await using AssignedKafkaConsumer consumer = new(
+            new KafkaConsumerConfiguration { SendOffsetsToTransaction = true },
+            new KafkaOffset("test", 1, 42));
+        await consumer.StartAsync();
         context.SetConsumerPipelineContext(
             ConsumerPipelineContextHelper.CreateSubstitute(
                 identifier: new KafkaOffset("test", 1, 42),
-                consumer: consumer));
-
-        transaction.Commit();
-
-        confluentProducer.Received(1).SendOffsetsToTransaction(
-            Arg.Is<IReadOnlyList<TopicPartitionOffset>>(offsets =>
-                offsets.Count == 1 &&
-                offsets[0].Topic == "test" &&
-                offsets[0].Partition.Value == 1 &&
-                offsets[0].Offset.Value == 43),
-            Arg.Any<IConsumerGroupMetadata>());
-    }
-
-    [Fact]
-    public void Commit_ShouldSendSequenceOffsetsToTransaction()
-    {
-        IConfluentProducerWrapper confluentProducer = Substitute.For<IConfluentProducerWrapper>();
-        SilverbackContext context = new(Substitute.For<IServiceProvider>());
-        KafkaTransaction transaction = new(context);
-        transaction.BindConfluentProducer(confluentProducer);
-        transaction.Begin();
-
-        IConfluentConsumerWrapper confluentConsumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
-        confluentConsumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
-        confluentConsumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
-        confluentConsumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
-        KafkaConsumer consumer = new(
-            "consumer1",
-            confluentConsumerWrapper,
-            new KafkaConsumerConfiguration
-            {
-                SendOffsetsToTransaction = true
-            },
-            Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
-            Substitute.For<IBrokerClientCallbacksInvoker>(),
-            Substitute.For<IKafkaOffsetStoreFactory>(),
-            ServiceProviderHelper.GetSubstitute(),
-            Substitute.For<ISilverbackLogger<KafkaConsumer>>());
-        ISequence sequence = Substitute.For<ISequence>();
-        sequence.GetCommitIdentifiers().Returns(
-        [
-            new KafkaOffset("test", 2, 4),
-            new KafkaOffset("test", 4, 2)
-        ]);
-        context.SetConsumerPipelineContext(
-            ConsumerPipelineContextHelper.CreateSubstitute(
-                identifier: new KafkaOffset("test", 1, 42),
-                sequence: sequence,
-                consumer: consumer));
+                sequenceStore: consumer.SequenceStore,
+                consumer: consumer.Consumer));
 
         transaction.Commit();
 
         confluentProducer.Received(1).SendOffsetsToTransaction(
             Arg.Is<IReadOnlyCollection<TopicPartitionOffset>>(offsets =>
-                offsets.Count == 2 &&
-                offsets.ElementAt(0).Topic == "test" &&
-                offsets.ElementAt(0).Partition.Value == 2 &&
-                offsets.ElementAt(0).Offset == 5 &&
-                offsets.ElementAt(1).Topic == "test" &&
-                offsets.ElementAt(1).Partition.Value == 4 &&
-                offsets.ElementAt(1).Offset == 3),
+                offsets.SequenceEqual(new[] { new TopicPartitionOffset("test", 1, 43) })),
             Arg.Any<IConsumerGroupMetadata>());
+        confluentProducer.Received(1).CommitTransaction();
+    }
+
+    [Fact]
+    public async Task Commit_ShouldSendSequenceOffsetsToTransaction()
+    {
+        IConfluentProducerWrapper confluentProducer = Substitute.For<IConfluentProducerWrapper>();
+        SilverbackContext context = new(Substitute.For<IServiceProvider>());
+        KafkaTransaction transaction = new(context);
+        transaction.BindConfluentProducer(confluentProducer);
+        transaction.Begin();
+
+        KafkaOffset[] messageOffsets = [new("test", 2, 4), new("test", 4, 2)];
+        await using AssignedKafkaConsumer consumer = new(
+            new KafkaConsumerConfiguration { SendOffsetsToTransaction = true },
+            messageOffsets);
+        await consumer.StartAsync();
+        ISequence sequence = Substitute.For<ISequence>();
+        sequence.GetRollbackIdentifiers().Returns(messageOffsets);
+        ConsumerPipelineContext consumerContext = ConsumerPipelineContextHelper.CreateSubstitute(
+            identifier: messageOffsets[0],
+            sequence: sequence,
+            sequenceStore: consumer.SequenceStore,
+            consumer: consumer.Consumer);
+        consumerContext.JoinTransaction(messageOffsets[0]);
+        await consumer.Consumer.CommitAsync(messageOffsets[1]);
+        context.SetConsumerPipelineContext(consumerContext);
+
+        transaction.Commit();
+
+        confluentProducer.Received(1).SendOffsetsToTransaction(
+            Arg.Is<IReadOnlyCollection<TopicPartitionOffset>>(offsets => offsets.SequenceEqual(
+                new[]
+                {
+                    new TopicPartitionOffset("test", 2, 5),
+                    new TopicPartitionOffset("test", 4, 3)
+                })),
+            Arg.Any<IConsumerGroupMetadata>());
+    }
+
+    // The next transaction sends the offset
+    [Fact]
+    public async Task Commit_ShouldCommitTransactionWithoutOffsets_WhenPreviousMessageIsNotProcessed()
+    {
+        IConfluentProducerWrapper confluentProducer = Substitute.For<IConfluentProducerWrapper>();
+        SilverbackContext context = new(Substitute.For<IServiceProvider>());
+        KafkaTransaction transaction = new(context);
+        transaction.BindConfluentProducer(confluentProducer);
+        transaction.Begin();
+
+        await using AssignedKafkaConsumer consumer = new(
+            new KafkaConsumerConfiguration { SendOffsetsToTransaction = true },
+            new KafkaOffset("test", 1, 42),
+            new KafkaOffset("test", 1, 43));
+        await consumer.StartAsync();
+        context.SetConsumerPipelineContext(
+            ConsumerPipelineContextHelper.CreateSubstitute(
+                identifier: new KafkaOffset("test", 1, 43),
+                sequenceStore: consumer.SequenceStore,
+                consumer: consumer.Consumer));
+
+        transaction.Commit();
+
+        confluentProducer.DidNotReceiveWithAnyArgs().SendOffsetsToTransaction(null!, null!);
+        confluentProducer.Received(1).CommitTransaction();
     }
 
     [Fact]

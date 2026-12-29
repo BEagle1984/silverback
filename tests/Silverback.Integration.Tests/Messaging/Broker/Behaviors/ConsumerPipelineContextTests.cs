@@ -14,6 +14,7 @@ using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences;
+using Silverback.Messaging.Sequences.Batch;
 using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Tests.Integration.TestTypes;
 using Silverback.Tests.Types;
@@ -251,8 +252,10 @@ public class ConsumerPipelineContextTests
         context.TransactionManager.ShouldBeSameAs(transactionManager);
     }
 
-    [Fact]
-    public void GetRollbackIdentifiers_ShouldIncludeEnvelopeSequenceAndOtherPendingSequences()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GetRollbackIdentifiers_ShouldIncludeEnvelopeAndSequence_AndOtherPendingSequencesUnlessCommitIsCumulative(bool isCumulative)
     {
         TestOffset envelopeIdentifier = new("topic", "3");
         TestOffset sequenceIdentifier = new("topic", "2");
@@ -271,12 +274,14 @@ public class ConsumerPipelineContextTests
         ISequenceStore sequenceStore = Substitute.For<ISequenceStore>();
         sequenceStore.GetPendingSequences().Returns([sequence, pendingSequence]);
 
-        ConsumerPipelineContext context = new(envelope, Substitute.For<IConsumer>(), sequenceStore, [], Substitute.For<IServiceProvider>());
+        IConsumer consumer = isCumulative ? CreateCumulativeConsumer() : Substitute.For<IConsumer>();
+        ConsumerPipelineContext context = new(envelope, consumer, sequenceStore, [], Substitute.For<IServiceProvider>());
         context.SetSequence(sequence, false);
 
         IReadOnlyCollection<IBrokerMessageIdentifier> identifiers = context.GetRollbackIdentifiers();
 
-        identifiers.ShouldBe([envelopeIdentifier, sequenceIdentifier, pendingSequenceIdentifier], ignoreOrder: true);
+        TestOffset[] otherIdentifiers = isCumulative ? [] : [pendingSequenceIdentifier];
+        identifiers.ShouldBe([envelopeIdentifier, sequenceIdentifier, .. otherIdentifiers], ignoreOrder: true);
         sequence.Received(1).GetRollbackIdentifiers();
     }
 
@@ -385,6 +390,87 @@ public class ConsumerPipelineContextTests
 
         context.GetOpenChunkedMessage().ShouldBe(isExpected ? message : null);
         context.GetRollbackIdentifiers().Contains(new TestOffset("test", "1")).ShouldBe(isExpected);
+    }
+
+    // The messages of a sequence join it once processed, while a single one joins its transaction only when its outcome is reported
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void GetUnresolvedIdentifiers_ShouldReturnMessageNotJoinedYetOnlyIfNotInSequence(bool isInSequence)
+    {
+        TestOffset offset = new("test", "1");
+        TestOffset joinedOffset = new("test", "2");
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            identifier: offset,
+            sequence: isInSequence ? Substitute.For<ISequence>() : null);
+        context.Incarnation.Ledger.Add(new BrokerMessage(offset));
+        context.Incarnation.Ledger.Add(new BrokerMessage(joinedOffset));
+        context.JoinTransaction(joinedOffset).ShouldBeFalse();
+
+        context.GetUnresolvedIdentifiers().ShouldBe(isInSequence ? [joinedOffset] : [joinedOffset, offset]);
+    }
+
+    [Theory]
+    [InlineData("no sequence", false)]
+    [InlineData("pending", false)]
+    [InlineData("pending while repositioned", true)]
+    [InlineData("completing while repositioned", false)]
+    [InlineData("complete while repositioned", false)]
+    [InlineData("aborted by consumer", true)]
+    [InlineData("disposed", true)]
+    [InlineData("left by subscriber", false)]
+    [InlineData("failed", false)]
+    [InlineData("pending batch while repositioned", false)]
+    public void IsInCanceledSequence_ShouldReturnTrueOnlyIfSequenceIsConsumedAgain(string state, bool expected)
+    {
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            endpoint: new TestConsumerEndpoint(
+                "test",
+                new TestConsumerEndpointConfiguration("test") { Batch = new BatchSettings { Size = 3 } }));
+
+        if (state.EndsWith("while repositioned", StringComparison.Ordinal))
+            context.Incarnation.NotifyRepositioned();
+
+        if (state == "pending batch while repositioned")
+        {
+            context.SetSequence(new BatchSequence("batch", context), true);
+        }
+        else if (state != "no sequence")
+        {
+            SequenceAbortReason abortReason = state switch
+            {
+                "aborted by consumer" => SequenceAbortReason.ConsumerAborted,
+                "disposed" => SequenceAbortReason.Disposing,
+                "left by subscriber" => SequenceAbortReason.EnumerationAborted,
+                "failed" => SequenceAbortReason.Error,
+                _ => SequenceAbortReason.None
+            };
+            ISequence sequence = Substitute.For<ISequence>();
+            sequence.IsPending.Returns(state is "pending" or "pending while repositioned" or "completing while repositioned");
+            sequence.IsCompleting.Returns(state == "completing while repositioned");
+            sequence.IsComplete.Returns(state == "complete while repositioned");
+            sequence.IsAborted.Returns(abortReason != SequenceAbortReason.None);
+            sequence.AbortReason.Returns(abortReason);
+            context.SetSequence(sequence, true);
+        }
+
+        context.IsInCanceledSequence().ShouldBe(expected);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CommitSkippedAsync_ShouldCommitOnlyIfCommitIsCumulative(bool isCommitCumulative)
+    {
+        RequestHandlingConsumer consumer = isCommitCumulative
+            ? RequestHandlingConsumer.CreateSubstitute<CumulativeCommitConsumer>()
+            : RequestHandlingConsumer.CreateSubstitute();
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer);
+        IBrokerMessageIdentifier[] identifiers = [new TestOffset("test", "1")];
+
+        await context.CommitSkippedAsync(identifiers);
+
+        await consumer.Received(isCommitCumulative ? 1 : 0).CommitSkippedAsync(identifiers);
     }
 
     [Fact]

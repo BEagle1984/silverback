@@ -272,7 +272,7 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
         {
             // The sequence aborted by an error is kept in the store until the error is handled (see UnboundedSequence)
             if (sequence.AbortReason == SequenceAbortReason.Error)
-                await sequence.Context.SequenceStore.RemoveAsync(sequence.SequenceId).ConfigureAwait(false);
+                await sequence.Context.SequenceStore.RemoveAsync(sequence).ConfigureAwait(false);
 
             try
             {
@@ -323,8 +323,6 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception passed to AbortAsync to log and forward")]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The tasks are enumerated synchronously, inside the using scope")]
-    [SuppressMessage("Reliability", "CA2025:Do not pass \'IDisposable\' instances into unawaited tasks", Justification = "The task is awaited via Task.WhenAll")]
     private async Task<Task> PublishStreamProviderAsync(ISequence sequence, ConsumerPipelineContext context, CancellationToken cancellationToken)
     {
         _logger.LogSequencePublishing(context.Envelope, sequence);
@@ -337,7 +335,11 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
         {
             _logger.LogSequenceNoSubscribers(context.Envelope, sequence);
 
-            return Task.CompletedTask;
+            // The first message fails as unhandled when it's added to the sequence, which must not be aborted before, as if its subscribers
+            // returned, because it would be committed. If the unhandled messages are ignored, the sequence can instead end right away.
+            return context.Envelope.Endpoint.Configuration.ThrowIfUnhandled && sequence.StreamProvider is MessageStreamProvider streamProvider
+                ? streamProvider.EndedTask
+                : Task.CompletedTask;
         }
 
         return context.Incarnation.RunAsync(
@@ -345,51 +347,7 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
             {
                 try
                 {
-                    if (processingTasks.Count == 1)
-                    {
-                        await processingTasks.First().ConfigureAwait(false);
-                        return;
-                    }
-
-                    using CancellationTokenSource cancellationTokenSource = new();
-                    List<Task> tasks = [.. processingTasks.Select(task => task.CancelOnExceptionAsync(cancellationTokenSource))];
-                    Task? failedTask = null;
-
-                    // Even though we use the CancelOnExceptionAsync trick, it's not guaranteed that once one of the subscribers
-                    // completes, the next ones will not throw.
-                    // On the other hand, if the sequence is complete, we let every subscriber naturally complete.
-                    while (!sequence.IsComplete && tasks.Count > 0)
-                    {
-                        Task completedTask = await Task.WhenAny(tasks).ConfigureAwait(false);
-                        tasks.Remove(completedTask);
-
-                        // A subscriber throwing an OperationCanceledException (e.g., because of a timeout, or because the consumer is
-                        // stopping) fails as well, even though its task is canceled instead of faulted. The catch block tells apart the
-                        // cancellation requested by the consumer stop, while a sequence aborted already (e.g., by the consumer stop)
-                        // keeps its abort reason.
-                        if (!sequence.IsComplete && (completedTask.IsFaulted || completedTask.IsCanceled))
-                        {
-                            // Call AbortIfPending to abort the uncompleted sequence, including the lazy streams
-                            // which haven't been created yet. This is necessary for the Task.WhenAll to complete.
-                            // The actual exception is handled in the catch block, and in there the sequence is
-                            // properly aborted, triggering the error policies and everything else.
-                            (sequence.StreamProvider as MessageStreamProvider)?.AbortIfPending();
-                            failedTask = completedTask;
-                            break;
-                        }
-                    }
-
-                    if (failedTask != null)
-                    {
-                        // Rethrow the exception of the subscriber that failed, rather than the cancellation of the other subscribers,
-                        // whose streams were aborted
-                        await Task.WhenAll(processingTasks).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                        await failedTask.ConfigureAwait(false);
-                    }
-
-                    await Task.WhenAll(processingTasks).ConfigureAwait(false);
-
-                    _logger.LogSequenceSubscribersCompleted(sequence, processingTasks);
+                    await WaitForSubscribersAsync(sequence, processingTasks).ConfigureAwait(false);
                 }
                 catch (Exception exception)
                 {
@@ -404,5 +362,56 @@ public sealed class PublisherConsumerBehavior : IConsumerBehavior
                     _logger.LogSequenceProcessingCompleted(context.Envelope, sequence);
                 }
             });
+    }
+
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The tasks are enumerated synchronously, inside the using scope")]
+    [SuppressMessage("Reliability", "CA2025:Do not pass \'IDisposable\' instances into unawaited tasks", Justification = "The task is awaited via Task.WhenAll")]
+    private async Task WaitForSubscribersAsync(ISequence sequence, IReadOnlyCollection<Task> processingTasks)
+    {
+        if (processingTasks.Count == 1)
+        {
+            await processingTasks.First().ConfigureAwait(false);
+            return;
+        }
+
+        using CancellationTokenSource cancellationTokenSource = new();
+        List<Task> tasks = [.. processingTasks.Select(task => task.CancelOnExceptionAsync(cancellationTokenSource))];
+        Task? failedTask = null;
+
+        // Even though we use the CancelOnExceptionAsync trick, it's not guaranteed that once one of the subscribers
+        // completes, the next ones will not throw.
+        // On the other hand, if the sequence is complete, we let every subscriber naturally complete.
+        while (!sequence.IsComplete && tasks.Count > 0)
+        {
+            Task completedTask = await Task.WhenAny(tasks).ConfigureAwait(false);
+            tasks.Remove(completedTask);
+
+            // A subscriber throwing an OperationCanceledException (e.g., because of a timeout, or because the consumer is
+            // stopping) fails as well, even though its task is canceled instead of faulted. The caller tells apart the
+            // cancellation requested by the consumer stop, while a sequence aborted already (e.g., by the consumer stop)
+            // keeps its abort reason.
+            if (!sequence.IsComplete && (completedTask.IsFaulted || completedTask.IsCanceled))
+            {
+                // Call AbortIfPending to abort the uncompleted sequence, including the lazy streams
+                // which haven't been created yet. This is necessary for the Task.WhenAll to complete.
+                // The actual exception is handled by the caller, which properly aborts the sequence,
+                // triggering the error policies and everything else.
+                (sequence.StreamProvider as MessageStreamProvider)?.AbortIfPending();
+                failedTask = completedTask;
+                break;
+            }
+        }
+
+        if (failedTask != null)
+        {
+            // Rethrow the exception of the subscriber that failed, rather than the cancellation of the other subscribers,
+            // whose streams were aborted
+            await Task.WhenAll(processingTasks).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await failedTask.ConfigureAwait(false);
+        }
+
+        await Task.WhenAll(processingTasks).ConfigureAwait(false);
+
+        _logger.LogSequenceSubscribersCompleted(sequence, processingTasks);
     }
 }

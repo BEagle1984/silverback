@@ -163,12 +163,13 @@ public partial class ChunkingTests
 
         Exception? exception = await subscriber.FirstSequenceHandled.WaitAsync(timeout);
 
-        // A revocation waits for the subscriber without canceling its token, but the offsets of a revoked partition aren't committed anymore.
+        // A revocation waits for the subscriber without canceling its token, and the offsets of a partition being revoked are still committed.
         // With a stop, a sequence that is completing or complete is committed if the subscriber swallows the cancellation.
         bool isProcessedWhileEnding = trigger == "rebalance" && state != EndingSequenceState.Pending;
-        bool isCommittedWhileEnding =
+        bool isLeftWhileEnding =
             trigger != "rebalance" && isExceptionSwallowed &&
             state is not (EndingSequenceState.Pending or EndingSequenceState.LastMessageBeingProcessed);
+        bool isCommittedWhileEnding = isProcessedWhileEnding || isLeftWhileEnding;
 
         if (isProcessedWhileEnding)
             exception.ShouldBeNull();
@@ -180,11 +181,11 @@ public partial class ChunkingTests
         // message is then consumed again.
         int committedMessagesCount = (int)GetCommittedOffset(0);
         bool canPrecedeTracking = state == EndingSequenceState.CompletingByMaxWaitTime && messages.Length > 1;
-        int untrackedMessagesCount = isCommittedWhileEnding && canPrecedeTracking ? 1 : 0;
+        int untrackedMessagesCount = isLeftWhileEnding && canPrecedeTracking ? 1 : 0;
         int expectedCommittedMessagesCount = isCommittedWhileEnding ? messages.Length : 0;
 
         // The max wait time ends the stream before marking the batch as complete: a stop in between rolls the whole batch back instead
-        bool isRolledBack = isCommittedWhileEnding && hasMaxWaitTime && committedMessagesCount == 0 &&
+        bool isRolledBack = isLeftWhileEnding && hasMaxWaitTime && committedMessagesCount == 0 &&
                             logEventsCollector.Count(IntegrationLogEvents.SequenceProcessingAborted.EventId) == 1;
 
         if (!isRolledBack)

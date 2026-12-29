@@ -98,7 +98,7 @@ public class RawSequencerConsumerBehavior : SequencerConsumerBehaviorBase
 
         if (context.GetOpenChunkedMessage() is { } openMessage)
         {
-            // Not committed on its own, since it would have committed the received chunks too
+            // The received chunks are committed together with the message that follows them
             openMessage.ShareOutcomeWith(context.Envelope.BrokerMessageIdentifier);
             await TrySkipAsync(openMessage, context).ConfigureAwait(false);
         }
@@ -113,7 +113,7 @@ public class RawSequencerConsumerBehavior : SequencerConsumerBehaviorBase
         Check.NotNull(context);
         Check.NotNull(next);
 
-        context.ProcessingTask = context.Incarnation.RunAsync(async () => await next(context, cancellationToken).ConfigureAwait(false));
+        context.ProcessingTask = context.Incarnation.RunAsync(() => CallNextAsync(context, next, cancellationToken));
 
         return default;
     }
@@ -208,7 +208,7 @@ public class RawSequencerConsumerBehavior : SequencerConsumerBehaviorBase
     }
 
     // The chunks of a message are always consecutive in their partition: any other message means that the open one will never be completed.
-    // It's skipped first, since a cumulative commit of the other message would commit its chunks. Returns false if the message being
+    // It's skipped first, since its chunks would hold back the commit of the other message. Returns false if the message being
     // handled was left to the next reader.
     private static async Task<bool> TryBreakOpenMessageAsync(
         ConsumerPipelineContext context,

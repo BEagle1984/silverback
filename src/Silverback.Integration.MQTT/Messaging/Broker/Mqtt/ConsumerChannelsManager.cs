@@ -312,8 +312,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
                     return;
 
                 // No sequence commits the message: it was ignored by the sequence (no subscriber stream accepted it), skipped while a
-                // sequence was pending (the commit would otherwise commit the pending sequence with Kafka) or left out of an aborted
-                // sequence. With Kafka, it's committed by the next commit: acknowledge it, not to keep the delivery pending until the
+                // sequence was pending or left out of an aborted sequence. Acknowledge it, not to keep the delivery pending until the
                 // client disconnects.
                 if (context is { IsSequenceStart: true, Sequence: { IsPending: true } startedSequence })
                 {

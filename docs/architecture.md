@@ -46,11 +46,12 @@ through a lowest common denominator. Kafka and MQTT, which differ a lot, are the
   long-running consume loop (`ConsumeLoopHandler`). The loop writes into per-partition `PartitionChannel`s, which are processed
   concurrently up to `MaxDegreeOfParallelism`. A stop, a rollback, a seek, a revocation or a loss ends a channel, which stays registered
   until all its processing has completed. Only then can the next channel seek and read the same partition, so the two never overlap.
-  `OffsetsTracker` tracks the offsets to commit or roll back. Next to it, each channel incarnation records the outcome of its messages in a
-  `DeliveryLedger`, which decides nothing: it's used to check that no offset is stored past an unresolved message, and that no message was
-  forgotten once the incarnation ended, i.e. has neither an outcome nor a transaction. A failed check is logged as an error
-  (event 1998), which fails the E2E tests. Consumer and producer settings are fluent builders, such as
-  `KafkaConsumerConfigurationBuilder`, that produce immutable configuration records validated on build.
+  Each channel incarnation records the outcome of its messages in a `DeliveryLedger`, which reports the resolved ones to the
+  `ResolvedPrefixTracker` of the partition. The resolved prefix is the only source of the offsets that are committed, stored client-side or
+  sent to a transaction, and of the position that a partition restarts from, unless it was sought (`PartitionPositions` holds both). A
+  tracker is replaced and never reset when the partition is assigned, sought or restarted, so a late outcome can't move the new position.
+  Consumer and producer settings are fluent builders, such as `KafkaConsumerConfigurationBuilder`, that produce immutable configuration
+  records validated on build.
 - **Silverback.Integration.MQTT** follows the same structure, with MQTTnet behind `IMqttNetClientFactory`/`IMqttClientWrapper`. The
   messages are distributed to a fixed number of `ConsumerChannel`s, which last as long as the consumer: each one keeps its queue and the
   messages that aren't acknowledged yet. A stop, a rollback or a disconnection ends the current incarnation of a channel, and the next one
@@ -59,7 +60,8 @@ through a lowest common denominator. Kafka and MQTT, which differ a lot, are the
   only once all the processing has completed. The connections are numbered, for a late event of an old one to be ignored. The
   `DeliveryLedger` is filled as with Kafka, and used to check that a message is acknowledged only once and only after being resolved, i.e.
   committed or skipped, that an unresolved message is still pending when the incarnation ends, to be replayed by the next one unless the
-  connection ended, and that no message was forgotten.
+  connection ended, and that no message was forgotten, i.e. has neither an outcome nor a transaction. A failed check is logged as an error
+  (event 1998), which fails the E2E tests.
 - **Storage.** `Silverback.Storage.Relational` is the base for `PostgreSql` and `Sqlite`, while `EntityFramework` builds on it through
   `DbContext`. `Memory` provides in-memory implementations. Together they implement the outbox, the Kafka offset store and the locks.
 

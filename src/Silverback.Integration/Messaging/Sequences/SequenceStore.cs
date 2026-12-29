@@ -93,8 +93,9 @@ internal sealed class SequenceStore : ISequenceStore
             _store.TryGetValue(sequence.SequenceId, out oldSequence);
         }
 
+        // The processing of a complete sequence isn't awaited: the reader must go on, for the other pending sequences to get their messages
         if (oldSequence != null)
-            await oldSequence.AbortAsync(SequenceAbortReason.IncompleteSequence).ConfigureAwait(false);
+            await oldSequence.AbortIfIncompleteAsync().ConfigureAwait(false);
 
         lock (_storeLock)
         {
@@ -112,6 +113,23 @@ internal sealed class SequenceStore : ISequenceStore
         {
             _store.Remove(sequenceId);
         }
+
+        return default;
+    }
+
+    public ValueTask RemoveAsync(ISequence sequence)
+    {
+        Check.NotNull(sequence);
+
+        lock (_storeLock)
+        {
+            if (!_store.TryGetValue(sequence.SequenceId, out ISequence? storedSequence) || storedSequence != sequence)
+                return default;
+
+            _store.Remove(sequence.SequenceId);
+        }
+
+        _logger.LogSequenceRemovedFromStore(sequence.SequenceId, _id);
 
         return default;
     }

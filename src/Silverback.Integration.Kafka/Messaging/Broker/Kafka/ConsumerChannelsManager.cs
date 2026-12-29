@@ -95,8 +95,7 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
                 _consumer,
                 processingToken,
                 subscribersCancellation.GetChannelTokenSource(channel.TopicPartition),
-                channel.ResolveRecords,
-                onCheckFailed: _logger.LogDeliveryCheckFailed));
+                channel.ResolveRecords));
     }
 
     public void Unregister(PartitionChannel channel) =>
@@ -185,9 +184,14 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
 
         // Ignored by the ledger if the message has an outcome, or belongs to a transaction that decides it later
         if (channel.IsReadingStopping)
+        {
             ledger.Leave(offset, DeliveryOutcome.Released);
-        else
-            ledger.LeaveUnexplained(offset);
+        }
+        else if (ledger.TryDrop(offset))
+        {
+            _logger.LogDroppedMessageSkipped(_consumer, offset);
+            await _consumer.RequestHandler.CommitSkippedAsync([offset]).ConfigureAwait(false);
+        }
 
         await OnRecordReadAsync(channel, consumeResult.TopicPartition, consumeResult.Offset).ConfigureAwait(false);
     }

@@ -90,15 +90,8 @@ public class KafkaOffsetTests
 
         tracker.GetCommitOffsets().ShouldHaveSingleItem().ShouldBeSameAs(offset);
         tracker.GetRollbackOffSets().ShouldHaveSingleItem().ShouldBeSameAs(offset);
-
-        tracker.Commit(offset);
-
-        KafkaOffset rollback = tracker.GetRollbackOffSets().ShouldHaveSingleItem();
-        rollback.Offset.Value.ShouldBe(43);
-        rollback.TopicPartition.ShouldBe(offset.TopicPartition);
-        rollback.HasSourceChannel.ShouldBe(bound);
-        rollback.BelongsToChannel(sourceChannelInstanceId).ShouldBe(bound);
-        offset.Offset.Value.ShouldBe(42);
+        offset.HasSourceChannel.ShouldBe(bound);
+        offset.BelongsToChannel(sourceChannelInstanceId).ShouldBe(bound);
     }
 
     [Fact]

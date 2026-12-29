@@ -129,6 +129,12 @@ internal sealed class ChannelIncarnation
     public bool IsRepositioned { get; private set; }
 
     /// <summary>
+    ///     Gets a value indicating whether any partition read by the incarnation was revoked or lost while it was alive (see
+    ///     <see cref="NotifyPartitionTakenAway" />). Only with Kafka.
+    /// </summary>
+    public bool IsPartitionTakenAway { get; private set; }
+
+    /// <summary>
     ///     Gets the source of the token passed to the subscribers of this incarnation, or <c>null</c> if they get the one of the consumer
     ///     (see <see cref="SubscribersCancellation" />). The incarnations of the same channel share it until it's canceled.
     /// </summary>
@@ -230,6 +236,12 @@ internal sealed class ChannelIncarnation
     ///     subscribers are canceled.
     /// </summary>
     public void NotifyRepositioned() => IsRepositioned = true;
+
+    /// <summary>
+    ///     Notifies the incarnation that a partition is revoked or lost: the messages that aren't processed yet are consumed again, possibly by
+    ///     another consumer. Must be called before the reading is canceled.
+    /// </summary>
+    public void NotifyPartitionTakenAway() => IsPartitionTakenAway = true;
 
     /// <summary>
     ///     Interrupts the delays of the processing (e.g. of the retry policy), for the thread revoking the partitions, or for the next reader

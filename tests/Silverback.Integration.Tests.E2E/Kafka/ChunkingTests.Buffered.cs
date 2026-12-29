@@ -16,6 +16,7 @@ using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Consuming.ErrorHandling;
@@ -598,6 +599,104 @@ public partial class ChunkingTests
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
         receivedMessages.ShouldBe(["slow", "message", "last"]);
+    }
+
+    // The incomplete chunked message is discarded because of the next one, while the older sequence is waiting to be processed again
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Chunking_ShouldNotCommitDiscardedMessage_WhileFailedCustomSequenceIsRolledBack(bool processPartitionsTogether)
+    {
+        TestingCollection<string> sequences = [];
+        TaskCompletionSource enumerating = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource chunkBuffered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource retrying = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource nextMessageHandled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseRetry = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using CancellationTokenSource failing = new();
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        int attempts = 0;
+
+        IRetryErrorPolicyCallback callback = Substitute.For<IRetryErrorPolicyCallback>();
+        callback.OnRetryingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>())
+            .Returns(_ =>
+            {
+                retrying.TrySetResult();
+
+                return releaseRetry.Task.WaitAsync(timeout);
+            });
+
+        await RunBufferingConsumerAsync(
+            endpoint => endpoint.OnError(policy => policy.Retry(1)),
+            builder => builder
+                .AddTransientSequenceReader<TripletSequenceReader>()
+                .AddSingletonErrorPolicyCallback(callback)
+                .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleSequenceAsync)
+                .AddSingletonBrokerBehavior(
+                    new DelegateConsumerBehavior(
+                        BrokerBehaviorsSortIndexes.Consumer.TransactionHandler - 1,
+                        async (context, next, cancellationToken) =>
+                        {
+                            await next.Invoke(context, cancellationToken);
+
+                            if (context.Envelope.GetKafkaOffset().Offset == 1)
+                                chunkBuffered.TrySetResult();
+                            else if (context.Envelope.GetKafkaOffset().Offset == 2)
+                                nextMessageHandled.TrySetResult();
+                        })),
+            consumer =>
+            {
+                if (processPartitionsTogether)
+                    consumer.ProcessAllPartitionsTogether();
+            });
+
+        async Task HandleSequenceAsync(IAsyncEnumerable<TestEventOne> messages)
+        {
+            if (Interlocked.Increment(ref attempts) > 1)
+            {
+                sequences.Add(string.Join("+", (await messages.ToListAsync()).Select(message => message.ContentEventOne)));
+
+                return;
+            }
+
+            // Fails while it's waiting for the second message
+            try
+            {
+                await foreach (TestEventOne dummy in messages.WithCancellation(failing.Token))
+                {
+                    enumerating.TrySetResult();
+                }
+            }
+            catch (OperationCanceledException exception)
+            {
+                throw new InvalidOperationException("Retry!", exception);
+            }
+        }
+
+        long committedOffset;
+
+        try
+        {
+            await ProduceChunkAsync("A", 0, 1);
+            await enumerating.Task.WaitAsync(timeout);
+            await ProduceChunkAsync("incomplete", 0, 3);
+            await chunkBuffered.Task.WaitAsync(timeout);
+            await failing.CancelAsync();
+            await retrying.Task.WaitAsync(timeout);
+            await ProduceChunkAsync("B", 0, 1);
+            await nextMessageHandled.Task.WaitAsync(timeout);
+            committedOffset = GetCommittedOffset(0);
+        }
+        finally
+        {
+            releaseRetry.TrySetResult();
+        }
+
+        await ProduceChunkAsync("C", 0, 1);
+        await Helper.WaitUntilAllMessagesAreCommittedAsync(timeout);
+
+        committedOffset.ShouldBe(0);
+        sequences.ShouldBe(["A+B+C"]);
     }
 
     private static byte[] GetBinaryChunk() => [.. Enumerable.Repeat((byte)1, 10)];

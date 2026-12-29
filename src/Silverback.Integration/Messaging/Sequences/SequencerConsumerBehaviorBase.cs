@@ -11,6 +11,7 @@ using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Consuming;
+using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Diagnostics;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Sequences.Batch;
@@ -115,6 +116,42 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
     /// </returns>
     protected virtual ValueTask AwaitOtherBehaviorIfNeededAsync(ISequence sequence) => default;
 
+    /// <summary>
+    ///     Calls the next behaviors to publish the new sequence. A behavior that waits (e.g. a rate limiter) can return without publishing it
+    ///     just because it was canceled: with a cumulative commit (Kafka) this is handled as if the behavior threw the cancellation, for the
+    ///     sequence to be rolled back and consumed again, instead of being skipped or failing as unhandled.
+    /// </summary>
+    /// <param name="context">
+    ///     The context that is passed along the behaviors pipeline.
+    /// </param>
+    /// <param name="next">
+    ///     The next behavior in the pipeline.
+    /// </param>
+    /// <param name="cancellationToken">
+    ///     The cancellation token that can be used to cancel the operation.
+    /// </param>
+    /// <returns>
+    ///     A <see cref="Task" /> representing the asynchronous operation.
+    /// </returns>
+    private protected static async Task CallNextAsync(
+        ConsumerPipelineContext context,
+        ConsumerBehaviorHandler next,
+        CancellationToken cancellationToken)
+    {
+        await next(context, cancellationToken).ConfigureAwait(false);
+
+        if (!context.IsDropped)
+            return;
+
+        OperationCanceledException cancellation = new(cancellationToken);
+
+        if (context.TransactionManager is ConsumerTransactionManager transactionManager && transactionManager.IsSkippedAgain() &&
+            StopCancellationHelper.IsStopCancellation(cancellation, context.Incarnation, cancellationToken))
+        {
+            throw cancellation;
+        }
+    }
+
     private protected static bool IsStoppingOrReadingCanceled(ConsumerPipelineContext context, CancellationToken cancellationToken) =>
         cancellationToken.IsCancellationRequested || context.SequenceStore is SequenceStore { IsReadingCanceled: true };
 
@@ -186,6 +223,19 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
         }
     }
 
+    // The messages join the transaction on their own, except for the ones of a custom sequence that doesn't derive from SequenceBase
+    private static ValueTask JoinSequenceTransactionAsync(ISequence sequence, IBrokerMessageIdentifier identifier) =>
+        sequence.Context.JoinTransaction(identifier) ? sequence.Context.CommitSkippedAsync([identifier]) : ValueTask.CompletedTask;
+
+    // Ignored by the sequence (e.g. filtered or unhandled): not covered by its commit
+    private static ValueTask SkipIgnoredMessageAsync(ConsumerPipelineContext context, IBrokerMessageIdentifier identifier)
+    {
+        IReadOnlyCollection<IBrokerMessageIdentifier> identifiers = context.ChunkedMessage?.BrokerMessageIdentifiers ?? [identifier];
+        context.Incarnation.Ledger.Skip(identifiers);
+
+        return context.CommitSkippedAsync(identifiers);
+    }
+
     [SuppressMessage("Critical Code Smell", "S3776:Cognitive Complexity of methods should not be too high", Justification = "The sequence lookup, creation and abort handling is concurrency-sensitive and is kept in one place to preserve the ordering of its steps.")]
     private async Task<ISequence?> AddMessageToSequenceAsync(
         ConsumerPipelineContext context,
@@ -222,6 +272,14 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
 
             await PublishSequenceIfNewAsync(context, next, sequence, cancellationToken).ConfigureAwait(false);
 
+            // End the sequence dropped by a custom behavior before the next message can be added to it, since no subscriber receives it. If the
+            // sequence is passed on in background, as the raw ones, it isn't known yet whether the next behaviors drop it.
+            if (sequence.IsNew && context.ProcessingTask == null && context.IsDropped)
+            {
+                await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).ConfigureAwait(false);
+                return sequence;
+            }
+
             addToSequenceResult = await sequence.AddAsync(originalEnvelope, context.Envelope.Endpoint.Configuration.ThrowIfUnhandled)
                 .ConfigureAwait(false);
 
@@ -230,14 +288,14 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
             // was used).
             if (!addToSequenceResult.IsSuccess && sequence.IsNew)
             {
-                await context.SequenceStore.RemoveAsync(sequence.SequenceId).ConfigureAwait(false);
+                await context.SequenceStore.RemoveAsync(sequence).ConfigureAwait(false);
                 sequence.Dispose();
             }
 
             // Remove the sequence if it refuses the message again without being aborted (e.g., a custom sequence disposed while still
             // pending), to prevent an endless loop and let the next iteration create a new sequence
             if (addToSequenceResult is { IsSuccess: false, IsAborted: false } && sequence == failedSequence)
-                await context.SequenceStore.RemoveAsync(sequence.SequenceId).ConfigureAwait(false);
+                await context.SequenceStore.RemoveAsync(sequence).ConfigureAwait(false);
 
             failedSequence = addToSequenceResult.IsSuccess ? null : sequence;
 
@@ -262,13 +320,14 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
                 await addToSequenceResult.AbortTask.ConfigureAwait(false);
 
             // The message shares the outcome of the sequence, even if it wasn't pushed
-            sequence.Context.JoinTransaction(originalEnvelope.BrokerMessageIdentifier);
+            await JoinSequenceTransactionAsync(sequence, originalEnvelope.BrokerMessageIdentifier).ConfigureAwait(false);
         }
         else
         {
-            // Ignored by the sequence (e.g. filtered or unhandled)
-            if (addToSequenceResult.PushedStreamsCount == 0)
-                context.Incarnation.Ledger.Skip(context.ChunkedMessage?.BrokerMessageIdentifiers ?? [originalEnvelope.BrokerMessageIdentifier]);
+            if (addToSequenceResult.IsIgnored)
+                await SkipIgnoredMessageAsync(context, originalEnvelope.BrokerMessageIdentifier).ConfigureAwait(false);
+            else if (sequence is not ISequenceImplementation || addToSequenceResult.PushedStreamsCount == 0)
+                await JoinSequenceTransactionAsync(sequence, originalEnvelope.BrokerMessageIdentifier).ConfigureAwait(false);
 
             _logger.LogMessageAddedToSequence(context.Envelope, sequence);
         }

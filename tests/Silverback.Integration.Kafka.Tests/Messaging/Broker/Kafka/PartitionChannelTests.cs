@@ -2,7 +2,6 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
@@ -29,46 +28,6 @@ public class PartitionChannelTests
         first.InstanceId.ShouldNotBe(Guid.Empty);
         second.InstanceId.ShouldNotBe(first.InstanceId);
         second.Id.ShouldBe(first.Id);
-    }
-
-    [Fact]
-    public void TrackRollback_ShouldKeepLowestOffsetOfEachPartition()
-    {
-        using PartitionChannel channel = CreateChannel();
-
-        channel.RolledBackOffsets.ShouldBeNull();
-
-        channel.TrackRollback(new KafkaOffset("topic", 0, 5));
-        channel.TrackRollback(new KafkaOffset("topic", 1, 7));
-        channel.TrackRollback(new KafkaOffset("topic", 0, 3));
-        channel.TrackRollback(new KafkaOffset("topic", 0, 4));
-        channel.TrackRollback(new KafkaOffset("topic", 1, 8));
-
-        channel.RolledBackOffsets.ShouldBe(
-            new Dictionary<TopicPartition, Offset>
-            {
-                [new TopicPartition("topic", 0)] = 3,
-                [new TopicPartition("topic", 1)] = 7
-            },
-            true);
-    }
-
-    [Theory]
-    [InlineData(-1L)] // Offset.End
-    [InlineData(-2L)] // Offset.Beginning
-    [InlineData(-1001L)] // Offset.Unset
-    public void TrackRollback_ShouldTrackRollbackWithoutOffset_WhenOffsetIsSpecial(long specialOffset)
-    {
-        using PartitionChannel channel = CreateChannel();
-
-        channel.TrackRollback(new KafkaOffset("topic", 0, specialOffset));
-
-        channel.RolledBackOffsets.ShouldNotBeNull().ShouldBeEmpty();
-
-        channel.TrackRollback(new KafkaOffset("topic", 0, 5));
-        channel.TrackRollback(new KafkaOffset("topic", 0, specialOffset));
-
-        channel.RolledBackOffsets.ShouldHaveSingleItem().ShouldBe(new KeyValuePair<TopicPartition, Offset>(new TopicPartition("topic", 0), 5));
     }
 
     [Fact]
@@ -127,31 +86,48 @@ public class PartitionChannelTests
     }
 
     [Fact]
-    public void CheckStoredOffset_ShouldReturnFirstUnresolvedOffsetOfPartition_WhenOffsetIsPastIt()
+    public void ResolveRecords_ShouldResolveRecordsInTrackerOfEachPartition()
     {
         using PartitionChannel channel = CreateChannel();
-        channel.TrackRecord(new TopicPartitionOffset("topic", 0, 10));
-        channel.TrackRecord(new TopicPartitionOffset("topic", 0, 11));
-        channel.TrackRecord(new TopicPartitionOffset("topic", 1, 20));
+        ResolvedPrefixTracker tracker0 = CreateTracker(10, 11);
+        ResolvedPrefixTracker tracker1 = CreateTracker(20);
+        channel.SetTracker(new TopicPartition("topic", 0), tracker0);
+        channel.SetTracker(new TopicPartition("topic", 1), tracker1);
 
-        channel.CheckStoredOffset(new TopicPartitionOffset("topic", 0, 10)).ShouldBeNull();
-        channel.CheckStoredOffset(new TopicPartitionOffset("topic", 1, 21)).ShouldBe(20);
+        channel.GetTracker(new TopicPartition("topic", 0)).ShouldBe(tracker0);
+        channel.TrackedPartitions.ShouldBe([new TopicPartition("topic", 0), new TopicPartition("topic", 1)], true);
 
         channel.ResolveRecords([Message(0, 10), Message(1, 20)]);
 
-        channel.CheckStoredOffset(new TopicPartitionOffset("topic", 0, 11)).ShouldBeNull();
-        channel.CheckStoredOffset(new TopicPartitionOffset("topic", 0, 12)).ShouldBe(11);
-        channel.CheckStoredOffset(new TopicPartitionOffset("topic", 1, 21)).ShouldBeNull();
+        tracker0.Prefix.Value.ShouldBe(11);
+        tracker1.Prefix.Value.ShouldBe(21);
+
+        channel.ResolveRecord(new KafkaOffset("topic", 0, 11));
+
+        tracker0.Prefix.Value.ShouldBe(12);
     }
 
     [Fact]
-    public void ResolveRecordsAndCheckStoredOffset_ShouldIgnorePartition_WhenNoRecordIsTracked()
+    public void ResolveRecords_ShouldIgnorePartition_WhenNoRecordIsWritten()
     {
         using PartitionChannel channel = CreateChannel();
 
         Should.NotThrow(() => channel.ResolveRecords([Message(0, 10)]));
 
-        channel.CheckStoredOffset(new TopicPartitionOffset("topic", 0, 11)).ShouldBeNull();
+        channel.GetTracker(new TopicPartition("topic", 0)).ShouldBeNull();
+        channel.TrackedPartitions.ShouldBeEmpty();
+    }
+
+    private static ResolvedPrefixTracker CreateTracker(params long[] offsets)
+    {
+        ResolvedPrefixTracker tracker = new(Offset.Unset);
+
+        foreach (long offset in offsets)
+        {
+            tracker.Track(offset);
+        }
+
+        return tracker;
     }
 
     private static BrokerMessage Message(int partition, long offset) => new(new KafkaOffset("topic", partition, offset));

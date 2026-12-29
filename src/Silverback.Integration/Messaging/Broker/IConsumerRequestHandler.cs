@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Silverback.Messaging.Broker;
 
@@ -60,4 +62,17 @@ internal interface IConsumerRequestHandler
     ///     The identifier that the failed attempts were counted for (see <see cref="IConsumer.IncrementFailedAttempts" />).
     /// </param>
     void ResetFailedAttempts(IBrokerMessageIdentifier brokerMessageIdentifier);
+
+    /// <summary>
+    ///     Commits the specified messages, which don't have any transaction to be committed (e.g. because they were ignored by the sequence
+    ///     that they were added to). Unlike <see cref="IConsumer.CommitAsync(IReadOnlyCollection{IBrokerMessageIdentifier})" />, it doesn't
+    ///     forget their failed attempts, since they are consumed again if a message before them is rolled back, and it never throws.
+    /// </summary>
+    /// <param name="brokerMessageIdentifiers">
+    ///     The identifiers of the messages.
+    /// </param>
+    /// <returns>
+    ///     A <see cref="ValueTask" /> representing the asynchronous operation.
+    /// </returns>
+    ValueTask CommitSkippedAsync(IReadOnlyCollection<IBrokerMessageIdentifier> brokerMessageIdentifiers);
 }

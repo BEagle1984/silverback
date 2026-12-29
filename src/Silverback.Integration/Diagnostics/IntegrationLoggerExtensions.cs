@@ -384,6 +384,17 @@ internal static partial class IntegrationLoggerExtensions
             envelope.BrokerMessageIdentifier.ToLogString());
     }
 
+    public static void LogDroppedMessageSkipped(
+        this ISilverbackLogger logger,
+        IConsumer consumer,
+        IBrokerMessageIdentifier brokerMessageIdentifier)
+    {
+        if (!logger.IsEnabled(IntegrationLogEvents.DroppedMessageSkipped))
+            return;
+
+        DroppedMessageSkipped(logger.InnerLogger, consumer.DisplayName, brokerMessageIdentifier.ToLogString());
+    }
+
     public static void LogIncompleteChunkedMessageDiscardError(
         this ISilverbackLogger logger,
         IInboundEnvelope envelope,
@@ -1072,6 +1083,17 @@ internal static partial class IntegrationLoggerExtensions
         Exception exception);
 
     /// <summary>
+    ///     Gets the <see cref="LogEvent" /> representing the log that is written when a message is skipped because a custom
+    ///     <see cref="Messaging.Broker.Behaviors.IConsumerBehavior" /> didn't pass it to the next behavior.
+    /// </summary>
+    [LoggerMessage(
+        1086,
+        LogLevel.Warning,
+        "Skipped message dropped by a behavior | ConsumerName: {ConsumerName}, BrokerMessageId: {BrokerMessageId}",
+        EventName = "Silverback.Integration_DroppedMessageSkipped")]
+    private static partial void DroppedMessageSkipped(ILogger logger, string consumerName, string brokerMessageId);
+
+    /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when trying to connect an endpoint
     ///     with an invalid configuration.
     /// </summary>
@@ -1115,9 +1137,9 @@ internal static partial class IntegrationLoggerExtensions
 
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when the internal check of the consumed messages fails,
-    ///     because an offset is stored past a message that isn't completely processed yet, because a message is acknowledged before being
-    ///     completely processed or more than once, or because a message was processed without being committed, skipped or rolled back, or
-    ///     wouldn't be processed again after a rollback or stop. The check only logs and doesn't affect the consumer.
+    ///     because a message is acknowledged before being completely processed or more than once, or because a message was processed without
+    ///     being committed, skipped or rolled back, or wouldn't be processed again after a rollback or stop. The check only logs and doesn't
+    ///     affect the consumer. Only with MQTT.
     /// </summary>
     [LoggerMessage(
         1998,

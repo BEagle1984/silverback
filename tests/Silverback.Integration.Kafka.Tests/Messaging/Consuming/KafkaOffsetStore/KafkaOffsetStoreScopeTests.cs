@@ -1,10 +1,10 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using Confluent.Kafka;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Shouldly;
@@ -192,12 +192,17 @@ public class KafkaOffsetStoreScopeTests
         ISequence sequence = Substitute.For<ISequence>();
         await using AssignedKafkaConsumer kafkaConsumer = new(
             new KafkaConsumerConfiguration { GroupId = groupId },
-            new TopicPartition("topic1", 1));
+            new KafkaOffset("topic1", 1, 5));
         await kafkaConsumer.StartAsync();
-        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: kafkaConsumer.Consumer, sequence: sequence);
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: kafkaConsumer.Consumer,
+            sequenceStore: kafkaConsumer.SequenceStore,
+            identifier: new KafkaOffset("topic1", 1, 5),
+            sequence: sequence);
         SilverbackContext silverbackContext = context.ServiceProvider.GetRequiredService<SilverbackContext>();
+        context.JoinTransaction(new KafkaOffset("topic1", 1, 5));
 
-        sequence.GetCommitIdentifiers().Returns(
+        sequence.GetRollbackIdentifiers().Returns(
         [
             new KafkaOffset("topic1", 1, 5),
             new KafkaOffset("topic1", 2, 4) // Not assigned
@@ -235,6 +240,62 @@ public class KafkaOffsetStoreScopeTests
             Arg.Any<string>(),
             Arg.Any<IEnumerable<KafkaOffset>>(),
             Arg.Any<ISilverbackContext?>());
+    }
+
+    // Its messages are consumed again
+    [Fact]
+    public async Task StoreOffsetsAsync_ShouldNotStoreOffsets_WhenSequenceIsCanceled()
+    {
+        IKafkaOffsetStore offsetStore = Substitute.For<IKafkaOffsetStore>();
+        ISequence sequence = Substitute.For<ISequence>();
+        sequence.IsAborted.Returns(true);
+        sequence.AbortReason.Returns(SequenceAbortReason.ConsumerAborted);
+        sequence.GetCommitIdentifiers().Returns([new KafkaOffset("topic1", 1, 5)]);
+        KafkaOffsetStoreScope scope = new(offsetStore, ConsumerPipelineContextHelper.CreateSubstitute(sequence: sequence));
+
+        await scope.StoreOffsetsAsync();
+
+        await offsetStore.DidNotReceiveWithAnyArgs().StoreOffsetsAsync(null!, null!);
+
+        // Not covered by the previous call
+        sequence.IsAborted.Returns(false);
+        await scope.StoreCommittedOffsetsAsync();
+
+        await offsetStore.ReceivedWithAnyArgs(1).StoreOffsetsAsync(null!, null!);
+    }
+
+    [Theory]
+    [InlineData(false, false, 1)]
+    [InlineData(true, false, 2)]
+    [InlineData(false, true, 2)]
+    public async Task StoreCommittedOffsetsAsync_ShouldStoreOffsets_WhenNotCoveredByPreviousCall(
+        bool isMessageAdded,
+        bool isPreviousCallFailed,
+        int expectedCalls)
+    {
+        IKafkaOffsetStore offsetStore = Substitute.For<IKafkaOffsetStore>();
+        ISequence sequence = Substitute.For<ISequence>();
+        sequence.GetCommitIdentifiers().Returns([new KafkaOffset("topic1", 1, 5)]);
+        KafkaOffsetStoreScope scope = new(offsetStore, ConsumerPipelineContextHelper.CreateSubstitute(sequence: sequence));
+
+        if (isPreviousCallFailed)
+        {
+            offsetStore.StoreOffsetsAsync(null!, null!).ReturnsForAnyArgs(
+                Task.FromException(new InvalidOperationException("Store failed.")),
+                Task.CompletedTask);
+            await Should.ThrowAsync<InvalidOperationException>(scope.StoreOffsetsAsync);
+        }
+        else
+        {
+            await scope.StoreOffsetsAsync();
+        }
+
+        if (isMessageAdded)
+            sequence.GetCommitIdentifiers().Returns([new KafkaOffset("topic1", 1, 6)]);
+
+        await scope.StoreCommittedOffsetsAsync();
+
+        await offsetStore.ReceivedWithAnyArgs(expectedCalls).StoreOffsetsAsync(null!, null!);
     }
 
     [Fact]
@@ -297,11 +358,16 @@ public class KafkaOffsetStoreScopeTests
         ISequence sequence = Substitute.For<ISequence>();
         await using AssignedKafkaConsumer kafkaConsumer = new(
             new KafkaConsumerConfiguration { GroupId = "group1" },
-            new TopicPartition("topic1", 2));
+            new KafkaOffset("topic1", 2, 4));
         await kafkaConsumer.StartAsync();
-        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: kafkaConsumer.Consumer, sequence: sequence);
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: kafkaConsumer.Consumer,
+            sequenceStore: kafkaConsumer.SequenceStore,
+            identifier: new KafkaOffset("topic1", 1, 5),
+            sequence: sequence);
+        context.JoinTransaction(new KafkaOffset("topic1", 2, 4));
 
-        sequence.GetCommitIdentifiers().Returns(
+        sequence.GetRollbackIdentifiers().Returns(
         [
             new KafkaOffset("topic1", 1, 5), // Not assigned
             new KafkaOffset("topic1", 2, 4)

@@ -213,6 +213,9 @@ public partial class KafkaConsumerTests
         // Invoked for each handled record instead of committing it
         public Func<KafkaOffset, CancellationToken, Task>? OnMessage { get; set; }
 
+        // The dropped messages leave the pipeline without an outcome, like when a custom behavior doesn't call the next one
+        public Func<KafkaOffset, bool>? IsDropped { get; set; }
+
         public Action<TopicPartitionOffset>? BeforeStore { get; set; }
 
         public Action? BeforeGetStore { get; set; }
@@ -226,6 +229,9 @@ public partial class KafkaConsumerTests
         public Action<string>? OnLog { get; set; }
 
         public ConcurrentQueue<KafkaOffset> Handled { get; } = new();
+
+        // The contexts of the handled records
+        public ConcurrentQueue<ConsumerPipelineContext> Contexts { get; } = new();
 
         public ConcurrentQueue<KafkaOffset> HandlerCommits { get; } = new();
 
@@ -243,9 +249,6 @@ public partial class KafkaConsumerTests
         public ConcurrentQueue<string> Logs { get; } = new();
 
         public ConcurrentQueue<string> Errors { get; } = new();
-
-        // Not among the errors: the behavior of the harness replaces the pipeline, which reports the outcome of the messages
-        public ConcurrentQueue<string> FailedChecks { get; } = new();
 
         public int SortIndex => 0;
 
@@ -269,6 +272,12 @@ public partial class KafkaConsumerTests
                 .GetValue(task) != null;
 
         public static TopicPartition ToTopicPartition(int partition) => new("topic", partition);
+
+        public static void WaitForAssignmentLock(KafkaConsumer consumer) =>
+            consumer.GetStorableOffsets(
+                    ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer, identifier: new KafkaOffset("not-assigned", 0, 0)),
+                    false)
+                .ShouldBeEmpty();
 
         public void SetStoredOffsets(params KafkaOffset[] offsets) => _storedOffsets = offsets;
 
@@ -306,7 +315,7 @@ public partial class KafkaConsumerTests
             await WaitUntilAsync(() => Channels.GetRegisteredChannels().All(channel => !channel.IsEnding));
 
             // The ended channel is unregistered and replaced while holding the lock that this call waits for
-            Consumer.GetStorableOffsets([], false).ShouldBeEmpty();
+            WaitForAssignmentLock(Consumer);
 
             await PollAsync(() => null);
         }
@@ -377,16 +386,18 @@ public partial class KafkaConsumerTests
             await PollAsync(() => null);
         }
 
+        public ConsumerPipelineContext GetContext(int partition, long offset) =>
+            Contexts.Last(context => context.Envelope.BrokerMessageIdentifier.Equals(new KafkaOffset("topic", partition, offset)));
+
         public PartitionChannel GetChannel(int partition) => Channels.GetChannel(ToTopicPartition(partition)).ShouldNotBeNull();
 
         // Tracked right before the record is written to the channel
         public long? GetLastPolledOffset(int partition) => typeof(KafkaConsumer)
-            .GetField("_offsets", BindingFlags.Instance | BindingFlags.NonPublic)
+            .GetField("_positions", BindingFlags.Instance | BindingFlags.NonPublic)
             .ShouldNotBeNull()
             .GetValue(Consumer)
-            .ShouldBeOfType<OffsetsTracker>()
-            .GetCommitOffsets()
-            .FirstOrDefault(offset => offset.TopicPartition == ToTopicPartition(partition))?.Offset.Value;
+            .ShouldBeOfType<PartitionPositions>()
+            .GetTracker(ToTopicPartition(partition))?.ExpectedOffset?.Value - 1;
 
         public bool IsPartitionCaughtUp(int partition) => GetCatchUpTracker(Consumer).IsPartitionCaughtUp(ToTopicPartition(partition));
 
@@ -408,16 +419,24 @@ public partial class KafkaConsumerTests
             using (context)
             {
                 KafkaOffset offset = (KafkaOffset)context.Envelope.BrokerMessageIdentifier;
+                Contexts.Enqueue(context);
                 Handled.Enqueue(offset);
+
+                if (IsDropped?.Invoke(offset) == true)
+                    return;
 
                 if (OnMessage != null)
                 {
                     await OnMessage(offset, cancellationToken);
 
+                    // Not resolved unless the test commits it
+                    context.ReportOutcome(DeliveryOutcome.Released);
+
                     return;
                 }
 
                 await Consumer.CommitAsync(offset);
+                context.ReportOutcome(DeliveryOutcome.Committed);
                 HandlerCommits.Enqueue(offset);
             }
         }
@@ -449,9 +468,7 @@ public partial class KafkaConsumerTests
             string text = formatter(state, exception);
 
             // Errors first: a test waiting for a log may then check the errors
-            if (eventId == IntegrationLogEvents.DeliveryCheckFailed.EventId)
-                FailedChecks.Enqueue(text);
-            else if (logLevel >= LogLevel.Error)
+            if (logLevel >= LogLevel.Error)
                 Errors.Enqueue(text);
 
             Logs.Enqueue(text);

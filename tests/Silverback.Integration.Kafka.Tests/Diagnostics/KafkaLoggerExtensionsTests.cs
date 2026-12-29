@@ -224,6 +224,18 @@ public sealed class KafkaLoggerExtensionsTests : IDisposable
     }
 
     [Fact]
+    public void LogOffsetWentBack_ShouldLog()
+    {
+        _silverbackLogger.LogOffsetWentBack(new TopicPartitionOffset("test", 2, 3), 42, _consumer);
+
+        _loggerSubstitute.Received(
+            LogLevel.Warning,
+            null,
+            "Offset of partition test[2] went back to 3, expected 42 or higher | ConsumerName: consumer1",
+            2078);
+    }
+
+    [Fact]
     public void LogPartitionOffsetReset_ShouldLog()
     {
         _silverbackLogger.LogPartitionOffsetReset(new TopicPartitionOffset("test", 2, 42), _consumer);

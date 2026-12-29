@@ -72,6 +72,19 @@ internal static partial class KafkaLoggerExtensions
             topicPartitionOffset.Offset,
             consumer.DisplayName);
 
+    public static void LogOffsetWentBack(
+        this ISilverbackLogger logger,
+        TopicPartitionOffset topicPartitionOffset,
+        Offset expectedOffset,
+        KafkaConsumer consumer) =>
+        OffsetWentBack(
+            logger.InnerLogger,
+            topicPartitionOffset.Topic,
+            topicPartitionOffset.Partition,
+            topicPartitionOffset.Offset,
+            expectedOffset,
+            consumer.DisplayName);
+
     public static void LogPartitionRevoked(this ISilverbackLogger logger, TopicPartitionOffset topicPartitionOffset, KafkaConsumer consumer) =>
         PartitionRevoked(
             logger.InnerLogger,
@@ -786,6 +799,23 @@ internal static partial class KafkaLoggerExtensions
         "Failed to disconnect the caught-up consumer | ConsumerName: {ConsumerName}",
         EventName = "Silverback.Integration.Kafka_CaughtUpConsumerDisconnectError")]
     private static partial void CaughtUpConsumerDisconnectError(ILogger logger, string consumerName, Exception exception);
+
+    /// <summary>
+    ///     Gets the <see cref="LogEvent" /> representing the log that is written when the offset of a consumed message is lower than the
+    ///     expected one, e.g. because the topic was recreated. The partition is consumed again from that offset.
+    /// </summary>
+    [LoggerMessage(
+        2078,
+        LogLevel.Warning,
+        "Offset of partition {Topic}[{Partition}] went back to {Offset}, expected {ExpectedOffset} or higher | ConsumerName: {ConsumerName}",
+        EventName = "Silverback.Integration.Kafka_OffsetWentBack")]
+    private static partial void OffsetWentBack(
+        ILogger logger,
+        string topic,
+        int partition,
+        long offset,
+        long expectedOffset,
+        string consumerName);
 
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when a callback registered on the

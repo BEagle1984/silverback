@@ -71,7 +71,7 @@ public class ChunkSequenceTests
         sequence.Length.ShouldBe(1);
         await sequence.AddAsync(CreateEnvelope(1, [4, 5], true), true).WaitAsync(Timeout);
 
-        duplicateResult.ShouldBe(AddToSequenceResult.Success(0));
+        duplicateResult.ShouldBe(AddToSequenceResult.Ignored);
         sequence.IsComplete.ShouldBeTrue();
         sequence.Length.ShouldBe(2);
         (await readTask.WaitAsync(Timeout)).ShouldBe([1, 2, 3, 4, 5]);
