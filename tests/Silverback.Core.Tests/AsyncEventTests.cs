@@ -129,6 +129,48 @@ public class AsyncEventTests
     }
 
     [Fact]
+    public async Task InvokeAllDespiteFailuresAsync_ShouldInvokeAllHandlers()
+    {
+        AsyncEvent<string> asyncEvent = new();
+        List<string> invocations = [];
+        asyncEvent.AddHandler(arg =>
+        {
+            invocations.Add($"1:{arg}");
+            return ValueTask.CompletedTask;
+        });
+        asyncEvent.AddHandler(arg =>
+        {
+            invocations.Add($"2:{arg}");
+            return ValueTask.CompletedTask;
+        });
+
+        await asyncEvent.InvokeAllDespiteFailuresAsync("test");
+
+        invocations.ShouldBe(["1:test", "2:test"]);
+    }
+
+    [Fact]
+    public async Task InvokeAllDespiteFailuresAsync_ShouldWaitForAllHandlersAndThrowAllFailures_WhenHandlersFail()
+    {
+        AsyncEvent<string> asyncEvent = new();
+        TaskCompletionSource releaseHandler = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        InvalidOperationException synchronousFailure = new("First handler failed.");
+        InvalidOperationException asynchronousFailure = new("Second handler failed.");
+        asyncEvent.AddHandler(_ => throw synchronousFailure);
+        asyncEvent.AddHandler(_ => ValueTask.FromException(asynchronousFailure));
+        asyncEvent.AddHandler(_ => new ValueTask(releaseHandler.Task));
+
+        Task invocation = asyncEvent.InvokeAllDespiteFailuresAsync("test").AsTask();
+
+        invocation.IsCompleted.ShouldBeFalse();
+
+        releaseHandler.SetResult();
+
+        AggregateException exception = await Should.ThrowAsync<AggregateException>(() => invocation.WaitAsync(Timeout));
+        exception.InnerExceptions.ShouldBe([synchronousFailure, asynchronousFailure]);
+    }
+
+    [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The blocking invocation is awaited before the disposal")]
     public async Task InvokeAsync_ShouldNotBlockOtherCalls_WhenHandlerBlocks()
     {

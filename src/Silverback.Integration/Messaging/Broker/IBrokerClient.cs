@@ -84,6 +84,11 @@ public interface IBrokerClient : IDisposable, IAsyncDisposable
     ///         disconnected anyway before throwing.
     ///     </para>
     ///     <para>
+    ///         With MQTT, if closing the connection fails, for example because it breaks at that moment, or if a handler of the
+    ///         <see cref="Disconnected" /> event fails, the exception is thrown but the client is disconnected: call
+    ///         <see cref="ConnectAsync" /> to connect it again.
+    ///     </para>
+    ///     <para>
     ///         The subscribers of two clients must not disconnect or reconnect each other's client and wait for it, since each
     ///         disconnection would wait for the other subscriber to complete.
     ///     </para>

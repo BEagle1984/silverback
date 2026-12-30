@@ -2,8 +2,10 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -285,6 +287,14 @@ public abstract class BrokerClient : IBrokerClient
     /// </returns>
     private protected virtual ValueTask InvokeDisconnectingCallbacksAsync() => ValueTask.CompletedTask;
 
+    /// <summary>
+    ///     Aborts an ongoing attempt to establish a lost connection again. Called while holding the <see cref="ConnectionLock" />, as soon as
+    ///     a disconnection is accepted, also if the client is then connected again.
+    /// </summary>
+    private protected virtual void AbortReconnection()
+    {
+    }
+
     private static void ThrowIfFailed(Exception? failure)
     {
         if (failure != null)
@@ -443,33 +453,33 @@ public abstract class BrokerClient : IBrokerClient
         TaskCompletionSource disconnectCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Status = ClientStatus.Disconnecting;
         _disconnectTask = disconnectCompletion.Task;
+        AbortReconnection();
 
         return disconnectCompletion;
     }
 
-    // Requires the Disconnecting status, entered via BeginDisconnect. The failure of a handler, or of a callback, doesn't prevent the
-    // disconnection if the connection is lost: it's logged and returned, for whoever requested the disconnection to know. The client would
-    // otherwise connect again by itself.
+    // Requires the Disconnecting status, entered via BeginDisconnect. If the connection is lost, a failure doesn't prevent the disconnection
+    // from completing: it's logged and returned, for whoever requested the disconnection to know. The client would otherwise connect again
+    // by itself or, once its connection loop is stopped, stay initialized without a connection.
     private async ValueTask<Exception?> DisconnectCoreFlowAsync(bool isAfterFailedConnect, TaskCompletionSource disconnectCompletion)
     {
         try
         {
             _logger.LogBrokerClientDisconnecting(this);
 
-            Exception? handlersFailure = await InvokeAndTolerateIfConnectionIsLostAsync(() => Disconnecting.InvokeAsync(this)).ConfigureAwait(false);
-            Exception? callbacksFailure = await InvokeAndTolerateIfConnectionIsLostAsync(InvokeDisconnectingCallbacksAsync).ConfigureAwait(false);
+            List<Exception> failures = [];
 
-            await DisconnectCoreAsync().ConfigureAwait(false);
+            await InvokeAndTolerateIfConnectionIsLostAsync(() => Disconnecting.InvokeAsync(this), failures).ConfigureAwait(false);
+            await InvokeAndTolerateIfConnectionIsLostAsync(InvokeDisconnectingCallbacksAsync, failures).ConfigureAwait(false);
+            await InvokeAndTolerateIfConnectionIsLostAsync(DisconnectCoreAsync, failures).ConfigureAwait(false);
+            await InvokeAndTolerateIfConnectionIsLostAsync(() => Disconnected.InvokeAsync(this), failures).ConfigureAwait(false);
 
-            await Disconnected.InvokeAsync(this).ConfigureAwait(false);
             _isDisconnectPending = 0;
             Status = ClientStatus.Disconnected;
 
             _logger.LogBrokerClientDisconnected(this);
 
-            return handlersFailure != null && callbacksFailure != null
-                ? new AggregateException(handlersFailure, callbacksFailure)
-                : handlersFailure ?? callbacksFailure;
+            return failures.Count > 1 ? new AggregateException(failures) : failures.FirstOrDefault();
         }
         catch (Exception ex)
         {
@@ -489,20 +499,17 @@ public abstract class BrokerClient : IBrokerClient
         }
     }
 
-    // Returns the exception thrown by the function, instead of rethrowing it, if the connection is lost
-    private async ValueTask<Exception?> InvokeAndTolerateIfConnectionIsLostAsync(Func<ValueTask> function)
+    // Adds the exception thrown by the function to the failures, instead of rethrowing it, if the connection is lost
+    private async ValueTask InvokeAndTolerateIfConnectionIsLostAsync(Func<ValueTask> function, List<Exception> failures)
     {
         try
         {
             await function.Invoke().ConfigureAwait(false);
-
-            return null;
         }
         catch (Exception ex) when (IsConnectionLost)
         {
             _logger.LogBrokerClientDisconnectError(this, ex);
-
-            return ex;
+            failures.Add(ex);
         }
     }
 

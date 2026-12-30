@@ -87,7 +87,7 @@ The order doesn't delay the processing: only the acknowledgment waits. With para
 - The messages waiting for acknowledgment are kept in memory with their payload, also if they are processed already, in addition to the buffered ones. Lower `LimitUnacknowledgedPublications` if they are large.
 - With a persistent session, if the client disconnects or the connection is lost, the messages already processed whose acknowledgment is held back are delivered and processed again. This also applies to a graceful shutdown, if a message received before them isn't processed to the end.
 
-If an acknowledgment can't be sent, or isn't sent within the timeout set with `WithAcknowledgmentTimeout`, the client reconnects. The error policies aren't applied, since the message was processed already.
+If an acknowledgment can't be sent, or isn't sent within the timeout set with `WithAcknowledgmentTimeout`, the client reconnects. The error policies aren't applied, since the message was processed already. The client closes the connection and waits for the subscribers before connecting again: producing with it fails until then.
 
 If the broker sends again a message that it's still waiting to be acknowledged on the same connection, the message is ignored.
 

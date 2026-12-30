@@ -44,6 +44,9 @@ public sealed class RecordingMqttNetClientFactory : IMqttNetClientFactory
     // Awaited before the acknowledgment of the message with the specified payload is sent, which fails if it throws
     public Func<string, CancellationToken, Task>? Acknowledging { get; set; }
 
+    // Awaited before the native client with the specified id is disconnected by its owner, which fails if it throws
+    public Func<string, Task>? Disconnecting { get; set; }
+
     public IMqttClient CreateClient()
     {
         InterceptedMqttClient client = new(
@@ -71,6 +74,8 @@ public sealed class RecordingMqttNetClientFactory : IMqttNetClientFactory
         _clients
             .Single(client => client.IsConnected && client.Options.ClientId == clientId)
             .DeliverAsync(topic, payload, packetIdentifier, isDuplicate);
+
+    internal Task OnDisconnectingAsync(string clientId) => Disconnecting?.Invoke(clientId) ?? Task.CompletedTask;
 
     internal async Task OnAcknowledgingAsync(
         MqttApplicationMessage message,

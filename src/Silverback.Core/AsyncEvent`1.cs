@@ -98,6 +98,28 @@ public class AsyncEvent<TArg>
         return tasks.AwaitAllAsync();
     }
 
+    /// <summary>
+    ///     Invokes all registered event handlers, also the ones that follow a handler that throws synchronously, which the
+    ///     <see cref="InvokeAsync" /> method skips instead: for example, a failing handler of the event raised before committing the consumer
+    ///     can keep the next one from storing the offsets.
+    /// </summary>
+    /// <param name="arg">
+    ///     The event argument.
+    /// </param>
+    /// <returns>
+    ///     A <see cref="ValueTask" /> representing the asynchronous operation.
+    /// </returns>
+    [SuppressMessage("ReSharper", "InconsistentlySynchronizedField", Justification = "The array is replaced, never modified")]
+    internal ValueTask InvokeAllDespiteFailuresAsync(TArg arg)
+    {
+        Check.NotNull(arg);
+
+        return _handlers.Select(handler => InvokeHandlerAsync(handler, arg)).AwaitAllAsync();
+    }
+
+    // Never throws synchronously, being async
+    private static async ValueTask InvokeHandlerAsync(Func<TArg, ValueTask> handler, TArg arg) => await handler(arg).ConfigureAwait(false);
+
     // The caller must not go on while the handlers that were already started are still running
     private static async ValueTask AwaitStartedHandlersAndThrowAsync(List<ValueTask> tasks, Exception exception)
     {

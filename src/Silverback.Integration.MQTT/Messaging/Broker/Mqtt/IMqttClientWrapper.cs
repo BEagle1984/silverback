@@ -32,7 +32,8 @@ public interface IMqttClientWrapper : IBrokerClient
     ///     Gets the <see cref="AsyncEvent{TArg}" /> that is fired when the client is about to close the connection with the broker, after the
     ///     <see cref="IBrokerClient.Disconnecting" /> event and the <see cref="IMqttClientDisconnectingCallback" />, also if the connection
     ///     was lost or not established yet. No connection is established until the next connect, and the current one is closed only once the
-    ///     handlers complete: they must not wait for the client to be disconnected or reconnected. It isn't fired when the connection is lost.
+    ///     handlers complete, also if one fails: they must not wait for the client to be disconnected or reconnected. It isn't fired when the
+    ///     connection is lost.
     /// </summary>
     AsyncEvent<BrokerClient> ConnectionClosing { get; }
 
@@ -117,8 +118,9 @@ public interface IMqttClientWrapper : IBrokerClient
     Task UnsubscribeAsync();
 
     /// <summary>
-    ///     Closes a connection that can't be used anymore, without waiting. It's then handled as a lost connection: the
-    ///     <see cref="ConnectionLost" /> event is fired and the client connects again, unless it's being disconnected.
+    ///     Closes a connection that can't be used anymore, without waiting. The messages produced from now on aren't sent through it. It's
+    ///     then handled as a lost connection: the <see cref="ConnectionLost" /> event is fired and the client connects again, unless it's
+    ///     being disconnected.
     /// </summary>
     /// <param name="sessionNumber">
     ///     The number of the connection (see <see cref="SessionOpening" />). Nothing happens if it isn't the last one anymore.
