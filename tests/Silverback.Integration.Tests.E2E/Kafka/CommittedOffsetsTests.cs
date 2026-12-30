@@ -149,6 +149,7 @@ public class CommittedOffsetsTests : KafkaTests
     public async Task CustomSequence_ShouldBeConsumedAgain_WhenOtherMessageIsProcessedMeanwhile(string sequenceState)
     {
         TestingCollection<string?> received = [];
+        TaskCompletionSource sequenceRead = CreateSignal();
         TaskCompletionSource committing = CreateSignal();
         TaskCompletionSource fail = CreateSignal();
         TaskCompletionSource otherCommitted = CreateSignal();
@@ -175,6 +176,9 @@ public class CommittedOffsetsTests : KafkaTests
                         async (context, next, cancellationToken) =>
                         {
                             await next.Invoke(context, cancellationToken);
+
+                            if (received.Count == 2)
+                                sequenceRead.TrySetResult();
 
                             if (received.Contains("other"))
                                 otherCommitted.TrySetResult();
@@ -209,7 +213,9 @@ public class CommittedOffsetsTests : KafkaTests
 
         await ProduceAsync(new TestEventOne { ContentEventOne = "one" });
         await ProduceAsync(new TestEventOne { ContentEventOne = "two" });
-        await AsyncTestingUtil.WaitAsync(() => received.Count == 2);
+
+        // Ending the sequence while its last message is still in the pipeline would block the partition until the commit completes
+        await sequenceRead.Task.WaitAsync(Timeout);
 
         if (sequenceState == "committing")
         {
