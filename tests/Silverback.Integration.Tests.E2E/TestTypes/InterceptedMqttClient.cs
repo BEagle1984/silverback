@@ -15,7 +15,7 @@ using Silverback.Messaging.Broker.Mqtt.Mocks;
 
 namespace Silverback.Tests.Integration.E2E.TestTypes;
 
-// Forwards everything to the mocked client, letting the RecordingMqttNetClientFactory intercept the acknowledgments
+// Forwards everything to the mocked client, letting the RecordingMqttNetClientFactory intercept the acknowledgments and the disconnections
 internal sealed class InterceptedMqttClient : IMqttClient
 {
     private readonly RecordingMqttNetClientFactory _factory;
@@ -74,8 +74,11 @@ internal sealed class InterceptedMqttClient : IMqttClient
         return MockedClient.ConnectAsync(options, cancellationToken);
     }
 
-    public Task DisconnectAsync(MqttClientDisconnectOptions options, CancellationToken cancellationToken = default) =>
-        MockedClient.DisconnectAsync(options, cancellationToken);
+    public async Task DisconnectAsync(MqttClientDisconnectOptions options, CancellationToken cancellationToken = default)
+    {
+        await _factory.OnDisconnectingAsync(Options.ClientId);
+        await MockedClient.DisconnectAsync(options, cancellationToken);
+    }
 
     public Task PingAsync(CancellationToken cancellationToken = default) => MockedClient.PingAsync(cancellationToken);
 
