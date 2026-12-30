@@ -24,6 +24,18 @@ public class SilverbackContextStorageExtensionsTests
     }
 
     [Fact]
+    public void EnlistTransaction_ShouldNotSetTransaction_WhenTransactionCannotBeRead()
+    {
+        SilverbackContext context = new(Substitute.For<IServiceProvider>());
+        IStorageTransaction transaction = Substitute.For<IStorageTransaction>();
+        transaction.UnderlyingTransaction.Returns(_ => throw new ArithmeticException());
+
+        Should.Throw<ArithmeticException>(() => context.EnlistTransaction(transaction));
+
+        context.TryGetStorageTransaction(out _).ShouldBeFalse();
+    }
+
+    [Fact]
     public void TryGetStorageTransaction_ShouldReturnTrue_WhenTransactionIsStored()
     {
         SilverbackContext context = new(Substitute.For<IServiceProvider>());

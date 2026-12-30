@@ -83,7 +83,7 @@ public static partial class SilverbackStorageInitializerPostgreSqlExtensions
                      "\"GroupId\" TEXT NOT NULL," +
                      "\"Topic\" TEXT NOT NULL," +
                      "\"Partition\" INTEGER NOT NULL," +
-                     "\"Offset\" INTEGER NOT NULL," +
+                     "\"Offset\" BIGINT NOT NULL," +
                      "PRIMARY KEY (\"GroupId\", \"Topic\", \"Partition\"));";
 
         return dataAccess.ExecuteNonQueryAsync(sql, null, timeout);

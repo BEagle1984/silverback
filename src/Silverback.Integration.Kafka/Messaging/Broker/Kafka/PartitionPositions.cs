@@ -28,8 +28,17 @@ internal sealed class PartitionPositions
     // The offsets to be counted once the stored prefix includes them. Unlike the rest, accessed only while holding the assignment lock.
     private readonly Dictionary<TopicPartition, SortedSet<long>> _uncountedOffsets = [];
 
+    // Set once the position went back, since the next offset to be stored client side can be lower than the stored one. Accessed only while
+    // holding the assignment lock.
+    private readonly Dictionary<TopicPartition, OffsetReplacement> _replacements = [];
+
+    // The start offsets of the partitions assigned statically, until their first record. They aren't used as positions, since the client
+    // resets the ones that don't exist (anymore): seeking to them again would skip the records produced in the meantime. Accessed only while
+    // holding the assignment lock.
+    private readonly Dictionary<TopicPartition, Offset> _staticStartOffsets = [];
+
     /// <summary>
-    ///     Sets the position of a partition that is assigned, or whose offsets start over.
+    ///     Sets the position of a partition that is assigned.
     /// </summary>
     /// <param name="offset">
     ///     The offset that the partition is consumed from, which can be a special one.
@@ -38,6 +47,40 @@ internal sealed class PartitionPositions
     {
         Remove(offset.TopicPartition);
         _trackers[offset.TopicPartition] = new ResolvedPrefixTracker(offset.Offset);
+    }
+
+    /// <summary>
+    ///     Sets the offset that a partition is assigned with statically. Its position is set by the first record.
+    /// </summary>
+    /// <param name="offset">
+    ///     The offset, which can be a special one.
+    /// </param>
+    public void AssignStatically(TopicPartitionOffset offset) => _staticStartOffsets[offset.TopicPartition] = offset.Offset;
+
+    /// <summary>
+    ///     Tracks a polled record.
+    /// </summary>
+    /// <param name="offset">
+    ///     The offset of the record.
+    /// </param>
+    public void Track(TopicPartitionOffset offset)
+    {
+        GetOrAddTracker(offset.TopicPartition).Track(offset.Offset);
+
+        if (_staticStartOffsets.Remove(offset.TopicPartition, out Offset startOffset) && offset.Offset < startOffset)
+            _replacements[offset.TopicPartition] = new OffsetReplacement();
+    }
+
+    /// <summary>
+    ///     Sets the position of a partition whose first record precedes the offset that it was assigned with.
+    /// </summary>
+    /// <param name="offset">
+    ///     The offset of the record.
+    /// </param>
+    public void StartOver(TopicPartitionOffset offset)
+    {
+        Assign(offset);
+        _replacements[offset.TopicPartition] = new OffsetReplacement();
     }
 
     /// <summary>
@@ -50,6 +93,7 @@ internal sealed class PartitionPositions
     {
         _uncountedOffsets.Remove(offset.TopicPartition);
         _trackers[offset.TopicPartition] = new ResolvedPrefixTracker(offset.Offset, true);
+        _replacements[offset.TopicPartition] = new OffsetReplacement();
     }
 
     /// <summary>
@@ -71,6 +115,7 @@ internal sealed class PartitionPositions
         Offset offset = _soughtOffsets[topicPartition];
         Remove(topicPartition);
         _trackers[topicPartition] = new ResolvedPrefixTracker(offset, true);
+        _replacements[topicPartition] = new OffsetReplacement();
     }
 
     /// <summary>
@@ -158,6 +203,18 @@ internal sealed class PartitionPositions
     public void SetStoredPrefix(TopicPartition topicPartition, Offset prefix) => _storedPrefixes[topicPartition] = prefix;
 
     /// <summary>
+    ///     Gets the pending replacement of the stored offset.
+    /// </summary>
+    /// <param name="topicPartition">
+    ///     The partition.
+    /// </param>
+    /// <returns>
+    ///     The replacement, or <c>null</c> if the position didn't go back, or an offset was stored since then.
+    /// </returns>
+    public OffsetReplacement? GetReplacement(TopicPartition topicPartition) =>
+        _replacements.TryGetValue(topicPartition, out OffsetReplacement? replacement) && !replacement.IsCompleted ? replacement : null;
+
+    /// <summary>
     ///     Adds a completed message, or the last one of a completed sequence, to be counted by <see cref="TakeStoredCount" />.
     /// </summary>
     /// <param name="offset">
@@ -208,6 +265,8 @@ internal sealed class PartitionPositions
         _soughtOffsets.TryRemove(topicPartition, out _);
         _storedPrefixes.TryRemove(topicPartition, out _);
         _uncountedOffsets.Remove(topicPartition);
+        _replacements.Remove(topicPartition);
+        _staticStartOffsets.Remove(topicPartition);
     }
 
     /// <summary>
@@ -219,5 +278,7 @@ internal sealed class PartitionPositions
         _soughtOffsets.Clear();
         _storedPrefixes.Clear();
         _uncountedOffsets.Clear();
+        _replacements.Clear();
+        _staticStartOffsets.Clear();
     }
 }

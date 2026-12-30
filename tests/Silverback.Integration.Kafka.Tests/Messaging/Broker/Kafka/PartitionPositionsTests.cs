@@ -265,13 +265,154 @@ public class PartitionPositionsTests
         _positions.MustStorePrefix(Partition0, 11, 10).ShouldBeTrue();
     }
 
+    [Fact]
+    public void GetReplacement_ShouldReturnNull_WhenPositionDidNotGoBack()
+    {
+        _positions.GetReplacement(Partition0).ShouldBeNull();
+
+        _positions.Assign(new TopicPartitionOffset(Partition0, 10));
+        Poll(10, 11);
+        _positions.Seek(new TopicPartitionOffset(Partition0, 5));
+
+        _positions.GetReplacement(Partition0).ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData("restart")]
+    [InlineData("seek")]
+    [InlineData("start over")]
+    public void GetReplacement_ShouldReturnNewReplacementUntilCompleted_WhenPositionGoesBack(string change)
+    {
+        GoBack();
+        OffsetReplacement previousReplacement = _positions.GetReplacement(Partition0).ShouldNotBeNull();
+        GoBack();
+        previousReplacement.Complete();
+
+        OffsetReplacement replacement = _positions.GetReplacement(Partition0).ShouldNotBeNull();
+        _positions.GetReplacement(Partition1).ShouldBeNull();
+
+        replacement.Complete();
+
+        _positions.GetReplacement(Partition0).ShouldBeNull();
+
+        void GoBack()
+        {
+            switch (change)
+            {
+                case "restart":
+                    _positions.Restart(new TopicPartitionOffset(Partition0, 10));
+                    break;
+                case "seek":
+                    _positions.Seek(new TopicPartitionOffset(Partition0, 10));
+                    _positions.StartFromSoughtOffset(Partition0);
+                    break;
+                default:
+                    _positions.StartOver(new TopicPartitionOffset(Partition0, 10));
+                    break;
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("assign")]
+    [InlineData("remove")]
+    [InlineData("clear")]
+    public void GetReplacement_ShouldReturnNull_WhenPositionIsForgotten(string change)
+    {
+        _positions.Restart(new TopicPartitionOffset(Partition0, 10));
+
+        switch (change)
+        {
+            case "assign":
+                _positions.Assign(new TopicPartitionOffset(Partition0, 10));
+                break;
+            case "remove":
+                _positions.Remove(Partition0);
+                break;
+            default:
+                _positions.Clear();
+                break;
+        }
+
+        _positions.GetReplacement(Partition0).ShouldBeNull();
+    }
+
+    // The client resets a start offset that doesn't exist (anymore)
+    [Theory]
+    [InlineData(9, true)]
+    [InlineData(10, false)]
+    [InlineData(100, false)]
+    public void Track_ShouldStartFromFirstRecord_WhenPartitionIsAssignedStatically(long firstOffset, bool isReplacing)
+    {
+        _positions.AssignStatically(new TopicPartitionOffset(Partition0, 10));
+        _positions.GetTracker(Partition0).ShouldBeNull();
+        GetPosition().ShouldBeNull();
+
+        _positions.Track(new TopicPartitionOffset(Partition0, firstOffset));
+
+        _positions.GetTracker(Partition0)!.StartOffset.Value.ShouldBe(firstOffset);
+        _positions.GetTracker(Partition0)!.RestartOffset!.Value.Value.ShouldBe(firstOffset);
+        (_positions.GetReplacement(Partition0) != null).ShouldBe(isReplacing);
+    }
+
+    [Fact]
+    public void Track_ShouldNotReplaceAgain_WhenNextRecordPrecedesStaticStartOffsetToo()
+    {
+        _positions.AssignStatically(new TopicPartitionOffset(Partition0, 10));
+        _positions.Track(new TopicPartitionOffset(Partition0, 3));
+        _positions.GetReplacement(Partition0)!.Complete();
+
+        _positions.Track(new TopicPartitionOffset(Partition0, 4));
+
+        _positions.GetReplacement(Partition0).ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(-2)]
+    [InlineData(-1001)]
+    public void Track_ShouldNotReplace_WhenStaticStartOffsetIsSpecial(long startOffset)
+    {
+        _positions.AssignStatically(new TopicPartitionOffset(Partition0, startOffset));
+
+        _positions.Track(new TopicPartitionOffset(Partition0, 0));
+
+        _positions.GetReplacement(Partition0).ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData("assign")]
+    [InlineData("remove")]
+    [InlineData("clear")]
+    public void Track_ShouldNotReplace_WhenStaticStartOffsetIsForgotten(string change)
+    {
+        _positions.AssignStatically(new TopicPartitionOffset(Partition0, 10));
+
+        switch (change)
+        {
+            case "assign":
+                _positions.Assign(new TopicPartitionOffset(Partition0, 3));
+                break;
+            case "remove":
+                _positions.Remove(Partition0);
+                break;
+            default:
+                _positions.Clear();
+                break;
+        }
+
+        _positions.Track(new TopicPartitionOffset(Partition0, 3));
+
+        _positions.GetReplacement(Partition0).ShouldBeNull();
+    }
+
     private long? GetPosition() => _positions.GetPosition(Partition0)?.Value;
 
     private void Poll(params long[] offsets)
     {
         foreach (long offset in offsets)
         {
-            _positions.GetOrAddTracker(Partition0).Track(offset);
+            _positions.Track(new TopicPartitionOffset(Partition0, offset));
         }
     }
 }

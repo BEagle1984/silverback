@@ -53,8 +53,8 @@ public class KafkaOffsetStoreConsumerBehavior : IConsumerBehavior
             context.ServiceProvider.GetRequiredService<IKafkaOffsetStoreFactory>().GetStore(storeSettings, context.ServiceProvider),
             context);
 
-    // The offsets are stored in the storage transaction enlisted by the subscriber, if any. The message committed without being published
-    // (e.g., a duplicated chunk skipped by the sequencer) isn't stored while other sequences are pending or unresolved (see
+    // The offsets are stored in the storage transaction enlisted by the subscriber, if it's still open. The message committed without being
+    // published (e.g., a duplicated chunk skipped by the sequencer) isn't stored while other sequences are pending or unresolved (see
     // TransactionHandlerConsumerBehavior): the next message stores its offset.
     private static ValueTask StoreOffsetsAsync(KafkaOffsetStoreScope offsetStoreScope) => new(offsetStoreScope.StoreCommittedOffsetsAsync());
 

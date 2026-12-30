@@ -51,7 +51,7 @@ public partial class KafkaConsumerTests
     public void StartReadingAssignment_ShouldNotReadPartitions_WhenConsumerIsNotStarted()
     {
         using KafkaConsumer consumer = CreateSubstituteConsumer(CreateSubstituteClient());
-        consumer.ResetAssignment([new TopicPartition("topic", 0)]);
+        consumer.ResetAssignment([new TopicPartitionOffset("topic", 0, Offset.Unset)]);
 
         consumer.StartReadingAssignment();
 

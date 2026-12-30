@@ -439,7 +439,7 @@ public class KafkaEventsBinderTests
                 EnableAutoCommit = false
             });
         KafkaConsumer consumer = consumerWrapper.Consumer;
-        consumer.ResetAssignment([new TopicPartition("topic1", 0), new TopicPartition("topic1", 1)]);
+        consumer.ResetAssignment([new TopicPartitionOffset("topic1", 0, Offset.Unset), new TopicPartitionOffset("topic1", 1, Offset.Unset)]);
         await StartAndWaitForFirstPollAsync(consumerWrapper);
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
         ConsumerStatus? statusInCallback = null;
@@ -500,7 +500,7 @@ public class KafkaEventsBinderTests
                 PartitionAssignmentStrategy = partitionAssignmentStrategy
             });
         using KafkaConsumer consumer = consumerWrapper.Consumer;
-        consumer.ResetAssignment([new TopicPartition("topic1", 0), new TopicPartition("topic1", 1)]);
+        consumer.ResetAssignment([new TopicPartitionOffset("topic1", 0, Offset.Unset), new TopicPartitionOffset("topic1", 1, Offset.Unset)]);
         IConfluentConsumerBuilder builder = GetConsumerBuilder();
         builder.SetEventsHandlers(consumerWrapper, _callbacksInvoker, _logger);
         Action<IConsumer<byte[]?, byte[]?>, List<TopicPartitionOffset>> handler =

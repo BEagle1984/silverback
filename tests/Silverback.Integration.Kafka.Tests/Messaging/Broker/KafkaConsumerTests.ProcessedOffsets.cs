@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
@@ -43,7 +44,7 @@ public partial class KafkaConsumerTests
         harness.Consumer.GetTransactionOffsets(harness.GetContext(0, 1)).Offsets.ShouldBe([ToOffset(0, 5)]);
 
         long[] GetOffsets(long offset) =>
-            [.. harness.Consumer.GetStorableOffsets(harness.GetContext(0, offset), true).Select(storable => storable.Offset.Value)];
+            [.. GetStorableOffsets(harness.Consumer, harness.GetContext(0, offset), true).Select(storable => storable.Offset.Value)];
     }
 
     [Fact]
@@ -60,7 +61,7 @@ public partial class KafkaConsumerTests
         await harness.Consumer.CommitAsync(harness.Handled.ElementAt(1));
         await harness.Consumer.RollbackAsync(harness.Handled.ElementAt(1));
 
-        harness.Consumer.GetStorableOffsets(context, true).ShouldBe([harness.Handled.First()]);
+        GetStorableOffsets(harness.Consumer, context, true).ShouldBe([harness.Handled.First()]);
 
         release.TrySetResult(true);
     }
@@ -77,18 +78,18 @@ public partial class KafkaConsumerTests
         context.JoinTransaction(new KafkaOffset("topic", 0, 1));
         context.JoinTransaction(new KafkaOffset("topic", 1, 0));
 
-        harness.Consumer.GetStorableOffsets(context, true).ShouldBe([new KafkaOffset("topic", 0, 1), new KafkaOffset("topic", 1, 0)]);
+        GetStorableOffsets(harness.Consumer, context, true).ShouldBe([new KafkaOffset("topic", 0, 1), new KafkaOffset("topic", 1, 0)]);
         harness.Consumer.GetTransactionOffsets(context).Offsets.ShouldBe([ToOffset(0, 2), ToOffset(1, 1)]);
 
         // Not to be consumed again, even if the rest of the sequence is missing
         sequence.IsPending.Returns(true);
-        harness.Consumer.GetStorableOffsets(context, true).Count.ShouldBe(2);
+        GetStorableOffsets(harness.Consumer, context, true).Count.ShouldBe(2);
 
         sequence.IsPending.Returns(false);
         sequence.IsAborted.Returns(true);
         sequence.AbortReason.Returns(SequenceAbortReason.ConsumerAborted);
 
-        harness.Consumer.GetStorableOffsets(context, true).ShouldBeEmpty();
+        GetStorableOffsets(harness.Consumer, context, true).ShouldBeEmpty();
         harness.Consumer.GetTransactionOffsets(context).Offsets.ShouldBeEmpty();
     }
 
@@ -102,12 +103,12 @@ public partial class KafkaConsumerTests
         context.SetSequence(sequence, true);
         context.JoinTransaction(new KafkaOffset("topic", 0, 1));
 
-        harness.Consumer.GetStorableOffsets(context, true).ShouldBeEmpty();
+        GetStorableOffsets(harness.Consumer, context, true).ShouldBeEmpty();
         harness.Consumer.GetTransactionOffsets(context).Offsets.ShouldBeEmpty();
 
         sequence.GetRollbackIdentifiers().Returns([new KafkaOffset("topic", 0, 0), new KafkaOffset("topic", 0, 1)]);
 
-        harness.Consumer.GetStorableOffsets(context, true).ShouldBe([new KafkaOffset("topic", 0, 1)]);
+        GetStorableOffsets(harness.Consumer, context, true).ShouldBe([new KafkaOffset("topic", 0, 1)]);
     }
 
     // The held messages belong to the transaction of the sequence already
@@ -126,7 +127,7 @@ public partial class KafkaConsumerTests
             context.JoinTransaction(offset);
         }
 
-        harness.Consumer.GetStorableOffsets(context, true).ShouldBe([new KafkaOffset("topic", 0, 1), new KafkaOffset("topic", 1, 0)]);
+        GetStorableOffsets(harness.Consumer, context, true).ShouldBe([new KafkaOffset("topic", 0, 1), new KafkaOffset("topic", 1, 0)]);
         harness.Consumer.GetTransactionOffsets(context).Offsets.ShouldBe([ToOffset(0, 2), ToOffset(1, 1)]);
     }
 
@@ -143,7 +144,7 @@ public partial class KafkaConsumerTests
         context.JoinTransaction(new KafkaOffset("topic", 0, 0));
         context.JoinTransaction(new KafkaOffset("topic", 1, 0));
 
-        harness.Consumer.GetStorableOffsets(context, true).ShouldBe([new KafkaOffset("topic", 1, 0)]);
+        GetStorableOffsets(harness.Consumer, context, true).ShouldBe([new KafkaOffset("topic", 1, 0)]);
         harness.Consumer.GetTransactionOffsets(context).Offsets.ShouldBe([ToOffset(1, 1)]);
     }
 
@@ -156,12 +157,12 @@ public partial class KafkaConsumerTests
         context.UnboundedSequence = Substitute.For<ISequence>();
 
         // Not resolved yet, if the subscriber stores its offset before the message is committed
-        harness.Consumer.GetStorableOffsets(context, true).ShouldBe([new KafkaOffset("topic", 0, 0)]);
+        GetStorableOffsets(harness.Consumer, context, true).ShouldBe([new KafkaOffset("topic", 0, 0)]);
 
         harness.GetContext(0, 0).ReportOutcome(DeliveryOutcome.Committed);
         harness.GetContext(1, 0).ReportOutcome(DeliveryOutcome.Committed);
 
-        harness.Consumer.GetStorableOffsets(context, true)
+        GetStorableOffsets(harness.Consumer, context, true)
             .ShouldBe([new KafkaOffset("topic", 0, 0), new KafkaOffset("topic", 1, 0)], ignoreOrder: true);
         harness.Consumer.GetTransactionOffsets(context).Offsets.ShouldBe([ToOffset(0, 1), ToOffset(1, 1)], ignoreOrder: true);
     }
@@ -182,7 +183,7 @@ public partial class KafkaConsumerTests
 
         await LoseAsync(harness, 1);
 
-        KafkaOffset[] storableOffsets = [.. harness.Consumer.GetStorableOffsets(context, true)];
+        KafkaOffset[] storableOffsets = [.. GetStorableOffsets(harness.Consumer, context, true)];
         Exception? transactionException = Record.Exception(() => harness.Consumer.GetTransactionOffsets(context));
         release.TrySetResult(true);
 
@@ -214,7 +215,7 @@ public partial class KafkaConsumerTests
         });
         await LifecycleHarness.WaitUntilAsync(() => incarnation.IsEnding);
 
-        harness.Consumer.GetStorableOffsets(context, includeRevokedPartitions)
+        GetStorableOffsets(harness.Consumer, context, includeRevokedPartitions)
             .ShouldBe(includeRevokedPartitions ? [harness.Handled.Single()] : []);
         harness.Consumer.GetTransactionOffsets(context).Offsets.ShouldBe([ToOffset(0, 1)]);
 
@@ -241,7 +242,7 @@ public partial class KafkaConsumerTests
         await LifecycleHarness.WaitUntilAsync(() =>
             harness.Channels.GetChannel(LifecycleHarness.ToTopicPartition(0)) is { } newChannel && newChannel != channel);
 
-        harness.Consumer.GetStorableOffsets(context, true).ShouldBeEmpty();
+        GetStorableOffsets(harness.Consumer, context, true).ShouldBeEmpty();
         Should.Throw<InvalidOperationException>(() => harness.Consumer.GetTransactionOffsets(context)).Message.ShouldContain("topic [[0]]");
     }
 
@@ -290,4 +291,10 @@ public partial class KafkaConsumerTests
 
         return harness;
     }
+
+    private static IReadOnlyCollection<KafkaOffset> GetStorableOffsets(
+        KafkaConsumer consumer,
+        ConsumerPipelineContext context,
+        bool includeRevokedPartitions) =>
+        [.. consumer.GetStorableOffsets(context, includeRevokedPartitions).Select(storableOffset => storableOffset.Offset)];
 }

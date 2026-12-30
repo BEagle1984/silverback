@@ -1154,8 +1154,10 @@ public class OffsetStoreInMemoryTests : KafkaTests
             HeadersHelper.GetChunkHeaders("1", 0, 3, typeof(TestEventOne))).AsTask();
     }
 
-    [Fact]
-    public async Task OffsetStore_ShouldStoreOffsets_WhenPartitionIsRevokedWhileProcessing()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OffsetStore_ShouldStoreOffsets_WhenPartitionIsRevokedWhileProcessing(bool isStoredBySubscriber)
     {
         TestingCollection<string?> received = [];
         TaskCompletionSource firstStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1177,7 +1179,7 @@ public class OffsetStoreInMemoryTests : KafkaTests
                     .Consume(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
             .AddDelegateSubscriber<TestEventOne, KafkaOffsetStoreScope>(HandleMessageAsync));
 
-        // The first message stores its offsets only after its partition was revoked
+        // The offsets of the first message are stored only after its partition was revoked
         async Task HandleMessageAsync(TestEventOne message, KafkaOffsetStoreScope offsetStoreScope)
         {
             received.Add(message.ContentEventOne);
@@ -1188,7 +1190,8 @@ public class OffsetStoreInMemoryTests : KafkaTests
                 await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
             }
 
-            await offsetStoreScope.StoreOffsetsAsync();
+            if (isStoredBySubscriber)
+                await offsetStoreScope.StoreOffsetsAsync();
         }
 
         KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().First();
@@ -1822,7 +1825,7 @@ public class OffsetStoreInMemoryTests : KafkaTests
 
         public IReadOnlyCollection<KafkaOffset> GetStoredOffsets(string groupId) => _innerStore.GetStoredOffsets(groupId);
 
-        public Task StoreOffsetsAsync(string groupId, IEnumerable<KafkaOffset> offsets, ISilverbackContext? context = null)
+        public Task StoreOffsetsAsync(string groupId, IReadOnlyCollection<KafkaOffsetUpdate> offsets, ISilverbackContext? context = null)
         {
             if (context == null && Interlocked.Increment(ref _skippedOffsetsStoreAttempts) <= _failuresCount)
                 return Task.FromException(new InvalidOperationException("Store failed."));
@@ -1840,11 +1843,14 @@ public class OffsetStoreInMemoryTests : KafkaTests
 
         public IReadOnlyCollection<KafkaOffset> GetStoredOffsets(string groupId) => _innerStore.GetStoredOffsets(groupId);
 
-        public Task StoreOffsetsAsync(string groupId, IEnumerable<KafkaOffset> offsets, ISilverbackContext? context = null)
+        public Task StoreOffsetsAsync(string groupId, IReadOnlyCollection<KafkaOffsetUpdate> offsets, ISilverbackContext? context = null)
         {
-            List<KafkaOffset> offsetsList = [.. offsets];
-            offsetsList.ForEach(offset => StoredOffsets.Add(offset.Offset.Value));
-            return _innerStore.StoreOffsetsAsync(groupId, offsetsList, context);
+            foreach (KafkaOffsetUpdate update in offsets)
+            {
+                StoredOffsets.Add(update.Offset.Offset.Value);
+            }
+
+            return _innerStore.StoreOffsetsAsync(groupId, offsets, context);
         }
     }
 

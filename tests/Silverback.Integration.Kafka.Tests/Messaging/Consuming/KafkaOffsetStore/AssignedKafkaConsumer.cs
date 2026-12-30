@@ -105,7 +105,7 @@ internal sealed class AssignedKafkaConsumer : IAsyncDisposable
             offsetStoreFactory,
             ServiceProviderHelper.GetSubstitute(),
             Substitute.For<ISilverbackLogger<KafkaConsumer>>());
-        Consumer.ResetAssignment(assignment);
+        Consumer.ResetAssignment([.. assignment.Select(topicPartition => new TopicPartitionOffset(topicPartition, Offset.Unset))]);
     }
 
     public KafkaConsumer Consumer { get; }

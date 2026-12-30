@@ -21,7 +21,7 @@ public class SqliteKafkaOffsetStore : IKafkaOffsetStore
 
     private readonly string _getQuerySql;
 
-    private readonly string _insertOrReplaceQuerySql;
+    private readonly string _upsertSql;
 
     /// <summary>
     ///     Initializes a new instance of the <see cref="SqliteKafkaOffsetStore" /> class.
@@ -36,14 +36,16 @@ public class SqliteKafkaOffsetStore : IKafkaOffsetStore
 
         _getQuerySql = $"SELECT Topic, Partition, Offset FROM {settings.TableName} WHERE GroupId = @GroupId";
 
-        _insertOrReplaceQuerySql = $"INSERT OR REPLACE INTO {settings.TableName} (GroupId, Topic, Partition, Offset) " +
-                                   "VALUES(@GroupId, @Topic, @Partition, @Offset)";
+        _upsertSql = $"INSERT INTO {settings.TableName} AS Stored (GroupId, Topic, Partition, Offset) " +
+                     "VALUES(@GroupId, @Topic, @Partition, @Offset) " +
+                     "ON CONFLICT (GroupId, Topic, Partition) DO UPDATE SET Offset = excluded.Offset " +
+                     "WHERE @Replace OR Stored.Offset < excluded.Offset";
     }
 
     /// <inheritdoc cref="IKafkaOffsetStore.GetStoredOffsets" />
     public IReadOnlyCollection<KafkaOffset> GetStoredOffsets(string groupId) =>
         _dataAccess.ExecuteQuery(
-            reader => new KafkaOffset(reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2)),
+            reader => new KafkaOffset(reader.GetString(0), reader.GetInt32(1), reader.GetInt64(2)),
             _getQuerySql,
             [
                 new SqliteParameter("@GroupId", SqliteType.Text)
@@ -54,10 +56,10 @@ public class SqliteKafkaOffsetStore : IKafkaOffsetStore
             _settings.DbCommandTimeout);
 
     /// <inheritdoc cref="IKafkaOffsetStore.StoreOffsetsAsync" />
-    public Task StoreOffsetsAsync(string groupId, IEnumerable<KafkaOffset> offsets, ISilverbackContext? context = null) =>
+    public Task StoreOffsetsAsync(string groupId, IReadOnlyCollection<KafkaOffsetUpdate> offsets, ISilverbackContext? context = null) =>
         _dataAccess.ExecuteNonQueryAsync(
             Check.NotNull(offsets),
-            _insertOrReplaceQuerySql,
+            _upsertSql,
             [
                 new SqliteParameter("@GroupId", SqliteType.Text)
                 {
@@ -65,13 +67,15 @@ public class SqliteKafkaOffsetStore : IKafkaOffsetStore
                 },
                 new SqliteParameter("@Topic", SqliteType.Text),
                 new SqliteParameter("@Partition", SqliteType.Integer),
-                new SqliteParameter("@Offset", SqliteType.Integer)
+                new SqliteParameter("@Offset", SqliteType.Integer),
+                new SqliteParameter("@Replace", SqliteType.Integer)
             ],
-            (offset, parameters) =>
+            (update, parameters) =>
             {
-                parameters[1].Value = offset.TopicPartition.Topic;
-                parameters[2].Value = offset.TopicPartition.Partition.Value;
-                parameters[3].Value = offset.Offset.Value;
+                parameters[1].Value = update.Offset.TopicPartition.Topic;
+                parameters[2].Value = update.Offset.TopicPartition.Partition.Value;
+                parameters[3].Value = update.Offset.Offset.Value;
+                parameters[4].Value = update.Replace;
             },
             _settings.DbCommandTimeout,
             context);

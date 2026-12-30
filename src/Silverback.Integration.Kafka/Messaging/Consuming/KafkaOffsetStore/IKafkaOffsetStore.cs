@@ -26,6 +26,17 @@ public interface IKafkaOffsetStore
     /// <summary>
     ///     Stores the specified offsets.
     /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///         An offset that isn't greater than the stored one must be ignored, unless <see cref="KafkaOffsetUpdate.Replace" /> is set:
+    ///         the comparison and the update must be a single operation, since the method can be called concurrently for the same partition.
+    ///         Storing the same offset again must succeed.
+    ///     </para>
+    ///     <para>
+    ///         Either all the offsets are stored or none of them. If the context has an enlisted storage transaction, the offsets must be
+    ///         stored in it, and the transaction must be rolled back if the method fails.
+    ///     </para>
+    /// </remarks>
     /// <param name="groupId">
     ///     The consumer group id.
     /// </param>
@@ -33,10 +44,11 @@ public interface IKafkaOffsetStore
     ///     The offsets.
     /// </param>
     /// <param name="context">
-    ///     The <see cref="ISilverbackContext" />.
+    ///     The <see cref="ISilverbackContext" />, whose enlisted storage transaction (if any) must be used, or <c>null</c> to store the
+    ///     offsets outside any enlisted transaction.
     /// </param>
     /// <returns>
     ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
-    Task StoreOffsetsAsync(string groupId, IEnumerable<KafkaOffset> offsets, ISilverbackContext? context = null);
+    Task StoreOffsetsAsync(string groupId, IReadOnlyCollection<KafkaOffsetUpdate> offsets, ISilverbackContext? context = null);
 }

@@ -254,7 +254,7 @@ public class ConsumeLoopHandlerTests
             await fixture.RestartConsumerAsync();
 
             // It would be read before the first poll of the new loop
-            fixture.Consumer.ResetAssignment([new TopicPartition("topic", 0)]);
+            fixture.Consumer.ResetAssignment([new TopicPartitionOffset("topic", 0, Offset.Unset)]);
 
             // The state of an accepted stop request that isn't carried out yet
             fixture.Consumer.CancelProcessingTokenForTest();

@@ -47,7 +47,7 @@ public partial class KafkaConsumerTests
         incarnation.IsPartitionTakenAway.ShouldBeTrue();
         incarnation.Dead.IsCompleted.ShouldBeFalse();
         harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
-        harness.Consumer.GetStorableOffsets(harness.Contexts.Single(), true).ShouldBeEmpty();
+        GetStorableOffsets(harness.Consumer, harness.Contexts.Single(), true).ShouldBeEmpty();
 
         gate.Release.TrySetResult(true);
         await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1 && harness.Channels.GetRegisteredChannels().Count == 0);
@@ -331,7 +331,7 @@ public partial class KafkaConsumerTests
 
         await LoseAsync(harness, 0);
 
-        harness.Consumer.GetStorableOffsets(context, true).ShouldBe([harness.Handled.Single()]);
+        GetStorableOffsets(harness.Consumer, context, true).ShouldBe([harness.Handled.Single()]);
         harness.Consumer.GetTransactionOffsets(context).GroupMetadata.ShouldBeSameAs(metadata);
 
         gate.Release.TrySetResult(true);
@@ -555,7 +555,7 @@ public partial class KafkaConsumerTests
             return null;
         });
         await LifecycleHarness.WaitUntilAsync(() => harness.Consumer.StatusInfo.Status == ConsumerStatus.Started);
-        KafkaOffset[] storableOffsets = [.. harness.Consumer.GetStorableOffsets(harness.Contexts.Single(), true)];
+        KafkaOffset[] storableOffsets = [.. GetStorableOffsets(harness.Consumer, harness.Contexts.Single(), true)];
         gate.Release.TrySetResult(true);
         await revocation;
 
@@ -676,9 +676,9 @@ public partial class KafkaConsumerTests
 
         await LoseAsync(harness, 0);
 
-        harness.Consumer.GetStorableOffsets(retainedContext, true).ShouldBe([retainedOffset]);
+        GetStorableOffsets(harness.Consumer, retainedContext, true).ShouldBe([retainedOffset]);
         harness.Consumer.GetTransactionOffsets(retainedContext).Offsets.ShouldBe([ToOffset(1, 1)]);
-        harness.Consumer.GetStorableOffsets(lostContext, true).ShouldBeEmpty();
+        GetStorableOffsets(harness.Consumer, lostContext, true).ShouldBeEmpty();
         Should.Throw<InvalidOperationException>(() => harness.Consumer.GetTransactionOffsets(lostContext))
             .Message.ShouldContain("topic [[0]]");
         release.TrySetResult(true);

@@ -68,9 +68,9 @@ public class KafkaOffsetStoreScopeTests
 
         public IReadOnlyCollection<KafkaOffset> GetStoredOffsets(string groupId) => _offsets[groupId];
 
-        public Task StoreOffsetsAsync(string groupId, IEnumerable<KafkaOffset> offsets, ISilverbackContext? context = null)
+        public Task StoreOffsetsAsync(string groupId, IReadOnlyCollection<KafkaOffsetUpdate> offsets, ISilverbackContext? context = null)
         {
-            _offsets[groupId] = [.. offsets];
+            _offsets[groupId] = [.. offsets.Select(update => update.Offset)];
             return Task.CompletedTask;
         }
     }

@@ -83,9 +83,9 @@ public class StoredOffsetLoaderTests
             .StoreOffsetsAsync(
                 "test-group",
                 [
-                    new KafkaOffset("test-topic", 1, -1),
-                    new KafkaOffset("test-topic", 2, -1),
-                    new KafkaOffset("test-topic", 42, storedOffset)
+                    new KafkaOffsetUpdate(new KafkaOffset("test-topic", 1, -1), false),
+                    new KafkaOffsetUpdate(new KafkaOffset("test-topic", 2, -1), false),
+                    new KafkaOffsetUpdate(new KafkaOffset("test-topic", 42, storedOffset), false)
                 ]);
 
         StoredOffsetsLoader loader = new(_storeFactory, _consumerConfiguration, _serviceProvider);
@@ -104,9 +104,9 @@ public class StoredOffsetLoaderTests
             .StoreOffsetsAsync(
                 "test-group",
                 [
-                    new KafkaOffset("test-topic", 1, -1),
-                    new KafkaOffset("test-topic", 2, -1),
-                    new KafkaOffset("test-topic", 42, 5)
+                    new KafkaOffsetUpdate(new KafkaOffset("test-topic", 1, -1), false),
+                    new KafkaOffsetUpdate(new KafkaOffset("test-topic", 2, -1), false),
+                    new KafkaOffsetUpdate(new KafkaOffset("test-topic", 42, 5), false)
                 ]);
 
         StoredOffsetsLoader loader = new(_storeFactory, _consumerConfiguration, _serviceProvider);

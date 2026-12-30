@@ -18,7 +18,7 @@ using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Consuming.KafkaOffsetStore;
 
-public class KafkaOffsetStoreScopeTests
+public partial class KafkaOffsetStoreScopeTests
 {
     [Fact]
     public async Task StoreOffsetAsync_ShouldForwardSequenceOffsetsToStore()
@@ -40,11 +40,11 @@ public class KafkaOffsetStoreScopeTests
 
         await offsetStore.Received(1).StoreOffsetsAsync(
             Arg.Any<string>(),
-            Arg.Is<IEnumerable<KafkaOffset>>(enumerable => enumerable.SequenceEqual(
+            Arg.Is<IReadOnlyCollection<KafkaOffsetUpdate>>(enumerable => enumerable.SequenceEqual(
                 new[]
                 {
-                    new KafkaOffset("topic1", 2, 3),
-                    new KafkaOffset("topic2", 3, 4)
+                    new KafkaOffsetUpdate(new KafkaOffset("topic1", 2, 3), false),
+                    new KafkaOffsetUpdate(new KafkaOffset("topic2", 3, 4), false)
                 })),
             silverbackContext);
     }
@@ -65,10 +65,10 @@ public class KafkaOffsetStoreScopeTests
 
         await offsetStore.Received(1).StoreOffsetsAsync(
             Arg.Any<string>(),
-            Arg.Is<IEnumerable<KafkaOffset>>(enumerable => enumerable.SequenceEqual(
+            Arg.Is<IReadOnlyCollection<KafkaOffsetUpdate>>(enumerable => enumerable.SequenceEqual(
                 new[]
                 {
-                    new KafkaOffset("topic1", 4, 2)
+                    new KafkaOffsetUpdate(new KafkaOffset("topic1", 4, 2), false)
                 })),
             silverbackContext);
     }
@@ -103,7 +103,7 @@ public class KafkaOffsetStoreScopeTests
 
         await offsetStore.DidNotReceive().StoreOffsetsAsync(
             Arg.Any<string>(),
-            Arg.Any<IEnumerable<KafkaOffset>>(),
+            Arg.Any<IReadOnlyCollection<KafkaOffsetUpdate>>(),
             silverbackContext);
     }
 
@@ -136,10 +136,10 @@ public class KafkaOffsetStoreScopeTests
 
         await offsetStore.Received(1).StoreOffsetsAsync(
             Arg.Any<string>(),
-            Arg.Is<IEnumerable<KafkaOffset>>(enumerable => enumerable.SequenceEqual(
+            Arg.Is<IReadOnlyCollection<KafkaOffsetUpdate>>(enumerable => enumerable.SequenceEqual(
                 new[]
                 {
-                    new KafkaOffset("topic1", 1, 6)
+                    new KafkaOffsetUpdate(new KafkaOffset("topic1", 1, 6), false)
                 })),
             silverbackContext);
     }
@@ -173,10 +173,10 @@ public class KafkaOffsetStoreScopeTests
 
         await offsetStore.Received(1).StoreOffsetsAsync(
             Arg.Any<string>(),
-            Arg.Is<IEnumerable<KafkaOffset>>(enumerable => enumerable.SequenceEqual(
+            Arg.Is<IReadOnlyCollection<KafkaOffsetUpdate>>(enumerable => enumerable.SequenceEqual(
                 new[]
                 {
-                    new KafkaOffset("topic1", 1, 2)
+                    new KafkaOffsetUpdate(new KafkaOffset("topic1", 1, 2), false)
                 })),
             silverbackContext);
     }
@@ -214,10 +214,10 @@ public class KafkaOffsetStoreScopeTests
 
         await offsetStore.Received(1).StoreOffsetsAsync(
             expectedGroupId,
-            Arg.Is<IEnumerable<KafkaOffset>>(enumerable => enumerable.SequenceEqual(
+            Arg.Is<IReadOnlyCollection<KafkaOffsetUpdate>>(enumerable => enumerable.SequenceEqual(
                 new[]
                 {
-                    new KafkaOffset("topic1", 1, 5)
+                    new KafkaOffsetUpdate(new KafkaOffset("topic1", 1, 5), false)
                 })),
             silverbackContext);
     }
@@ -238,7 +238,7 @@ public class KafkaOffsetStoreScopeTests
 
         await offsetStore.DidNotReceive().StoreOffsetsAsync(
             Arg.Any<string>(),
-            Arg.Any<IEnumerable<KafkaOffset>>(),
+            Arg.Any<IReadOnlyCollection<KafkaOffsetUpdate>>(),
             Arg.Any<ISilverbackContext?>());
     }
 
@@ -317,11 +317,11 @@ public class KafkaOffsetStoreScopeTests
 
         await offsetStore.Received(1).StoreOffsetsAsync(
             "",
-            Arg.Is<IEnumerable<KafkaOffset>>(enumerable => enumerable.SequenceEqual(
+            Arg.Is<IReadOnlyCollection<KafkaOffsetUpdate>>(enumerable => enumerable.SequenceEqual(
                 new[]
                 {
-                    new KafkaOffset("topic1", 2, 3),
-                    new KafkaOffset("topic2", 3, 4)
+                    new KafkaOffsetUpdate(new KafkaOffset("topic1", 2, 3), false),
+                    new KafkaOffsetUpdate(new KafkaOffset("topic2", 3, 4), false)
                 })),
             Arg.Is<ISilverbackContext?>(storeContext => storeContext == null));
     }
@@ -342,11 +342,13 @@ public class KafkaOffsetStoreScopeTests
         {
             _ = offsetStore.StoreOffsetsAsync(
                 Arg.Any<string>(),
-                Arg.Is<IEnumerable<KafkaOffset>>(enumerable => enumerable.SequenceEqual(new[] { new KafkaOffset("topic1", 2, 3) })),
+                Arg.Is<IReadOnlyCollection<KafkaOffsetUpdate>>(enumerable =>
+                    enumerable.SequenceEqual(new[] { new KafkaOffsetUpdate(new KafkaOffset("topic1", 2, 3), false) })),
                 silverbackContext);
             _ = offsetStore.StoreOffsetsAsync(
                 Arg.Any<string>(),
-                Arg.Is<IEnumerable<KafkaOffset>>(enumerable => enumerable.SequenceEqual(new[] { new KafkaOffset("topic1", 2, 3) })),
+                Arg.Is<IReadOnlyCollection<KafkaOffsetUpdate>>(enumerable =>
+                    enumerable.SequenceEqual(new[] { new KafkaOffsetUpdate(new KafkaOffset("topic1", 2, 3), false) })),
                 Arg.Is<ISilverbackContext?>(storeContext => storeContext == null));
         });
     }
@@ -379,7 +381,8 @@ public class KafkaOffsetStoreScopeTests
 
         await offsetStore.Received(1).StoreOffsetsAsync(
             "group1",
-            Arg.Is<IEnumerable<KafkaOffset>>(enumerable => enumerable.SequenceEqual(new[] { new KafkaOffset("topic1", 2, 4) })),
+            Arg.Is<IReadOnlyCollection<KafkaOffsetUpdate>>(enumerable =>
+                enumerable.SequenceEqual(new[] { new KafkaOffsetUpdate(new KafkaOffset("topic1", 2, 4), false) })),
             Arg.Is<ISilverbackContext?>(storeContext => storeContext == null));
     }
 
@@ -400,7 +403,7 @@ public class KafkaOffsetStoreScopeTests
         storeTask.IsCompletedSuccessfully.ShouldBeTrue();
         await offsetStore.DidNotReceive().StoreOffsetsAsync(
             Arg.Any<string>(),
-            Arg.Any<IEnumerable<KafkaOffset>>(),
+            Arg.Any<IReadOnlyCollection<KafkaOffsetUpdate>>(),
             Arg.Any<ISilverbackContext?>());
     }
 }

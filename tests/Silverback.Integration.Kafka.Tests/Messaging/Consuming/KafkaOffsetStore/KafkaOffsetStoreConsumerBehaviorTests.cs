@@ -130,7 +130,7 @@ public class KafkaOffsetStoreConsumerBehaviorTests
         _offsetStoreFactory.Received(1).GetStore(_offsetStoreSettings, _serviceProvider);
         await _offsetStore.DidNotReceive().StoreOffsetsAsync(
             Arg.Any<string>(),
-            Arg.Any<IEnumerable<KafkaOffset>>(),
+            Arg.Any<IReadOnlyCollection<KafkaOffsetUpdate>>(),
             Arg.Any<ISilverbackContext?>());
     }
 
@@ -146,7 +146,7 @@ public class KafkaOffsetStoreConsumerBehaviorTests
 
         await _offsetStore.Received(1).StoreOffsetsAsync(
             "group1",
-            Arg.Is<IEnumerable<KafkaOffset>>(offsets => offsets.SequenceEqual(new[] { ConsumedOffset })),
+            Arg.Is<IReadOnlyCollection<KafkaOffsetUpdate>>(offsets => offsets.SequenceEqual(new[] { new KafkaOffsetUpdate(ConsumedOffset, false) })),
             _serviceProvider.GetRequiredService<SilverbackContext>());
     }
 
@@ -175,7 +175,7 @@ public class KafkaOffsetStoreConsumerBehaviorTests
         await _transactionManager.Committing.InvokeAsync(context);
 
         _offsetStore.ReceivedCalls().Where(call => call.GetMethodInfo().Name == nameof(IKafkaOffsetStore.StoreOffsetsAsync))
-            .Select(call => ((IEnumerable<KafkaOffset>)call.GetArguments()[1]!).Single().Offset.Value)
+            .Select(call => ((IEnumerable<KafkaOffsetUpdate>)call.GetArguments()[1]!).Single().Offset.Offset.Value)
             .ShouldBe([isStoredBySubscriber ? 42 : 43]);
     }
 
@@ -191,7 +191,7 @@ public class KafkaOffsetStoreConsumerBehaviorTests
 
         await _offsetStore.Received(1).StoreOffsetsAsync(
             "group1",
-            Arg.Is<IEnumerable<KafkaOffset>>(offsets => offsets.SequenceEqual(new[] { ConsumedOffset })),
+            Arg.Is<IReadOnlyCollection<KafkaOffsetUpdate>>(offsets => offsets.SequenceEqual(new[] { new KafkaOffsetUpdate(ConsumedOffset, false) })),
             Arg.Is<ISilverbackContext?>(storeContext => storeContext == null));
         _loggerSubstitute.DidNotReceive(LogLevel.Error, typeof(InvalidOperationException));
     }
@@ -199,7 +199,7 @@ public class KafkaOffsetStoreConsumerBehaviorTests
     [Fact]
     public async Task HandleAsync_ShouldRetryStoringSkippedOffsets_WhenStoreFailsOnce()
     {
-        _offsetStore.StoreOffsetsAsync(Arg.Any<string>(), Arg.Any<IEnumerable<KafkaOffset>>(), Arg.Any<ISilverbackContext?>())
+        _offsetStore.StoreOffsetsAsync(Arg.Any<string>(), Arg.Any<IReadOnlyCollection<KafkaOffsetUpdate>>(), Arg.Any<ISilverbackContext?>())
             .Returns(Task.FromException(new InvalidOperationException("Store failed.")), Task.CompletedTask);
         await using AssignedKafkaConsumer kafkaConsumer = CreateConsumerWithOffsetStore();
         await kafkaConsumer.StartAsync();
@@ -210,7 +210,7 @@ public class KafkaOffsetStoreConsumerBehaviorTests
 
         await _offsetStore.Received(2).StoreOffsetsAsync(
             "group1",
-            Arg.Is<IEnumerable<KafkaOffset>>(offsets => offsets.SequenceEqual(new[] { ConsumedOffset })),
+            Arg.Is<IReadOnlyCollection<KafkaOffsetUpdate>>(offsets => offsets.SequenceEqual(new[] { new KafkaOffsetUpdate(ConsumedOffset, false) })),
             Arg.Is<ISilverbackContext?>(storeContext => storeContext == null));
         _loggerSubstitute.DidNotReceive(LogLevel.Error, typeof(InvalidOperationException));
     }
@@ -218,7 +218,7 @@ public class KafkaOffsetStoreConsumerBehaviorTests
     [Fact]
     public async Task HandleAsync_ShouldLogErrorAndNotThrow_WhenStoringSkippedOffsetsFailsTwice()
     {
-        _offsetStore.StoreOffsetsAsync(Arg.Any<string>(), Arg.Any<IEnumerable<KafkaOffset>>(), Arg.Any<ISilverbackContext?>())
+        _offsetStore.StoreOffsetsAsync(Arg.Any<string>(), Arg.Any<IReadOnlyCollection<KafkaOffsetUpdate>>(), Arg.Any<ISilverbackContext?>())
             .ThrowsAsync(new InvalidOperationException("Store failed."));
         await using AssignedKafkaConsumer kafkaConsumer = CreateConsumerWithOffsetStore();
         await kafkaConsumer.StartAsync();
@@ -229,7 +229,7 @@ public class KafkaOffsetStoreConsumerBehaviorTests
 
         await _offsetStore.Received(2).StoreOffsetsAsync(
             "group1",
-            Arg.Is<IEnumerable<KafkaOffset>>(offsets => offsets.SequenceEqual(new[] { ConsumedOffset })),
+            Arg.Is<IReadOnlyCollection<KafkaOffsetUpdate>>(offsets => offsets.SequenceEqual(new[] { new KafkaOffsetUpdate(ConsumedOffset, false) })),
             Arg.Is<ISilverbackContext?>(storeContext => storeContext == null));
         const string expectedMessage =
             "Error occurred storing the offsets of the skipped messages to the client side offset store; the messages might be consumed " +

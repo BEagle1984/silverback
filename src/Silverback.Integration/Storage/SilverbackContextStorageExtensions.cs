@@ -26,8 +26,15 @@ public static class SilverbackContextStorageExtensions
     /// <exception cref="InvalidOperationException">
     ///     A different transaction is already enlisted.
     /// </exception>
-    public static void EnlistTransaction(this ISilverbackContext context, IStorageTransaction transaction) =>
-        Check.NotNull(context).AddObject(StorageTransactionObjectTypeId, transaction);
+    public static void EnlistTransaction(this ISilverbackContext context, IStorageTransaction transaction)
+    {
+        Check.NotNull(context);
+
+        // First, since the transaction must not stay enlisted if it can't be read
+        EnlistedDbTransaction.Track(transaction);
+
+        context.AddObject(StorageTransactionObjectTypeId, transaction);
+    }
 
     /// <summary>
     ///     Gets the current storage transaction.
