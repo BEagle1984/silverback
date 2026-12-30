@@ -77,3 +77,4 @@ With these steps, Silverback is now set up and ready to use! Continue with:
 - <xref:broker> – configuring the broker clients and endpoints.
 - <xref:producing> and <xref:consuming> – producing and consuming messages in depth.
 - <xref:samples> – runnable examples.
+- <xref:ai-agents> – helping your AI coding agent to use Silverback effectively.

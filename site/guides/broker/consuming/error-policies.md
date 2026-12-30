@@ -166,6 +166,9 @@ services.AddSilverback()
 ```
 ***
 
+> [!Important]
+> The messages are routed by type. If the application also publishes `MyMessage`, configure the dead letter endpoint with another type that is never published (e.g. `Produce<DeadLetter>`), otherwise all published messages are produced to the dead letter topic too.
+
 > [!Note]
 > If the moved message was successfully deserialized, the deserialized message is serialized again by the destination producer. Otherwise (for example, if the deserialization failed), the raw message is moved as-is. The original headers are preserved.
 
@@ -359,7 +362,7 @@ When the consumed messages are part of a sequence (a batch, a chunked message, e
 - **Batch processing** (<xref:batch-processing>): if the subscriber throws, the whole batch is rolled back. `Retry` processes the whole batch again, and `Skip` skips all the messages in the batch.
 - **Commit failures**: if committing a sequence fails, the error policy is applied as for a single message (see [Commit Failures](#commit-failures)), also when the subscriber stopped enumerating the sequence early (e.g., leaving the batch with a `break`): `Retry` processes the sequence again, `Skip` skips it and `Stop` rolls it back and stops the consumer. If the commit failed after the consumer was committed, the sequence can't be rolled back anymore: as for a single message, the error policies aren't applied and the consumer is stopped, whatever policy is configured, invoking only the <xref:Silverback.Messaging.Consuming.ErrorHandling.IStopConsumerErrorPolicyCallback> callbacks, and the committed sequence isn't processed again when the consumer is restarted.
 - **Chunking** (<xref:consuming-chunking>): all chunks belonging to the same message are retried or skipped together. With MQTT, the chunks rejected by a client with batch processing are instead handled one by one, since chunking can't be combined with batch processing.
-- **MoveTo** can't move a sequence: the policy logs a warning and is skipped, falling back to the next policy in the chain (or stopping the consumer, if there is none). Don't rely on `MoveTo` with batch processing or chunked messages; use `Skip` with a [callback](#callbacks) instead.
+- **MoveTo** can't move a sequence: the policy logs a warning and is skipped, falling back to the next policy in the chain (or stopping the consumer, if there is none). Don't rely on `MoveTo` with batch processing or chunked messages. With batch processing, the `Skip` [callback](#callbacks) receives only the first message of the batch: to keep all failed messages, stop the consumer or handle the exception in the subscriber.
 
 > [!Warning]
 > Error policies aren't supported when streaming is enabled via `AllowStreaming()` (see [Streaming](xref:batch-processing#streaming)). Silverback rejects any policy other than the default stop policy in that case.

@@ -178,7 +178,7 @@ public partial class KafkaConsumerConfigurationBuilder
     }
 
     /// <summary>
-    ///     Automatically and periodically commit offsets in the background.
+    ///     Automatically and periodically commit offsets in the background. This is the default.
     /// </summary>
     /// <remarks>
     ///     Enabling automatic offsets commit will clear the <see cref="KafkaConsumerConfiguration.CommitOffsetEach" /> setting

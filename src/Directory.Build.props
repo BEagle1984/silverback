@@ -26,4 +26,9 @@
     <None Include="..\..\graphics\icon.png" Pack="true" PackagePath=""/>
     <None Include="..\README.nuget.md" Pack="true" PackagePath="README.md"/>
   </ItemGroup>
+  <!-- The agent skill is only in the broker packages: the installers skip a skill shipped by several referenced packages, and an application
+       references one broker package directly, but possibly also Silverback.Core or a storage package -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Silverback.Integration.Kafka' Or '$(MSBuildProjectName)' == 'Silverback.Integration.MQTT'">
+    <None Include="..\..\skills\**\*" Pack="true" PackagePath="skills\%(RecursiveDir)%(Filename)%(Extension)"/>
+  </ItemGroup>
 </Project>

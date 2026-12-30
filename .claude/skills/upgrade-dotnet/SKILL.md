@@ -1,6 +1,8 @@
 ---
 name: upgrade-dotnet
-description: Move Silverback to a new .NET LTS (for example from .NET 10 to .NET 12): retarget the projects, bump the SDK and the runtime-aligned packages, lift the Renovate holds and update the CI, the Docker images and the docs in one change. Use when asked to upgrade, jump or move to a new .NET version or runtime.
+description: "Move Silverback to a new .NET LTS (for example from .NET 10 to .NET 12): retarget the projects, bump the SDK and the runtime-aligned packages, lift the Renovate holds and update the CI, the Docker images and the docs in one change. Use when asked to upgrade, jump or move to a new .NET version or runtime."
+metadata:
+  internal: "true"
 ---
 
 # Upgrade to a new .NET LTS

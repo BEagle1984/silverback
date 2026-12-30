@@ -3,17 +3,25 @@
 
 using System;
 using System.Collections.Generic;
+using Silverback.Messaging.Publishing;
 
 namespace Silverback.Messaging.Broker;
 
 /// <summary>
 ///     Returns an <see cref="IProducer" /> that can be used to produce messages against the message broker.
 /// </summary>
+/// <remarks>
+///     Use the <see cref="IPublisher" /> to publish messages from the application code (see the remarks of <see cref="IProducer" />).
+/// </remarks>
 public interface IProducerCollection : IReadOnlyCollection<IProducer>
 {
     /// <summary>
     ///     Gets a producer for the specified endpoint.
     /// </summary>
+    /// <remarks>
+    ///     To publish messages from the application code use the <see cref="IPublisher" /> instead, with <c>WrapAndPublishBatchAsync</c> for many
+    ///     messages: producing directly bypasses the outbox and the in-process subscribers.
+    /// </remarks>
     /// <param name="endpointName">
     ///     The endpoint name. It could be either the topic/queue name or the friendly name.
     /// </param>

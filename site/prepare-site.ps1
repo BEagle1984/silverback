@@ -130,6 +130,63 @@ function Update-Sitemap {
     Write-Host "Removed the 404.html entry and set the home page entry to the site root."
 }
 
+function Get-TocPages {
+    param([object[]] $Items)
+
+    foreach ($item in $Items) {
+        if ($item.PSObject.Properties["href"]) {
+            $item.href
+        }
+
+        if ($item.PSObject.Properties["items"]) {
+            Get-TocPages $item.items
+        }
+    }
+}
+
+function Add-LlmsIndex {
+    param([string] $Path)
+
+    # Index of the pages for the AI agents (https://llmstxt.org), built from the navigation to include every guide and sample and keep their order
+    $sections = [ordered] @{ Guides = "guides"; Samples = "samples"; Optional = "changelog" }
+    $titleRegex = [regex] '<title>(.+?) \| Silverback</title>'
+    $descriptionRegex = [regex] '<meta name="description" content="([^"]+)">'
+
+    $lines = [Collections.Generic.List[string]]::new()
+    $lines.Add("# Silverback")
+    $lines.Add("")
+    $lines.Add("> Message bus and broker integration library for .NET, with first-class support for Apache Kafka and MQTT.")
+    $lines.Add("")
+    $lines.Add("These pages document the current version. The pages under https://silverback-messaging.net/v4/ document Silverback 4, which has a different configuration API.")
+    $pagesCount = 0
+
+    foreach ($section in $sections.GetEnumerator()) {
+        $lines.Add("")
+        $lines.Add("## $($section.Key)")
+        $lines.Add("")
+
+        $sectionPath = Join-Path $Path $section.Value
+        $toc = [IO.File]::ReadAllText((Join-Path $sectionPath "toc.json")) | ConvertFrom-Json
+
+        foreach ($page in Get-TocPages $toc.items) {
+            $content = [IO.File]::ReadAllText((Join-Path $sectionPath $page))
+            $title = $titleRegex.Match($content)
+            $description = $descriptionRegex.Match($content)
+            if (-not $title.Success -or -not $description.Success) {
+                throw "The page '$($section.Value)/$page' has no title or no description."
+            }
+
+            $titleText = [Net.WebUtility]::HtmlDecode($title.Groups[1].Value)
+            $descriptionText = [Net.WebUtility]::HtmlDecode($description.Groups[1].Value)
+            $lines.Add("- [$titleText](https://silverback-messaging.net/$($section.Value)/$page): $descriptionText")
+            $pagesCount++
+        }
+    }
+
+    [IO.File]::WriteAllText((Join-Path $Path "llms.txt"), ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+    Write-Host "Listed $pagesCount pages in 'llms.txt'."
+}
+
 Write-Step "Checking the generated site"
 if (-not (Test-Path -LiteralPath $SitePath -PathType Container)) {
     throw "The generated site was not found at '$SitePath'. Run the documentation build first."
@@ -161,3 +218,6 @@ Add-AssetVersions $OutputPath
 
 Write-Step "Updating the sitemap"
 Update-Sitemap $OutputPath
+
+Write-Step "Generating llms.txt"
+Add-LlmsIndex $OutputPath

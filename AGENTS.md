@@ -78,6 +78,10 @@ dotnet test --solution Silverback.slnx
   `Diagnostics/*LoggerExtensions.cs` or `*TraceExtensions.cs`. The in-repo Roslyn generator
   `tools/Silverback.Tools.Generators.LogEvents` then generates the public `*LogEvents` properties and their docs from these declarations.
   Each package has its own event ID range: Core below 100, Integration 1000s, Kafka 2000s, MQTT 4000s, storage 6000s.
+- `skills/silverback` is the agent skill for the users of Silverback. It ships in the Kafka and MQTT packages and is installed from this
+  repository with `gh skill install`. The skills for working on Silverback itself stay in `.claude/skills`, with `internal: "true"` in the
+  `metadata` of their front matter, which hides them from the installers. A change to the public API, to a default or to the recommended
+  usage also updates the user skill (and the rules in `context7.json`), and the code in it must compile.
 - The user documentation is the DocFX site in `site/`: the guides in `site/guides` and the release notes in
   `site/changelog/<major>00.md`, for example `500.md` for 5.x. `docs/` holds the maintainer documentation (see `docs/README.md`).
 

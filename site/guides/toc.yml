@@ -2,6 +2,8 @@
   href: quickstart.md
 - name: Setting Up Silverback
   href: setup.md
+- name: Using AI Coding Agents
+  href: ai-agents.md
 - name: Using the Message Bus
   href: bus.md
 - name: Message Broker Integration

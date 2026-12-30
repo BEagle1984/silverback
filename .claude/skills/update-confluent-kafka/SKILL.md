@@ -1,6 +1,8 @@
 ---
 name: update-confluent-kafka
 description: Upgrade Confluent.Kafka and the Confluent.SchemaRegistry* packages to a new version, regenerate the Kafka and schema registry configuration proxies, document and expose new settings, and update the changelog. Use when asked to bump, update or upgrade Confluent.Kafka / the Kafka client library.
+metadata:
+  internal: "true"
 ---
 
 # Upgrade Confluent.Kafka

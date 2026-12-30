@@ -54,6 +54,18 @@ Once configured, publish messages via <xref:Silverback.Messaging.Publishing.IPub
 await _publisher.PublishAsync(new MyMessage { /* ... */ });
 ```
 
+### Choose the Method
+
+| Scenario | Method |
+| :-- | :-- |
+| Publish a message | `PublishAsync` |
+| Set headers, the Kafka key or other metadata of a single message | [`WrapAndPublishAsync`](#add-metadata-wrapandpublish) |
+| Publish many messages, or map a source (e.g. a database query) to messages | [`WrapAndPublishBatchAsync`](#publish-batches-wrapandpublishbatch) |
+| Store the messages in the same transaction as your database changes | Any of the above, with the [transactional outbox](xref:outbox) |
+
+> [!Important]
+> Use the <xref:Silverback.Messaging.Publishing.IPublisher> rather than the <xref:Silverback.Messaging.Broker.IProducer>, which is the lower level component writing to the broker. Producing directly via the <xref:Silverback.Messaging.Broker.IProducer> requires resolving the producer of each endpoint, and bypasses the outbox and the in-process subscribers (`EnableSubscribing`). It is meant for special cases, such as simulating another application in the tests (see <xref:testing>).
+
 ### Add Metadata (WrapAndPublish)
 
 Use `WrapAndPublishAsync` to attach headers and other metadata.
@@ -70,7 +82,7 @@ Alternatively to the extension methods you can use the <xref:Silverback.Messagin
 
 ### Publish Batches (WrapAndPublishBatch)
 
-Use `WrapAndPublishBatchAsync` to publish multiple messages efficiently.
+Use `WrapAndPublishBatchAsync` to publish multiple messages efficiently. The messages are sent without waiting for the broker to acknowledge each of them, and the method completes when they are all acknowledged. Awaiting `PublishAsync` in a loop waits for each acknowledgment instead, which is about a thousand times slower in our [benchmarks](xref:performance).
 
 ```csharp
 public Task PublishBatchAsync(IEnumerable<MyMessage> messages) =>
@@ -90,6 +102,35 @@ public Task PublishBatchAsync(IAsyncEnumerable<Order> orders) =>
         order => new OrderReceived { OrderNumber = order.Number },
         (envelope, order) => envelope.AddHeader("x-priority", order.Priority));
 ```
+
+For example, the rows of a database table can be streamed to Kafka without loading them all in memory:
+
+```csharp
+public Task ExportOrdersAsync(CancellationToken cancellationToken) =>
+    _publisher.WrapAndPublishBatchAsync(
+        _dbContext.Orders.AsNoTracking().AsAsyncEnumerable(),
+        order => new OrderExported(order.Id, order.Total),
+        cancellationToken);
+```
+
+The Kafka client buffers up to 100,000 unacknowledged messages by default (see `WithQueueBufferingMaxMessages`) and throws an exception (`Local: Queue full`) beyond that. Split the larger tables into chunks:
+
+```csharp
+IAsyncEnumerable<Order> orders = _dbContext.Orders.AsNoTracking().AsAsyncEnumerable();
+
+await foreach (Order[] chunk in orders.Chunk(10_000).WithCancellation(cancellationToken))
+{
+    await _publisher.WrapAndPublishBatchAsync(
+        chunk,
+        order => new OrderExported(order.Id, order.Total),
+        cancellationToken);
+}
+```
+
+> [!Note]
+> - Call `AsAsyncEnumerable` on the Entity Framework queries. An `IQueryable<T>` is otherwise handled as an `IEnumerable<T>`, and the query runs synchronously.
+> - If the messages are routed to multiple endpoints, pass a materialized collection (e.g. a list or an array), since a stream can be read only once.
+> - The batch isn't atomic: if a message can't be produced, the method throws, but the other messages might have been produced. Use the [transactional outbox](xref:outbox) or the [Kafka transactions](xref:kafka-transactions) if you need all or nothing.
 
 Alternatively to the extension methods you can use the <xref:Silverback.Messaging.Publishing.IIntegrationPublisher>. This interface declares the same `WrapAndPublishBatch` methods defined as extensions for the basic <xref:Silverback.Messaging.Publishing.IPublisher>, offering better testability (as you cannot mock extension methods).
 

@@ -134,7 +134,7 @@ public sealed partial record KafkaConsumerConfiguration : KafkaClientConfigurati
     public TimeSpan GetMetadataTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    ///     Gets the timeout to wait for the consumer to poll for new messages before initiating a new poll. The default is 500 milliseconds.
+    ///     Gets the timeout to wait for the consumer to poll for new messages before initiating a new poll. The default is 100 milliseconds.
     /// </summary>
     public TimeSpan PollingTimeout { get; init; } = TimeSpan.FromMilliseconds(100);
 

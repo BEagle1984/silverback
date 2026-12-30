@@ -1,6 +1,8 @@
 ---
 name: start-release
 description: Open a new Silverback release (for example 5.7.0) by bumping the version in Directory.Build.props and adding its chapter at the top of the release notes. Use when asked to start, open or begin a new release or version.
+metadata:
+  internal: "true"
 ---
 
 # Start a new release

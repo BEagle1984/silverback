@@ -1,6 +1,8 @@
 ---
 name: update-mqttnet
 description: Upgrade MQTTnet to a new version, regenerate the MQTT configuration proxies, document and expose new options, and update the changelog. Use when asked to bump, update or upgrade MQTTnet / the MQTT client library.
+metadata:
+  internal: "true"
 ---
 
 # Upgrade MQTTnet

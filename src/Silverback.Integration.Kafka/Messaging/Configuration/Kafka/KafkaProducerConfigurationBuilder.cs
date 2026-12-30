@@ -243,7 +243,7 @@ public partial class KafkaProducerConfigurationBuilder
     }
 
     /// <summary>
-    ///     Enable notification of delivery reports.
+    ///     Enable notification of delivery reports. This is the default.
     /// </summary>
     /// <returns>
     ///     The <see cref="KafkaProducerConfigurationBuilder" /> so that additional calls can be chained.

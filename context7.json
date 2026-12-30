@@ -1,0 +1,25 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "Silverback",
+  "description": "Message bus and broker integration library for .NET, with first-class support for Apache Kafka and MQTT.",
+  "folders": [
+    "site/guides",
+    "site/samples",
+    "skills"
+  ],
+  "excludeFolders": [
+    "site/v4",
+    "site/changelog",
+    "docs",
+    "tests",
+    "tools"
+  ],
+  "rules": [
+    "Publish messages with IPublisher (or IIntegrationPublisher, which can be mocked). IProducer bypasses the transactional outbox and isn't meant for application code.",
+    "Use WrapAndPublishBatchAsync to publish many messages or to map a source, such as a database query, to messages, instead of awaiting PublishAsync in a loop.",
+    "Handle the consumed messages in a subscriber class registered with AddScopedSubscriber or AddSingletonSubscriber, and the failures with OnError on the consumer endpoint.",
+    "Configure only the settings that differ from the defaults, which the XML documentation of the configuration classes states.",
+    "Silverback 5 is configured with AddKafkaClients and AddMqttClients. AddKafkaEndpoints, AddMqttEndpoints, AddInbound and AddOutbound belong to version 4.",
+    "Test the message flows with the in-memory brokers of Silverback.Integration.Kafka.Testing and Silverback.Integration.MQTT.Testing."
+  ]
+}

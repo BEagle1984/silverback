@@ -1,6 +1,8 @@
 ---
 name: docs-diagrams
 description: Create, change or regenerate the diagrams of the documentation site (site/images/diagrams/*.svg), such as the batch processing, chunking, encryption, outbox, routing, streaming, Kafka partitions and error policies diagrams. Use when asked to add, redesign or fix a docs diagram, or when a guide would benefit from one.
+metadata:
+  internal: "true"
 ---
 
 # Documentation Diagrams

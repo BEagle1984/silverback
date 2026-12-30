@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Messages;
+using Silverback.Messaging.Publishing;
 using Silverback.Messaging.Validation;
 
 namespace Silverback.Messaging.Broker;
@@ -15,6 +16,12 @@ namespace Silverback.Messaging.Broker;
 /// <summary>
 ///     Produces the messages to an endpoint.
 /// </summary>
+/// <remarks>
+///     This is the component the <see cref="IPublisher" /> uses to write to the message broker. Use the <see cref="IPublisher" /> to publish
+///     messages from the application code: it routes each message to the endpoints configured for its type and applies their settings. Producing
+///     directly bypasses the outbox (<c>StoreToOutbox</c>) and the in-process subscribers (<c>EnableSubscribing</c>). To produce many messages
+///     efficiently, use <c>WrapAndPublishBatchAsync</c> on the <see cref="IPublisher" /> or <see cref="IIntegrationPublisher" />.
+/// </remarks>
 public interface IProducer
 {
     /// <summary>
@@ -33,7 +40,7 @@ public interface IProducer
     ProducerEndpointConfiguration EndpointConfiguration { get; }
 
     /// <summary>
-    ///     Publishes the specified message.
+    ///     Produces the specified message.
     /// </summary>
     /// <param name="message">
     ///     The message.
@@ -54,7 +61,7 @@ public interface IProducer
     IBrokerMessageIdentifier? Produce(object? message, IReadOnlyCollection<MessageHeader>? headers = null);
 
     /// <summary>
-    ///     Publishes the specified message.
+    ///     Produces the specified message.
     /// </summary>
     /// <param name="envelope">
     ///     The envelope containing the message to be produced.
@@ -72,7 +79,7 @@ public interface IProducer
     IBrokerMessageIdentifier? Produce(IOutboundEnvelope envelope);
 
     /// <summary>
-    ///     Publishes the specified message.
+    ///     Produces the specified message.
     /// </summary>
     /// <remarks>
     ///     In this implementation the message is synchronously enqueued but produced asynchronously. The callbacks
@@ -101,7 +108,7 @@ public interface IProducer
         Action<Exception> onError);
 
     /// <summary>
-    ///     Publishes the specified message.
+    ///     Produces the specified message.
     /// </summary>
     /// <remarks>
     ///     In this implementation the message is synchronously enqueued but produced asynchronously. The callbacks
@@ -137,7 +144,7 @@ public interface IProducer
         TState state);
 
     /// <summary>
-    ///     Publishes the specified message.
+    ///     Produces the specified message.
     /// </summary>
     /// <remarks>
     ///     In this implementation the message is synchronously enqueued but produced asynchronously. The callbacks
@@ -162,7 +169,7 @@ public interface IProducer
         Action<Exception> onError);
 
     /// <summary>
-    ///     Publishes the specified message.
+    ///     Produces the specified message.
     /// </summary>
     /// <remarks>
     ///     In this implementation the message is synchronously enqueued but produced asynchronously. The callbacks
@@ -194,7 +201,7 @@ public interface IProducer
         TState state);
 
     /// <summary>
-    ///     Publishes the specified message as-is, without sending it through the behaviors pipeline.
+    ///     Produces the specified message as-is, without sending it through the behaviors pipeline.
     /// </summary>
     /// <param name="messageContent">
     ///     The message.
@@ -213,7 +220,7 @@ public interface IProducer
         IReadOnlyCollection<MessageHeader>? headers = null);
 
     /// <summary>
-    ///     Publishes the specified message as-is, without sending it through the behaviors pipeline.
+    ///     Produces the specified message as-is, without sending it through the behaviors pipeline.
     /// </summary>
     /// <param name="messageStream">
     ///     The message.
@@ -232,7 +239,7 @@ public interface IProducer
         IReadOnlyCollection<MessageHeader>? headers = null);
 
     /// <summary>
-    ///     Publishes the specified message as-is, without sending it through the behaviors pipeline.
+    ///     Produces the specified message as-is, without sending it through the behaviors pipeline.
     /// </summary>
     /// <remarks>
     ///     In this implementation the message is synchronously enqueued but produced asynchronously. The callbacks
@@ -257,7 +264,7 @@ public interface IProducer
         Action<Exception> onError);
 
     /// <summary>
-    ///     Publishes the specified message as-is, without sending it through the behaviors pipeline.
+    ///     Produces the specified message as-is, without sending it through the behaviors pipeline.
     /// </summary>
     /// <remarks>
     ///     In this implementation the message is synchronously enqueued but produced asynchronously. The callbacks
@@ -289,7 +296,7 @@ public interface IProducer
         TState state);
 
     /// <summary>
-    ///     Publishes the specified message as-is, without sending it through the behaviors pipeline.
+    ///     Produces the specified message as-is, without sending it through the behaviors pipeline.
     /// </summary>
     /// <remarks>
     ///     In this implementation the message is synchronously enqueued but produced asynchronously. The callbacks
@@ -314,7 +321,7 @@ public interface IProducer
         Action<Exception> onError);
 
     /// <summary>
-    ///     Publishes the specified message as-is, without sending it through the behaviors pipeline.
+    ///     Produces the specified message as-is, without sending it through the behaviors pipeline.
     /// </summary>
     /// <remarks>
     ///     In this implementation the message is synchronously enqueued but produced asynchronously. The callbacks
@@ -346,7 +353,7 @@ public interface IProducer
         TState state);
 
     /// <summary>
-    ///     Publishes the specified message.
+    ///     Produces the specified message.
     /// </summary>
     /// <param name="message">
     ///     The message.
@@ -374,7 +381,7 @@ public interface IProducer
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    ///     Publishes the specified message.
+    ///     Produces the specified message.
     /// </summary>
     /// <param name="envelope">
     ///     The envelope containing the message to be produced.
@@ -396,7 +403,7 @@ public interface IProducer
     ValueTask<IBrokerMessageIdentifier?> ProduceAsync(IOutboundEnvelope envelope, CancellationToken cancellationToken = default);
 
     /// <summary>
-    ///     Publishes the specified message as-is, without sending it through the behaviors pipeline.
+    ///     Produces the specified message as-is, without sending it through the behaviors pipeline.
     /// </summary>
     /// <param name="messageContent">
     ///     The message.
@@ -420,7 +427,7 @@ public interface IProducer
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    ///     Publishes the specified message as-is, without sending it through the behaviors pipeline.
+    ///     Produces the specified message as-is, without sending it through the behaviors pipeline.
     /// </summary>
     /// <param name="messageStream">
     ///     The message.

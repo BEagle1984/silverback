@@ -139,3 +139,4 @@ The log shows the orders being consumed, one per second. Stop the application wi
 - <xref:outbox> – produce reliably as part of your database transaction.
 - <xref:testing> – test your application with the in-memory brokers.
 - <xref:samples> – more complete examples.
+- <xref:ai-agents> – help your AI coding agent to use Silverback effectively.

@@ -108,6 +108,15 @@ Starting with v5, Silverback targets the **latest .NET LTS** (Long-Term Support)
 
 The v4 documentation is still available at [silverback-messaging.net/v4](https://silverback-messaging.net/v4/).
 
+## AI Coding Agents
+
+The [Silverback skill](https://silverback-messaging.net/guides/ai-agents.html) teaches GitHub Copilot, Codex, Claude Code and other AI coding
+agents how to use Silverback. It is included in the Kafka and MQTT packages, and can also be installed from this repository:
+
+```bash
+gh skill install BEagle1984/silverback silverback --agent github-copilot
+```
+
 ## Project Status
 
 ### Build Pipelines

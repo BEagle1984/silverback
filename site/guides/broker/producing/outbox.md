@@ -91,7 +91,7 @@ You most probably want the writing to the outbox to be part of the same transact
 ```csharp
 await using (IDbContextTransaction transaction = await dbContext.Database.BeginTransactionAsync())
 {
-    publisher.EnlistDbTransaction(transaction.GetDbTransaction());
+    await using IStorageTransaction storageTransaction = publisher.EnlistDbTransaction(transaction.GetDbTransaction());
 
     await publisher.PublishAsync(...);
     await publisher.PublishAsync(...);
@@ -101,7 +101,10 @@ await using (IDbContextTransaction transaction = await dbContext.Database.BeginT
 }
 ```
 
-The example above shows how to use Entity Framework, but the same applies to any other database access library. The important part is to enlist the transaction in the publisher before publishing the messages.
+The example above shows how to use Entity Framework, but the same applies to any other database access library. The important part is to enlist the transaction in the publisher before publishing the messages, and to dispose the returned <xref:Silverback.Storage.IStorageTransaction> at the end, to be able to enlist another transaction.
+
+> [!Important]
+> Enlist the transaction in the same method that publishes the messages, or in one of its callers. If it's enlisted in an asynchronous method that you await before publishing (e.g. the `BeginAsync` method of a unit of work), the messages might be written outside the transaction. Don't enlist or publish in parallel tasks either, since they might share the enlisted transaction.
 
 This step is required even if using the <xref:Silverback.Domain.EntityFrameworkDomainEventsPublisher`1> to automatically publish the domain events when saving the changes to the database.
 
