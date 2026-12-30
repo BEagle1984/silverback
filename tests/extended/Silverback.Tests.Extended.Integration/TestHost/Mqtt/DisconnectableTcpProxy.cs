@@ -22,10 +22,13 @@ public sealed class DisconnectableTcpProxy : IAsyncDisposable
 
     private readonly List<Task> _forwarding = [];
 
+    private readonly int _brokerPort;
+
     private readonly Task _accepting;
 
-    public DisconnectableTcpProxy()
+    public DisconnectableTcpProxy(int brokerPort)
     {
+        _brokerPort = brokerPort;
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         _accepting = AcceptConnectionsAsync();
@@ -77,7 +80,7 @@ public sealed class DisconnectableTcpProxy : IAsyncDisposable
 
             try
             {
-                await server.ConnectAsync(MqttFixture.BrokerHost, 1883, _stopping.Token);
+                await server.ConnectAsync(MqttFixture.BrokerHost, _brokerPort, _stopping.Token);
                 Task outbound = CopyAsync(client.GetStream(), server.GetStream());
                 Task inbound = CopyAsync(server.GetStream(), client.GetStream());
                 await Task.WhenAny(outbound, inbound);

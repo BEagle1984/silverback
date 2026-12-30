@@ -638,6 +638,8 @@ public partial class RawSequencerConsumerBehaviorTests
     {
         ISequence sequence = CreateSequence();
         sequence.IsComplete.Returns(true);
+        sequence.Length.Returns(1);
+        sequence.TotalLength.Returns(1);
         ISequenceReader customReader = Substitute.For<ISequenceReader>();
         customReader.HandlesRawMessages.Returns(true);
         customReader.CanHandleAsync(Arg.Any<ConsumerPipelineContext>()).Returns(true);

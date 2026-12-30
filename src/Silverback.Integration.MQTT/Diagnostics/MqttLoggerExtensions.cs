@@ -227,7 +227,8 @@ internal static partial class MqttLoggerExtensions
     private static partial void ConsumingMessage(ILogger logger, string brokerMessageId, string topic, string consumerName);
 
     /// <summary>
-    ///     Gets the <see cref="LogEvent" /> representing the log that is written when a message couldn't be acknowledged.
+    ///     Gets the <see cref="LogEvent" /> representing the log that is written when a message couldn't be acknowledged. The
+    ///     client reconnects.
     /// </summary>
     [LoggerMessage(
         4012,
@@ -254,7 +255,8 @@ internal static partial class MqttLoggerExtensions
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when a consumer with batch processing and QoS 1 or 2
     ///     is created. The messages are acknowledged when their batch is processed, and the broker stops delivering when too many
-    ///     messages are waiting for acknowledgment: the broker must allow at least the logged number of unacknowledged messages.
+    ///     messages are waiting for acknowledgment: the broker must allow at least the logged number of unacknowledged messages, plus the
+    ///     ones that aren't part of any batch (e.g. filtered) but were received after the first message of a pending batch.
     /// </summary>
     [LoggerMessage(
         4014,

@@ -10,12 +10,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using MQTTnet.Protocol;
+using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Mqtt.Mocks;
 using Silverback.Messaging.Configuration;
+using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
 using Silverback.Tests.Integration.E2E.TestHost;
@@ -330,9 +332,11 @@ public partial class BatchProcessingTests : MqttTests
     }
 
     [Fact]
-    public async Task Batch_ShouldAcknowledgeSkippedMessage_WhenBatchIsPending()
+    public async Task Batch_ShouldAcknowledgeSkippedMessageAfterBatch_WhenBatchIsPending()
     {
         TestingCollection<List<string?>> receivedBatches = [];
+        ISkipMessageErrorPolicyCallback callback = Substitute.For<ISkipMessageErrorPolicyCallback>();
+        callback.OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>()).Returns(Task.CompletedTask);
 
         await Host.ConfigureServicesAndRunAsync(services => services
             .AddLogging()
@@ -350,7 +354,8 @@ public partial class BatchProcessingTests : MqttTests
                         .WithAtLeastOnceQoS()
                         .EnableBatchProcessing(3, TimeSpan.FromMinutes(5))
                         .OnError(policy => policy.Skip()))))
-            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync));
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync)
+            .AddSingletonErrorPolicyCallback(callback));
 
         async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch)
         {
@@ -371,8 +376,10 @@ public partial class BatchProcessingTests : MqttTests
         // Not deserializable: skipped while the batch is pending
         await producer.RawProduceAsync("not json"u8.ToArray());
 
-        await AsyncTestingUtil.WaitAsync(() => DefaultClientSession.GetPendingMessagesCount() == 1);
-        DefaultClientSession.GetPendingMessagesCount().ShouldBe(1);
+        // Its acknowledgment is held back by the first message
+        await AsyncTestingUtil.WaitAsync(() => callback.ReceivedCalls().Any());
+        await callback.Received(1).OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>());
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(2);
 
         await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "2" });
         await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "3" });

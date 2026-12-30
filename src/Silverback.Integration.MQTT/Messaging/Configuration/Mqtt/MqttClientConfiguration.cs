@@ -75,7 +75,8 @@ public sealed partial record MqttClientConfiguration : IValidatableSettings
     public int BackpressureLimit { get; init; } = 2;
 
     /// <summary>
-    ///     Gets the maximum time to wait for the acknowledgment operation to complete. The default is 30 seconds.
+    ///     Gets the maximum time to wait for the acknowledgment operation to complete, after which the client reconnects. It must be greater
+    ///     than <see cref="TimeSpan.Zero" /> and can't exceed 49 days. The default is 30 seconds.
     /// </summary>
     public TimeSpan AcknowledgmentTimeout { get; init; } = TimeSpan.FromSeconds(30);
 

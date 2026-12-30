@@ -15,6 +15,10 @@ public interface IMqttClientConnectedCallback : IBrokerClientCallback
     /// <summary>
     ///     Called when the underlying <see cref="IMqttClient" /> connects to the broker.
     /// </summary>
+    /// <remarks>
+    ///     The client doesn't wait for the returned <see cref="Task" />. If the connection is lost in the meantime, the client connects again
+    ///     and the callback is called again only once it returned. It isn't called if the client is disconnected in the meantime.
+    /// </remarks>
     /// <param name="configuration">
     ///     The client configuration.
     /// </param>

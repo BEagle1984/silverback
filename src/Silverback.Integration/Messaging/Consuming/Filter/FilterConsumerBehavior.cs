@@ -49,7 +49,7 @@ public class FilterConsumerBehavior : IConsumerBehavior
 
         // Call the next behaviors also for the filtered message, which they skip (see PublisherConsumerBehavior and SequenceBase), so
         // that it's committed (or acknowledged) like a message that no subscriber handles. Returning here would count it as dropped
-        // (Kafka) and would skip the abort of the pending sequences.
+        // and would skip the abort of the pending sequences.
         await next(context, cancellationToken).ConfigureAwait(false);
     }
 

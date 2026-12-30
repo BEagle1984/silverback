@@ -34,6 +34,9 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
 
     private readonly ConcurrentDictionary<IBrokerMessageIdentifier, int> _failedAttemptsDictionary = new();
 
+    // Never disposed: the consumer can still be stopped while and after it's disposed (e.g. because the connection is lost), and disposing the
+    // semaphore wouldn't release who is waiting for it
+    [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "No wait handle is used, and a stop can still need it")]
     private readonly SemaphoreSlim _startStopSemaphore = new(1);
 
     // The lock of the client, which makes the start of the consumer atomic with the disconnect. Unlike the semaphore, it's never held while
@@ -517,8 +520,17 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
     protected virtual void Dispose(bool disposing)
     {
-        if (!disposing || _isDisposed)
+        if (!disposing)
             return;
+
+        // Set before stopping, for a start already waiting for the previous stop to be refused
+        lock (_stateLock)
+        {
+            if (_isDisposed)
+                return;
+
+            _isDisposed = true;
+        }
 
         // Waits even if called by the processing: the consumer must be stopped before being disposed
         StopCoreAsync(waitUntilStopped: false, processingToken: null, isRequestedByUser: true).SafeWait();
@@ -526,10 +538,6 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
 
         Client.Initialized.RemoveHandler(OnClientConnectedAsync);
         Client.Disconnecting.RemoveHandler(OnClientDisconnectingAsync);
-
-        _startStopSemaphore.Dispose();
-
-        _isDisposed = true;
     }
 
     /// <summary>
@@ -764,6 +772,8 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
         {
             if (IsStarted || isByConnection && _lifecycleState.IsKeptStopped)
                 return false;
+
+            Check.ThrowObjectDisposedIf(_isDisposed, this);
 
             if (Client.Status != ClientStatus.Initialized)
                 throw new InvalidOperationException("The underlying client is not connected.");

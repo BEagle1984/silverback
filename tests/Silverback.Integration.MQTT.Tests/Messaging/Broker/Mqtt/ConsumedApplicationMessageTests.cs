@@ -4,6 +4,7 @@
 using System.Threading.Tasks;
 using MQTTnet;
 using MQTTnet.Packets;
+using MQTTnet.Protocol;
 using NSubstitute;
 using Shouldly;
 using Silverback.Diagnostics;
@@ -14,8 +15,11 @@ namespace Silverback.Tests.Integration.Mqtt.Messaging.Broker.Mqtt;
 
 public class ConsumedApplicationMessageTests
 {
-    [Fact]
-    public void TryRecordAcknowledgment_ShouldReturnTrueOnlyOnce_WhenMessageIsReplayed()
+    [Theory]
+    [InlineData(MqttQualityOfServiceLevel.AtMostOnce, false)]
+    [InlineData(MqttQualityOfServiceLevel.AtLeastOnce, true)]
+    [InlineData(MqttQualityOfServiceLevel.ExactlyOnce, true)]
+    public void IsAcknowledgmentRequired_ShouldReturnFalseOnlyForQoS0(MqttQualityOfServiceLevel qualityOfServiceLevel, bool expected)
     {
         using ConsumerChannel channel = new(10, 0, Substitute.For<ISilverbackLogger>());
         ConsumedApplicationMessage message = new(
@@ -23,18 +27,14 @@ public class ConsumedApplicationMessageTests
                 "client1",
                 new MqttApplicationMessage
                 {
-                    Topic = "some-topic"
+                    Topic = "some-topic",
+                    QualityOfServiceLevel = qualityOfServiceLevel
                 },
                 new MqttPublishPacket(),
                 (_, _) => Task.CompletedTask),
             channel,
             1);
 
-        message.TryRecordAcknowledgment().ShouldBeTrue();
-        message.TryRecordAcknowledgment().ShouldBeFalse();
-
-        message.ResetForReplay();
-
-        message.TryRecordAcknowledgment().ShouldBeFalse();
+        message.IsAcknowledgmentRequired.ShouldBe(expected);
     }
 }

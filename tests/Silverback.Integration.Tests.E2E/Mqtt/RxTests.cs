@@ -78,6 +78,10 @@ public class RxTests : MqttTests
 
             // Leave the time to acknowledge the message too early
             Thread.Sleep(20);
+
+            // The previous message is acknowledged in the background
+            SpinWait.SpinUntil(() => DefaultClientSession.GetPendingMessagesCount() == 15 - receivedMessages.Count, Timeout);
+
             pendingMessagesCounts.Add(DefaultClientSession.GetPendingMessagesCount());
             receivedMessages.Add(content);
         }

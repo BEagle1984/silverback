@@ -30,16 +30,11 @@ public interface IMqttClientWrapper : IBrokerClient
 
     /// <summary>
     ///     Gets the <see cref="AsyncEvent{TArg}" /> that is fired when the client is about to close the connection with the broker, after the
-    ///     <see cref="IBrokerClient.Disconnecting" /> event and the <see cref="IMqttClientDisconnectingCallback" />. The connection isn't
-    ///     established again until the next connect. It isn't fired when the connection is lost.
+    ///     <see cref="IBrokerClient.Disconnecting" /> event and the <see cref="IMqttClientDisconnectingCallback" />, also if the connection
+    ///     was lost or not established yet. No connection is established until the next connect, and the current one is closed only once the
+    ///     handlers complete: they must not wait for the client to be disconnected or reconnected. It isn't fired when the connection is lost.
     /// </summary>
     AsyncEvent<BrokerClient> ConnectionClosing { get; }
-
-    /// <summary>
-    ///     Gets the <see cref="AsyncEvent{TArg}" /> that is fired when the client closed the connection with the broker, after the
-    ///     <see cref="ConnectionClosing" /> event. It isn't fired when the connection is lost.
-    /// </summary>
-    AsyncEvent<BrokerClient> ConnectionClosed { get; }
 
     /// <summary>
     ///     Gets the <see cref="AsyncEvent{TArg}" /> that is fired by each attempt to connect to the broker, before any message can be received.
@@ -120,4 +115,13 @@ public interface IMqttClientWrapper : IBrokerClient
     ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
     Task UnsubscribeAsync();
+
+    /// <summary>
+    ///     Closes a connection that can't be used anymore, without waiting. It's then handled as a lost connection: the
+    ///     <see cref="ConnectionLost" /> event is fired and the client connects again, unless it's being disconnected.
+    /// </summary>
+    /// <param name="sessionNumber">
+    ///     The number of the connection (see <see cref="SessionOpening" />). Nothing happens if it isn't the last one anymore.
+    /// </param>
+    void CloseBrokenConnection(int sessionNumber);
 }

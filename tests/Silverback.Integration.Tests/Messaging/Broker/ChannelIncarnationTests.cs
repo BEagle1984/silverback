@@ -2,10 +2,8 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -422,165 +420,17 @@ public class ChannelIncarnationTests
     }
 
     [Fact]
-    public async Task Dead_ShouldCompleteBeforeReportingFirstUnexplainedMessage()
-    {
-        TaskCompletionSource<string> reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<Task> dead = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool? isDead = null;
-        IConsumer consumer = Substitute.For<IConsumer>();
-        consumer.DisplayName.Returns("consumer1");
-        ChannelIncarnation incarnation = new(
-            consumer,
-            CancellationToken.None,
-            onCheckFailed: failure =>
-            {
-                isDead = dead.Task.Result.IsCompleted;
-                reported.TrySetResult(failure);
-            });
-        dead.SetResult(incarnation.Dead);
-
-        await incarnation.RunAsync(() =>
-        {
-            incarnation.Ledger.Add(new BrokerMessage(new TestOffset("test", "1")));
-            incarnation.Ledger.Add(new BrokerMessage(new TestOffset("test", "2")));
-            incarnation.Ledger.Add(new BrokerMessage(new TestOffset("test", "3")));
-            incarnation.Ledger.Leave(new TestOffset("test", "1"), DeliveryOutcome.Stopped);
-
-            return Task.CompletedTask;
-        }).WaitAsync(Timeout);
-
-        (await reported.Task.WaitAsync(Timeout)).ShouldBe(
-            $"The message {new TestOffset("test", "2").ToVerboseLogString()}, and maybe others after it, was processed by consumer1 " +
-            "without an outcome.");
-        isDead.ShouldBe(true);
-    }
-
-    [Fact]
-    public async Task Dead_ShouldReportFirstUnresolvedMessage_WhenNotReplayed()
-    {
-        TaskCompletionSource reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        ConcurrentQueue<string> failures = new();
-        List<Delivery> replayedDeliveries = [];
-        IConsumer consumer = Substitute.For<IConsumer>();
-        consumer.DisplayName.Returns("consumer1");
-        ChannelIncarnation incarnation = new(
-            consumer,
-            CancellationToken.None,
-            getReplayedDeliveries: () => replayedDeliveries,
-            onCheckFailed: failure =>
-            {
-                failures.Enqueue(failure);
-                reported.TrySetResult();
-            });
-        Delivery[] deliveries =
-        [
-            .. Enumerable.Range(1, 4).Select(number => incarnation.Ledger.Add(new BrokerMessage(new TestOffset("test", $"{number}"))))
-        ];
-        replayedDeliveries.Add(deliveries[1]);
-
-        await incarnation.RunAsync(() =>
-        {
-            incarnation.Ledger.Leave(new TestOffset("test", "1"), DeliveryOutcome.Skipped);
-            incarnation.Ledger.Leave(new TestOffset("test", "2"), DeliveryOutcome.Released);
-            incarnation.Ledger.Leave(new TestOffset("test", "3"), DeliveryOutcome.Released);
-            incarnation.Ledger.Leave(new TestOffset("test", "4"), DeliveryOutcome.Released);
-
-            return Task.CompletedTask;
-        }).WaitAsync(Timeout);
-
-        await reported.Task.WaitAsync(Timeout);
-
-        // Leaves a wrong report of the fourth message the time to be made
-        await Task.Delay(50);
-
-        failures.ShouldBe(
-        [
-            $"The message {new TestOffset("test", "3").ToVerboseLogString()}, and maybe others after it, is unresolved but isn't " +
-            "processed again by consumer1."
-        ]);
-    }
-
-    [Fact]
-    public async Task Dead_ShouldCheckReplayBeforeCompleting()
-    {
-        TaskCompletionSource<Task> dead = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool? isDead = null;
-        ChannelIncarnation incarnation = new(
-            Substitute.For<IConsumer>(),
-            CancellationToken.None,
-            getReplayedDeliveries: () =>
-            {
-                isDead = dead.Task.Result.IsCompleted;
-
-                return [];
-            });
-        dead.SetResult(incarnation.Dead);
-
-        await incarnation.RunAsync(() => Task.CompletedTask).WaitAsync(Timeout);
-        await incarnation.Dead.WaitAsync(Timeout);
-
-        // The next incarnation can resolve the same message once this one is dead
-        isDead.ShouldBe(false);
-    }
-
-    [Fact]
-    public async Task Dead_ShouldNotReportUnexplainedMessages_WhenOtherTaskIsStillPending()
-    {
-        int reportsCount = 0;
-        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>(), CancellationToken.None, onCheckFailed: _ => reportsCount++);
-        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        incarnation.Ledger.Add(new BrokerMessage(new TestOffset("test", "1")));
-
-        Task pendingTask = incarnation.RunAsync(() => release.Task);
-        await incarnation.RunAsync(() => Task.CompletedTask).WaitAsync(Timeout);
-
-        // E.g. the sequence that is still pending decides the outcome after the reader exited
-        incarnation.Ledger.Leave(new TestOffset("test", "1"), DeliveryOutcome.RolledBack);
-        release.SetResult();
-        await pendingTask.WaitAsync(Timeout);
-        await incarnation.Dead.WaitAsync(Timeout);
-
-        reportsCount.ShouldBe(0);
-    }
-
-    [Fact]
-    public async Task Dead_ShouldReadLedgerOnlyOnceLastTaskIsCompleted()
-    {
-        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());
-        TaskCompletionSource releaseFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource releaseLast = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task firstTask = incarnation.RunAsync(() => releaseFirst.Task);
-        Task lastTask = incarnation.RunAsync(() => releaseLast.Task);
-
-        // Reading the ledger requires the lock: the first task must be untracked without it, since the last one can still report an outcome
-        lock (GetGate(incarnation.Ledger))
-        {
-            releaseFirst.SetResult();
-            SpinWait.SpinUntil(() => GetPendingTasksCount(incarnation) == 1, Timeout).ShouldBeTrue();
-        }
-
-        releaseLast.SetResult();
-        await Task.WhenAll(firstTask, lastTask).WaitAsync(Timeout);
-        await incarnation.Dead.WaitAsync(Timeout);
-    }
-
-    [Fact]
-    public async Task Dead_ShouldComplete_WhenFailedChecksAreNotObserved()
-    {
-        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>(), CancellationToken.None, getReplayedDeliveries: () => []);
-        incarnation.Ledger.Add(new BrokerMessage(new TestOffset("test", "1")));
-
-        await incarnation.RunAsync(() => Task.CompletedTask).WaitAsync(Timeout);
-
-        await incarnation.Dead.WaitAsync(Timeout);
-        incarnation.Ledger.GetUnexplained().Count.ShouldBe(1);
-    }
-
-    [Fact]
     public void Ledger_ShouldNotifyResolvedMessages()
     {
         List<BrokerMessage> resolvedMessages = [];
-        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>(), CancellationToken.None, onResolved: resolvedMessages.AddRange);
+        ChannelIncarnation incarnation = new(
+            Substitute.For<IConsumer>(),
+            CancellationToken.None,
+            onResolved: messages =>
+            {
+                resolvedMessages.AddRange(messages);
+                return true;
+            });
         BrokerMessage message = new(new TestOffset("test", "1"));
         incarnation.Ledger.Add(message);
 
@@ -601,7 +451,4 @@ public class ChannelIncarnationTests
     // Not by reflection, which is slow enough to hide a task tracked too late
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_pendingTasksCount")]
     private static extern ref int GetPendingTasksCount(ChannelIncarnation incarnation);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_gate")]
-    private static extern ref System.Threading.Lock GetGate(DeliveryLedger ledger);
 }

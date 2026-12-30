@@ -128,8 +128,8 @@ If not specified, a random identifier is generated each time the application sta
 
 - `SendKeepAlive(TimeSpan)` / `DisableKeepAlive()`: configures the keep alive period.
 - `WithTimeout(TimeSpan)`: sets the timeout applied at socket level and to the internal operations.
-- `WithAcknowledgmentTimeout(TimeSpan)`: sets the maximum time to wait for an acknowledgment operation to complete (default 30 seconds).
-- `LimitUnacknowledgedPublications(int)`: sets the MQTT 5 *Receive Maximum*, the maximum number of QoS 1 and 2 messages the broker can send to the client without receiving an acknowledgment.
+- `WithAcknowledgmentTimeout(TimeSpan)`: sets the maximum time to wait for an acknowledgment operation to complete (default 30 seconds). The client reconnects when it elapses.
+- `LimitUnacknowledgedPublications(int)`: sets the MQTT 5 *Receive Maximum*, the maximum number of QoS 1 and 2 messages the broker can send to the client without receiving an acknowledgment. The messages are [acknowledged in the order they were received](xref:mqtt-subscription#acknowledgments), so a slow message counts together with all the ones received after it.
 - `LimitPacketSize(long)`: sets the maximum packet size the client is willing to accept.
 - `AddUserProperty(name, value)`: adds a user property to the `CONNECT` packet (not to the produced messages).
 - `RequestProblemInformation()` / `RequestResponseInformation()`: request the corresponding MQTT 5 information from the broker.

@@ -84,15 +84,17 @@ public partial class MqttConsumerTests
         await harness.ConnectAsync();
         await harness.DeliverAsync(0, 1, 2, 3);
         IReadOnlyList<IBrokerMessageIdentifier> firstBatch = await harness.Behavior.ReadBatchAsync();
-        await harness.DeliverAndWaitUntilAcknowledgedAsync(UntrackedMessage);
+        await harness.DeliverAndWaitUntilResolvedAsync(UntrackedMessage);
 
-        // The reader moved past the batch, which is acknowledged only when committed
-        harness.Acknowledged.ShouldBe([UntrackedMessage]);
+        // The reader moved past the batch, which holds back the acknowledgment of the next message until it's committed
+        await Task.Delay(50);
+        harness.Acknowledged.ShouldBeEmpty();
 
         await harness.Consumer.CommitAsync([firstBatch[2], firstBatch[0], firstBatch[3], firstBatch[1]]);
         await harness.Consumer.CommitAsync(firstBatch);
+        await AsyncTestingUtil.WaitAsync(() => harness.Acknowledged.Count >= 5, BatchTimeout);
 
-        harness.Acknowledged.ShouldBe([UntrackedMessage, 0, 1, 2, 3]);
+        harness.Acknowledged.ShouldBe([0, 1, 2, 3, UntrackedMessage]);
 
         await harness.DeliverAsync(4, 5, 6, 7);
         IReadOnlyList<IBrokerMessageIdentifier> secondBatch = await harness.Behavior.ReadBatchAsync();
@@ -100,7 +102,7 @@ public partial class MqttConsumerTests
         await harness.Consumer.StopAsync().AsTask().WaitAsync(BatchTimeout);
 
         harness.Behavior.Processed.ShouldBe([0, 1, 2, 3, UntrackedMessage, 4, 5, 6, 7]);
-        harness.Acknowledged.ShouldBe([UntrackedMessage, 0, 1, 2, 3, 4, 5, 6, 7]);
+        harness.Acknowledged.ShouldBe([0, 1, 2, 3, UntrackedMessage, 4, 5, 6, 7]);
     }
 
     [Theory]
@@ -108,56 +110,29 @@ public partial class MqttConsumerTests
     [InlineData(1, false)]
     [InlineData(2, false)]
     [InlineData(1, true)]
-    public async Task CommitAsync_ShouldDisconnect_WhenQoS2AcknowledgmentFailsAfterReaderMovedPastBatch(int failingMessage, bool timeout)
+    public async Task CommitAsync_ShouldReconnectWithoutFailing_WhenAcknowledgmentOfBatchFails(int failingMessage, bool isReaderAwaitingBatch)
     {
         await using BatchConsumerHarness harness = new(MqttQualityOfServiceLevel.ExactlyOnce, 3);
-        Exception failure = timeout
-            ? new OperationCanceledException("Acknowledgment timed out.")
-            : new InvalidOperationException("Acknowledgment failed while still connected.");
-        harness.FailAcknowledgment(failingMessage, failure);
+        harness.FailAcknowledgment(failingMessage, new InvalidOperationException("Acknowledgment failed while still connected."));
+
+        if (isReaderAwaitingBatch)
+            harness.Behavior.OnBatchCompleted = async (consumer, batch) => await consumer.CommitAsync(batch);
+
         await harness.ConnectAsync();
         await harness.DeliverAsync(0, 1, 2);
         IReadOnlyList<IBrokerMessageIdentifier> batch = await harness.Behavior.ReadBatchAsync();
 
-        // The reader moved past the batch and doesn't wait for its messages, so it can't observe the acknowledgment failure
-        await harness.DeliverAndWaitUntilAcknowledgedAsync(UntrackedMessage);
-
-        // Caught to compare the instance, since a task faulted by an OperationCanceledException is canceled instead
-        Exception? exception = null;
-
-        try
+        if (!isReaderAwaitingBatch)
         {
+            await harness.DeliverAndWaitUntilResolvedAsync(UntrackedMessage);
             await harness.Consumer.CommitAsync(batch);
         }
-        catch (Exception ex)
-        {
-            exception = ex;
-        }
 
-        await AsyncTestingUtil.WaitAsync(() => harness.Client.Status == ClientStatus.Disconnected, BatchTimeout);
+        await AsyncTestingUtil.WaitAsync(() => harness.ConnectionsCount == 2, BatchTimeout);
 
-        exception.ShouldBeSameAs(failure);
-        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
-        harness.Acknowledged.ShouldBe([UntrackedMessage, .. Enumerable.Range(0, failingMessage)]);
-    }
-
-    [Fact]
-    public async Task CommitAsync_ShouldDisconnect_WhenQoS2AcknowledgmentTimesOutWhileReaderAwaitsBatch()
-    {
-        await using BatchConsumerHarness harness = new(MqttQualityOfServiceLevel.ExactlyOnce, 3);
-        harness.FailAcknowledgment(1, new OperationCanceledException("Acknowledgment timed out."));
-
-        // Committed while the reader awaits the batch it completed: the processing fails with the acknowledgment timeout, as when the
-        // error policy (e.g. Stop) doesn't handle the commit failure
-        harness.Behavior.OnBatchCompleted = async (consumer, batch) => await consumer.CommitAsync(batch);
-        await harness.ConnectAsync();
-        await harness.DeliverAsync(0, 1, 2);
-
-        // The reader observes the acknowledgment failure instead of taking it for a cancellation, which would leave the deliveries pending
-        await AsyncTestingUtil.WaitAsync(() => harness.Client.Status == ClientStatus.Disconnected, BatchTimeout);
-
-        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
-        harness.Acknowledged.ShouldBe([0]);
+        harness.ConnectionsCount.ShouldBe(2);
+        harness.Client.Status.ShouldBe(ClientStatus.Initialized);
+        harness.Acknowledged.ShouldBe(Enumerable.Range(0, failingMessage));
     }
 
     [Theory]
@@ -187,7 +162,7 @@ public partial class MqttConsumerTests
         // Rolled back after the reader moved past the batch
         if (!rollbackWhileProcessingLastMessage)
         {
-            await harness.DeliverAndWaitUntilAcknowledgedAsync(UntrackedMessage);
+            await harness.DeliverAndWaitUntilResolvedAsync(UntrackedMessage);
             await harness.Consumer.RollbackAsync(firstBatch);
         }
 
@@ -195,13 +170,13 @@ public partial class MqttConsumerTests
 
         replayedBatch.ShouldBe(firstBatch);
         harness.Behavior.Processed.ShouldBe([0, 1, 2, .. untrackedMessages, 0, 1, 2]);
-        harness.Acknowledged.ShouldBe(untrackedMessages);
+        harness.Acknowledged.ShouldBeEmpty();
 
         await harness.Consumer.CommitAsync(replayedBatch);
         await harness.Consumer.StopAsync().AsTask().WaitAsync(BatchTimeout);
 
         harness.Behavior.Processed.ShouldBe([0, 1, 2, .. untrackedMessages, 0, 1, 2]);
-        harness.Acknowledged.ShouldBe([.. untrackedMessages, 0, 1, 2]);
+        harness.Acknowledged.ShouldBe([0, 1, 2, .. untrackedMessages]);
     }
 
     [Fact]
@@ -355,6 +330,10 @@ public partial class MqttConsumerTests
 
         private bool _isConnected;
 
+        private int _connectionsCount;
+
+        private int _lastPacketIdentifier;
+
         public BatchConsumerHarness(MqttQualityOfServiceLevel qualityOfServiceLevel, int batchSize)
         {
             _qualityOfServiceLevel = qualityOfServiceLevel;
@@ -370,6 +349,7 @@ public partial class MqttConsumerTests
             {
                 await raiseConnectingAsync();
                 _isConnected = true;
+                Interlocked.Increment(ref _connectionsCount);
 
                 return new MqttClientConnectResult();
             });
@@ -406,7 +386,6 @@ public partial class MqttConsumerTests
                 behaviors,
                 MqttServiceProviderHelper.GetSubstitute(),
                 Substitute.For<ISilverbackLogger<MqttConsumer>>());
-            Behavior.Consumers = new ConsumerCollection { Consumer };
 
             // Added after the consumer, which updates its status in its own handler
             Client.Subscribed.AddHandler(_ =>
@@ -425,20 +404,12 @@ public partial class MqttConsumerTests
 
         public ConcurrentQueue<int> Acknowledged { get; } = new();
 
+        public int ConnectionsCount => _connectionsCount;
+
         public void FailAcknowledgment(int number, Exception exception) => _acknowledgmentFailure = (number, exception);
 
         // The channels aren't exposed by the consumer
-        public ConsumerChannel GetChannel()
-        {
-            object channelsManager = typeof(MqttConsumer)
-                .GetField("_channelsManager", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .GetValue(Consumer)!;
-
-            return ((ConsumerChannel[])typeof(ConsumerChannelsManager)
-                    .GetField("_channels", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .GetValue(channelsManager)!)
-                .Single();
-        }
+        public ConsumerChannel GetChannel() => GetChannelsManagerField<ConsumerChannel[]>("_channels").Single();
 
         public async Task ConnectAsync()
         {
@@ -454,12 +425,14 @@ public partial class MqttConsumerTests
             }
         }
 
-        public async Task DeliverAndWaitUntilAcknowledgedAsync(int number)
+        // The reader resolves the message after its processing: until then, a rollback of an earlier one replays it too
+        public async Task DeliverAndWaitUntilResolvedAsync(int number)
         {
             await DeliverCoreAsync(number);
-            await AsyncTestingUtil.WaitAsync(() => Acknowledged.Contains(number), BatchTimeout);
+            await AsyncTestingUtil.WaitAsync(() => Behavior.Processed.Contains(number) && !IsPending(number), BatchTimeout);
 
-            Acknowledged.ShouldContain(number);
+            Behavior.Processed.ShouldContain(number);
+            IsPending(number).ShouldBeFalse();
         }
 
         public async ValueTask DisposeAsync()
@@ -468,6 +441,26 @@ public partial class MqttConsumerTests
             Consumer.Dispose();
             await Client.DisposeAsync();
             _nativeClient.Dispose();
+        }
+
+        private bool IsPending(int number)
+        {
+            lock (GetChannelsManagerField<System.Threading.Lock>("_stateLock"))
+            {
+                return GetChannelsManagerField<Dictionary<string, ConsumedApplicationMessage>>("_pendingMessages")
+                    .ContainsKey(((MqttMessageIdentifier)Behavior.ReceivedIdentifiers[number]).MessageId);
+            }
+        }
+
+        private T GetChannelsManagerField<T>(string fieldName)
+        {
+            object channelsManager = typeof(MqttConsumer)
+                .GetField("_channelsManager", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(Consumer)!;
+
+            return (T)typeof(ConsumerChannelsManager)
+                .GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic)!
+                .GetValue(channelsManager)!;
         }
 
         private Task DeliverCoreAsync(int number)
@@ -480,7 +473,11 @@ public partial class MqttConsumerTests
                     Payload = new ReadOnlySequence<byte>([checked((byte)number)]),
                     QualityOfServiceLevel = _qualityOfServiceLevel
                 },
-                new MqttPublishPacket { QualityOfServiceLevel = _qualityOfServiceLevel },
+                new MqttPublishPacket
+                {
+                    QualityOfServiceLevel = _qualityOfServiceLevel,
+                    PacketIdentifier = (ushort)Interlocked.Increment(ref _lastPacketIdentifier)
+                },
                 (_, _) =>
                 {
                     if (_acknowledgmentFailure is { } failure && failure.Number == number)
@@ -495,8 +492,8 @@ public partial class MqttConsumerTests
         }
     }
 
-    // Adds the messages to batches, tracking their identifiers like a sequence does, and hands the complete batches over to be committed
-    // or rolled back
+    // Adds the messages to batches, whose transaction decides their outcome like the one of a sequence, and hands the complete batches over
+    // to be committed or rolled back
     private sealed class BatchTrackingBehavior : IConsumerBehavior
     {
         private readonly int _batchSize;
@@ -508,7 +505,7 @@ public partial class MqttConsumerTests
         private readonly Channel<IReadOnlyList<IBrokerMessageIdentifier>> _completedBatches =
             Channel.CreateUnbounded<IReadOnlyList<IBrokerMessageIdentifier>>();
 
-        private MqttMessageIdentifiersTracker? _tracker;
+        private DeliveryTransaction? _transaction;
 
         public BatchTrackingBehavior(int batchSize)
         {
@@ -516,8 +513,6 @@ public partial class MqttConsumerTests
         }
 
         public int SortIndex => 0;
-
-        public IConsumerCollection Consumers { get; set; } = null!;
 
         public Func<IConsumer, IReadOnlyList<IBrokerMessageIdentifier>, Task>? OnBatchCompleted { get; set; }
 
@@ -545,7 +540,7 @@ public partial class MqttConsumerTests
                 if (OnProcessing != null)
                     await OnProcessing(number);
 
-                IReadOnlyList<IBrokerMessageIdentifier>? completedBatch = AddToBatch(number, context.Envelope.BrokerMessageIdentifier);
+                IReadOnlyList<IBrokerMessageIdentifier>? completedBatch = AddToBatch(number, context);
 
                 if (completedBatch == null)
                     return;
@@ -557,8 +552,10 @@ public partial class MqttConsumerTests
             }
         }
 
-        private IBrokerMessageIdentifier[]? AddToBatch(int number, IBrokerMessageIdentifier identifier)
+        private IBrokerMessageIdentifier[]? AddToBatch(int number, ConsumerPipelineContext context)
         {
+            IBrokerMessageIdentifier identifier = context.Envelope.BrokerMessageIdentifier;
+
             lock (_lock)
             {
                 Processed.Enqueue(number);
@@ -568,9 +565,8 @@ public partial class MqttConsumerTests
 
                 Identifiers.TryAdd(number, identifier);
 
-                // Each batch has its own tracker, like each sequence
-                _tracker ??= new MqttMessageIdentifiersTracker(Consumers);
-                _tracker.TrackIdentifier(identifier);
+                _transaction ??= new DeliveryTransaction();
+                context.Incarnation.Ledger.Join(identifier, _transaction);
                 _pendingBatch.Add(identifier);
 
                 if (_pendingBatch.Count < _batchSize)
@@ -578,7 +574,7 @@ public partial class MqttConsumerTests
 
                 IBrokerMessageIdentifier[] completedBatch = [.. _pendingBatch];
                 _pendingBatch.Clear();
-                _tracker = null;
+                _transaction = null;
 
                 return completedBatch;
             }

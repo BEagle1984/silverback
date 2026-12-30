@@ -15,11 +15,14 @@ namespace Silverback.Tests.Extended.Integration.TestHost.Mqtt;
 // cluster nodes (see MqttFixture.WaitUntilSubscriptionsPropagatedAsync).
 public sealed class TestMqttClient : IAsyncDisposable
 {
+    private readonly MqttTestBroker _broker;
+
     private readonly TimeSpan _timeout;
 
-    public TestMqttClient(IMqttClient client, TimeSpan timeout)
+    public TestMqttClient(IMqttClient client, MqttTestBroker broker, TimeSpan timeout)
     {
         Native = client;
+        _broker = broker;
         _timeout = timeout;
     }
 
@@ -33,7 +36,7 @@ public sealed class TestMqttClient : IAsyncDisposable
         // A rejected subscription would never be routed
         result.Items.ShouldAllBe(item => item.ResultCode <= MqttClientSubscribeResultCode.GrantedQoS2);
 
-        await MqttFixture.WaitUntilSubscriptionsPropagatedAsync(Native.Options.ClientId, [topicFilter]);
+        await _broker.WaitUntilSubscriptionsPropagatedAsync(Native.Options.ClientId, [topicFilter]);
     }
 
     public Task PublishJsonAsync<TMessage>(

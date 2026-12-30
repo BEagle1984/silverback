@@ -1160,6 +1160,61 @@ public class ConsumerTransactionManagerTests
             Arg.Is<IReadOnlyCollection<IBrokerMessageIdentifier>>(identifiers => identifiers.Contains(offset) == isCommitCumulative));
     }
 
+    // E.g. a previous message was rolled back, while the commit was waiting for the Committing handlers
+    [Fact]
+    public async Task CommitAsync_ShouldNeitherCommitConsumerNorRaiseCommitted_WhenOutcomeIsRefused()
+    {
+        using ConsumerPipelineContext context = CreateContextRefusingOutcomes();
+        ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+        EventsCounter eventsCounter = new(transaction);
+
+        await transaction.CommitAsync();
+
+        eventsCounter.CommittingCount.ShouldBe(1);
+        eventsCounter.CommittedCount.ShouldBe(0);
+        await context.Consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+
+        // The outcome is final nevertheless
+        await Should.ThrowAsync<InvalidOperationException>(() => transaction.RollbackAsync(null));
+    }
+
+    [Fact]
+    public async Task RollbackAsync_ShouldRaiseAbortedWithoutCommittingConsumer_WhenSkippedOutcomeIsRefused()
+    {
+        await using SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        using ConsumerPipelineContext context = CreateContextRefusingOutcomes(store);
+        ConsumerTransactionManager transaction = new(context, Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>());
+        EventsCounter eventsCounter = new(transaction);
+
+        await transaction.RollbackAsync(null, commitConsumer: true);
+
+        eventsCounter.AbortedCount.ShouldBe(1);
+        await context.Consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+    }
+
+    // The stop can have caused the failure
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RollbackAsync_ShouldReportReleasedInsteadOfSkipped_WhenConsumerIsStopping(bool isCumulative)
+    {
+        await using SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        RequestHandlingConsumer consumer = isCumulative
+            ? RequestHandlingConsumer.CreateSubstitute<CumulativeCommitConsumer>()
+            : RequestHandlingConsumer.CreateSubstitute();
+        store.Incarnation = new ChannelIncarnation(consumer, new CancellationToken(true));
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer, sequenceStore: store);
+        ConsumerTransactionManager transaction = new(
+            context,
+            Substitute.For<ISilverbackLogger<ConsumerTransactionManager>>(),
+            new CancellationToken(true));
+
+        await transaction.RollbackAsync(null, commitConsumer: true);
+
+        await consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+        context.DeliveryTransaction.Outcome.ShouldBe(DeliveryOutcome.Released);
+    }
+
     [Theory]
     [InlineData("rollback", "RolledBack")]
     [InlineData("stop", "Stopped")]
@@ -1181,7 +1236,7 @@ public class ConsumerTransactionManagerTests
         }
 
         context.DeliveryTransaction.Outcome.ToString().ShouldBe(expectedOutcome);
-        context.Incarnation.Ledger.GetUnexplained().ShouldBeEmpty();
+        context.DeliveryTransaction.Deliveries.ShouldHaveSingleItem().Message.Identifier.ShouldBe(context.Envelope.BrokerMessageIdentifier);
     }
 
     [Theory]
@@ -1303,6 +1358,17 @@ public class ConsumerTransactionManagerTests
 
         context.DeliveryTransaction.Outcome.ShouldBe(DeliveryOutcome.Released);
         await consumer.DidNotReceive().CommitAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
+    }
+
+    private static ConsumerPipelineContext CreateContextRefusingOutcomes(SequenceStore? sequenceStore = null)
+    {
+        RequestHandlingConsumer consumer = RequestHandlingConsumer.CreateSubstitute();
+        SequenceStore store = sequenceStore ?? new SequenceStore(new SilverbackLoggerSubstitute<SequenceStore>());
+        store.Incarnation = new ChannelIncarnation(consumer, CancellationToken.None, onResolved: _ => false);
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer, sequenceStore: store);
+        context.Incarnation.Ledger.Add(new BrokerMessage(context.Envelope.BrokerMessageIdentifier));
+
+        return context;
     }
 
     private sealed class TestSequence : SequenceBase<IInboundEnvelope>

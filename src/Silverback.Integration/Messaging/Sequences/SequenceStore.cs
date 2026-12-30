@@ -72,6 +72,11 @@ internal sealed class SequenceStore : ISequenceStore
             }
         }
 
+        // It takes no other message: the next one with the same identifier starts another sequence, or its beginning is missing. This doesn't
+        // apply to the batches and the unbounded sequences, which are looked up by their prefix.
+        if (!matchPrefix && sequence is ISequenceImplementation { IsCompletedByTimeout: true })
+            return ValueTask.FromResult<TSequence?>(null);
+
         if (sequence is ISequenceImplementation sequenceImpl)
             sequenceImpl.SetIsNew(false);
 
@@ -103,18 +108,6 @@ internal sealed class SequenceStore : ISequenceStore
         }
 
         return sequence;
-    }
-
-    public ValueTask RemoveAsync(string sequenceId)
-    {
-        _logger.LogSequenceRemovedFromStore(sequenceId, _id);
-
-        lock (_storeLock)
-        {
-            _store.Remove(sequenceId);
-        }
-
-        return default;
     }
 
     public ValueTask RemoveAsync(ISequence sequence)

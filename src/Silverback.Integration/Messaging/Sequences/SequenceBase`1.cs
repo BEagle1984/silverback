@@ -74,6 +74,13 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
     private bool _isTimeoutTimerInitialized;
 
+    // Set before the sequence can be completed by its timeout, hence visible to who finds it complete
+    private bool _isTimeoutEnforced;
+
+    // Tells the sequence completed by its timeout while its last message was being added from the one that is missing some messages. It
+    // can't be deduced from the total length, which can also be set when the timeout elapses.
+    private bool _isLastMessageAdded;
+
     // Set by AddCoreAsync when it refuses the message because the timeout elapsed, the sequence was aborted after being found pending or
     // completed while pushing, or no subscriber pulled the message (see IsMessageRefusedByAbortAddedToNextSequence): accessed only holding
     // the add semaphore
@@ -97,6 +104,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     /// <param name="timeout">
     ///     The timeout after which the incomplete sequence is aborted, measured from its latest message. Must be greater than zero and
     ///     less than or equal to <see cref="int.MaxValue" /> milliseconds. The default is 30 minutes, regardless of the endpoint.
+    ///     With MQTT, an incomplete sequence holds back the acknowledgment of all the messages received after its first one.
     /// </param>
     /// <param name="streamProvider">
     ///     The <see cref="IMessageStreamProvider" /> to be pushed. A new one will be created if not provided.
@@ -156,6 +164,9 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
     /// <inheritdoc cref="ISequence.Context" />
     public ConsumerPipelineContext Context { get; }
+
+    /// <inheritdoc cref="ISequenceImplementation.IsCompletedByTimeout" />
+    bool ISequenceImplementation.IsCompletedByTimeout => IsComplete && _isTimeoutEnforced && !_isLastMessageAdded;
 
     /// <inheritdoc cref="ISequenceImplementation.SequencerBehaviorsTask" />
     public Task SequencerBehaviorsTask => _sequencerBehaviorsTaskCompletionSource.Task;
@@ -563,6 +574,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         if (Length == TotalLength || IsLastMessage(envelope))
         {
             TotalLength = Length;
+            _isLastMessageAdded = true;
 
             _logger.LogSequenceCompletingWithTotalLength(this, TotalLength);
 
@@ -609,12 +621,20 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     protected virtual async Task CompleteAsync(CancellationToken cancellationToken = default)
     {
         if (!await WaitIfNotDisposedAsync(_completeSemaphoreSlim).ConfigureAwait(false))
+        {
+            _isLastMessageAdded = true;
             return;
+        }
 
         bool isAbortStarted;
 
         try
         {
+            // E.g. completed by its timeout (and maybe already disposed, see above) while its last message was being added, for a custom
+            // sequence that recognizes it on its own
+            if (IsComplete)
+                _isLastMessageAdded = true;
+
             isAbortStarted = await CompleteOrBeginAbortCoreAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -781,6 +801,7 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         try
         {
             _logger.LogSequenceTimeoutElapsed(this);
+            _isTimeoutEnforced = true;
             await OnTimeoutElapsedAsync().ConfigureAwait(false);
         }
         catch (Exception ex)

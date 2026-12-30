@@ -4,7 +4,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Silverback.Messaging.Sequences.Chunking;
@@ -28,10 +27,6 @@ internal sealed class ChannelIncarnation
     private readonly IConsumerRequestHandler? _requestHandler;
 
     private readonly CancellationToken _processingToken;
-
-    private readonly Func<IReadOnlyCollection<Delivery>>? _getReplayedDeliveries;
-
-    private readonly Action<string>? _onCheckFailed;
 
     private readonly TaskCompletionSource _deadTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -60,29 +55,17 @@ internal sealed class ChannelIncarnation
     /// <param name="onResolved">
     ///     The function to be called with the messages that the ledger doesn't track anymore (see <see cref="DeliveryLedger" />).
     /// </param>
-    /// <param name="getReplayedDeliveries">
-    ///     The function that returns the deliveries whose message would be read again by an incarnation started now, or <c>null</c> if the
-    ///     unresolved deliveries can't be checked against them. Called right before the incarnation is dead, since the next one can then
-    ///     resolve the same messages.
-    /// </param>
-    /// <param name="onCheckFailed">
-    ///     The function to be called once the incarnation is dead, with the description of each check of the ledger that failed.
-    /// </param>
     public ChannelIncarnation(
         IConsumer consumer,
         CancellationToken processingToken,
         CancellationTokenSource? subscribersTokenSource = null,
-        Action<IReadOnlyCollection<BrokerMessage>>? onResolved = null,
-        Func<IReadOnlyCollection<Delivery>>? getReplayedDeliveries = null,
-        Action<string>? onCheckFailed = null)
+        Func<IReadOnlyCollection<BrokerMessage>, bool>? onResolved = null)
     {
         _consumer = Check.NotNull(consumer);
         _requestHandler = consumer as IConsumerRequestHandler;
         _processingToken = processingToken;
         SubscribersTokenSource = subscribersTokenSource;
         Ledger = new DeliveryLedger(onResolved);
-        _getReplayedDeliveries = getReplayedDeliveries;
-        _onCheckFailed = onCheckFailed;
     }
 
     /// <summary>
@@ -297,30 +280,7 @@ internal sealed class ChannelIncarnation
 
     private void Untrack()
     {
-        if (Interlocked.Decrement(ref _pendingTasksCount) > 0)
-            return;
-
-        // Before completing the task, since the next incarnation can then resolve the same messages
-        IReadOnlyList<BrokerMessage> unexplainedMessages = Ledger.GetUnexplained();
-        BrokerMessage? lostMessage = _getReplayedDeliveries == null
-            ? null
-            : Ledger.GetUnresolved().Except(_getReplayedDeliveries.Invoke()).FirstOrDefault()?.Message;
-
-        _deadTaskCompletionSource.TrySetResult();
-
-        // After completing the task, since the function can run code that waits for it (e.g. a logging provider)
-        if (unexplainedMessages.Count > 0)
-        {
-            _onCheckFailed?.Invoke(
-                $"The message {unexplainedMessages[0].Identifier.ToVerboseLogString()}, and maybe others after it, was processed by " +
-                $"{_consumer.DisplayName} without an outcome.");
-        }
-
-        if (lostMessage != null)
-        {
-            _onCheckFailed?.Invoke(
-                $"The message {lostMessage.Identifier.ToVerboseLogString()}, and maybe others after it, is unresolved but isn't " +
-                $"processed again by {_consumer.DisplayName}.");
-        }
+        if (Interlocked.Decrement(ref _pendingTasksCount) == 0)
+            _deadTaskCompletionSource.TrySetResult();
     }
 }

@@ -104,6 +104,55 @@ public class InboundMessageFilterTests : MqttTests
         consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
     }
 
+    // The batch is replayed from the message that started it
+    [Fact]
+    public async Task Filter_ShouldReplayWholeBatch_WhenFirstMessageIsFilteredAndProcessingFails()
+    {
+        TestingCollection<string?> receivedContents = [];
+        int attemptsCount = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .ConnectViaTcp("e2e-mqtt-broker")
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId)
+                    .Produce<TestEventOne>(endpoint => endpoint.ProduceTo(DefaultTopicName).WithAtLeastOnceQoS())
+                    .Consume<TestEventOne>(endpoint => endpoint
+                        .ConsumeFrom(DefaultTopicName)
+                        .WithAtLeastOnceQoS()
+                        .EnableBatchProcessing(2, TimeSpan.FromMinutes(5))
+                        .Filter(message => message?.ContentEventOne != "discard")
+                        .OnError(policy => policy.Retry(1)))))
+            .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatchAsync));
+
+        async Task HandleBatchAsync(IAsyncEnumerable<TestEventOne> batch)
+        {
+            await foreach (TestEventOne message in batch)
+            {
+                receivedContents.Add(message.ContentEventOne);
+
+                if (Interlocked.Increment(ref attemptsCount) == 1)
+                    throw new InvalidOperationException("Retry!");
+            }
+        }
+
+        IPublisher publisher = Host.ServiceProvider.GetRequiredService<IPublisher>();
+
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "discard" });
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "1" });
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "2" });
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "3" });
+        await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "4" });
+
+        await Helper.WaitUntilAllMessagesAreConsumedAsync();
+
+        receivedContents.ShouldBe(["1", "1", "2", "3", "4"]);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
+    }
+
     [Fact]
     public async Task Filter_ShouldSkipAndAcknowledgeFilteredMessagesInBatch()
     {
@@ -148,7 +197,7 @@ public class InboundMessageFilterTests : MqttTests
         await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "discard" });
         await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = "discard" });
 
-        // The filtered messages are acknowledged while the batch is pending, which still holds the first message
+        // With QoS 0 the filtered messages don't wait for the pending batch, which still holds the first message
         await AsyncTestingUtil.WaitAsync(() => evaluatedCount == 3 && DefaultClientSession.GetPendingMessagesCount() == 1);
         evaluatedCount.ShouldBe(3);
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(1);

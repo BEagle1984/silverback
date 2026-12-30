@@ -26,7 +26,7 @@ public class ClientSessionTests
     {
         MockedMqttClient client1 = CreateClient();
         MockedMqttClient client2 = CreateClient();
-        using ClientSession session = new(client1);
+        using ClientSession session = new(client1, _ => { });
         session.Connect(client1, false);
 
         session.Connect(client2, true);
@@ -40,7 +40,7 @@ public class ClientSessionTests
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The action is invoked before disposing")]
     public void Subscribe_ShouldThrow_WhenClientOptionsAreNotSet()
     {
-        using ClientSession session = new(CreateClient());
+        using ClientSession session = new(CreateClient(), _ => { });
 
         Action act = () => session.Subscribe([new MqttTopicFilter { Topic = "topic" }]);
 
@@ -60,7 +60,7 @@ public class ClientSessionTests
             if (Interlocked.Increment(ref receivedCount) == 2)
                 secondMessageAcknowledged.TrySetResult();
         };
-        using ClientSession session = new(client);
+        using ClientSession session = new(client, _ => { });
         session.Connect(client, false);
 
         await session.PushAsync(CreateMessage("topic"), MqttQualityOfServiceLevel.AtLeastOnce);
@@ -86,7 +86,7 @@ public class ClientSessionTests
             Interlocked.Increment(ref receivedCount);
             return Task.CompletedTask;
         };
-        using ClientSession session = new(client);
+        using ClientSession session = new(client, _ => { });
         session.Connect(client, false);
 
         if (isDisconnected)
@@ -111,7 +111,7 @@ public class ClientSessionTests
             return Task.CompletedTask;
         };
 
-        using ClientSession session = new(client);
+        using ClientSession session = new(client, _ => { });
         session.Connect(client, true);
         session.Disconnect();
 

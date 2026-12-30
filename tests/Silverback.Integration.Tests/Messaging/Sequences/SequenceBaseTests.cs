@@ -1380,7 +1380,7 @@ public class SequenceBaseTests
         Task<bool> nextTask = enumerator.MoveNextAsync().AsTask();
         await addTask.WaitAsync(Timeout);
 
-        context.Incarnation.Ledger.GetUnexplained().Count.ShouldBe(isJoined ? 0 : 1);
+        context.Incarnation.Ledger.GetUnresolved(new DeliveryTransaction(), envelope.BrokerMessageIdentifier).Count.ShouldBe(isJoined ? 0 : 1);
 
         if (isUnbounded)
             await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).WaitAsync(Timeout);
@@ -1400,7 +1400,11 @@ public class SequenceBaseTests
         ChannelIncarnation incarnation = new(
             consumer,
             new CancellationToken(isStopping),
-            onResolved: _ => isPending = sequences.Single().IsPending);
+            onResolved: _ =>
+            {
+                isPending = sequences.Single().IsPending;
+                return true;
+            });
         ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
             consumer: consumer,
             sequenceStore: new SequenceStore(Substitute.For<ISilverbackLogger>()) { Incarnation = incarnation });
@@ -1849,6 +1853,122 @@ public class SequenceBaseTests
         isCompletingField.SetValue(sequence, false);
         await timeProvider.ElapseNextTimerAsync();
         await sequence.TimeoutElapsed.WaitAsync(Timeout);
+    }
+
+    // The last message might be still being processed when the timeout elapses
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task IsCompletedByTimeout_ShouldBeTrue_OnlyWhenTimeoutElapsedAndLastMessageWasNotAdded(
+        bool isTimeoutElapsed,
+        bool isLastMessageAdded)
+    {
+        ObservableFakeTimeProvider timeProvider = new();
+        using TimeoutCompletedTestSequence sequence = new(CreateContext(new HookLogger(), timeProvider: timeProvider));
+        IAsyncEnumerator<IInboundEnvelope> enumerator = sequence.CreateStream<IInboundEnvelope>().GetAsyncEnumerator();
+        Task adding = sequence.AddAsync(CreateInboundEnvelope(), true);
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+        Task<bool> movingNext = enumerator.MoveNextAsync().AsTask();
+        await adding.WaitAsync(Timeout);
+
+        if (isLastMessageAdded)
+        {
+            adding = sequence.AddAsync(CreateInboundEnvelope(), true);
+            (await movingNext.WaitAsync(Timeout)).ShouldBeTrue();
+        }
+
+        ((ISequenceImplementation)sequence).IsCompletedByTimeout.ShouldBeFalse();
+
+        if (isTimeoutElapsed)
+        {
+            await timeProvider.ElapseNextTimerAsync();
+            await sequence.TimeoutElapsed.WaitAsync(Timeout);
+        }
+
+        if (isLastMessageAdded)
+        {
+            movingNext = enumerator.MoveNextAsync().AsTask();
+            await adding.WaitAsync(Timeout);
+        }
+        else if (!isTimeoutElapsed)
+        {
+            await sequence.CompleteFromTestAsync().WaitAsync(Timeout);
+        }
+
+        (await movingNext.WaitAsync(Timeout)).ShouldBeFalse();
+        await AsyncTestingUtil.WaitAsync(() => sequence.IsComplete, Timeout);
+        sequence.IsComplete.ShouldBeTrue();
+        ((ISequenceImplementation)sequence).IsCompletedByTimeout.ShouldBe(isTimeoutElapsed && !isLastMessageAdded);
+        await enumerator.DisposeAsync();
+    }
+
+    // E.g. a custom sequence declaring its length when the timeout elapses
+    [Fact]
+    public async Task IsCompletedByTimeout_ShouldBeTrue_WhenTotalLengthIsSetByTimeout()
+    {
+        ObservableFakeTimeProvider timeProvider = new();
+        using TimeoutCompletedTestSequence sequence = new(CreateContext(new HookLogger(), timeProvider: timeProvider), true);
+        IAsyncEnumerator<IInboundEnvelope> enumerator = sequence.CreateStream<IInboundEnvelope>().GetAsyncEnumerator();
+        Task adding = sequence.AddAsync(CreateInboundEnvelope(), true);
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+        Task<bool> movingNext = enumerator.MoveNextAsync().AsTask();
+        await adding.WaitAsync(Timeout);
+
+        await timeProvider.ElapseNextTimerAsync();
+
+        (await movingNext.WaitAsync(Timeout)).ShouldBeFalse();
+        await AsyncTestingUtil.WaitAsync(() => sequence.IsComplete, Timeout);
+        sequence.TotalLength.ShouldBe(sequence.Length);
+        ((ISequenceImplementation)sequence).IsCompletedByTimeout.ShouldBeTrue();
+        await enumerator.DisposeAsync();
+    }
+
+    // A custom sequence can recognize its last message on its own, instead of overriding IsLastMessage. The sequence can be already
+    // processed and disposed by then.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "DisposeOnUsingVariable", Justification = "The disposal is under test")]
+    public async Task IsCompletedByTimeout_ShouldBeFalse_WhenCompletedAgainAfterTimeout(bool isDisposed)
+    {
+        ObservableFakeTimeProvider timeProvider = new();
+        using TimeoutCompletedTestSequence sequence = new(CreateContext(new HookLogger(), timeProvider: timeProvider));
+        IAsyncEnumerator<IInboundEnvelope> enumerator = sequence.CreateStream<IInboundEnvelope>().GetAsyncEnumerator();
+        Task adding = sequence.AddAsync(CreateInboundEnvelope(), true);
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+        Task<bool> movingNext = enumerator.MoveNextAsync().AsTask();
+        await adding.WaitAsync(Timeout);
+        await timeProvider.ElapseNextTimerAsync();
+        (await movingNext.WaitAsync(Timeout)).ShouldBeFalse();
+        await AsyncTestingUtil.WaitAsync(() => sequence.IsComplete, Timeout);
+        ((ISequenceImplementation)sequence).IsCompletedByTimeout.ShouldBeTrue();
+
+        if (isDisposed)
+            sequence.Dispose();
+
+        await sequence.CompleteFromTestAsync().WaitAsync(Timeout);
+
+        ((ISequenceImplementation)sequence).IsCompletedByTimeout.ShouldBeFalse();
+        await enumerator.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task IsCompletedByTimeout_ShouldBeFalse_WhenAbortedByTimeout()
+    {
+        ObservableFakeTimeProvider timeProvider = new();
+        using TimeoutTrackingTestSequence sequence = new(
+            CreateContext(new HookLogger(), timeProvider: timeProvider),
+            TimeSpan.FromMilliseconds(200),
+            true);
+
+        await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
+        await timeProvider.ElapseNextTimerAsync();
+        await AsyncTestingUtil.WaitAsync(() => sequence.IsAborted, Timeout);
+
+        sequence.IsAborted.ShouldBeTrue();
+        ((ISequenceImplementation)sequence).IsCompletedByTimeout.ShouldBeFalse();
     }
 
     [Fact]
@@ -2547,6 +2667,34 @@ public class SequenceBaseTests
         public TypedTestSequence(ConsumerPipelineContext context)
             : base("typed-test-sequence", context)
         {
+        }
+    }
+
+    // Completed by its second message, or by its timeout
+    private sealed class TimeoutCompletedTestSequence : SequenceBase<IInboundEnvelope>
+    {
+        private readonly TaskCompletionSource _timeoutElapsed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private readonly bool _setsTotalLengthOnTimeout;
+
+        public TimeoutCompletedTestSequence(ConsumerPipelineContext context, bool setsTotalLengthOnTimeout = false)
+            : base("timeout-completed-test-sequence", context, enforceTimeout: true, timeout: TimeSpan.FromMilliseconds(200))
+        {
+            _setsTotalLengthOnTimeout = setsTotalLengthOnTimeout;
+            TotalLength = 2;
+        }
+
+        public Task TimeoutElapsed => _timeoutElapsed.Task;
+
+        public Task CompleteFromTestAsync() => CompleteAsync();
+
+        protected override Task OnTimeoutElapsedAsync()
+        {
+            if (_setsTotalLengthOnTimeout)
+                TotalLength = Length;
+
+            _timeoutElapsed.TrySetResult();
+            return CompleteAsync();
         }
     }
 

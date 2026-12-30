@@ -239,16 +239,16 @@ public partial class ChunkingTests
         await ProduceRawAsync([1], GetRawChunkHeaders("message", -1, 4));
         await ProduceRawAsync([1], [.. GetRawChunkHeaders("", 0, 4).Skip(1)]);
 
-        // The stray chunks are acknowledged right away, while the message is incomplete
-        await AsyncTestingUtil.WaitAsync(() => GetDefaultTopicMessages().Count == 7 && DefaultClientSession.GetPendingMessagesCount() == 3);
-        DefaultClientSession.GetPendingMessagesCount().ShouldBe(3);
+        // The orphan chunk is acknowledged right away, the other stray chunks only after the incomplete message received before them
+        await AsyncTestingUtil.WaitAsync(() => GetDefaultTopicMessages().Count == 7 && DefaultClientSession.GetPendingMessagesCount() == 6);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(6);
 
         // A repeated chunk is resolved with its message
         await ProduceChunkAsync("message", 2, 4);
         await ProduceChunkAsync("plain", 0, 1);
-        await AsyncTestingUtil.WaitAsync(() => receivedMessages.Count == 1 && DefaultClientSession.GetPendingMessagesCount() == 4);
+        await AsyncTestingUtil.WaitAsync(() => receivedMessages.Count == 1 && DefaultClientSession.GetPendingMessagesCount() == 8);
         receivedMessages.ShouldBe(["plain"]);
-        DefaultClientSession.GetPendingMessagesCount().ShouldBe(4);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(8);
 
         // The last chunk is received twice
         await ProduceChunkAsync("message", 3, 4);
@@ -306,11 +306,11 @@ public partial class ChunkingTests
         await ProduceChunkAsync("first message", 1, 3);
         await ProduceChunkAsync("failing", 0, 2, OtherTopicName);
         await ProduceChunkAsync("failing", 1, 2, OtherTopicName);
-        await AsyncTestingUtil.WaitAsync(() => receivedMessages.Count == 1 && DefaultClientSession.GetPendingMessagesCount() == 3);
+        await AsyncTestingUtil.WaitAsync(() => receivedMessages.Count == 1 && DefaultClientSession.GetPendingMessagesCount() == 5);
 
         failuresCount.ShouldBeGreaterThanOrEqualTo(3);
         receivedMessages.ShouldBe(["failing"]);
-        DefaultClientSession.GetPendingMessagesCount().ShouldBe(3);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(5);
 
         await ProduceChunkAsync("second message", 1, 3);
         await ProduceChunkAsync("second message", 2, 3);
@@ -343,9 +343,9 @@ public partial class ChunkingTests
         await ProduceChunkAsync("message", 0, 2);
         await ProduceChunkAsync("failing", 1, 2);
         await AsyncTestingUtil.WaitAsync(() =>
-            callback.ReceivedCalls().Any() && DefaultClientSession.GetPendingMessagesCount() == 1);
+            callback.ReceivedCalls().Any() && DefaultClientSession.GetPendingMessagesCount() == 2);
         await callback.Received(1).OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>());
-        DefaultClientSession.GetPendingMessagesCount().ShouldBe(1);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(2);
 
         await ProduceChunkAsync("message", 1, 2);
         await Helper.WaitUntilAllMessagesAreConsumedAsync();

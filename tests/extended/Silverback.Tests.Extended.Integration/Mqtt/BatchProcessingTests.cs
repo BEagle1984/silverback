@@ -91,7 +91,7 @@ public class BatchProcessingTests : BrokerHarnessTests<MqttTestHarness>
     [Theory]
     [InlineData(MqttQualityOfServiceLevel.AtLeastOnce)]
     [InlineData(MqttQualityOfServiceLevel.ExactlyOnce)]
-    public async Task Batch_ShouldAcknowledgeConcurrentBatchesOutOfOrder_WhenProcessingInParallel(
+    public async Task Batch_ShouldAcknowledgeConcurrentBatchesInReceiveOrder_WhenProcessingInParallel(
         MqttQualityOfServiceLevel qualityOfServiceLevel)
     {
         // The batches of the first round are held until released, by their first message
@@ -131,19 +131,18 @@ public class BatchProcessingTests : BrokerHarnessTests<MqttTestHarness>
             [3, 6, 9, 12]
         ]);
 
-        // Complete the batches in the reverse order, so that the later deliveries are acknowledged first
-        foreach (int first in new[] { 3, 2, 1 })
-        {
-            gates[first].TrySetResult(true);
-            int[] batch = [first, first + 3, first + 6, first + 9];
-            await Harness.WaitUntilAsync(
-                () => batch.All(GetAcknowledgedNumbers().Contains),
-                $"the batch starting with {first} to be acknowledged");
-        }
+        // Complete the batches in the reverse order: the later ones are completed, but not acknowledged before the first delivery
+        gates[3].TrySetResult(true);
+        await Harness.WaitUntilAsync(() => batches.GetBatches(BatchState.Completed).Length == 1, "the third batch to be completed");
+        gates[2].TrySetResult(true);
+        await Harness.WaitUntilAsync(() => batches.GetBatches(BatchState.Completed).Length == 2, "the second batch to be completed");
+        GetAcknowledgedNumbers().ShouldBeEmpty();
 
-        GetAcknowledgedNumbers().ShouldBe([3, 6, 9, 12, 2, 5, 8, 11, 1, 4, 7, 10]);
+        gates[1].TrySetResult(true);
+        await WaitUntilAcknowledgedAsync(12);
+        GetAcknowledgedNumbers().ShouldBe(Enumerable.Range(1, 12));
 
-        // The broker accepted the acknowledgments: the client is still connected and the consumption continues
+        // The client is still connected and the consumption continues
         await PublishAsync(13, 24);
         await Harness.WaitUntilAsync(() => batches.GetBatches(BatchState.Completed).Length == 6, "the second round of batches");
         await WaitUntilAcknowledgedAsync(24);

@@ -19,8 +19,8 @@ one of them, or forces one of them to behave like the other, means the abstracti
 ## Consequences
 
 - The shared code defines what happens, not how the broker does it. For example, consumer commits differ by broker behind the same
-  consumer abstraction: Kafka commits per partition and only the contiguous prefix of settled offsets, while MQTT acknowledges each
-  message as soon as it's settled.
+  consumer abstraction: Kafka commits per partition and only the contiguous prefix of resolved offsets, while MQTT acknowledges the
+  messages of a client in the order they were received, each once it and all the earlier ones are resolved.
 - A broker may offer features and settings the others lack, exposed through its own configuration and APIs rather than forced into the
   shared ones.
 - A change to the abstractions is checked against both Kafka and MQTT before it's accepted.

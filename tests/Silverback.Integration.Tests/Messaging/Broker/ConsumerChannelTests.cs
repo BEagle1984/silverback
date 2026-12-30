@@ -196,55 +196,6 @@ public class ConsumerChannelTests
     }
 
     [Fact]
-    public async Task ReopenIfCompleted_ShouldAllowWritingAgainAndKeepUnreadMessages_WhenCompleted()
-    {
-        using ConsumerChannel<int> channel = new(3, "test", Substitute.For<ISilverbackLogger>());
-
-        foreach (int value in new[] { 1, 2, 3 })
-        {
-            await channel.WriteAsync(value);
-        }
-
-        channel.Complete();
-        channel.ReopenIfCompleted();
-
-        (await channel.ReadAsync()).ShouldBe(1);
-        (await channel.WriteAsync(4)).ShouldBeTrue();
-        (await channel.ReadAsync()).ShouldBe(2);
-        (await channel.ReadAsync()).ShouldBe(3);
-        (await channel.ReadAsync()).ShouldBe(4);
-
-        // Can be completed again
-        channel.Complete();
-        (await channel.WriteAsync(5)).ShouldBeFalse();
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ReopenIfCompleted_ShouldDoNothing_WhenNotCompleted(bool isReset)
-    {
-        using ConsumerChannel<int> channel = new(1, "test", Substitute.For<ISilverbackLogger>());
-
-        if (isReset)
-        {
-            channel.Complete();
-            channel.Reset();
-        }
-
-        await channel.WriteAsync(1);
-        Task<bool> pendingWrite = channel.WriteAsync(2).AsTask();
-
-        channel.ReopenIfCompleted();
-
-        // The writer isn't released
-        pendingWrite.IsCompleted.ShouldBeFalse();
-        (await channel.ReadAsync()).ShouldBe(1);
-        (await pendingWrite.WaitAsync(Timeout)).ShouldBeTrue();
-        (await channel.ReadAsync()).ShouldBe(2);
-    }
-
-    [Fact]
     public async Task WriteAsync_ShouldWaitUntilThereIsRoom()
     {
         using ConsumerChannel<int> channel = new(1, "test", Substitute.For<ISilverbackLogger>());

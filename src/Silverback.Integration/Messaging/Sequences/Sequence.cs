@@ -26,6 +26,7 @@ public abstract class Sequence : SequenceBase<IInboundEnvelope>
     /// <param name="timeout">
     ///     The timeout after which the incomplete sequence is aborted, measured from its latest message. Must be greater than zero and
     ///     less than or equal to <see cref="int.MaxValue" /> milliseconds. The default is 30 minutes, regardless of the endpoint.
+    ///     With MQTT, an incomplete sequence holds back the acknowledgment of all the messages received after its first one.
     /// </param>
     /// <param name="trackIdentifiers">
     ///     Specifies whether the message identifiers have to be collected, in order to be used for the commit

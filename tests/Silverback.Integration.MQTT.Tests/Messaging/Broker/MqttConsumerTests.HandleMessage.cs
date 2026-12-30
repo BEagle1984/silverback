@@ -118,38 +118,6 @@ public partial class MqttConsumerTests
     }
 
     [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the processing, before the harness is disposed")]
-    public async Task TryMarkTracked_ShouldMarkMessageBeingProcessed()
-    {
-        await using UnconnectedConsumerHarness harness = new(MqttProtocolVersion.V500);
-        ConsumedApplicationMessage message = harness.CreateMessage(new MqttApplicationMessage { Topic = "topic" });
-        bool? isMarked = null;
-        bool? isMarkedWithOtherClientId = null;
-        harness.Behavior.OnHandle = context =>
-        {
-            MqttMessageIdentifier identifier = (MqttMessageIdentifier)context.Envelope.BrokerMessageIdentifier;
-            isMarkedWithOtherClientId = harness.Consumer.TryMarkTracked(new MqttMessageIdentifier("other-client", identifier.MessageId));
-            isMarked = harness.Consumer.TryMarkTracked(identifier);
-        };
-
-        await harness.Consumer.HandleMessageAsync(message, Substitute.For<ISequenceStore>());
-
-        isMarkedWithOtherClientId.ShouldBe(false);
-        isMarked.ShouldBe(true);
-        message.IsTracked.ShouldBeTrue();
-    }
-
-    [Fact]
-    public async Task TryMarkTracked_ShouldReturnFalse_WhenMessageIsNotBeingProcessed()
-    {
-        await using UnconnectedConsumerHarness harness = new(MqttProtocolVersion.V500);
-
-        bool isMarked = harness.Consumer.TryMarkTracked(new MqttMessageIdentifier("unconnected-test", "unknown"));
-
-        isMarked.ShouldBeFalse();
-    }
-
-    [Fact]
     public async Task AlwaysBuffersChunks_ShouldBeTrue()
     {
         await using UnconnectedConsumerHarness harness = new(MqttProtocolVersion.V500);
@@ -192,27 +160,14 @@ public partial class MqttConsumerTests
         key.ShouldBe(expectedKey == null ? null : new ChunkedMessageKey("topic", expectedKey));
     }
 
+    // The chunks share a transaction, and nothing else must keep them together
     [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the processing, before the harness is disposed")]
-    public async Task GroupChunks_ShouldIgnoreMessagesNotBeingProcessed()
+    public async Task GroupChunks_ShouldReturnAllChunks()
     {
         await using UnconnectedConsumerHarness harness = new(MqttProtocolVersion.V500);
-        ConsumedApplicationMessage message = harness.CreateMessage(new MqttApplicationMessage { Topic = "topic" });
-        MqttMessageIdentifier unknownIdentifier = new("unconnected-test", "unknown");
-        IReadOnlyList<ConsumedApplicationMessage>? chunks = null;
-        harness.Behavior.OnHandle = context =>
-        {
-            IChunkAssemblingConsumer consumer = harness.Consumer;
+        MqttMessageIdentifier[] identifiers = [new("unconnected-test", "1"), new("unconnected-test", "2")];
 
-            // E.g. discarded because the connection was lost
-            consumer.GroupChunks([unknownIdentifier]);
-            consumer.GroupChunks([unknownIdentifier, context.Envelope.BrokerMessageIdentifier]);
-            chunks = message.Chunks;
-        };
-
-        await harness.Consumer.HandleMessageAsync(message, Substitute.For<ISequenceStore>());
-
-        chunks.ShouldBe([message]);
+        ((IChunkAssemblingConsumer)harness.Consumer).GroupChunks(identifiers).ShouldBe(identifiers);
     }
 
     private static MqttUserProperty CreateUserProperty(string name, string value) =>

@@ -133,7 +133,7 @@ public partial class ErrorPoliciesTests
     [Theory]
     [InlineData(MqttQualityOfServiceLevel.AtLeastOnce)]
     [InlineData(MqttQualityOfServiceLevel.ExactlyOnce)]
-    public async Task SkipPolicy_ShouldSkipAndAcknowledgeMessage_WhenOtherEndpointBatchIsPending(
+    public async Task SkipPolicy_ShouldSkipMessageAndAcknowledgeItAfterBatch_WhenOtherEndpointBatchIsPending(
         MqttQualityOfServiceLevel qualityOfServiceLevel)
     {
         TestingCollection<List<string?>> receivedBatches = [];
@@ -181,10 +181,10 @@ public partial class ErrorPoliciesTests
 
         await skipProducer.RawProduceAsync("not json"u8.ToArray());
 
-        // The skipped message is acknowledged right away, while the batch is pending
-        await AsyncTestingUtil.WaitAsync(() => callback.ReceivedCalls().Any() && DefaultClientSession.GetPendingMessagesCount("e2e/skip") == 0);
+        // The message is skipped right away, but its acknowledgment is held back by the batch
+        await AsyncTestingUtil.WaitAsync(() => callback.ReceivedCalls().Any());
         await callback.Received(1).OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>());
-        DefaultClientSession.GetPendingMessagesCount("e2e/skip").ShouldBe(0);
+        DefaultClientSession.GetPendingMessagesCount("e2e/skip").ShouldBe(1);
         DefaultClientSession.GetPendingMessagesCount("e2e/batch").ShouldBe(1);
 
         await skipProducer.ProduceAsync(new TestEventOne { ContentEventOne = "2" });
@@ -196,7 +196,7 @@ public partial class ErrorPoliciesTests
     }
 
     [Fact]
-    public async Task SkipPolicy_ShouldSkipAndAcknowledgeMessage_WhenOtherEndpointChunkedMessageIsIncomplete()
+    public async Task SkipPolicy_ShouldSkipMessageAndAcknowledgeItAfterChunks_WhenOtherEndpointChunkedMessageIsIncomplete()
     {
         TestingCollection<string?> receivedChunkedMessages = [];
         TestingCollection<string?> receivedMessages = [];
@@ -232,10 +232,10 @@ public partial class ErrorPoliciesTests
         // Not deserializable: skipped
         await skipProducer.RawProduceAsync("not json"u8.ToArray());
 
-        // The skipped message is acknowledged right away, while the chunked message is incomplete
-        await AsyncTestingUtil.WaitAsync(() => callback.ReceivedCalls().Any() && DefaultClientSession.GetPendingMessagesCount("e2e/skip") == 0);
+        // The message is skipped right away, but its acknowledgment is held back by the incomplete chunked message
+        await AsyncTestingUtil.WaitAsync(() => callback.ReceivedCalls().Any());
         await callback.Received(1).OnSkippingMessageAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<Exception>());
-        DefaultClientSession.GetPendingMessagesCount("e2e/skip").ShouldBe(0);
+        DefaultClientSession.GetPendingMessagesCount("e2e/skip").ShouldBe(1);
         DefaultClientSession.GetPendingMessagesCount("e2e/chunked").ShouldBe(1);
 
         await chunkedProducer.RawProduceAsync(chunks[1], GetRawChunkHeaders("chunked", 1, chunks.Length));

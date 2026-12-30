@@ -12,12 +12,30 @@ public sealed class SimpleMessageIdentifiersTracker : IBrokerMessageIdentifiersT
 {
     private readonly HashSet<IBrokerMessageIdentifier> _identifiers = [];
 
+    // The identifiers are added by the reader, while the commit or the rollback of another sequence can read them (see
+    // ConsumerPipelineContext.GetRollbackIdentifiers)
+    private readonly System.Threading.Lock _lock = new();
+
     /// <inheritdoc cref="IBrokerMessageIdentifiersTracker.TrackIdentifier" />
-    public void TrackIdentifier(IBrokerMessageIdentifier identifier) => _identifiers.Add(identifier);
+    public void TrackIdentifier(IBrokerMessageIdentifier identifier)
+    {
+        lock (_lock)
+        {
+            _identifiers.Add(identifier);
+        }
+    }
 
     /// <inheritdoc cref="IBrokerMessageIdentifiersTracker.GetCommitIdentifiers" />
-    public IReadOnlyCollection<IBrokerMessageIdentifier> GetCommitIdentifiers() => _identifiers;
+    public IReadOnlyCollection<IBrokerMessageIdentifier> GetCommitIdentifiers() => GetSnapshot();
 
     /// <inheritdoc cref="IBrokerMessageIdentifiersTracker.GetRollbackIdentifiers" />
-    public IReadOnlyCollection<IBrokerMessageIdentifier> GetRollbackIdentifiers() => _identifiers;
+    public IReadOnlyCollection<IBrokerMessageIdentifier> GetRollbackIdentifiers() => GetSnapshot();
+
+    private IBrokerMessageIdentifier[] GetSnapshot()
+    {
+        lock (_lock)
+        {
+            return [.. _identifiers];
+        }
+    }
 }

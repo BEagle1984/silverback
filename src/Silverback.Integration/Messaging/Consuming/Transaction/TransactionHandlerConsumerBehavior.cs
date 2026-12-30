@@ -115,10 +115,9 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
     // a chunk of an incomplete sequence, skipped by the sequencer) isn't committed while other sequences are pending or unresolved (e.g., a
     // batch), as when the error policies skip a message (see ConsumerTransactionManager.RollbackCoreAsync). With MQTT, the message must be
     // acknowledged anyway, since nothing else would acknowledge it.
-    private static bool CanCommit(ConsumerPipelineContext context) =>
+    private static bool CanCommit(ConsumerPipelineContext context, ConsumerTransactionManager transactionManager) =>
         context.IsPublished ||
         context.Consumer is not ICumulativeCommitConsumer ||
-        context.TransactionManager is not ConsumerTransactionManager transactionManager ||
         transactionManager.CanCommitUnprocessedMessage();
 
     // Check IsCompleting first, since it's reset only after the state is switched to complete. If the incarnation was repositioned in the
@@ -183,14 +182,21 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
 
     private async Task CommitAndDisposeAsync(ConsumerPipelineContext context)
     {
-        if (CanCommit(context))
+        // Always the one that was created by this behavior
+        ConsumerTransactionManager transactionManager = (ConsumerTransactionManager)context.TransactionManager;
+
+        if (transactionManager.IsDroppedAgain())
+        {
+            context.ReportOutcome(DeliveryOutcome.Released);
+        }
+        else if (CanCommit(context, transactionManager))
         {
             LogIfDropped(context);
-            await context.TransactionManager.CommitAsync().ConfigureAwait(false);
+            await transactionManager.CommitAsync().ConfigureAwait(false);
         }
-        else if (context.TransactionManager is ConsumerTransactionManager transactionManager && transactionManager.IsSkippedAgain())
+        else if (transactionManager.IsSkippedAgain())
         {
-            // Discarded again, or dropped by a behavior only because it was canceled
+            // Discarded again
             context.ReportOutcome(DeliveryOutcome.Released);
         }
         else
@@ -205,7 +211,7 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
 
     private void LogIfDropped(ConsumerPipelineContext context)
     {
-        if (context.Consumer is ICumulativeCommitConsumer && context.IsDropped)
+        if (context.IsDropped)
             _logger.LogDroppedMessageSkipped(context.Consumer, context.Envelope.BrokerMessageIdentifier);
     }
 

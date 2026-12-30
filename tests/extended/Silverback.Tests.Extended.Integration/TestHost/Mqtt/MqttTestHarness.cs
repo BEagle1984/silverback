@@ -24,8 +24,8 @@ using Xunit;
 
 namespace Silverback.Tests.Extended.Integration.TestHost.Mqtt;
 
-// Runs Silverback MQTT clients against the cluster. The cluster nodes replicate the subscriptions asynchronously and the proxy
-// spreads the clients across the nodes, so a message published right after a subscription was acknowledged can be dropped. Each
+// Runs Silverback MQTT clients against the cluster, or another broker. The cluster nodes replicate the subscriptions asynchronously and
+// the proxy spreads the clients across the nodes, so a message published right after a subscription was acknowledged can be dropped. Each
 // method connecting the Silverback clients or subscribing a test client therefore returns only once the subscriptions reached all
 // the nodes, and the tests must publish only after these methods return.
 public sealed class MqttTestHarness : BrokerTestHarness
@@ -41,6 +41,8 @@ public sealed class MqttTestHarness : BrokerTestHarness
 
     private readonly NativeClientFactory _clientFactory = new();
 
+    private readonly MqttTestBroker _broker;
+
     private DisconnectableTcpProxy? _proxy;
 
     private IBrokerClientsConnector? _connector;
@@ -49,9 +51,10 @@ public sealed class MqttTestHarness : BrokerTestHarness
 
     private SubscriptionTracker[] _subscriptions = [];
 
-    public MqttTestHarness(string name, ITestOutputHelper output)
+    public MqttTestHarness(string name, ITestOutputHelper output, MqttTestBroker? broker = null)
         : base(name, output)
     {
+        _broker = broker ?? MqttTestBroker.Cluster;
     }
 
     // The MQTTnet client of the first Silverback client. It exists before the host is built, so that the test can add its event
@@ -82,7 +85,7 @@ public sealed class MqttTestHarness : BrokerTestHarness
     {
         EnsureHostIsNotBuilt();
 
-        return _proxy ??= new DisconnectableTcpProxy();
+        return _proxy ??= new DisconnectableTcpProxy(_broker.Port);
     }
 
     // Builds the host and initializes the clients, without connecting them
@@ -96,7 +99,7 @@ public sealed class MqttTestHarness : BrokerTestHarness
                     if (_proxy != null)
                         clients.ConnectViaTcp("127.0.0.1", _proxy.Port);
                     else
-                        clients.ConnectViaTcp(MqttFixture.BrokerHost);
+                        clients.ConnectViaTcp(MqttFixture.BrokerHost, _broker.Port);
 
                     foreach ((string clientId, Action<MqttClientConfigurationBuilder> configure) in _clients)
                     {
@@ -120,7 +123,7 @@ public sealed class MqttTestHarness : BrokerTestHarness
         // Track the subscriptions before connecting, since the clients subscribe right after the connection. A client without
         // consumer endpoints has nothing to wait for, so the connect methods don't wait for it to connect.
         _consumers = [.. Services.GetRequiredService<IConsumerCollection>().OfType<MqttConsumer>()];
-        _subscriptions = [.. _consumers.Select(consumer => new SubscriptionTracker(consumer))];
+        _subscriptions = [.. _consumers.Select(consumer => new SubscriptionTracker(consumer, _broker))];
     }
 
     // Connects the Silverback clients and waits until they subscribed again on all the nodes
@@ -157,11 +160,11 @@ public sealed class MqttTestHarness : BrokerTestHarness
     // Creates and connects a client that isn't managed by Silverback, with the prefix and the suffix as client id
     public async Task<TestMqttClient> CreateClientAsync(string suffix)
     {
-        TestMqttClient client = new(new MqttClientFactory().CreateMqttClient(), Timeout);
+        TestMqttClient client = new(new MqttClientFactory().CreateMqttClient(), _broker, Timeout);
         _testClients.Add(client);
 
         await client.Native.ConnectAsync(new MqttClientOptionsBuilder()
-            .WithTcpServer(MqttFixture.BrokerHost)
+            .WithTcpServer(MqttFixture.BrokerHost, _broker.Port)
             .WithClientId($"{Prefix}-{suffix}")
             .Build()).WaitAsync(Timeout);
 
@@ -267,9 +270,9 @@ public sealed class MqttTestHarness : BrokerTestHarness
         }
     }
 
-    private static MqttClientOptionsBuilder CreateOptionsBuilder(string clientId) =>
+    private MqttClientOptionsBuilder CreateOptionsBuilder(string clientId) =>
         new MqttClientOptionsBuilder()
-            .WithTcpServer(MqttFixture.BrokerHost)
+            .WithTcpServer(MqttFixture.BrokerHost, _broker.Port)
             .WithProtocolVersion(MqttProtocolVersion.V500)
             .WithClientId(clientId);
 
@@ -281,7 +284,7 @@ public sealed class MqttTestHarness : BrokerTestHarness
         {
             using IMqttClient client = new MqttClientFactory().CreateMqttClient();
             await client.ConnectAsync(new MqttClientOptionsBuilder()
-                .WithTcpServer(MqttFixture.BrokerHost)
+                .WithTcpServer(MqttFixture.BrokerHost, _broker.Port)
                 .WithClientId(clientId)
                 .WithCleanSession()
                 .WithSessionExpiryInterval(0)

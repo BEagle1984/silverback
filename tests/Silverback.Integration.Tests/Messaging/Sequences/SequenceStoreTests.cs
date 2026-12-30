@@ -11,6 +11,7 @@ using Shouldly;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Chunking;
+using Silverback.Tests.Integration.TestTypes;
 using Silverback.Tests.Types;
 using Xunit;
 
@@ -70,6 +71,43 @@ public class SequenceStoreTests
         ChunkSequence? result = await store.GetAsync<ChunkSequence>("123");
 
         result.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    public async Task GetAsync_ShouldReturnCompleteSequence_UnlessCompletedByTimeoutAndNotMatchingPrefix(
+        bool isCompletedByTimeout,
+        bool matchPrefix,
+        bool isReturned)
+    {
+        SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        SubstitutableSequence sequence = Substitute.For<SubstitutableSequence>();
+        sequence.SequenceId.Returns("abc");
+        sequence.IsComplete.Returns(true);
+        sequence.IsCompletedByTimeout.Returns(isCompletedByTimeout);
+        await store.AddAsync<ISequence>(sequence);
+
+        ISequence? result = await store.GetAsync<ISequence>("abc", matchPrefix);
+
+        result.ShouldBe(isReturned ? sequence : null);
+
+        // Still awaited before the next sequence starts
+        store.ShouldBe([sequence]);
+    }
+
+    [Fact]
+    public async Task GetAsync_ShouldReturnCompleteSequence_WhenItDoesNotTellHowItWasCompleted()
+    {
+        SequenceStore store = new(new SilverbackLoggerSubstitute<SequenceStore>());
+        ISequence sequence = Substitute.For<ISequence>();
+        sequence.SequenceId.Returns("abc");
+        sequence.IsComplete.Returns(true);
+        await store.AddAsync(sequence);
+
+        (await store.GetAsync<ISequence>("abc")).ShouldBeSameAs(sequence);
     }
 
     [Fact]
@@ -139,10 +177,10 @@ public class SequenceStoreTests
         ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(sequenceStore: store);
 
         await store.AddAsync(new ChunkSequence("aaa", 10, context));
-        await store.AddAsync(new ChunkSequence("bbb", 10, context));
+        ChunkSequence sequence = await store.AddAsync(new ChunkSequence("bbb", 10, context));
         await store.AddAsync(new ChunkSequence("ccc", 10, context));
 
-        await store.RemoveAsync("bbb");
+        await store.RemoveAsync(sequence);
 
         (await store.GetAsync<ChunkSequence>("bbb")).ShouldBeNull();
         (await store.GetAsync<ChunkSequence>("aaa")).ShouldNotBeNull();
@@ -159,7 +197,7 @@ public class SequenceStoreTests
         await store.AddAsync(new ChunkSequence("bbb", 10, context));
         await store.AddAsync(new ChunkSequence("ccc", 10, context));
 
-        await store.RemoveAsync("123");
+        await store.RemoveAsync(new ChunkSequence("123", 10, context));
 
         (await store.GetAsync<ChunkSequence>("aaa")).ShouldNotBeNull();
         (await store.GetAsync<ChunkSequence>("bbb")).ShouldNotBeNull();

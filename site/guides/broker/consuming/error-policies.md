@@ -18,7 +18,7 @@ If no error policy is configured, the <xref:Silverback.Messaging.Consuming.Error
 
 This is a safe default, because no message is ever lost, but a single faulty message (a so-called *poison message*) will block the consumer until the issue is fixed. In most cases you will want to configure an explicit policy.
 
-If the consumer is stopped, or stopped and started again, while a message is still being processed, a later failure of that message doesn't stop the consumer or disconnect its client. The same applies once the client noticed that the connection was lost, or reconnected. With MQTT and the quality of service *exactly once*, this includes a failed acknowledgment: the message, and the following ones of the same batch, stay unacknowledged until the client connects again.
+If the consumer is stopped, or stopped and started again, while a message is still being processed, a later failure of that message doesn't stop the consumer or disconnect its client. The same applies once the client noticed that the connection was lost, or reconnected. A failed MQTT [acknowledgment](xref:mqtt-subscription#acknowledgments) isn't a failure of the message: the client reconnects, also if the consumer is stopped.
 
 ## Configure a Policy
 
@@ -393,13 +393,13 @@ Other things to consider:
 
 ## MQTT Considerations
 
-MQTT can't re-read messages from the broker: the retry policy reprocesses the message that is held locally, and the message is acknowledged only after it has been successfully processed, skipped or moved.
+MQTT can't re-read messages from the broker: the retry policy reprocesses the message that is held locally, and the message is acknowledged only after it has been successfully processed, skipped or moved. The error policies aren't applied when the acknowledgment itself fails: the client reconnects (see [Acknowledgments](xref:mqtt-subscription#acknowledgments)).
 
 - While a message is being retried, the processing channel it belongs to is blocked. With the default sequential processing, this means that the whole client stops processing messages. With parallel processing, the other channels keep processing only until the buffer of the blocked channel is full, since the messages are distributed round-robin; consider `EnableParallelProcessing` (see [Parallel Processing and Backpressure](xref:mqtt-subscription#parallel-processing-and-backpressure)).
 - A retry affects all the endpoints of the client: the open batches and streams of the same processing channel are interrupted, and their messages that aren't acknowledged yet are consumed again, in the order they were received.
 - The messages are consumed again, after a retry, a restart or a reconnection, only once the subscribers still processing the messages of the same channel returned. The client waits for the subscribers of all the channels before disconnecting or reconnecting, also when the connection was lost. A stop of the consumer or a disconnection cancels the `CancellationToken` of the subscribers: don't swallow the cancellation to continue processing.
-- The broker only delivers a limited number of unacknowledged QoS 1/2 messages (*Receive Maximum*, configurable via `LimitUnacknowledgedPublications`), so new messages stop flowing until the failed message is acknowledged.
-- If the client disconnects while retrying, the unacknowledged message is redelivered by the broker only if a persistent session and QoS 1 or 2 are used.
+- The broker only delivers a limited number of unacknowledged QoS 1/2 messages (*Receive Maximum*, configurable via `LimitUnacknowledgedPublications`), and the messages received after the failed one aren't acknowledged before it, even if they are already processed. New messages can therefore stop flowing until the failed message is acknowledged.
+- If the client disconnects while retrying, the failed message and the ones received after it, which aren't acknowledged yet, are redelivered by the broker only if a persistent session and QoS 1 or 2 are used.
 - With MQTT 3.1.1, headers aren't supported, so the failed attempts count can't be transferred with moved messages (see [Failed Attempts Header](#failed-attempts-header)).
 
 ## Custom Policies

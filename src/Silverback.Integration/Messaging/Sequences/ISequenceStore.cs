@@ -34,7 +34,8 @@ public interface ISequenceStore : IReadOnlyCollection<ISequence>, IAsyncDisposab
     /// </param>
     /// <returns>
     ///     A <see cref="Task{TResult}" /> representing the asynchronous operation. The task result contains the
-    ///     <see cref="ISequence" /> instance.
+    ///     <see cref="ISequence" /> instance, or <c>null</c> if not found. A sequence completed by its timeout is returned only when
+    ///     matching the prefix, since it doesn't take any other message.
     /// </returns>
     ValueTask<TSequence?> GetAsync<TSequence>(string sequenceId, bool matchPrefix = false)
         where TSequence : class, ISequence;
@@ -55,17 +56,6 @@ public interface ISequenceStore : IReadOnlyCollection<ISequence>, IAsyncDisposab
     /// </returns>
     ValueTask<TSequence> AddAsync<TSequence>(TSequence sequence)
         where TSequence : class, ISequence;
-
-    /// <summary>
-    ///     Removes the sequence with the specified id.
-    /// </summary>
-    /// <param name="sequenceId">
-    ///     The sequence identifier.
-    /// </param>
-    /// <returns>
-    ///     A <see cref="Task" /> representing the asynchronous operation.
-    /// </returns>
-    ValueTask RemoveAsync(string sequenceId);
 
     /// <summary>
     ///     Removes the specified sequence, unless it was replaced by another one with the same id.

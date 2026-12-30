@@ -338,7 +338,7 @@ public partial class ErrorPoliciesTests
     }
 
     [Fact]
-    public async Task MovePolicy_ShouldMoveAndAcknowledgeMessage_WhenOtherEndpointBatchIsPending()
+    public async Task MovePolicy_ShouldMoveMessageAndAcknowledgeItAfterBatch_WhenOtherEndpointBatchIsPending()
     {
         TestingCollection<List<string?>> receivedBatches = [];
 
@@ -383,11 +383,10 @@ public partial class ErrorPoliciesTests
 
         await moveProducer.RawProduceAsync("not json"u8.ToArray());
 
-        // The moved message is acknowledged right away, while the batch is pending
-        await AsyncTestingUtil.WaitAsync(() =>
-            Helper.GetMessages("other-topic").Count == 1 && DefaultClientSession.GetPendingMessagesCount("e2e/move") == 0);
+        // The message is moved right away, but its acknowledgment is held back by the batch
+        await AsyncTestingUtil.WaitAsync(() => Helper.GetMessages("other-topic").Count == 1);
         Helper.GetMessages("other-topic").ShouldHaveSingleItem().Payload.ToArray().ShouldBe("not json"u8.ToArray());
-        DefaultClientSession.GetPendingMessagesCount("e2e/move").ShouldBe(0);
+        DefaultClientSession.GetPendingMessagesCount("e2e/move").ShouldBe(1);
         DefaultClientSession.GetPendingMessagesCount("e2e/batch").ShouldBe(1);
 
         await moveProducer.ProduceAsync(new TestEventOne { ContentEventOne = "2" });

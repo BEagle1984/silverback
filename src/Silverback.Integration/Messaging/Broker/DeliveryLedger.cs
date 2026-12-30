@@ -8,33 +8,29 @@ using System.Linq;
 namespace Silverback.Messaging.Broker;
 
 /// <summary>
-///     The deliveries of a <see cref="ChannelIncarnation" /> that aren't resolved yet, in receive order.
+///     The deliveries of a <see cref="ChannelIncarnation" /> that aren't resolved yet.
 /// </summary>
 /// <remarks>
-///     It only observes the outcomes decided by the consumer. Kafka relies on it to never commit past an unresolved message. The unknown
-///     identifiers are ignored, such as the ones of the deliveries already resolved.
+///     It only observes the outcomes decided by the consumer. Kafka relies on it to never commit past an unresolved message, and MQTT to
+///     acknowledge only the resolved ones. The unknown identifiers are ignored, such as the ones of the deliveries already resolved.
 /// </remarks>
 internal sealed class DeliveryLedger
 {
-    private readonly Action<IReadOnlyCollection<BrokerMessage>>? _onResolved;
+    private readonly Func<IReadOnlyCollection<BrokerMessage>, bool>? _onResolved;
 
     // Nothing is called while holding it
     private readonly System.Threading.Lock _gate = new();
 
-    private readonly LinkedList<Delivery> _unresolved = [];
-
-    private readonly Dictionary<IBrokerMessageIdentifier, LinkedListNode<Delivery>> _nodes = [];
-
-    private bool _hasUnexplained;
+    private readonly Dictionary<IBrokerMessageIdentifier, Delivery> _unresolved = [];
 
     /// <summary>
     ///     Initializes a new instance of the <see cref="DeliveryLedger" /> class.
     /// </summary>
     /// <param name="onResolved">
-    ///     The function to be called with the messages that aren't tracked anymore, on the thread that reports their outcome: the ones that
-    ///     were resolved, and the ones removed by <see cref="LeaveUnexplained" />.
+    ///     The function to be called with the messages that were resolved, on the thread that reports their outcome. It returns <c>false</c>
+    ///     to refuse the outcome, because the messages are read again anyway (e.g. they follow a message that was rolled back).
     /// </param>
-    public DeliveryLedger(Action<IReadOnlyCollection<BrokerMessage>>? onResolved = null)
+    public DeliveryLedger(Func<IReadOnlyCollection<BrokerMessage>, bool>? onResolved = null)
     {
         _onResolved = onResolved;
     }
@@ -52,13 +48,13 @@ internal sealed class DeliveryLedger
     {
         lock (_gate)
         {
-            if (_nodes.TryGetValue(message.Identifier, out LinkedListNode<Delivery>? unresolvedNode))
-                return unresolvedNode.Value;
+            if (_unresolved.TryGetValue(message.Identifier, out Delivery? unresolvedDelivery))
+                return unresolvedDelivery;
 
-            LinkedListNode<Delivery> node = _unresolved.AddLast(new Delivery(message));
-            _nodes.Add(message.Identifier, node);
+            Delivery delivery = new(message);
+            _unresolved.Add(message.Identifier, delivery);
 
-            return node.Value;
+            return delivery;
         }
     }
 
@@ -81,10 +77,10 @@ internal sealed class DeliveryLedger
 
         lock (_gate)
         {
-            if (!_nodes.TryGetValue(identifier, out LinkedListNode<Delivery>? node))
+            if (!_unresolved.TryGetValue(identifier, out Delivery? delivery))
                 return false;
 
-            JoinCore(node.Value, transaction);
+            JoinCore(delivery, transaction);
             ResolveIfCompletedCore(transaction, resolvedMessages);
         }
 
@@ -105,23 +101,35 @@ internal sealed class DeliveryLedger
     /// <param name="outcome">
     ///     The outcome.
     /// </param>
-    public void Report(DeliveryTransaction transaction, IBrokerMessageIdentifier identifier, DeliveryOutcome outcome)
+    /// <returns>
+    ///     <c>true</c> if the outcome was accepted, or <c>false</c> if the messages are read again anyway. It's the same each time that a
+    ///     resolved transaction is reported.
+    /// </returns>
+    public bool Report(DeliveryTransaction transaction, IBrokerMessageIdentifier identifier, DeliveryOutcome outcome)
     {
         List<BrokerMessage> resolvedMessages = [];
 
         lock (_gate)
         {
             if (transaction.IsCompleted)
-                return;
+                return !transaction.IsRefused;
 
-            if (_nodes.TryGetValue(identifier, out LinkedListNode<Delivery>? node) && node.Value.Transaction == null)
-                JoinCore(node.Value, transaction);
+            if (_unresolved.TryGetValue(identifier, out Delivery? delivery) && delivery.Transaction == null)
+                JoinCore(delivery, transaction);
 
             transaction.Outcome = outcome;
             ResolveIfCompletedCore(transaction, resolvedMessages);
         }
 
-        NotifyResolved(resolvedMessages);
+        if (NotifyResolved(resolvedMessages))
+            return true;
+
+        lock (_gate)
+        {
+            transaction.IsRefused = true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -139,8 +147,8 @@ internal sealed class DeliveryLedger
         {
             foreach (IBrokerMessageIdentifier identifier in identifiers)
             {
-                if (_nodes.TryGetValue(identifier, out LinkedListNode<Delivery>? node))
-                    ResolveCore(node.Value, resolvedMessages);
+                if (_unresolved.TryGetValue(identifier, out Delivery? delivery))
+                    ResolveCore(delivery, resolvedMessages);
             }
         }
 
@@ -168,7 +176,7 @@ internal sealed class DeliveryLedger
     ///     The identifier of the message.
     /// </param>
     /// <returns>
-    ///     <c>true</c> if the message was dropped, otherwise <c>false</c>.
+    ///     <c>true</c> if the message was dropped, or <c>false</c> if it wasn't or if it's read again anyway.
     /// </returns>
     public bool TryDrop(IBrokerMessageIdentifier identifier)
     {
@@ -176,44 +184,13 @@ internal sealed class DeliveryLedger
 
         lock (_gate)
         {
-            if (!_nodes.TryGetValue(identifier, out LinkedListNode<Delivery>? node) || node.Value.Transaction != null)
+            if (!_unresolved.TryGetValue(identifier, out Delivery? delivery) || delivery.Transaction != null)
                 return false;
 
-            ResolveCore(node.Value, resolvedMessages);
+            ResolveCore(delivery, resolvedMessages);
         }
 
-        NotifyResolved(resolvedMessages);
-
-        return true;
-    }
-
-    /// <summary>
-    ///     Reports a message that leaves the consumer without a transaction, for an unknown reason. It's ignored if the message belongs to a
-    ///     transaction or was resolved already.
-    /// </summary>
-    /// <remarks>
-    ///     Only the first one stays unresolved, which is enough for the checks to fail. The next ones are removed, since there can be any
-    ///     number of them (e.g. if a custom behavior drops the messages).
-    /// </remarks>
-    /// <param name="identifier">
-    ///     The identifier of the message.
-    /// </param>
-    public void LeaveUnexplained(IBrokerMessageIdentifier identifier)
-    {
-        List<BrokerMessage> removedMessages = [];
-
-        lock (_gate)
-        {
-            if (!_nodes.TryGetValue(identifier, out LinkedListNode<Delivery>? node) || node.Value.Transaction != null)
-                return;
-
-            if (_hasUnexplained)
-                RemoveCore(node.Value, removedMessages);
-
-            _hasUnexplained = true;
-        }
-
-        NotifyResolved(removedMessages);
+        return NotifyResolved(resolvedMessages);
     }
 
     /// <summary>
@@ -238,38 +215,10 @@ internal sealed class DeliveryLedger
                 .. transaction.Deliveries.Where(delivery => !delivery.IsResolved).Select(delivery => delivery.Message.Identifier)
             ];
 
-            if (identifier != null && _nodes.TryGetValue(identifier, out LinkedListNode<Delivery>? node) && node.Value.Transaction == null)
+            if (identifier != null && _unresolved.TryGetValue(identifier, out Delivery? ownDelivery) && ownDelivery.Transaction == null)
                 identifiers.Add(identifier);
 
             return identifiers;
-        }
-    }
-
-    /// <summary>
-    ///     Gets the deliveries that aren't resolved yet, in receive order.
-    /// </summary>
-    /// <returns>
-    ///     The deliveries.
-    /// </returns>
-    public IReadOnlyList<Delivery> GetUnresolved()
-    {
-        lock (_gate)
-        {
-            return [.. _unresolved];
-        }
-    }
-
-    /// <summary>
-    ///     Gets the messages whose delivery neither has an outcome nor belongs to a transaction, in receive order.
-    /// </summary>
-    /// <returns>
-    ///     The messages.
-    /// </returns>
-    public IReadOnlyList<BrokerMessage> GetUnexplained()
-    {
-        lock (_gate)
-        {
-            return [.. _unresolved.Where(delivery => delivery.Transaction == null).Select(delivery => delivery.Message)];
         }
     }
 
@@ -309,24 +258,17 @@ internal sealed class DeliveryLedger
 
     private void ResolveCore(Delivery delivery, List<BrokerMessage> resolvedMessages)
     {
-        RemoveCore(delivery, resolvedMessages);
         delivery.IsResolved = true;
-    }
 
-    private void RemoveCore(Delivery delivery, List<BrokerMessage> removedMessages)
-    {
         // Already resolved on its own, and possibly received again since
-        if (!_nodes.TryGetValue(delivery.Message.Identifier, out LinkedListNode<Delivery>? node) || node.Value != delivery)
+        if (_unresolved.GetValueOrDefault(delivery.Message.Identifier) != delivery)
             return;
 
-        _nodes.Remove(delivery.Message.Identifier);
-        _unresolved.Remove(node);
-        removedMessages.Add(delivery.Message);
+        _unresolved.Remove(delivery.Message.Identifier);
+        resolvedMessages.Add(delivery.Message);
     }
 
-    private void NotifyResolved(List<BrokerMessage> resolvedMessages)
-    {
-        if (resolvedMessages.Count > 0)
-            _onResolved?.Invoke(resolvedMessages);
-    }
+    // Returns false if the outcome of the messages was refused
+    private bool NotifyResolved(List<BrokerMessage> resolvedMessages) =>
+        resolvedMessages.Count == 0 || _onResolved == null || _onResolved.Invoke(resolvedMessages);
 }

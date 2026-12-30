@@ -80,7 +80,8 @@ public abstract record ConsumerEndpointConfiguration : EndpointConfiguration
     ///     identifies the filter type and can't be invoked directly.
     ///     <para>
     ///         With batch processing, the filtered messages aren't part of any batch: Kafka commits them as soon as the previous messages
-    ///         of the same partition are processed, i.e. right away or together with the batch in progress.
+    ///         of the same partition are processed, i.e. right away or together with the batch in progress. MQTT acknowledges them after
+    ///         all the messages received before them, so with QoS 1 or 2 they wait for the pending batches.
     ///     </para>
     ///     <para>
     ///         A filtered message isn't added to the sequence it belongs to and doesn't count toward its length. A custom

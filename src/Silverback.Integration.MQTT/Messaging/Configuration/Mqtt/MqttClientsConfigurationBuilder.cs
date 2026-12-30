@@ -737,7 +737,8 @@ public sealed partial class MqttClientsConfigurationBuilder
     }
 
     /// <summary>
-    ///     Sets the maximum time to wait for the acknowledgment operation to complete. The default is 30 seconds.
+    ///     Sets the maximum time to wait for the acknowledgment operation to complete, after which the client reconnects. The default is 30
+    ///     seconds.
     /// </summary>
     /// <param name="timeout">
     ///     The maximum time to wait for the acknowledgment operation to complete. Must be greater than <see cref="TimeSpan.Zero" />.

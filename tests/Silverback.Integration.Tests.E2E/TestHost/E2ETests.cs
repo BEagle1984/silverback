@@ -2,7 +2,9 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
+using Silverback.Messaging.Broker.Mqtt.Mocks;
 using Xunit;
 
 namespace Silverback.Tests.Integration.E2E.TestHost;
@@ -27,9 +29,11 @@ public abstract class E2ETests : IDisposable
         if (!disposing)
             return;
 
+        // Resolved before disposing the host, but checked afterward, since the disconnection can still send acknowledgments
+        InMemoryMqttBroker? broker = Host.ServiceProvider.GetService<IInMemoryMqttBroker>() as InMemoryMqttBroker;
+
         Host.Dispose();
 
-        // After disposing the host, since the last check runs when the processing ends
-        Host.DeliveryChecks.Failures.ShouldBeEmpty();
+        broker?.OutOfOrderAcknowledgments.ShouldBeEmpty();
     }
 }
