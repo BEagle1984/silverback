@@ -117,6 +117,9 @@ Provider-specific provisioning methods currently include (non-exhaustive):
 >
 > Table-based locks (PostgreSQL table lock + EF lock) do require a locks table.
 
+> [!Note]
+> The initializer doesn't change the existing tables. The PostgreSQL offsets tables created before version 6 must be altered, see [Provisioning the Required Tables](xref:kafka-offset#provisioning-the-required-tables).
+
 ### Entity Framework Tables
 
 When using EF Core, you include the storage entities in your `DbContext`.

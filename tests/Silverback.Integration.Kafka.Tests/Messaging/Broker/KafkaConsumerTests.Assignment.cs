@@ -959,7 +959,7 @@ public partial class KafkaConsumerTests
             ])
         });
 
-        harness.Consumer.ResetAssignment([new TopicPartition("topic", 0)]);
+        harness.Consumer.ResetAssignment([new TopicPartitionOffset("topic", 0, Offset.Unset)]);
         await harness.RaiseClientInitializedAsync().AsTask().WaitAsync(Timeout);
 
         harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
@@ -974,6 +974,36 @@ public partial class KafkaConsumerTests
 
         harness.Handled.Select(offset => offset.Offset.Value).ShouldBe([0L, 1L]);
         harness.Errors.ShouldBeEmpty();
+    }
+
+    // The client resets a start offset that doesn't exist (anymore): seeking to it again would skip the records produced in the meantime
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callback is awaited before the harness is disposed")]
+    public async Task ResetAssignment_ShouldMakeRetryStartFromFirstRecord_WhenItFollowsStartOffset()
+    {
+        await using LifecycleHarness harness = new();
+        harness.Consumer.ResetAssignment([ToOffset(0, 10)]);
+        await harness.Consumer.StartAsync();
+        harness.OnMessage = async (offset, _) => await harness.Consumer.RollbackAsync(offset);
+
+        await harness.DeliverAsync((0, 100));
+        await LifecycleHarness.WaitUntilAsync(() => !harness.Seeks.IsEmpty);
+
+        harness.Seeks.ShouldBe([ToOffset(0, 100)]);
+    }
+
+    [Fact]
+    public async Task ResetAssignment_ShouldNotMakeStartSeekStartOffset_WhenNoRecordWasPolled()
+    {
+        await using LifecycleHarness harness = new();
+        harness.Consumer.ResetAssignment([ToOffset(0, 10)]);
+
+        await harness.Consumer.StartAsync();
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await harness.StartAgainAsync();
+        await DeliverAndWaitAsync(harness, (0, 100));
+
+        harness.Seeks.ShouldBeEmpty();
     }
 
     [Fact]

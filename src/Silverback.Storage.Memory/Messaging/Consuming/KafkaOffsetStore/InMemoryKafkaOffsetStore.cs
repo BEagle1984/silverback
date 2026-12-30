@@ -31,7 +31,7 @@ public class InMemoryKafkaOffsetStore : IKafkaOffsetStore
     }
 
     /// <inheritdoc cref="IKafkaOffsetStore.StoreOffsetsAsync" />
-    public Task StoreOffsetsAsync(string groupId, IEnumerable<KafkaOffset> offsets, ISilverbackContext? context = null)
+    public Task StoreOffsetsAsync(string groupId, IReadOnlyCollection<KafkaOffsetUpdate> offsets, ISilverbackContext? context = null)
     {
         Check.NotNull(offsets);
 
@@ -40,9 +40,14 @@ public class InMemoryKafkaOffsetStore : IKafkaOffsetStore
             Dictionary<TopicPartition, KafkaOffset> offsetsByTopicPartition =
                 _offsetsByGroupId.GetOrAdd(groupId, _ => []);
 
-            foreach (KafkaOffset offset in offsets)
+            foreach (KafkaOffsetUpdate update in offsets)
             {
-                offsetsByTopicPartition[offset.TopicPartition] = offset;
+                if (update.Replace ||
+                    !offsetsByTopicPartition.TryGetValue(update.Offset.TopicPartition, out KafkaOffset? storedOffset) ||
+                    storedOffset.Offset < update.Offset.Offset)
+                {
+                    offsetsByTopicPartition[update.Offset.TopicPartition] = update.Offset;
+                }
             }
         }
 

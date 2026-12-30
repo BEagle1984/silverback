@@ -66,9 +66,9 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
     private readonly PartitionPauses _pauses;
 
-    // The last offset whose commit failed in each partition, when a client side offset store is used: the offsets are stored before
-    // committing, so the rollback must not consume those records again
-    private readonly Dictionary<TopicPartition, Offset> _commitFailedOffsets = [];
+    // The prefix of each partition whose commit failed, when a client side offset store is used: the offsets are stored before committing,
+    // so the rollback must not consume the records before it again
+    private readonly Dictionary<TopicPartition, Offset> _commitFailedPrefixes = [];
 
     // Whether the client must reconnect before the assignment is read. Guarded by the assignment lock. The request alone isn't
     // enough: a stop supersedes it, and the consumer can then be started again with the same connection.
@@ -401,14 +401,15 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     ///     Called when a native consumer is statically assigned and when it's released. The partitions aren't read until the next start.
     /// </remarks>
     /// <param name="partitions">
-    ///     The partitions assigned statically, if any.
+    ///     The partitions assigned statically, if any, with the offsets that they are consumed from.
     /// </param>
-    internal void ResetAssignment(IEnumerable<TopicPartition> partitions)
+    internal void ResetAssignment(IReadOnlyCollection<TopicPartitionOffset> partitions)
     {
         lock (_assignmentLock)
         {
             _assignedPartitions.Clear();
-            _assignedPartitions.UnionWith(partitions);
+            _assignedPartitions.UnionWith(partitions.Select(offset => offset.TopicPartition));
+            partitions.ForEach(_positions.AssignStatically);
             _mustReconnect = false;
         }
     }
@@ -607,7 +608,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     /// <returns>
     ///     The offset of the last processed message of each partition.
     /// </returns>
-    internal IReadOnlyCollection<KafkaOffset> GetStorableOffsets(ConsumerPipelineContext context, bool includeRevokedPartitions)
+    internal IReadOnlyCollection<StorableOffset> GetStorableOffsets(ConsumerPipelineContext context, bool includeRevokedPartitions)
     {
         lock (_assignmentLock)
         {
@@ -615,6 +616,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             [
                 .. GetProcessedOffsetsCore(context)
                     .Where(offset => includeRevokedPartitions || IsNotRevoked(offset.TopicPartition))
+                    .Select(offset => new StorableOffset(offset, _positions.GetReplacement(offset.TopicPartition)))
             ];
         }
     }
@@ -836,9 +838,12 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             }
             catch (Exception) when (Configuration.ClientSideOffsetStore != null)
             {
-                foreach (KafkaOffset offset in brokerMessageIdentifiers.Where(IsCommittableOffsetCore))
+                foreach (TopicPartition partition in brokerMessageIdentifiers.Where(IsCommittableOffsetCore)
+                             .Select(offset => offset.TopicPartition)
+                             .Distinct())
                 {
-                    _commitFailedOffsets[offset.TopicPartition] = offset.Offset;
+                    if (_channelsManager.GetChannel(partition)!.GetTracker(partition) is { } tracker)
+                        _commitFailedPrefixes[partition] = tracker.Prefix;
                 }
 
                 throw;
@@ -942,7 +947,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         {
             _positions.Clear();
             _pauses.Clear();
-            _commitFailedOffsets.Clear();
+            _commitFailedPrefixes.Clear();
             _heldResults.Clear();
             _channelsManager.GetRegisteredChannels().ForEach(channel => channel.UnreadEnds.Clear());
             _catchUp.Reset();
@@ -1169,10 +1174,10 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             }
 
             // No previous record is being processed
-            _positions.Assign(consumeResult.TopicPartitionOffset);
+            _positions.StartOver(consumeResult.TopicPartitionOffset);
         }
 
-        _positions.GetOrAddTracker(consumeResult.TopicPartition).Track(consumeResult.Offset);
+        _positions.Track(consumeResult.TopicPartitionOffset);
         _catchUp.OnRecordPolled(consumeResult.TopicPartitionOffset);
 
         return true;
@@ -1322,7 +1327,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             if (_positions.GetTracker(partition)?.RestartOffset is not { } firstOffset)
             {
                 // Nothing to be consumed again: the failed commit is outdated and must not affect the next restarts
-                _commitFailedOffsets.Remove(partition);
+                _commitFailedPrefixes.Remove(partition);
 
                 continue;
             }
@@ -1360,7 +1365,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             _restartOffsets[topicPartition] = soughtOffset;
         }
 
-        _commitFailedOffsets.Remove(topicPartition);
+        _commitFailedPrefixes.Remove(topicPartition);
 
         // Not if the client failed: the next start seeks the partition again
         _positions.StartFromSoughtOffset(topicPartition);
@@ -1574,7 +1579,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         {
             return !channel.IsStopRequested && TryGetStartToken(out _) &&
                    GetAssignedPartitionsCore(channel.TopicPartition)
-                       .Any(partition => _commitFailedOffsets.ContainsKey(partition) && _positions.GetSoughtOffset(partition) == null);
+                       .Any(partition => _commitFailedPrefixes.ContainsKey(partition) && _positions.GetSoughtOffset(partition) == null);
         }
     }
 
@@ -1594,13 +1599,16 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // Must be called while holding the assignment lock. After a failed commit the records in the client side offset store are already
     // processed: like when reassigning the partition, they must not be consumed again. This doesn't apply to the other rollbacks, where
     // an offset may be stored by a subscriber while the processing failed afterwards, and the message must be retried: the rollback of
-    // a later record is one of those, even if the failed commit wasn't rolled back (e.g. an error policy committed it again).
+    // a later record is one of those, even if the failed commit wasn't rolled back (e.g. an error policy committed it again). A stored
+    // offset past the failed commit comes from before the position went back, and isn't replaced yet.
     private TopicPartitionOffset SkipStoredOffsetsCore(TopicPartitionOffset offset, StoredOffsetsLoader storedOffsetsLoader)
     {
-        if (!_commitFailedOffsets.Remove(offset.TopicPartition, out Offset failedOffset) || failedOffset < offset.Offset)
+        if (!_commitFailedPrefixes.Remove(offset.TopicPartition, out Offset failedPrefix) || failedPrefix <= offset.Offset)
             return offset;
 
-        return storedOffsetsLoader.ApplyStoredOffset(offset);
+        TopicPartitionOffset storedOffset = storedOffsetsLoader.ApplyStoredOffset(offset);
+
+        return storedOffset.Offset > failedPrefix ? offset : storedOffset;
     }
 
     // Must be called while holding the assignment lock. The partitions paused by the user stay paused, and so do the ones paused at their end
@@ -1843,7 +1851,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // Must be called while holding the assignment lock
     private void ForgetCommitsCore(TopicPartition topicPartition)
     {
-        _commitFailedOffsets.Remove(topicPartition);
+        _commitFailedPrefixes.Remove(topicPartition);
         _positions.ForgetSoughtOffset(topicPartition);
         ForgetHeldResultCore(topicPartition);
     }

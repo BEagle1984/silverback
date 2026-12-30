@@ -911,7 +911,7 @@ public class ConfluentConsumerWrapperTests
     public async Task ConnectAsync_ShouldNotLetConsumerReadPartitionsOfPreviousClient()
     {
         await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
-        consumer.Consumer.ResetAssignment([new TopicPartition("topic", 0)]);
+        consumer.Consumer.ResetAssignment([new TopicPartitionOffset("topic", 0, Offset.Unset)]);
 
         await consumer.ReconnectAsync().AsTask().WaitAsync(Timeout);
         await WaitForPollAsync();

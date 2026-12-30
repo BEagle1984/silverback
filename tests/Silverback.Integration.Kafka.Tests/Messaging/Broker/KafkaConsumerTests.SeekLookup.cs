@@ -667,7 +667,7 @@ public partial class KafkaConsumerTests
                 processing.Release.TrySetResult(true);
 
                 // A static assignment raises no callback
-                harness.Consumer.ResetAssignment([LifecycleHarness.ToTopicPartition(0)]);
+                harness.Consumer.ResetAssignment([ToOffset(0, Offset.Unset)]);
                 await harness.RaiseClientInitializedAsync();
                 await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
                 break;
@@ -791,7 +791,7 @@ public partial class KafkaConsumerTests
     {
         await using LifecycleHarness harness = new(configuration => configuration with { ProcessPartitionsIndependently = false });
         Gate processing = HoldFirstDelivery(harness, 0, 0);
-        harness.Consumer.ResetAssignment([LifecycleHarness.ToTopicPartition(0), LifecycleHarness.ToTopicPartition(1)]);
+        harness.Consumer.ResetAssignment([ToOffset(0, Offset.Unset), ToOffset(1, Offset.Unset)]);
         await harness.StartAgainAsync();
         await harness.DeliverAsync((0, 0));
         await processing.Started.Task.WaitAsync(Timeout);

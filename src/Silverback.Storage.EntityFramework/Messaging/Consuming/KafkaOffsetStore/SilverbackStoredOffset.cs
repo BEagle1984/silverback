@@ -33,8 +33,9 @@ public class SilverbackStoredOffset
     public int Partition { get; set; }
 
     /// <summary>
-    ///     Gets or sets the offset.
+    ///     Gets or sets the offset. It's used as concurrency token, to compare it with the one being stored.
     /// </summary>
     [Required]
+    [ConcurrencyCheck]
     public long Offset { get; set; }
 }

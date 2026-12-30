@@ -33,8 +33,12 @@ public sealed partial class LogEventsCollector : ILoggerProvider, ILogger
 
     // Whether a channel started stopping, because of a stop, a rollback or, with Kafka, a revocation: the trace is written after the
     // reading of the channel was canceled
-    public bool ContainsChannelStopping() =>
-        Contains(IntegrationLogEvents.Tracing.EventId, "Stopping processing loop of channel");
+    public bool ContainsChannelStopping() => CountChannelStoppings() > 0;
+
+    public int CountChannelStoppings() =>
+        _logEvents.Count(logEvent =>
+            logEvent.EventId == IntegrationLogEvents.Tracing.EventId &&
+            logEvent.Message.Contains("Stopping processing loop of channel", StringComparison.Ordinal));
 
     // How many times the channels went on to read the next message: the trace is written once the reader is done with the previous one
     public int CountChannelReadings() =>

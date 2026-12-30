@@ -21,6 +21,7 @@ public class PostgresContainerFixture : IAsyncLifetime
 
     private readonly PostgreSqlContainer _postgresContainer = new PostgreSqlBuilder(Image)
         .WithTmpfsMount(DataPath)
+        .WithCommand("-c", "max_connections=500") // Each test keeps the pooled connections to its own database
         .Build();
 
     private string ConnectionString

@@ -427,7 +427,7 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
         _confluentConsumer!.Assign(assignment);
 
         // A static assignment raises no rebalance callback
-        Consumer.ResetAssignment(assignment.Select(topicPartitionOffset => topicPartitionOffset.TopicPartition));
+        Consumer.ResetAssignment(assignment);
 
         assignment.ForEach(topicPartitionOffset => _logger.LogPartitionStaticallyAssigned(topicPartitionOffset, Consumer));
     }
