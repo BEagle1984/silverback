@@ -38,7 +38,7 @@ public sealed partial class MqttFixture : DockerTestsFixture
 
     private static readonly string[] ClusterNodes = ["emqx@node1.emqx.io", "emqx@node2.emqx.io"];
 
-    protected override IReadOnlyCollection<string> InfrastructureServices => ["emqx1", "emqx2", "haproxy"];
+    protected override IReadOnlyCollection<string> InfrastructureServices => ["emqx1", "emqx2", "haproxy", "emqx-durable"];
 
     // The nodes replicate the subscriptions asynchronously and the proxy spreads the clients across the nodes, so the node of the
     // publisher can drop a message published right after the subscription was acknowledged, because it doesn't route the topic to the
@@ -83,7 +83,8 @@ public sealed partial class MqttFixture : DockerTestsFixture
         Stopwatch stopwatch = Stopwatch.StartNew();
 
         await WaitUntilClusterIsFormedAsync(stopwatch);
-        await WaitUntilProxyAcceptsConnectionsAsync(stopwatch);
+        await WaitUntilConnectionsAreAcceptedAsync(MqttTestBroker.Cluster, RequiredConsecutiveConnections, stopwatch);
+        await WaitUntilConnectionsAreAcceptedAsync(MqttTestBroker.DurableSessions, 1, stopwatch);
     }
 
     // A node restarts its listeners when it joins the cluster, dropping all its connections, so the nodes accepting
@@ -215,11 +216,14 @@ public sealed partial class MqttFixture : DockerTestsFixture
     [GeneratedRegex(@"^\s*max_inflight\s*=\s*(\d+)\s*$", RegexOptions.Multiline)]
     private static partial Regex MaxInflightRegex();
 
-    private static async Task WaitUntilProxyAcceptsConnectionsAsync(Stopwatch stopwatch)
+    private static async Task WaitUntilConnectionsAreAcceptedAsync(
+        MqttTestBroker broker,
+        int requiredConsecutiveConnections,
+        Stopwatch stopwatch)
     {
         using IMqttClient client = new MqttClientFactory().CreateMqttClient();
         MqttClientOptions options = new MqttClientOptionsBuilder()
-            .WithTcpServer(BrokerHost)
+            .WithTcpServer(BrokerHost, broker.Port)
             .WithClientId("stress-ready-" + Guid.NewGuid().ToString("N"))
             .Build();
         int consecutiveConnections = 0;
@@ -232,14 +236,14 @@ public sealed partial class MqttFixture : DockerTestsFixture
                 await client.ConnectAsync(options, cancellation.Token);
                 await client.DisconnectAsync(cancellationToken: cancellation.Token);
 
-                if (++consecutiveConnections == RequiredConsecutiveConnections)
+                if (++consecutiveConnections == requiredConsecutiveConnections)
                     return;
 
                 continue;
             }
             catch (MqttCommunicationException)
             {
-                // The MQTT cluster and its proxy must accept connections before starting the tests
+                // The broker (and its proxy, for the cluster) must accept connections before starting the tests
                 consecutiveConnections = 0;
             }
             catch (OperationCanceledException)
@@ -251,6 +255,6 @@ public sealed partial class MqttFixture : DockerTestsFixture
             await Task.Delay(250);
         }
 
-        throw new TimeoutException("The root compose MQTT cluster did not become ready.");
+        throw new TimeoutException($"The root compose MQTT broker on port {broker.Port} did not become ready.");
     }
 }

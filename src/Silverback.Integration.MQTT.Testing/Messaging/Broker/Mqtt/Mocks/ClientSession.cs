@@ -43,6 +43,8 @@ internal sealed class ClientSession : IDisposable, IClientSession
     // The packet identifiers of the messages that were delivered and not acknowledged yet
     private readonly HashSet<ushort> _packetIdentifiersInUse = [];
 
+    private readonly Action<string> _onOutOfOrderAcknowledgment;
+
     private int _pendingMessagesCount;
 
     // Identifies the current connection, to ignore the acknowledgments of the deliveries made during a previous one
@@ -50,9 +52,10 @@ internal sealed class ClientSession : IDisposable, IClientSession
 
     private CancellationTokenSource _readCancellationTokenSource = new();
 
-    public ClientSession(MockedMqttClient client)
+    public ClientSession(MockedMqttClient client, Action<string> onOutOfOrderAcknowledgment)
     {
         Client = Check.NotNull(client);
+        _onOutOfOrderAcknowledgment = Check.NotNull(onOutOfOrderAcknowledgment);
     }
 
     // The client owning the current (or last) connection. It changes when another client instance connects with the same client id.
@@ -309,14 +312,25 @@ internal sealed class ClientSession : IDisposable, IClientSession
         if (isFailed && message.RequiresAcknowledgment)
             return;
 
+        PendingMessage? firstUnacknowledgedMessage;
+
         lock (_deliveryLock)
         {
+            firstUnacknowledgedMessage = _unacknowledgedMessages.Find(unacknowledgedMessage => unacknowledgedMessage.RequiresAcknowledgment);
+
             // Ignore the acknowledgment sent after the connection is closed: the message will be redelivered (QoS 1 and 2) or was lost and
             // is no longer pending already (QoS 0). MQTTnet would instead send it through the new connection, if the client reconnected.
             if (connectionIndex != _connectionIndex || !_unacknowledgedMessages.Remove(message))
                 return;
 
             _packetIdentifiersInUse.Remove(message.Packet.PacketIdentifier);
+        }
+
+        if (message.RequiresAcknowledgment && message != firstUnacknowledgedMessage)
+        {
+            _onOutOfOrderAcknowledgment.Invoke(
+                $"The message {message.Packet.PacketIdentifier} from {message.Packet.Topic} was acknowledged by {Client.Options!.ClientId} " +
+                $"before the message {firstUnacknowledgedMessage!.Packet.PacketIdentifier} from {firstUnacknowledgedMessage.Packet.Topic}.");
         }
 
         RemovePendingMessage(message);

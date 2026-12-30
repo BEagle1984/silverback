@@ -122,11 +122,8 @@ public partial class ChunkingTests
         Exception? exception = await subscriber.FirstSequenceHandled.WaitAsync(timeout);
         exception.ShouldBeAssignableTo<OperationCanceledException>();
 
-        // A completing or complete sequence is acknowledged if the subscriber swallows the cancellation. The first chunk never is, and the
-        // error policies aren't applied (they would disconnect).
-        bool isAcknowledged =
-            isExceptionSwallowed && state is EndingSequenceState.CompleteBySize or EndingSequenceState.CompletingByMaxWaitTime;
-        DefaultClientSession.GetPendingMessagesCount().ShouldBe(isAcknowledged ? 1 : messages.Length + 1);
+        // Nothing is acknowledged before the first chunk, and the error policies aren't applied (they would disconnect)
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(messages.Length + 1);
         logEventsCollector.ContainsProcessingFatalError().ShouldBeFalse();
         logEventsCollector.Count(IntegrationLogEvents.SequenceProcessingError.EventId).ShouldBe(0);
 
@@ -142,8 +139,13 @@ public partial class ChunkingTests
             await ProduceLongMessageChunkAsync(i);
         }
 
+        // A completing or complete sequence is committed if the subscriber swallows the cancellation. Its acknowledgments are held back by
+        // the first chunk: they survive a stop, but not a disconnection.
+        bool isCommitted =
+            isExceptionSwallowed && state is EndingSequenceState.CompleteBySize or EndingSequenceState.CompletingByMaxWaitTime;
+
         // Fill the last sequence
-        string[] replayedMessages = isAcknowledged ? [] : messages;
+        string[] replayedMessages = isCommitted && trigger == "stop" ? [] : messages;
         int fillersCount = (size - ((replayedMessages.Length + 1) % size)) % size;
         string[] fillers = [.. Enumerable.Range(1, fillersCount).Select(i => $"Filler {i}")];
         await ProduceMessagesAsync(fillers);
@@ -239,7 +241,7 @@ public partial class ChunkingTests
 
         Exception? exception = await firstStreamHandled.Task.WaitAsync(timeout);
         exception.ShouldBeAssignableTo<OperationCanceledException>();
-        DefaultClientSession.GetPendingMessagesCount().ShouldBe(isMessageBeingProcessed ? 2 : 1);
+        DefaultClientSession.GetPendingMessagesCount().ShouldBe(2);
         logEventsCollector.ContainsProcessingFatalError().ShouldBeFalse();
 
         if (trigger == "stop")
@@ -256,7 +258,9 @@ public partial class ChunkingTests
 
         await Helper.WaitUntilAllMessagesAreConsumedAsync();
 
-        processedMessages.ShouldBe(["Message", "Long message"], ignoreOrder: true);
+        // The acknowledgment of the processed message is held back by the first chunk: it survives a stop, but not a disconnection
+        string[] reprocessedMessages = trigger == "disconnect" && !isMessageBeingProcessed ? ["Message"] : [];
+        processedMessages.ShouldBe([.. reprocessedMessages, "Message", "Long message"], ignoreOrder: true);
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
 
         ValueTask ProduceLongMessageChunkAsync(int index) =>

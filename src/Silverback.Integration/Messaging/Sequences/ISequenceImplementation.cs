@@ -12,6 +12,11 @@ namespace Silverback.Messaging.Sequences;
 internal interface ISequenceImplementation : ISequence
 {
     /// <summary>
+    ///     Gets a value indicating whether the sequence was completed by its timeout, before its last message was added.
+    /// </summary>
+    bool IsCompletedByTimeout { get; }
+
+    /// <summary>
     ///     Gets a <see cref="Task" /> that completes when the sequence went through both behaviors. It lets the
     ///     <see cref="RawSequencerConsumerBehavior" /> wait for the subscribers when the sequence is complete.
     /// </summary>

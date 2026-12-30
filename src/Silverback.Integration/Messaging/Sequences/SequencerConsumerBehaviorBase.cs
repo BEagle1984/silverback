@@ -118,8 +118,8 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
 
     /// <summary>
     ///     Calls the next behaviors to publish the new sequence. A behavior that waits (e.g. a rate limiter) can return without publishing it
-    ///     just because it was canceled: with a cumulative commit (Kafka) this is handled as if the behavior threw the cancellation, for the
-    ///     sequence to be rolled back and consumed again, instead of being skipped or failing as unhandled.
+    ///     just because it was canceled: this is handled as if the behavior threw the cancellation, for the sequence to be rolled back and
+    ///     consumed again, instead of being skipped or failing as unhandled.
     /// </summary>
     /// <param name="context">
     ///     The context that is passed along the behaviors pipeline.
@@ -140,16 +140,13 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
     {
         await next(context, cancellationToken).ConfigureAwait(false);
 
-        if (!context.IsDropped)
+        if (context.TransactionManager is not ConsumerTransactionManager transactionManager || !transactionManager.IsDroppedAgain())
             return;
 
         OperationCanceledException cancellation = new(cancellationToken);
 
-        if (context.TransactionManager is ConsumerTransactionManager transactionManager && transactionManager.IsSkippedAgain() &&
-            StopCancellationHelper.IsStopCancellation(cancellation, context.Incarnation, cancellationToken))
-        {
+        if (StopCancellationHelper.IsStopCancellation(cancellation, context.Incarnation, cancellationToken))
             throw cancellation;
-        }
     }
 
     private protected static bool IsStoppingOrReadingCanceled(ConsumerPipelineContext context, CancellationToken cancellationToken) =>
@@ -247,14 +244,21 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
         ISequence? sequence;
         ISequence? failedSequence = null;
         AddToSequenceResult addToSequenceResult;
+        bool isStartingSequence;
 
         // Loop to handle edge cases where the sequence gets completed (e.g., because of timeout) between the calls to GetSequenceAsync and AddAsync
         do
         {
-            sequence = await GetSequenceAsync(context, sequenceReader).ConfigureAwait(false);
+            sequence = await GetSequenceAsync(context, sequenceReader, failedSequence).ConfigureAwait(false);
 
             if (sequence == null)
+            {
+                // Refused by a sequence that was completed in the meantime, and not part of another one
+                if (failedSequence != null)
+                    await SkipIgnoredMessageAsync(context, originalEnvelope.BrokerMessageIdentifier).ConfigureAwait(false);
+
                 return null;
+            }
 
             Activity.Current?.SetTag(ActivityTagNames.SequenceId, sequence.SequenceId);
 
@@ -270,6 +274,7 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
                 throw stopCancellation;
             }
 
+            isStartingSequence = sequence.IsNew;
             await PublishSequenceIfNewAsync(context, next, sequence, cancellationToken).ConfigureAwait(false);
 
             // End the sequence dropped by a custom behavior before the next message can be added to it, since no subscriber receives it. If the
@@ -324,7 +329,11 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
         }
         else
         {
-            if (addToSequenceResult.IsIgnored)
+            // With MQTT, the ignored message that starts the sequence shares its outcome, since the sequence is replayed from it
+            bool isSkipped = addToSequenceResult.IsIgnored &&
+                             (!isStartingSequence || context.Consumer is ICumulativeCommitConsumer);
+
+            if (isSkipped)
                 await SkipIgnoredMessageAsync(context, originalEnvelope.BrokerMessageIdentifier).ConfigureAwait(false);
             else if (sequence is not ISequenceImplementation || addToSequenceResult.PushedStreamsCount == 0)
                 await JoinSequenceTransactionAsync(sequence, originalEnvelope.BrokerMessageIdentifier).ConfigureAwait(false);
@@ -347,21 +356,39 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
         _logger.LogSequenceCompleted(sequence);
     }
 
-    private async Task<ISequence?> GetSequenceAsync(ConsumerPipelineContext context, ISequenceReader sequenceReader)
+    private async Task<ISequence?> GetSequenceAsync(
+        ConsumerPipelineContext context,
+        ISequenceReader sequenceReader,
+        ISequence? refusingSequence)
     {
         ISequence sequence = await sequenceReader.GetSequenceAsync(context).ConfigureAwait(false);
+
+        // The sequence might have been completed (e.g. by its timeout) while the reader was looking it up: ask again, since the message might
+        // start another one
+        if (sequence is IncompleteSequence)
+            sequence = await sequenceReader.GetSequenceAsync(context).ConfigureAwait(false);
 
         if (!await TryContinueSequenceAsync(context, sequence).ConfigureAwait(false))
             return null;
 
-        // The message belongs to a complete sequence (e.g. a duplicated chunk): skip it. A batch is instead complete only if it was
-        // completed (e.g. by its max wait time) after the reader returned it: the message is refused and added to the next batch.
         if (sequence.IsComplete && sequence is not BatchSequence)
-            return null;
-
-        if (sequence is IncompleteSequence incompleteSequence)
         {
-            _logger.LogIncompleteSequenceSkipped(incompleteSequence);
+            // Completed after the reader returned it the first time: the message isn't part of another sequence
+            if (sequence == refusingSequence)
+            {
+                _logger.LogIncompleteSequenceSkipped(sequence);
+                return null;
+            }
+
+            // The message belongs to a complete sequence (e.g. a duplicated chunk): skip it. A batch, or a sequence completed by its
+            // timeout, refuses the message instead, and the reader looks for the next one.
+            if (sequence is not ISequenceImplementation { IsCompletedByTimeout: true })
+                return null;
+        }
+
+        if (sequence is IncompleteSequence)
+        {
+            _logger.LogIncompleteSequenceSkipped(sequence);
             return null;
         }
 

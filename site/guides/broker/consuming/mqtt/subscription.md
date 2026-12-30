@@ -76,9 +76,24 @@ Use `LimitBackpressure(n)` to limit how many incoming messages Silverback buffer
 
 Both settings apply to the whole client, not to a single endpoint. Use `DisableParallelProcessing()` to restore the sequential processing.
 
+## Acknowledgments
+
+A message is acknowledged only once it has been successfully processed, skipped or moved, and with QoS 1 and 2 only after all the QoS 1 and 2 messages that the client received before it, from any topic. The MQTT specification requires this order, and some brokers stop delivering to a client that doesn't respect it.
+
+The order doesn't delay the processing: only the acknowledgment waits. With parallel processing, batches or [chunked messages](xref:consuming-chunking), this means that:
+
+- A message that takes long, a batch still being filled or an incomplete chunked message holds back the acknowledgments of all the messages received after it, also the ones of the other endpoints and parallel executions, and the filtered or skipped ones. Use separate clients for the endpoints that must not affect each other.
+- The broker stops delivering when too many messages are waiting for acknowledgment, until the first one is processed. The limit is the lower one between the *Receive Maximum* of the client (see `LimitUnacknowledgedPublications` in [Other Connection Settings](xref:mqtt#other-connection-settings)) and the one enforced by the broker, which is often much lower (e.g. 20 by default for `max_inflight_messages` in Mosquitto, and 32 for `max_inflight` in EMQX). EMQX with durable sessions can stop much earlier: it delivers the next messages only once the ones delivered so far are acknowledged, so a [batch](xref:batch-processing) can have to wait for its max wait time even if more messages are available.
+- The messages waiting for acknowledgment are kept in memory with their payload, also if they are processed already, in addition to the buffered ones. Lower `LimitUnacknowledgedPublications` if they are large.
+- With a persistent session, if the client disconnects or the connection is lost, the messages already processed whose acknowledgment is held back are delivered and processed again. This also applies to a graceful shutdown, if a message received before them isn't processed to the end.
+
+If an acknowledgment can't be sent, or isn't sent within the timeout set with `WithAcknowledgmentTimeout`, the client reconnects. The error policies aren't applied, since the message was processed already.
+
+If the broker sends again a message that it's still waiting to be acknowledged on the same connection, the message is ignored.
+
 ## Redelivery and Error Handling
 
-A message is acknowledged only once it has been successfully processed, skipped or moved. The broker redelivers the unacknowledged messages after a reconnection only with QoS 1 or 2 and a [persistent session](xref:mqtt#persistent-sessions), so the subscribers must tolerate processing the same message more than once.
+The broker redelivers the unacknowledged messages after a reconnection only with QoS 1 or 2 and a [persistent session](xref:mqtt#persistent-sessions), so the subscribers must tolerate processing the same message more than once.
 
 The error policies work with MQTT as with Kafka, with some differences: MQTT can't re-read a message from the broker, so the retry policy reprocesses the message held locally. While a message is being retried, the processing channel it belongs to is blocked, and its open batches and streams, including the ones of the other endpoints, are interrupted. With the default sequential processing, the whole client stops processing messages. With parallel processing, the other channels keep processing only until the buffer of the blocked channel is full, since the messages are distributed round-robin, or until the *Receive Maximum* is reached. See <xref:error-policies> for the details.
 

@@ -120,6 +120,24 @@ services:
       default:
         aliases:
           - node2.emqx.io
+  # Single node with durable sessions, which accept the acknowledgments only in the order of the deliveries. The durable sessions stored
+  # locally require the singleton discovery strategy, so they can't be enabled in the cluster above.
+  emqx-durable:
+    image: emqx/emqx:5.8.8
+    container_name: silverback-emqx-durable
+    ports:
+      - "1884:1883"
+    environment:
+      - "EMQX_NODE_NAME=emqx@127.0.0.1"
+      - "EMQX_CLUSTER__DISCOVERY_STRATEGY=singleton"
+      - "EMQX_DURABLE_SESSIONS__ENABLE=true"
+      - "EMQX_DASHBOARD__DEFAULT_USERNAME=admin"
+      - "EMQX_DASHBOARD__DEFAULT_PASSWORD=emqx"
+    healthcheck:
+      test: [ "CMD", "/opt/emqx/bin/emqx", "ctl", "status" ]
+      interval: 5s
+      timeout: 25s
+      retries: 5
   mqttx-web:
     container_name: silverback-mqttx-web
     image: emqx/mqttx-web:v1.12.0

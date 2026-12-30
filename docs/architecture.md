@@ -53,15 +53,19 @@ through a lowest common denominator. Kafka and MQTT, which differ a lot, are the
   Consumer and producer settings are fluent builders, such as `KafkaConsumerConfigurationBuilder`, that produce immutable configuration
   records validated on build.
 - **Silverback.Integration.MQTT** follows the same structure, with MQTTnet behind `IMqttNetClientFactory`/`IMqttClientWrapper`. The
-  messages are distributed to a fixed number of `ConsumerChannel`s, which last as long as the consumer: each one keeps its queue and the
-  messages that aren't acknowledged yet. A stop, a rollback or a disconnection ends the current incarnation of a channel, and the next one
-  starts only once all its processing has completed. Since MQTT can't seek, it first replays the unacknowledged messages, in the order they
-  were received, unless the connection ended: a persistent session delivers them again. The client connects again after a lost connection
-  only once all the processing has completed. The connections are numbered, for a late event of an old one to be ignored. The
-  `DeliveryLedger` is filled as with Kafka, and used to check that a message is acknowledged only once and only after being resolved, i.e.
-  committed or skipped, that an unresolved message is still pending when the incarnation ends, to be replayed by the next one unless the
-  connection ended, and that no message was forgotten, i.e. has neither an outcome nor a transaction. A failed check is logged as an error
-  (event 1998), which fails the E2E tests.
+  messages are distributed to a fixed number of `ConsumerChannel`s, which last as long as the consumer. The `ConsumerChannelsManager` keeps
+  the messages that were read and aren't resolved yet, i.e. neither committed nor skipped. A stop, a rollback or a disconnection ends the
+  current incarnation of a channel, and the next one starts only once all its processing has completed. Since MQTT can't seek, it first
+  replays the unresolved messages of the channel, in the order they were received, unless the connection ended: a persistent session
+  delivers them again. The client connects again after a lost connection only once all the processing has completed. The connections are
+  numbered, for a late event of an old one to be ignored.
+
+  Each connection has its own `ConsumerSession`, which ends with it. The `DeliveryLedger` reports the resolved messages to the
+  `ConsumerChannelsManager`, which marks them in the session, and nothing else in the pipeline acknowledges a message. The session sends
+  the acknowledgments one at a time, in the order the messages of all the channels were received, and each one waits for the earlier
+  messages to be resolved. Nobody else waits for an acknowledgment to be sent, except whoever stops or disposes the consumer or ends the
+  connection. An acknowledgment that can't be sent ends the session at once, so that nothing is sent past it, and the connection is closed
+  and handled as a lost one.
 - **Storage.** `Silverback.Storage.Relational` is the base for `PostgreSql` and `Sqlite`, while `EntityFramework` builds on it through
   `DbContext`. `Memory` provides in-memory implementations. Together they implement the outbox, the Kafka offset store and the locks.
 

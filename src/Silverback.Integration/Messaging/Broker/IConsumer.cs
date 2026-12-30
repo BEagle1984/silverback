@@ -123,6 +123,10 @@ public interface IConsumer
     ///         again (by the same logical consumer / consumer group).
     ///     </param>
     /// </summary>
+    /// <remarks>
+    ///     With MQTT, the acknowledgement is sent only once all the messages received before are acknowledged as well: the message is consumed
+    ///     again if the connection ends in the meantime and the session is persistent.
+    /// </remarks>
     /// <param name="brokerMessageIdentifier">
     ///     The identifier of the message to be committed.
     /// </param>
@@ -140,6 +144,10 @@ public interface IConsumer
     ///         again (by the same logical consumer / consumer group).
     ///     </param>
     /// </summary>
+    /// <remarks>
+    ///     With MQTT, the acknowledgement is sent only once all the messages received before are acknowledged as well: the messages are consumed
+    ///     again if the connection ends in the meantime and the session is persistent.
+    /// </remarks>
     /// <param name="brokerMessageIdentifiers">
     ///     The identifiers of to message be committed.
     /// </param>

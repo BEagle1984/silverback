@@ -24,6 +24,11 @@ internal sealed class DeliveryTransaction
     public bool IsCompleted => Outcome is DeliveryOutcome.Committed or DeliveryOutcome.Skipped;
 
     /// <summary>
+    ///     Gets or sets a value indicating whether the outcome was refused, because the messages are read again anyway.
+    /// </summary>
+    public bool IsRefused { get; set; }
+
+    /// <summary>
     ///     Gets the deliveries that joined the transaction, possibly including some that were resolved on their own.
     /// </summary>
     public List<Delivery> Deliveries { get; } = [];

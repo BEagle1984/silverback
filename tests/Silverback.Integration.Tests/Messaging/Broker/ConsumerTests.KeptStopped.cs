@@ -813,4 +813,51 @@ public partial class ConsumerTests
         client.Status.ShouldBe(ClientStatus.Initialized);
         consumer.StartCalls.ShouldBe(1);
     }
+
+    // E.g. stopped by the host, or because the connection is lost while disposing
+    [Fact]
+    [SuppressMessage("ReSharper", "DisposeOnUsingVariable", Justification = "The disposal is under test")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The access after the disposal is under test")]
+    public async Task Dispose_ShouldAllowStopButNotStart()
+    {
+        TestBrokerClient client = new();
+        await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
+        using TestConsumer consumer = await CreateStartedConsumerAsync(client);
+
+        consumer.Dispose();
+        await consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await Should.ThrowAsync<ObjectDisposedException>(() => consumer.StartAsync().AsTask().WaitAsync(Timeout));
+
+        consumer.StartCalls.ShouldBe(1);
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "DisposeOnUsingVariable", Justification = "The disposal is under test")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The access after the disposal is under test")]
+    public async Task Dispose_ShouldPreventStartAlreadyWaiting()
+    {
+        TestBrokerClient client = new();
+        await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
+        using TestConsumer consumer = await CreateStartedConsumerAsync(client);
+        TaskCompletionSource releaseStop = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.StopGate = releaseStop.Task;
+
+        Task stopping = consumer.StopAsync().AsTask();
+        await WaitUntilAsync(() => consumer.StopCalls == 1);
+        Task disposing = Task.Factory.StartNew(
+            consumer.Dispose,
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+        await Task.Delay(SettleDelay);
+        Task starting = consumer.StartAsync().AsTask();
+        starting.IsCompleted.ShouldBeFalse();
+        releaseStop.SetResult();
+
+        await Should.ThrowAsync<ObjectDisposedException>(() => starting.WaitAsync(Timeout));
+        await Task.WhenAll(stopping, disposing).WaitAsync(Timeout);
+        consumer.StartCalls.ShouldBe(1);
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+    }
 }

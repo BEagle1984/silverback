@@ -95,7 +95,11 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
                 _consumer,
                 processingToken,
                 subscribersCancellation.GetChannelTokenSource(channel.TopicPartition),
-                channel.ResolveRecords));
+                messages =>
+                {
+                    channel.ResolveRecords(messages);
+                    return true;
+                }));
     }
 
     public void Unregister(PartitionChannel channel) =>

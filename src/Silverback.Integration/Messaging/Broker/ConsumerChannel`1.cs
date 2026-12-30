@@ -26,8 +26,6 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
 
     private SequenceStore _sequenceStore;
 
-    private bool _isCompleted; // Guarded by the channel lock
-
     private bool _isDisposed;
 
     public ConsumerChannel(int capacity, string id, ISilverbackLogger logger)
@@ -64,28 +62,6 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
         lock (_channelLock)
         {
             _channel.Writer.TryComplete();
-            _isCompleted = true;
-        }
-    }
-
-    /// <summary>
-    ///     Allows writing again, if the channel is completed. The messages that weren't read yet are kept.
-    /// </summary>
-    public void ReopenIfCompleted()
-    {
-        lock (_channelLock)
-        {
-            if (!_isCompleted)
-                return;
-
-            Channel<T> completedChannel = _channel;
-            OpenCore();
-
-            // The capacity is the same: all the messages find room
-            while (completedChannel.Reader.TryRead(out T? message))
-            {
-                _channel.Writer.TryWrite(message);
-            }
         }
     }
 
@@ -164,7 +140,7 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
         lock (_channelLock)
         {
             _channel.Writer.TryComplete();
-            OpenCore();
+            _channel = Channel.CreateBounded<T>(_capacity);
         }
     }
 
@@ -234,13 +210,6 @@ internal class ConsumerChannel<T> : IConsumerChannel, IDisposable
 
     // The store tells the sequencer whether the reading was canceled, not to start new sequences that would be aborted anyway
     private SequenceStore CreateSequenceStore() => new(_logger, () => IsReadingStopping);
-
-    // Must be called while holding the channel lock
-    private void OpenCore()
-    {
-        _channel = Channel.CreateBounded<T>(_capacity);
-        _isCompleted = false;
-    }
 
     private Channel<T> GetChannel()
     {

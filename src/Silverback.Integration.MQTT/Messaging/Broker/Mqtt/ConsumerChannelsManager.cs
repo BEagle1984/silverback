@@ -9,12 +9,11 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using MQTTnet;
+using MQTTnet.Exceptions;
 using MQTTnet.Packets;
 using Silverback.Diagnostics;
-using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Headers;
 using Silverback.Messaging.Messages;
-using Silverback.Messaging.Sequences;
 using Silverback.Util;
 
 namespace Silverback.Messaging.Broker.Mqtt;
@@ -33,13 +32,18 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
 
     private readonly string _customMessageKeyHeaderName;
 
-    // Guards the incarnations of the channels and the fields that decide whether they can be started. Nothing waits and no user code runs
-    // while holding it.
-    private readonly System.Threading.Lock _incarnationsLock = new();
+    // Guards the session, the incarnations of the channels and the fields that decide whether they can be started. Nothing waits and no user
+    // code runs while holding it.
+    private readonly System.Threading.Lock _stateLock = new();
+
+    // The messages read and neither resolved nor discarded yet, by identifier
+    private readonly Dictionary<string, ConsumedApplicationMessage> _pendingMessages = [];
 
     private bool _isReadingStarted; // Set only once the consumer is ready to read, after its processing token
 
-    private int? _openSessionNumber; // The channels are read only while a session is open
+    private ConsumerSession? _session; // The last one, possibly ended: the channels are read only while it's open
+
+    private bool _isDisposed;
 
     private int _nextChannelIndex;
 
@@ -71,7 +75,8 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
     }
 
     /// <summary>
-    ///     Gets a <see cref="Task" /> that completes when all the processing found by the last stop is completed.
+    ///     Gets a <see cref="Task" /> that completes when all the processing found by the last stop is completed, and the acknowledgments that
+    ///     are due are sent.
     /// </summary>
     public Task Stopping { get; private set; } = Task.CompletedTask;
 
@@ -80,7 +85,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
     /// </summary>
     public void StartReading()
     {
-        lock (_incarnationsLock)
+        lock (_stateLock)
         {
             _isReadingStarted = true;
             StartChannelsCore();
@@ -92,43 +97,36 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
     /// </summary>
     public void StopReading()
     {
-        lock (_incarnationsLock)
+        lock (_stateLock)
         {
             _isReadingStarted = false;
             _channels.ForEach(EndChannelCore);
-            Stopping = WaitForProcessingCoreAsync();
-        }
-    }
-
-    /// <summary>
-    ///     Completes the channels, for the client to disconnect without waiting for room in their buffers.
-    /// </summary>
-    public void CompleteAll()
-    {
-        // Under the lock, for a channel that is being started not to be opened again afterwards
-        lock (_incarnationsLock)
-        {
-            _channels.ForEach(channel => channel.Complete());
+            Stopping = WaitForProcessingAndAcknowledgmentsAsync(WaitForProcessingCoreAsync(), _session);
         }
     }
 
     /// <summary>
     ///     Opens the session of the connection being established, before any message is received, and starts the channels if the consumer was
-    ///     started in the meantime.
+    ///     started in the meantime. Does nothing if disposed: the messages received from then on are refused.
     /// </summary>
     /// <param name="sessionNumber">
     ///     The number of the session.
     /// </param>
     public void OpenSession(int sessionNumber)
     {
-        lock (_incarnationsLock)
+        lock (_stateLock)
         {
-            bool isPreviousAttemptFailed = _openSessionNumber != null;
-            _openSessionNumber = sessionNumber;
-
-            // Nothing was received, and the channels might be waiting for the messages already
-            if (isPreviousAttemptFailed)
+            if (_isDisposed)
                 return;
+
+            // The previous attempt to connect failed: nothing was received, and the channels might be waiting for the messages already
+            if (_session is { IsEnded: false })
+            {
+                _session.Number = sessionNumber;
+                return;
+            }
+
+            _session = new ConsumerSession(sessionNumber, _stateLock, _consumer.Configuration.AcknowledgmentTimeout, OnAcknowledgmentFailed);
 
             _channels.ForEach(channel => channel.Reset());
             StartChannelsCore();
@@ -136,101 +134,144 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
     }
 
     /// <summary>
-    ///     Ends the session because its connection was lost. The channels are completed, their processing is canceled, and none of them is
-    ///     started until the next session is opened.
+    ///     Ends the session because its connection was lost, unless it ended already because an acknowledgment failed. The channels are
+    ///     completed, their processing is canceled, and none of them is started until the next session is opened.
     /// </summary>
     /// <param name="sessionNumber">
     ///     The number of the session.
     /// </param>
-    /// <param name="processingToken">
-    ///     The processing token that was canceled, for the caller to stop the consumer.
-    /// </param>
-    /// <param name="processing">
-    ///     A <see cref="Task" /> that completes when all the processing of the session is completed.
-    /// </param>
     /// <returns>
-    ///     <c>true</c> if the session was ended, or <c>false</c> if it wasn't open anymore, since the client was disconnected (and possibly
-    ///     connected again) in the meantime.
+    ///     The session to be discarded (see <see cref="DiscardSessionAsync" />), or <c>null</c> if it isn't the last one anymore, since the
+    ///     client was disconnected and connected again in the meantime.
     /// </returns>
-    public bool TryEndSession(int sessionNumber, out CancellationToken processingToken, out Task processing)
+    public ConsumerSession? EndSession(int sessionNumber)
     {
-        lock (_incarnationsLock)
+        lock (_stateLock)
         {
-            if (_openSessionNumber != sessionNumber)
-            {
-                processingToken = CancellationToken.None;
-                processing = Task.CompletedTask;
-                return false;
-            }
+            if (_session?.Number != sessionNumber)
+                return null;
 
-            _openSessionNumber = null;
-
-            // Releases the pending native receive callbacks too
-            _channels.ForEach(channel => channel.Complete());
-
-            // The processing can fail because of the lost connection, which must not stop the consumer being recovered
-            processingToken = _consumer.CancelProcessingToken();
-            processing = WaitForProcessingCoreAsync();
-
-            return true;
+            EndSessionCore();
+            return _session;
         }
     }
 
     /// <summary>
-    ///     Discards the messages of the session that was ended by <see cref="TryEndSession" />, whose processing must be completed. Does
-    ///     nothing if another session was opened in the meantime.
+    ///     Waits for the processing of the session that was ended by <see cref="EndSession" /> and for the acknowledgment being sent, then
+    ///     discards its messages. They are kept if another session was opened in the meantime.
     /// </summary>
+    /// <param name="session">
+    ///     The session.
+    /// </param>
     /// <param name="onDiscarded">
     ///     An action to be executed if the messages are discarded.
     /// </param>
-    public void DiscardEndedSession(Action onDiscarded)
-    {
-        lock (_incarnationsLock)
-        {
-            if (_openSessionNumber == null)
-                DiscardMessagesCore(onDiscarded);
-        }
-    }
+    /// <returns>
+    ///     A <see cref="Task" /> representing the asynchronous operation.
+    /// </returns>
+    public Task DiscardSessionAsync(ConsumerSession session, Action onDiscarded) =>
+        DiscardSessionCoreAsync(session, session.Processing, onDiscarded);
 
     /// <summary>
-    ///     Closes the session because the client disconnected, and discards its messages. The reading must be stopped already.
+    ///     Ends the session, if any, because the client is about to disconnect, waits for the acknowledgment being sent and discards the
+    ///     messages. The processing must be completed already, unless the consumer is being disposed: the client doesn't wait for it then,
+    ///     and the messages are kept. No other session can be opened in the meantime.
     /// </summary>
     /// <param name="onDiscarded">
-    ///     An action to be executed once the messages are discarded.
+    ///     An action to be executed once the messages are discarded, unless no session was ever opened.
     /// </param>
-    public void CloseSession(Action onDiscarded)
+    /// <returns>
+    ///     A <see cref="Task" /> representing the asynchronous operation.
+    /// </returns>
+    public async Task CloseSessionAsync(Action onDiscarded)
     {
-        lock (_incarnationsLock)
+        ConsumerSession? session;
+
+        lock (_stateLock)
         {
-            _openSessionNumber = null;
-            DiscardMessagesCore(onDiscarded);
+            EndSessionCore();
+            session = _session;
         }
+
+        if (session != null)
+            await DiscardSessionCoreAsync(session, Task.CompletedTask, onDiscarded).ConfigureAwait(false);
     }
 
     /// <summary>
-    ///     Rolls back the messages, ending the current incarnation of the channel. The next one replays them from memory, together with the
-    ///     other unresolved messages. The messages of a session that ended are ignored.
+    ///     Resolves the messages that were committed or skipped, to be acknowledged as soon as all the messages received before them are
+    ///     resolved too. The unknown ones are ignored (e.g. the ones of a session that was discarded, which the broker delivers again).
     /// </summary>
-    /// <param name="channel">
-    ///     The channel that the messages belong to.
+    /// <param name="identifiers">
+    ///     The identifiers of the messages.
     /// </param>
-    /// <param name="messages">
-    ///     The messages to be rolled back.
-    /// </param>
-    public void Rollback(ConsumerChannel channel, IReadOnlyCollection<ConsumedApplicationMessage> messages)
+    /// <returns>
+    ///     <c>true</c> if the messages are resolved, or <c>false</c> if none of them is, because they are processed again: at least one was
+    ///     rolled back, or follows a message that was.
+    /// </returns>
+    public bool TryResolve(IEnumerable<IBrokerMessageIdentifier> identifiers)
     {
-        lock (_incarnationsLock)
+        List<ConsumedApplicationMessage> messages;
+
+        lock (_stateLock)
         {
-            if (!messages.Any(channel.IsPending))
-                return;
+            messages = GetPendingMessagesCore(identifiers);
 
-            // Ended before marking the messages, whose processing continues as soon as they are marked: from then on a cancellation must be
-            // recognized as caused by the ending
-            if (channel.Incarnation is { IsEnding: false, IsStopRequested: false } incarnation)
-                incarnation.IsEndedByRollback = true;
+            if (messages.Exists(message => message.IsReplayPending))
+                return false;
 
-            EndChannelCore(channel);
-            channel.MarkForReplay(messages);
+            foreach (ConsumedApplicationMessage message in messages)
+            {
+                message.IsResolved = true;
+                _pendingMessages.Remove(message.Id);
+                _consumer.RequestHandler.ResetFailedAttempts(CreateIdentifier(message));
+            }
+
+            // Delivered again
+            if (_session is not { IsEnded: false })
+                return true;
+
+            _session.AcknowledgeResolvedCore();
+        }
+
+        // Nothing is sent to the broker, but the native client is notified that the message was handled
+        messages
+            .Where(message => !message.IsAcknowledgmentRequired)
+            .ForEach(message => message.AcknowledgeAsync(CancellationToken.None).FireAndForget());
+
+        return true;
+    }
+
+    /// <summary>
+    ///     Rolls back the messages, ending the current incarnation of their channel. The next one replays them from memory, together with the
+    ///     other unresolved messages. The unknown ones are ignored (e.g. the ones of a session that was discarded).
+    /// </summary>
+    /// <remarks>
+    ///     Like with a seek, the messages received later by the same channel are processed again as well, to preserve the order: the processing
+    ///     that is still running can't resolve them anymore.
+    /// </remarks>
+    /// <param name="identifiers">
+    ///     The identifiers of the messages.
+    /// </param>
+    public void Rollback(IEnumerable<IBrokerMessageIdentifier> identifiers)
+    {
+        lock (_stateLock)
+        {
+            foreach (IGrouping<ConsumerChannel, ConsumedApplicationMessage> channelMessages in
+                     GetPendingMessagesCore(identifiers).GroupBy(message => message.Channel))
+            {
+                ConsumerChannel channel = channelMessages.Key;
+
+                if (channel.Incarnation is { IsEnding: false, IsStopRequested: false } incarnation)
+                    incarnation.IsEndedByRollback = true;
+
+                EndChannelCore(channel);
+
+                long fromPosition = channelMessages.Min(message => message.Position);
+
+                GetPendingMessagesCore(channel)
+                    .Where(message => message.Position >= fromPosition)
+                    .ForEach(message => message.IsReplayPending = true);
+            }
         }
     }
 
@@ -238,7 +279,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
 
     protected override void EndChannel(ConsumerChannel channel)
     {
-        lock (_incarnationsLock)
+        lock (_stateLock)
         {
             EndChannelCore(channel);
         }
@@ -246,134 +287,157 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
 
     protected override async Task ReadChannelOnceAsync(ConsumerChannel channel)
     {
-        ConsumedApplicationMessage consumedMessage = await channel.ReadNextAsync().ConfigureAwait(false);
-        consumedMessage.Incarnation = channel.Incarnation;
-
+        ConsumedApplicationMessage consumedMessage = await ReadNextAsync(channel).ConfigureAwait(false);
+        MqttMessageIdentifier identifier = CreateIdentifier(consumedMessage);
         DeliveryLedger ledger = channel.Incarnation!.Ledger;
-        BrokerMessage brokerMessage = new(new MqttMessageIdentifier(_consumer.Configuration.ClientId, consumedMessage.Id));
-        consumedMessage.Delivery = ledger.Add(brokerMessage);
+        ledger.Add(new BrokerMessage(identifier));
 
         // Clear the current activity to ensure we don't propagate the previous traceId
         Activity.Current = null;
 
-        ConsumerPipelineContext context;
-
         try
         {
-            context = await ProcessMessageAsync(channel, consumedMessage).ConfigureAwait(false);
+            await _consumer.HandleMessageAsync(consumedMessage, channel.SequenceStore).ConfigureAwait(false);
         }
         catch (Exception)
         {
-            ledger.Leave(brokerMessage.Identifier, channel.IsReadingStopping ? DeliveryOutcome.Released : DeliveryOutcome.Stopped);
+            ledger.Leave(identifier, channel.IsReadingStopping ? DeliveryOutcome.Released : DeliveryOutcome.Stopped);
             throw;
         }
 
-        // Ignored by the ledger if the message has an outcome, or belongs to a transaction that decides it later. Any acknowledgment that
-        // follows is for a message that has an outcome already, or that nothing is known about: it must not be reported here, for the
-        // check of the acknowledgments to fail in the latter case.
+        // Ignored by the ledger if the message has an outcome, or belongs to a transaction that decides it later
         if (channel.IsReadingStopping)
-            ledger.Leave(brokerMessage.Identifier, DeliveryOutcome.Released);
-        else
-            ledger.LeaveUnexplained(brokerMessage.Identifier);
+            ledger.Leave(identifier, DeliveryOutcome.Released);
+        else if (ledger.TryDrop(identifier))
+            _logger.LogDroppedMessageSkipped(_consumer, identifier);
+    }
 
-        // The chunk stays pending until its message is committed or rolled back
-        if (context.BufferedChunk != null)
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+
+        ConsumerSession? session;
+
+        lock (_stateLock)
         {
-            channel.Defer(consumedMessage);
-            return;
+            session = _session;
         }
 
-        // The last chunk shares the outcome of the message it completed
-        context = context.MessageContext;
+        // The processing is completed: the acknowledgments that are due are sent, or the broker would deliver the messages again
+        WaitForProcessingAndAcknowledgmentsAsync(Task.CompletedTask, session).SafeWait();
 
-        ConsumerChannel.PendingState state = channel.Defer(consumedMessage);
-
-        // The message wasn't added to the sequence because it was aborted (or it was added right before the abort): await the
-        // abort, which commits or rolls back the messages it tracks and marks the later messages to be replayed
-        if (state == ConsumerChannel.PendingState.Untracked && context.Sequence is { IsAborted: true } abortedSequence)
+        // The MessageReceived handler isn't removed: the client can still be connected, and the messages that it receives must be refused, or
+        // they would be acknowledged automatically
+        lock (_stateLock)
         {
-            await abortedSequence.AwaitProcessingAsync(false).ConfigureAwait(false);
-            state = channel.Defer(consumedMessage);
-        }
-
-        switch (state)
-        {
-            case ConsumerChannel.PendingState.Resolved:
-                // Committed or rolled back: a rolled back message ended the incarnation. An acknowledgment failure is rethrown, to stop the
-                // reader and disconnect, since only a new connection replays the message.
-                await consumedMessage.TaskCompletionSource.Task.ConfigureAwait(false);
-                return;
-            case ConsumerChannel.PendingState.Tracked:
-                // The sequence the message was added to (e.g. a batch) commits or rolls it back
-                return;
-            default:
-                // Processed again by the next incarnation
-                if (channel.IsReadingStopping)
-                    return;
-
-                // No sequence commits the message: it was ignored by the sequence (no subscriber stream accepted it), skipped while a
-                // sequence was pending or left out of an aborted sequence. Acknowledge it, not to keep the delivery pending until the
-                // client disconnects.
-                if (context is { IsSequenceStart: true, Sequence: { IsPending: true } startedSequence })
-                {
-                    // The sequence started by the message is rolled back through its identifier (when the sequence is aborted, it's no
-                    // longer pending and its context identifier is used): acknowledge it only after the sequence is processed, unless
-                    // it's rolled back in the meantime
-                    context.Incarnation.RunAsync(() => AcknowledgeAfterSequenceAsync(consumedMessage, startedSequence))
-                        .FireAndForget();
-                    return;
-                }
-
-                await AcknowledgeUntrackedAsync(consumedMessage).ConfigureAwait(false);
-                return;
+            _isDisposed = true;
+            EndSessionCore();
         }
     }
 
     private static string? GetUserProperty(MqttApplicationMessage applicationMessage, string name) =>
         applicationMessage.UserProperties?.FirstOrDefault(property => property.Name == name)?.ReadValueAsString();
 
-    // Returns a context only to let the caller assign it, since awaiting the faulted acknowledgment always throws
-    [ExcludeFromCodeCoverage(Justification = "The end of the method is unreachable, since awaiting the faulted acknowledgment always throws")]
-    private static async Task<ConsumerPipelineContext> RethrowAcknowledgmentFailureAsync(Task acknowledgmentTask)
+    // Must be called while holding the lock
+    private List<ConsumedApplicationMessage> GetPendingMessagesCore(IEnumerable<IBrokerMessageIdentifier> identifiers) =>
+    [
+        .. identifiers
+            .Cast<MqttMessageIdentifier>()
+            .Select(identifier => _pendingMessages.GetValueOrDefault(identifier.MessageId))
+            .OfType<ConsumedApplicationMessage>()
+    ];
+
+    // Must be called while holding the lock
+    private IEnumerable<ConsumedApplicationMessage> GetPendingMessagesCore(ConsumerChannel channel) =>
+        _pendingMessages.Values.Where(message => message.Channel == channel);
+
+    private MqttMessageIdentifier CreateIdentifier(ConsumedApplicationMessage message) => new(_consumer.Configuration.ClientId, message.Id);
+
+    // Returns the oldest message to be replayed, if any, otherwise the next buffered one. The operation is canceled when the reading is
+    // stopping, and the message taken from the buffer in the meantime is replayed by the next incarnation.
+    private async Task<ConsumedApplicationMessage> ReadNextAsync(ConsumerChannel channel)
     {
-        await acknowledgmentTask.ConfigureAwait(false);
-        throw new InvalidOperationException("The acknowledgment didn't fail.");
+        lock (_stateLock)
+        {
+            channel.ThrowIfStopping();
+
+            if (channel.TryTakeReplayedCore(out ConsumedApplicationMessage? replayedMessage))
+                return replayedMessage;
+        }
+
+        ConsumedApplicationMessage message = await channel.ReadAsync().ConfigureAwait(false);
+
+        lock (_stateLock)
+        {
+            // Added before checking whether the reading is stopping, not to lose the message
+            _pendingMessages.Add(message.Id, message);
+            channel.ThrowIfStopping();
+        }
+
+        return message;
     }
 
-    private async Task<ConsumerPipelineContext> ProcessMessageAsync(ConsumerChannel channel, ConsumedApplicationMessage consumedMessage)
+    // Must be called while holding the lock
+    private void EndSessionCore()
     {
-        try
+        if (_session is not { IsEnded: false })
+            return;
+
+        // Releases the pending native receive callbacks too
+        _channels.ForEach(channel => channel.Complete());
+
+        // The processing can fail because of the lost connection, which must not stop the consumer being recovered
+        CancellationToken processingToken = _consumer.CancelProcessingToken();
+        _session.EndCore(WaitForProcessingCoreAsync(), processingToken);
+    }
+
+    // Called by the session, which sends nothing past the failed acknowledgment. The connection is handled as lost: the client connects
+    // again, and the broker delivers the messages that weren't acknowledged.
+    private void OnAcknowledgmentFailed(ConsumerSession session, ConsumedApplicationMessage message, Exception exception)
+    {
+        lock (_stateLock)
         {
-            return await _consumer.HandleMessageAsync(consumedMessage, channel.SequenceStore).ConfigureAwait(false);
+            // Failed because of the disconnection
+            if (session.IsEnded)
+                return;
+
+            EndSessionCore();
         }
-        catch (OperationCanceledException) when (consumedMessage.TaskCompletionSource.Task.IsFaulted)
+
+        // The client logs the loss of the connection, once it notices it
+        if (exception is not MqttClientNotConnectedException)
+            _logger.LogAcknowledgeFailed(message, _consumer, exception);
+
+        _consumer.Client.CloseBrokenConnection(session.Number);
+    }
+
+    private async Task DiscardSessionCoreAsync(ConsumerSession session, Task processing, Action onDiscarded)
+    {
+        await WaitForProcessingAndAcknowledgmentsAsync(processing, session).ConfigureAwait(false);
+
+        lock (_stateLock)
         {
-            // The acknowledgment of the message failed while the reader awaited its sequence (e.g. timed out) and surfaced as a
-            // cancellation through the failed processing (e.g. stopped by the error policy): rethrow the acknowledgment failure, for
-            // the reader to exit as failed, otherwise it would exit as canceled, leaving the deliveries pending
-            return await RethrowAcknowledgmentFailureAsync(consumedMessage.TaskCompletionSource.Task).ConfigureAwait(false);
+            // The messages of a consumer being disposed can still be processed, and are never read again. Don't rely on the processing task of
+            // the session, which might complete only an instant after the processing.
+            if (_session == session && WaitForProcessingCoreAsync().IsCompleted)
+                DiscardMessagesCore(onDiscarded);
         }
     }
 
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    private async Task AcknowledgeAfterSequenceAsync(ConsumedApplicationMessage consumedMessage, ISequence sequence)
+    // The messages that are still being processed can be resolved, and their acknowledgments sent if they are due and the session is open
+    private async Task WaitForProcessingAndAcknowledgmentsAsync(Task processing, ConsumerSession? session)
     {
-        try
-        {
-            await sequence.AwaitProcessingAsync(false).ConfigureAwait(false);
+        await processing.ConfigureAwait(false);
 
-            if (consumedMessage.Channel.Defer(consumedMessage) == ConsumerChannel.PendingState.Untracked)
-                await AcknowledgeUntrackedAsync(consumedMessage).ConfigureAwait(false);
-        }
-        catch (Exception ex)
+        Task sending;
+
+        lock (_stateLock)
         {
-            // The acknowledgment failure already requested the consumer to stop (see MqttConsumer.HandleAcknowledgeFailure)
-            _logger.LogConsumerFatalError(_consumer, ex);
+            sending = session?.Sending ?? Task.CompletedTask;
         }
+
+        await sending.ConfigureAwait(false);
     }
-
-    private ValueTask AcknowledgeUntrackedAsync(ConsumedApplicationMessage consumedMessage) =>
-        _consumer.CommitAsync(new MqttMessageIdentifier(_consumer.Configuration.ClientId, consumedMessage.Id));
 
     // Must be called while holding the lock
     private Task WaitForProcessingCoreAsync() =>
@@ -389,6 +453,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
             channel.Complete();
         }
 
+        _pendingMessages.Clear();
         onDiscarded.Invoke();
     }
 
@@ -413,25 +478,21 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
         if (channel.Incarnation?.Dead.IsCompleted == false || !CanStartChannelsCore(out CancellationToken processingToken))
             return false;
 
-        // Completed by a native disconnection that failed: the reader would exit at once, to be started again and again
-        channel.ReopenIfCompleted();
-
-        channel.PrepareReplay();
+        channel.PrepareReplayCore(GetPendingMessagesCore(channel).OrderBy(message => message.Position));
 
         StartReading(
             channel,
             new ChannelIncarnation(
                 _consumer,
                 processingToken,
-                getReplayedDeliveries: channel.GetReplayedDeliveries,
-                onCheckFailed: _logger.LogDeliveryCheckFailed));
+                onResolved: messages => TryResolve(messages.Select(message => message.Identifier))));
 
         return true;
     }
 
     // Must be called while holding the lock
     private bool CanStartChannelsCore(out CancellationToken processingToken) =>
-        _consumer.TryGetStartToken(out processingToken) && _isReadingStarted && _openSessionNumber != null;
+        _consumer.TryGetStartToken(out processingToken) && _isReadingStarted && _session is { IsEnded: false };
 
     // Starts the next incarnation of the channel once the processing of the specified one is completed. If the consumer is stopped or the
     // session ended, whoever starts the consumer or opens the next session starts it instead.
@@ -446,7 +507,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
 
             bool isRestartSkipped;
 
-            lock (_incarnationsLock)
+            lock (_stateLock)
             {
                 isRestartSkipped = channel.Incarnation == incarnation && !TryStartChannelCore(channel) && incarnation.IsEndedByRollback;
             }
@@ -470,7 +531,7 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
     // Returns whether the restart failed while the channel must be read
     private bool IsLeftUnread(ConsumerChannel channel, ChannelIncarnation incarnation, out CancellationToken processingToken)
     {
-        lock (_incarnationsLock)
+        lock (_stateLock)
         {
             return CanStartChannelsCore(out processingToken) && channel.Incarnation == incarnation;
         }
@@ -518,16 +579,48 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
 
     private async ValueTask OnMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs eventArgs)
     {
-        // The messages are received one at a time: the position follows the order of the messages in each channel
-        ConsumerChannel channel = GetChannel(eventArgs.ApplicationMessage);
-        ConsumedApplicationMessage receivedMessage = new(eventArgs, channel, Interlocked.Increment(ref _lastPosition));
+        eventArgs.AutoAcknowledge = false;
+
+        if (!TryReceive(eventArgs, out ConsumedApplicationMessage? receivedMessage, out ValueTask<bool> writeTask))
+            return;
 
         _logger.LogConsuming(receivedMessage, _consumer);
 
-        eventArgs.AutoAcknowledge = false;
-
-        // Disconnecting closes the buffer to release the native receive callback without acknowledging the delivery
-        if (!await channel.WriteAsync(receivedMessage).ConfigureAwait(false))
+        // The end of the session closes the buffer to release the native receive callback without acknowledging the delivery
+        if (!await writeTask.ConfigureAwait(false))
             eventArgs.ProcessingFailed = true;
+    }
+
+    // Returns false if the message must not be processed
+    private bool TryReceive(
+        MqttApplicationMessageReceivedEventArgs eventArgs,
+        [NotNullWhen(true)] out ConsumedApplicationMessage? receivedMessage,
+        out ValueTask<bool> writeTask)
+    {
+        receivedMessage = null;
+        writeTask = default;
+
+        lock (_stateLock)
+        {
+            if (_session is not { IsEnded: false })
+            {
+                eventArgs.ProcessingFailed = true;
+                return false;
+            }
+
+            // Still being processed, or waiting to be acknowledged
+            if (_session.IsResentCore(eventArgs.PacketIdentifier, eventArgs.ApplicationMessage))
+                return false;
+
+            // The messages are received one at a time: the position follows the order of the messages in each channel
+            ConsumerChannel channel = GetChannel(eventArgs.ApplicationMessage);
+            receivedMessage = new ConsumedApplicationMessage(eventArgs, channel, ++_lastPosition);
+
+            if (receivedMessage.IsAcknowledgmentRequired)
+                _session.AddCore(receivedMessage);
+
+            writeTask = channel.WriteAsync(receivedMessage);
+            return true;
+        }
     }
 }

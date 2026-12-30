@@ -197,7 +197,11 @@ public class SequencerConsumerBehaviorTests
         ChannelIncarnation incarnation = new(
             consumer,
             CancellationToken.None,
-            onResolved: resolvedMessages.AddRange);
+            onResolved: resolved =>
+            {
+                resolvedMessages.AddRange(resolved);
+                return true;
+            });
         using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
             consumer: consumer,
             sequenceStore: new SequenceStore(Substitute.For<ISilverbackLogger>()) { Incarnation = incarnation },
@@ -261,7 +265,7 @@ public class SequencerConsumerBehaviorTests
     [InlineData("canceled", true)]
     [InlineData("canceled after being published", false)]
     [InlineData("canceled without being consumed again", false)]
-    [InlineData("canceled without cumulative commit", false)]
+    [InlineData("canceled without cumulative commit", true)]
     [InlineData("consumed again without being canceled", false)]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited before the disposal")]
     public async Task HandleAsync_ShouldThrowCancellation_WhenBehaviorReturnsBecauseOfIt(string scenario, bool isThrowing)
@@ -405,6 +409,49 @@ public class SequencerConsumerBehaviorTests
         // Nothing else would commit the message
         await consumer.Received(isTransactionCompleted ? 1 : 0).CommitSkippedAsync(
             Arg.Is<IReadOnlyCollection<IBrokerMessageIdentifier>>(identifiers => identifiers.Single() == identifier));
+    }
+
+    // With MQTT, the sequence is recognized again only if it's replayed from the message that starts it
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    public async Task HandleAsync_ShouldLetSequenceDecideOutcome_WhenIgnoredMessageStartsSequence(
+        bool isStartingSequence,
+        bool isCommitCumulative,
+        bool isDecidedBySequence)
+    {
+        IConsumer consumer = isCommitCumulative
+            ? RequestHandlingConsumer.CreateSubstitute<CumulativeCommitConsumer>()
+            : RequestHandlingConsumer.CreateSubstitute();
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(consumer: consumer);
+        context.Incarnation.Ledger.Add(new BrokerMessage(context.Envelope.BrokerMessageIdentifier));
+        using ConsumerPipelineContext sequenceContext = CreateContextWithSameIncarnation(context);
+        ISequence sequence = CreateSequence("sequence", AddToSequenceResult.Ignored);
+        sequence.IsNew.Returns(isStartingSequence);
+        sequence.Context.Returns(sequenceContext);
+
+        await HandleNewSequenceAsync(context, sequence, new TaskCompletionSource().Task);
+
+        sequenceContext.DeliveryTransaction.Deliveries.Count.ShouldBe(isDecidedBySequence ? 1 : 0);
+        context.Incarnation.Ledger.TryDrop(context.Envelope.BrokerMessageIdentifier).ShouldBeFalse();
+    }
+
+    // A custom ISequence doesn't let the added messages join its transaction by itself
+    [Fact]
+    public async Task HandleAsync_ShouldLetSequenceDecideOutcome_WhenMessageIsPushedToCustomSequence()
+    {
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
+        context.Incarnation.Ledger.Add(new BrokerMessage(context.Envelope.BrokerMessageIdentifier));
+        using ConsumerPipelineContext sequenceContext = CreateContextWithSameIncarnation(context);
+        ISequence sequence = CreateSequence("sequence", AddToSequenceResult.Success(1));
+        sequence.Context.Returns(sequenceContext);
+
+        await HandleNewSequenceAsync(context, sequence, Task.CompletedTask);
+
+        sequenceContext.DeliveryTransaction.Deliveries.ShouldHaveSingleItem()
+            .Message.Identifier.ShouldBe(context.Envelope.BrokerMessageIdentifier);
     }
 
     [Fact]
@@ -677,6 +724,70 @@ public class SequencerConsumerBehaviorTests
         context.IsSequenceEnd.ShouldBeFalse();
     }
 
+    // Completed by its timeout before or after a reader looking it up by itself returned it
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task HandleAsync_ShouldLookSequenceUpAgain_WhenCompletedByTimeout(bool isFound)
+    {
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
+        using IncompleteSequence incompleteSequence = new("incomplete", context);
+        SubstitutableSequence completeSequence = CreateSequenceCompletedByTimeout();
+        ISequence newSequence = CreateSequence("new", AddToSequenceResult.Success(1));
+        ISequenceReader sequenceReader = Substitute.For<ISequenceReader>();
+        sequenceReader.CanHandleAsync(context).Returns(true);
+        sequenceReader.GetSequenceAsync(context).Returns(
+            ValueTask.FromResult<ISequence>(isFound ? completeSequence : incompleteSequence),
+            ValueTask.FromResult(newSequence));
+        SequencerConsumerBehavior behavior = new([sequenceReader], Substitute.For<ISilverbackLogger<SequencerConsumerBehavior>>());
+
+        await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        await newSequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<bool>());
+        context.Sequence.ShouldBe(newSequence);
+    }
+
+    // Completed by its timeout after the reader returned it, and the message doesn't start another sequence. A custom reader might return
+    // the complete sequence again.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The function completes before the disposal")]
+    public async Task HandleAsync_ShouldReportMessageAsSkipped_WhenRefusedAndNotPartOfAnotherSequence(bool isReturnedAgain)
+    {
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
+        using IncompleteSequence incompleteSequence = new("incomplete", context);
+        context.Incarnation.Ledger.Add(new BrokerMessage(context.Envelope.BrokerMessageIdentifier));
+        SubstitutableSequence completeSequence = CreateSequenceCompletedByTimeout();
+        ISequenceReader sequenceReader = Substitute.For<ISequenceReader>();
+        sequenceReader.CanHandleAsync(context).Returns(true);
+        int lookupsCount = 0;
+        sequenceReader.GetSequenceAsync(context).Returns(_ => ++lookupsCount switch
+        {
+            1 => ValueTask.FromResult<ISequence>(completeSequence),
+            <= 3 => ValueTask.FromResult<ISequence>(isReturnedAgain ? completeSequence : incompleteSequence),
+            _ => throw new InvalidOperationException("The sequence must not be looked up again.")
+        });
+        SilverbackLoggerSubstitute<SequencerConsumerBehavior> logger = new();
+        SequencerConsumerBehavior behavior = new([sequenceReader], logger);
+
+        await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        await completeSequence.Received(1).AddAsync(Arg.Any<IInboundEnvelope>(), Arg.Any<bool>());
+        string sequenceId = isReturnedAgain ? "complete" : "incomplete";
+        logger.Received(
+            LogLevel.Warning,
+            null,
+            $"Skipped incomplete sequence {sequenceId} (missing first message)",
+            1017,
+            expectedCount: 1);
+
+        // Not in the ledger anymore, since its outcome is known
+        context.Incarnation.Ledger.TryDrop(context.Envelope.BrokerMessageIdentifier).ShouldBeFalse();
+    }
+
     [Fact]
     public async Task HandleAsync_ShouldSkipMessageAndLog_WhenSequenceIsIncomplete()
     {
@@ -847,10 +958,24 @@ public class SequencerConsumerBehaviorTests
         return sequenceReader;
     }
 
+    private static ConsumerPipelineContext CreateContextWithSameIncarnation(ConsumerPipelineContext context) =>
+        ConsumerPipelineContextHelper.CreateSubstitute(
+            sequenceStore: new SequenceStore(Substitute.For<ISilverbackLogger>()) { Incarnation = context.Incarnation });
+
     private static ISequence CreateSequence(string sequenceId, AddToSequenceResult addToSequenceResult)
     {
         ISequence sequence = Substitute.For<ISequence>();
         ConfigureSequence(sequence, sequenceId, addToSequenceResult);
+        return sequence;
+    }
+
+    private static SubstitutableSequence CreateSequenceCompletedByTimeout()
+    {
+        SubstitutableSequence sequence = Substitute.For<SubstitutableSequence>();
+        ConfigureSequence(sequence, "complete", AddToSequenceResult.Failed);
+        sequence.IsPending.Returns(false);
+        sequence.IsComplete.Returns(true);
+        sequence.IsCompletedByTimeout.Returns(true);
         return sequence;
     }
 

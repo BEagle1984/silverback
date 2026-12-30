@@ -7,7 +7,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -23,7 +22,6 @@ using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration.Mqtt;
-using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Tests.Integration.Mqtt.TestTypes;
 using Silverback.Tests.Logging;
 using Xunit;
@@ -32,241 +30,93 @@ namespace Silverback.Tests.Integration.Mqtt.Messaging.Broker;
 
 public partial class MqttConsumerTests
 {
-    private const string FatalErrorMessage =
-        "Fatal error occurred processing consumed message; the client will be disconnected, unless the consumer was already stopped | ConsumerName: acknowledgment-test";
-
     private static readonly TimeSpan AcknowledgmentTestTimeout = TimeSpan.FromSeconds(10);
 
     [Theory]
-    [InlineData(MqttQualityOfServiceLevel.AtMostOnce)]
-    [InlineData(MqttQualityOfServiceLevel.AtLeastOnce)]
-    public async Task CommitAsync_ShouldLogAndKeepConsuming_WhenAcknowledgmentFailsWithQoSLowerThan2(
-        MqttQualityOfServiceLevel qualityOfServiceLevel)
+    [InlineData(MqttQualityOfServiceLevel.AtLeastOnce, "failed")]
+    [InlineData(MqttQualityOfServiceLevel.AtLeastOnce, "communication error")]
+    [InlineData(MqttQualityOfServiceLevel.AtLeastOnce, "connection lost")]
+    [InlineData(MqttQualityOfServiceLevel.AtLeastOnce, "timeout")]
+    [InlineData(MqttQualityOfServiceLevel.ExactlyOnce, "failed")]
+    [InlineData(MqttQualityOfServiceLevel.ExactlyOnce, "communication error")]
+    [InlineData(MqttQualityOfServiceLevel.ExactlyOnce, "connection lost")]
+    [InlineData(MqttQualityOfServiceLevel.ExactlyOnce, "timeout")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked before the harness is disposed")]
+    public async Task CommitAsync_ShouldReconnectOnceAndKeepConsuming_WhenAcknowledgmentFails(
+        MqttQualityOfServiceLevel qualityOfServiceLevel,
+        string failure)
     {
-        await using AcknowledgmentConsumerHarness harness = new(qualityOfServiceLevel);
+        await using AcknowledgmentConsumerHarness harness = new(
+            qualityOfServiceLevel,
+            failure == "timeout" ? TimeSpan.FromMilliseconds(100) : null);
+        int attemptsCount = 0;
+        harness.BeforeAcknowledge = async (_, cancellationToken) =>
+        {
+            if (Interlocked.Increment(ref attemptsCount) > 1)
+                return;
+
+            if (failure == "timeout")
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+
+            if (failure == "connection lost")
+                harness.IsNativeClientConnected = false;
+
+            throw failure == "communication error"
+                ? new MqttCommunicationException("Broken pipe")
+                : new InvalidOperationException("Acknowledgment failed.");
+        };
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await harness.Behavior.WaitUntilCommittedAsync(0);
+        await harness.WaitForConnectionAsync(2);
+
+        // Delivered again by the broker
+        await harness.DeliverAsync(0);
+        await harness.DeliverAsync(1);
+        await AsyncTestingUtil.WaitAsync(() => harness.Acknowledged.Count == 2, AcknowledgmentTestTimeout);
+
+        harness.Acknowledged.ShouldBe([0, 1]);
+        attemptsCount.ShouldBe(3);
+        harness.ConnectionsCount.ShouldBe(2);
+        harness.Client.Status.ShouldBe(ClientStatus.Initialized);
+        Type exceptionType = failure switch
+        {
+            "timeout" => typeof(TaskCanceledException),
+            "communication error" => typeof(MqttCommunicationException),
+            _ => typeof(InvalidOperationException)
+        };
+        harness.Logger.Received(
+            LogLevel.Warning,
+            exceptionType,
+            $"Failed to acknowledge message {harness.Behavior.GetMessageIds(0)[0]} from topic topic | ConsumerName: acknowledgment-test",
+            4012,
+            expectedCount: 1);
+        harness.Logger.DidNotReceive(LogLevel.Critical, null);
+    }
+
+    // Nothing is sent to the broker, hence nothing is delivered again
+    [Fact]
+    public async Task CommitAsync_ShouldNotReconnect_WhenHandlingOfQoS0MessageCannotBeNotified()
+    {
+        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.AtMostOnce);
         harness.BeforeAcknowledge = (number, _) =>
             number == 0 ? throw new InvalidOperationException("Acknowledgment failed.") : Task.CompletedTask;
         await harness.ConnectAsync();
 
         await harness.DeliverAsync(0);
-        Exception? commitFailure = await harness.Behavior.GetCommitResultAsync(0);
         await harness.DeliverAsync(1);
-        await harness.Behavior.GetCommitResultAsync(1);
+        await AsyncTestingUtil.WaitAsync(() => !harness.Acknowledged.IsEmpty, AcknowledgmentTestTimeout);
 
-        commitFailure.ShouldBeNull();
         harness.Acknowledged.ShouldBe([1]);
-        harness.Client.Status.ShouldBe(ClientStatus.Initialized);
-        harness.Logger.Received(
-            LogLevel.Warning,
-            typeof(InvalidOperationException),
-            $"Failed to acknowledge message {harness.Behavior.GetMessageId(0)} from topic topic | ConsumerName: acknowledgment-test",
-            4012,
-            "Acknowledgment failed.");
-    }
-
-    [Fact]
-    public async Task CommitAsync_ShouldLogAndKeepConsuming_WhenQoS2AcknowledgmentFailsWithCommunicationError()
-    {
-        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.ExactlyOnce);
-        harness.BeforeAcknowledge = (number, _) =>
-            number == 0 ? throw new MqttCommunicationException("Broken pipe") : Task.CompletedTask;
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        Exception? commitFailure = await harness.Behavior.GetCommitResultAsync(0);
-        await harness.DeliverAsync(1);
-        await harness.Behavior.GetCommitResultAsync(1);
-
-        commitFailure.ShouldBeNull();
-        harness.Acknowledged.ShouldBe([1]);
-        harness.Client.Status.ShouldBe(ClientStatus.Initialized);
-        harness.Logger.Received(
-            LogLevel.Warning,
-            typeof(MqttCommunicationException),
-            $"Failed to acknowledge message {harness.Behavior.GetMessageId(0)} from topic topic | ConsumerName: acknowledgment-test",
-            4012,
-            "Broken pipe");
-    }
-
-    [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the commit, before the harness is disposed")]
-    public async Task CommitAsync_ShouldLog_WhenQoS2AcknowledgmentFailsBecauseConnectionWasLost()
-    {
-        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.ExactlyOnce);
-        harness.BeforeAcknowledge = (_, _) =>
-        {
-            harness.IsNativeClientConnected = false;
-            throw new InvalidOperationException("Connection lost.");
-        };
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        Exception? commitFailure = await harness.Behavior.GetCommitResultAsync(0);
-
-        commitFailure.ShouldBeNull();
-        harness.Acknowledged.ShouldBeEmpty();
-        harness.Logger.Received(
-            LogLevel.Warning,
-            typeof(InvalidOperationException),
-            $"Failed to acknowledge message {harness.Behavior.GetMessageId(0)} from topic topic | ConsumerName: acknowledgment-test",
-            4012,
-            "Connection lost.");
-    }
-
-    [Theory]
-    [InlineData(MqttQualityOfServiceLevel.AtLeastOnce)]
-    [InlineData(MqttQualityOfServiceLevel.ExactlyOnce)]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the processing, before the harness is disposed")]
-    public async Task CommitAsync_ShouldNotAcknowledge_WhenClientIsDisconnected(MqttQualityOfServiceLevel qualityOfServiceLevel)
-    {
-        await using AcknowledgmentConsumerHarness harness = new(qualityOfServiceLevel);
-        int acknowledgmentAttempts = 0;
-        harness.BeforeAcknowledge = (_, _) =>
-        {
-            Interlocked.Increment(ref acknowledgmentAttempts);
-
-            return Task.CompletedTask;
-        };
-
-        // The connection is lost before committing, while the client didn't notice it yet
-        harness.Behavior.BeforeCommit = _ => harness.IsNativeClientConnected = false;
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        Exception? commitFailure = await harness.Behavior.GetCommitResultAsync(0);
-
-        commitFailure.ShouldBeNull();
-        acknowledgmentAttempts.ShouldBe(0);
-        harness.Acknowledged.ShouldBeEmpty();
-
-        // Only the acknowledgments that are sent are checked
-        harness.Logger.DidNotReceive(LogLevel.Error, null, eventId: IntegrationLogEvents.DeliveryCheckFailed.EventId.Id);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task CommitAsync_ShouldNotLogFailedCheck_WhenMessageIsResolved(bool isSkipped)
-    {
-        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.AtLeastOnce);
-        DeliveryOutcome outcome = isSkipped ? DeliveryOutcome.Skipped : DeliveryOutcome.Committed;
-        harness.Behavior.BeforeCommit = context =>
-            context.Incarnation.Ledger.Leave(context.Envelope.BrokerMessageIdentifier, outcome);
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        await harness.Behavior.GetCommitResultAsync(0);
-
-        harness.Acknowledged.ShouldBe([0]);
-        harness.Logger.DidNotReceive(LogLevel.Error, null, eventId: IntegrationLogEvents.DeliveryCheckFailed.EventId.Id);
-    }
-
-    [Fact]
-    public async Task CommitAsync_ShouldAcknowledgeAndLogFailedCheck_WhenMessageIsNotResolved()
-    {
-        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.AtLeastOnce);
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        await harness.Behavior.GetCommitResultAsync(0);
-
-        harness.Acknowledged.ShouldBe([0]);
-        ShouldReceiveSingleFailedCheck(harness, "without being resolved.");
-    }
-
-    [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the processing, before the harness is disposed")]
-    public async Task CommitAsync_ShouldAcknowledgeAndLogFailedCheck_WhenMessageWasAcknowledgedAlready()
-    {
-        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.AtLeastOnce);
-        harness.Behavior.BeforeCommit = context =>
-        {
-            MqttMessageIdentifier identifier = (MqttMessageIdentifier)context.Envelope.BrokerMessageIdentifier;
-            context.Incarnation.Ledger.Leave(identifier, DeliveryOutcome.Committed);
-            GetInProcessingMessages(harness.Consumer)[identifier.MessageId].TryRecordAcknowledgment().ShouldBeTrue();
-        };
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        await harness.Behavior.GetCommitResultAsync(0);
-
-        harness.Acknowledged.ShouldBe([0]);
-        ShouldReceiveSingleFailedCheck(harness, "more than once.");
-    }
-
-    [Fact]
-    public async Task CommitAsync_ShouldLogTimeout_WhenAcknowledgmentWithQoSLowerThan2TimesOut()
-    {
-        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.AtLeastOnce, TimeSpan.FromMilliseconds(100));
-        TaskCompletionSource<bool> acknowledgmentCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.BeforeAcknowledge = CreateHangingAcknowledgment(acknowledgmentCanceled);
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        Exception? commitFailure = await harness.Behavior.GetCommitResultAsync(0);
-
-        commitFailure.ShouldBeNull();
-        acknowledgmentCanceled.Task.IsCompleted.ShouldBeTrue();
-        harness.Acknowledged.ShouldBeEmpty();
-        harness.Client.Status.ShouldBe(ClientStatus.Initialized);
-        harness.Logger.Received(
-            LogLevel.Warning,
-            typeof(TaskCanceledException),
-            $"Failed to acknowledge message {harness.Behavior.GetMessageId(0)} from topic topic | ConsumerName: acknowledgment-test",
-            4012);
-    }
-
-    [Fact]
-    public async Task CommitAsync_ShouldStopReaderAndDisconnect_WhenQoS2AcknowledgmentTimesOut()
-    {
-        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.ExactlyOnce, TimeSpan.FromMilliseconds(100));
-        TaskCompletionSource<bool> acknowledgmentCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.BeforeAcknowledge = CreateHangingAcknowledgment(acknowledgmentCanceled);
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        Exception? commitFailure = await harness.Behavior.GetCommitResultAsync(0);
-        await AsyncTestingUtil.WaitAsync(() => harness.Client.Status == ClientStatus.Disconnected, AcknowledgmentTestTimeout);
-
-        commitFailure.ShouldBeOfType<TaskCanceledException>();
-        acknowledgmentCanceled.Task.IsCompleted.ShouldBeTrue();
-        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
-
-        // The reader rethrows the acknowledgment failure instead of exiting as canceled, which wouldn't disconnect
-        harness.Logger.Received(LogLevel.Critical, typeof(MqttAcknowledgeException), FatalErrorMessage, 1004, "The message couldn't be acknowledged.");
-        harness.Logger.DidNotReceive(LogLevel.Warning, typeof(TaskCanceledException), null, 4012);
-    }
-
-    [Theory]
-    [InlineData(true, typeof(MqttAcknowledgeException))]
-    [InlineData(false, typeof(InvalidOperationException))]
-    public async Task CommitAsync_ShouldStopReaderAndDisconnect_WhenQoS2AcknowledgmentFailsWhileConnected(
-        bool isFailureHandled,
-        Type expectedFatalExceptionType)
-    {
-        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.ExactlyOnce);
-        harness.BeforeAcknowledge = (_, _) => throw new InvalidOperationException("Acknowledgment failed.");
-        harness.Behavior.IsCommitFailureHandled = isFailureHandled;
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        Exception? commitFailure = await harness.Behavior.GetCommitResultAsync(0);
-        await AsyncTestingUtil.WaitAsync(() => harness.Client.Status == ClientStatus.Disconnected, AcknowledgmentTestTimeout);
-
-        commitFailure.ShouldBeOfType<InvalidOperationException>().Message.ShouldBe("Acknowledgment failed.");
-        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
-        harness.Acknowledged.ShouldBeEmpty();
-
-        // When the failure is handled (e.g. by an error policy), the reader still observes it, wrapped, through the message
-        harness.Logger.Received(LogLevel.Critical, expectedFatalExceptionType, FatalErrorMessage, 1004);
-        harness.Logger.DidNotReceive(LogLevel.Warning, typeof(InvalidOperationException), null, 4012);
+        harness.ConnectionsCount.ShouldBe(1);
     }
 
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(2)]
-    public async Task CommitAsync_ShouldDisconnectWithoutAcknowledgingFollowingChunks_WhenQoS2AcknowledgmentOfChunkFails(int failingChunk)
+    public async Task CommitAsync_ShouldReconnectWithoutAcknowledgingFollowingChunks_WhenAcknowledgmentOfChunkFails(int failingChunk)
     {
         await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.ExactlyOnce);
         ConcurrentQueue<int> attempts = new();
@@ -282,32 +132,34 @@ public partial class MqttConsumerTests
         await harness.DeliverAsync(0);
         await harness.DeliverAsync(1);
         await harness.DeliverAsync(2);
-        Exception? commitFailure = await harness.Behavior.GetCommitResultAsync(2);
-        await AsyncTestingUtil.WaitAsync(() => harness.Client.Status == ClientStatus.Disconnected, AcknowledgmentTestTimeout);
+        await harness.Behavior.WaitUntilCommittedAsync(2);
+        await harness.WaitForConnectionAsync(2);
 
         // The other chunks are left to be delivered again by the broker
-        commitFailure.ShouldBeOfType<InvalidOperationException>().Message.ShouldBe("Acknowledgment failed.");
-        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
         attempts.ShouldBe(Enumerable.Range(0, failingChunk + 1));
         harness.Acknowledged.ShouldBe(Enumerable.Range(0, failingChunk));
     }
 
+    // The broker wouldn't deliver the message again on the same connection
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the commit, before the harness is disposed")]
-    public async Task CommitAsync_ShouldNotDisconnect_WhenQoS2AcknowledgmentFailsAfterConsumerWasStopped(bool isRestarted)
+    [InlineData(MqttQualityOfServiceLevel.AtLeastOnce, false)]
+    [InlineData(MqttQualityOfServiceLevel.AtLeastOnce, true)]
+    [InlineData(MqttQualityOfServiceLevel.ExactlyOnce, false)]
+    [InlineData(MqttQualityOfServiceLevel.ExactlyOnce, true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked before the harness is disposed")]
+    public async Task CommitAsync_ShouldReconnect_WhenAcknowledgmentFailsAfterConsumerWasStopped(
+        MqttQualityOfServiceLevel qualityOfServiceLevel,
+        bool isRestarted)
     {
-        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.ExactlyOnce);
-        TaskCompletionSource<bool> acknowledging = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseAcknowledgment = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.BeforeAcknowledge = async (number, _) =>
+        await using AcknowledgmentConsumerHarness harness = new(qualityOfServiceLevel);
+        TaskCompletionSource acknowledging = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseAcknowledgment = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.BeforeAcknowledge = async (_, _) =>
         {
-            if (number != 0)
+            if (!acknowledging.TrySetResult())
                 return;
 
-            acknowledging.TrySetResult(true);
-            await releaseAcknowledgment.Task.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken.None);
+            await releaseAcknowledgment.Task.WaitAsync(AcknowledgmentTestTimeout, CancellationToken.None);
             throw new InvalidOperationException("Acknowledgment failed.");
         };
         await harness.ConnectAsync();
@@ -320,43 +172,52 @@ public partial class MqttConsumerTests
         if (isRestarted)
             await harness.Consumer.StartAsync().AsTask().WaitAsync(AcknowledgmentTestTimeout);
 
-        releaseAcknowledgment.TrySetResult(true);
-        Exception? commitFailure = await harness.Behavior.GetCommitResultAsync(0);
-        commitFailure.ShouldBeOfType<InvalidOperationException>();
+        releaseAcknowledgment.SetResult();
+        await harness.WaitForConnectionAsync(2);
+        await harness.DeliverAsync(0);
 
-        if (isRestarted)
+        if (!isRestarted)
         {
-            await harness.DeliverAsync(1);
-            await harness.Behavior.GetCommitResultAsync(1);
-            harness.Acknowledged.ShouldBe([1]);
+            await Task.Delay(50);
+            harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+            harness.Acknowledged.ShouldBeEmpty();
+            await harness.Consumer.StartAsync().AsTask().WaitAsync(AcknowledgmentTestTimeout);
         }
 
-        // The client would be disconnected right after the failure
-        await Task.Delay(100);
-
+        await AsyncTestingUtil.WaitAsync(() => !harness.Acknowledged.IsEmpty, AcknowledgmentTestTimeout);
+        harness.Acknowledged.ShouldBe([0]);
+        harness.ConnectionsCount.ShouldBe(2);
         harness.Client.Status.ShouldBe(ClientStatus.Initialized);
     }
 
-    private static void ShouldReceiveSingleFailedCheck(AcknowledgmentConsumerHarness harness, string failure)
+    // What is resolved is acknowledged before the stop completes, for the user to disconnect afterward
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked before the harness is disposed")]
+    public async Task StopAsync_ShouldWaitForAcknowledgments()
     {
-        int eventId = IntegrationLogEvents.DeliveryCheckFailed.EventId.Id;
-        string message =
-            $"Internal check failed: The message {harness.Behavior.GetMessageId(0)} is being acknowledged by " +
-            $"{harness.Consumer.DisplayName} {failure}";
-
-        harness.Logger.Received(LogLevel.Error, null, message, eventId);
-        harness.Logger.Received(LogLevel.Error, null, eventId: eventId, expectedCount: 1);
-    }
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_inProcessingMessages")]
-    private static extern ref ConcurrentDictionary<string, ConsumedApplicationMessage> GetInProcessingMessages(MqttConsumer consumer);
-
-    private static Func<int, CancellationToken, Task> CreateHangingAcknowledgment(TaskCompletionSource<bool> canceled) =>
-        async (_, cancellationToken) =>
+        await using AcknowledgmentConsumerHarness harness = new(MqttQualityOfServiceLevel.AtLeastOnce);
+        TaskCompletionSource acknowledging = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseAcknowledgment = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.BeforeAcknowledge = async (_, _) =>
         {
-            await using CancellationTokenRegistration registration = cancellationToken.Register(() => canceled.TrySetResult(true));
-            await Task.Delay(AcknowledgmentTestTimeout * 3, cancellationToken);
+            acknowledging.TrySetResult();
+            await releaseAcknowledgment.Task.WaitAsync(AcknowledgmentTestTimeout, CancellationToken.None);
         };
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await harness.DeliverAsync(1);
+        await harness.Behavior.WaitUntilCommittedAsync(1);
+        await acknowledging.Task.WaitAsync(AcknowledgmentTestTimeout);
+
+        Task stopping = harness.Consumer.StopAsync().AsTask();
+        await Task.Delay(50);
+        stopping.IsCompleted.ShouldBeFalse();
+
+        releaseAcknowledgment.SetResult();
+        await stopping.WaitAsync(AcknowledgmentTestTimeout);
+
+        harness.Acknowledged.ShouldBe([0, 1]);
+    }
 
     private sealed class AcknowledgmentConsumerHarness : IAsyncDisposable
     {
@@ -367,6 +228,12 @@ public partial class MqttConsumerTests
         private readonly TaskCompletionSource<bool> _subscribed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private Func<MqttApplicationMessageReceivedEventArgs, Task>? _messageReceived;
+
+        private int _connectionsCount;
+
+        private int _subscriptionsCount;
+
+        private int _lastPacketIdentifier;
 
         public AcknowledgmentConsumerHarness(MqttQualityOfServiceLevel qualityOfServiceLevel, TimeSpan? acknowledgmentTimeout = null)
         {
@@ -382,6 +249,7 @@ public partial class MqttConsumerTests
             {
                 await raiseConnectingAsync();
                 IsNativeClientConnected = true;
+                Interlocked.Increment(ref _connectionsCount);
 
                 return new MqttClientConnectResult();
             });
@@ -428,6 +296,7 @@ public partial class MqttConsumerTests
             // Added after the consumer, which updates its status in its own handler
             Client.Subscribed.AddHandler(_ =>
             {
+                Interlocked.Increment(ref _subscriptionsCount);
                 _subscribed.TrySetResult(true);
 
                 return ValueTask.CompletedTask;
@@ -448,10 +317,19 @@ public partial class MqttConsumerTests
 
         public bool IsNativeClientConnected { get; set; }
 
+        public int ConnectionsCount => _connectionsCount;
+
         public async Task ConnectAsync()
         {
             await Client.ConnectAsync().AsTask().WaitAsync(AcknowledgmentTestTimeout);
             await _subscribed.Task.WaitAsync(AcknowledgmentTestTimeout);
+        }
+
+        public async Task WaitForConnectionAsync(int count)
+        {
+            await AsyncTestingUtil.WaitAsync(() => _subscriptionsCount == count, AcknowledgmentTestTimeout);
+
+            _subscriptionsCount.ShouldBe(count);
         }
 
         public Task DeliverAsync(byte number)
@@ -464,7 +342,11 @@ public partial class MqttConsumerTests
                     Payload = new ReadOnlySequence<byte>([number]),
                     QualityOfServiceLevel = _qualityOfServiceLevel
                 },
-                new MqttPublishPacket { QualityOfServiceLevel = _qualityOfServiceLevel },
+                new MqttPublishPacket
+                {
+                    QualityOfServiceLevel = _qualityOfServiceLevel,
+                    PacketIdentifier = (ushort)Interlocked.Increment(ref _lastPacketIdentifier)
+                },
                 (_, cancellationToken) => AcknowledgeAsync(number, cancellationToken));
 
             return _messageReceived.ShouldNotBeNull().Invoke(eventArgs).WaitAsync(AcknowledgmentTestTimeout);
@@ -487,71 +369,52 @@ public partial class MqttConsumerTests
         }
     }
 
+    // Commits the messages like the pipeline does
     private sealed class AcknowledgingBehavior : IConsumerBehavior
     {
-        private readonly ConcurrentDictionary<int, TaskCompletionSource<Exception?>> _commitResults = new();
+        private readonly ConcurrentDictionary<int, TaskCompletionSource> _commits = new();
 
-        private readonly ConcurrentDictionary<int, string> _messageIds = new();
+        private readonly ConcurrentDictionary<int, ConcurrentQueue<string>> _messageIds = new();
 
         private readonly List<IBrokerMessageIdentifier> _identifiers = [];
+
+        private DeliveryTransaction _transaction = new();
 
         public int SortIndex => 0;
 
         // Greater than 1 to buffer the messages up to that number and commit them together
         public int ChunksCount { get; set; } = 1;
 
-        public Action<ConsumerPipelineContext>? BeforeCommit { get; set; }
+        public Task WaitUntilCommittedAsync(int number) => GetCommit(number).Task.WaitAsync(AcknowledgmentTestTimeout);
 
-        // Swallows the commit failure, like an error policy handling it
-        public bool IsCommitFailureHandled { get; set; }
-
-        public Task<Exception?> GetCommitResultAsync(int number) =>
-            GetCommitResult(number).Task.WaitAsync(AcknowledgmentTestTimeout);
-
-        public string GetMessageId(int number) => _messageIds[number];
+        // One for each delivery
+        public string[] GetMessageIds(int number) => [.. _messageIds[number]];
 
         public async ValueTask HandleAsync(ConsumerPipelineContext context, ConsumerBehaviorHandler next, CancellationToken cancellationToken)
         {
             using (context)
             {
                 int number = context.Envelope.RawMessage.ShouldNotBeNull().ReadByte();
-                _messageIds[number] = ((MqttMessageIdentifier)context.Envelope.BrokerMessageIdentifier).MessageId;
-
-                _identifiers.Add(context.Envelope.BrokerMessageIdentifier);
+                IBrokerMessageIdentifier identifier = context.Envelope.BrokerMessageIdentifier;
+                _messageIds.GetOrAdd(number, _ => []).Enqueue(((MqttMessageIdentifier)identifier).MessageId);
+                _identifiers.Add(identifier);
+                context.Incarnation.Ledger.Join(identifier, _transaction);
 
                 if (_identifiers.Count < ChunksCount)
-                {
-                    context.BufferedChunk = new BufferedChunk();
                     return;
-                }
 
                 IBrokerMessageIdentifier[] identifiers = [.. _identifiers];
+                DeliveryTransaction transaction = _transaction;
                 _identifiers.Clear();
+                _transaction = new DeliveryTransaction();
 
-                if (identifiers.Length > 1)
-                    ((IChunkAssemblingConsumer)context.Consumer).GroupChunks(identifiers);
-
-                BeforeCommit?.Invoke(context);
-
-                try
-                {
-                    await context.Consumer.CommitAsync(identifiers);
-                }
-                catch (Exception ex)
-                {
-                    GetCommitResult(number).TrySetResult(ex);
-
-                    if (IsCommitFailureHandled)
-                        return;
-
-                    throw;
-                }
-
-                GetCommitResult(number).TrySetResult(null);
+                context.Incarnation.Ledger.Report(transaction, identifier, DeliveryOutcome.Committed).ShouldBeTrue();
+                await context.Consumer.CommitAsync(identifiers);
+                GetCommit(number).TrySetResult();
             }
         }
 
-        private TaskCompletionSource<Exception?> GetCommitResult(int number) =>
-            _commitResults.GetOrAdd(number, _ => new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously));
+        private TaskCompletionSource GetCommit(int number) =>
+            _commits.GetOrAdd(number, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
     }
 }

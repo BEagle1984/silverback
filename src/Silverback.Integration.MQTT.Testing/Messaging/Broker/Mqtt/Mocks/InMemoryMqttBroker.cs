@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
@@ -32,6 +33,8 @@ internal sealed class InMemoryMqttBroker : IInMemoryMqttBroker, IDisposable
 
     private readonly Func<CancellationToken, Task> _waitPollingDelay;
 
+    private readonly ConcurrentQueue<string> _outOfOrderAcknowledgments = new();
+
     public InMemoryMqttBroker()
         : this(cancellationToken => Task.Delay(10, cancellationToken))
     {
@@ -42,6 +45,12 @@ internal sealed class InMemoryMqttBroker : IInMemoryMqttBroker, IDisposable
     {
         _waitPollingDelay = waitPollingDelay;
     }
+
+    /// <summary>
+    ///     Gets the description of each QoS 1 or 2 acknowledgment that was received while a message delivered earlier through the same
+    ///     connection was still unacknowledged. The mocked broker accepts them, unlike what the MQTT specification requires.
+    /// </summary>
+    internal IReadOnlyCollection<string> OutOfOrderAcknowledgments => _outOfOrderAcknowledgments;
 
     public IClientSession GetClientSession(string clientId)
     {
@@ -97,7 +106,7 @@ internal sealed class InMemoryMqttBroker : IInMemoryMqttBroker, IDisposable
 
             if (session == null)
             {
-                session = new ClientSession(client);
+                session = new ClientSession(client, _outOfOrderAcknowledgments.Enqueue);
                 _sessions.Add(GetClientSessionKey(client), session);
             }
 

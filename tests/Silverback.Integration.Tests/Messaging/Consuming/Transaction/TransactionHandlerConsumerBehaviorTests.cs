@@ -1117,22 +1117,32 @@ public partial class TransactionHandlerConsumerBehaviorTests
     }
 
     // A behavior can return just because the processing was canceled
-    [Fact]
-    public async Task HandleAsync_ShouldReleaseMessageThatWasNotPublished_WhenItIsConsumedAgain()
+    [Theory]
+    [InlineData("dropped", false)]
+    [InlineData("dropped", true)]
+    [InlineData("discarded by sequencer", true)]
+    public async Task HandleAsync_ShouldReleaseMessageThatWasNotPublished_WhenItIsConsumedAgain(string scenario, bool isCommitCumulative)
     {
-        CumulativeCommitConsumer consumer = RequestHandlingConsumer.CreateSubstitute<CumulativeCommitConsumer>();
+        RequestHandlingConsumer consumer = isCommitCumulative
+            ? RequestHandlingConsumer.CreateSubstitute<CumulativeCommitConsumer>()
+            : RequestHandlingConsumer.CreateSubstitute();
         ISilverbackLogger<TransactionHandlerConsumerBehavior> logger = Substitute.For<ISilverbackLogger<TransactionHandlerConsumerBehavior>>();
         using ConsumerPipelineContext context = CreateContext(
             new TestOffset("test", "1"),
             consumer: consumer,
-            pipeline: [Substitute.For<IConsumerBehavior>()]);
+            pipeline:
+            [
+                Substitute.For<IConsumerBehavior>(),
+                new SequencerConsumerBehavior([], Substitute.For<ISilverbackLogger<SequencerConsumerBehavior>>())
+            ]);
         TransactionHandlerConsumerBehavior behavior = new(logger);
 
         await behavior.HandleAsync(
             context,
             (pipelineContext, _) =>
             {
-                pipelineContext.Incarnation.NotifyRepositioned();
+                pipelineContext.CurrentStepIndex = scenario == "dropped" ? 0 : 1;
+                pipelineContext.Incarnation.RequestStop();
                 pipelineContext.Incarnation.ReadCancellationToken = new CancellationToken(true);
                 return ValueTask.CompletedTask;
             },
@@ -1146,10 +1156,12 @@ public partial class TransactionHandlerConsumerBehaviorTests
 
     [Theory]
     [InlineData("dropped", true, true)]
-    [InlineData("dropped", false, false)]
+    [InlineData("dropped", false, true)]
     [InlineData("discarded by sequencer", true, false)]
+    [InlineData("discarded by sequencer", false, false)]
     [InlineData("published", true, false)]
-    public async Task HandleAsync_ShouldLogDroppedMessage_WhenCommitIsCumulative(string scenario, bool isCommitCumulative, bool isLogged)
+    [InlineData("published", false, false)]
+    public async Task HandleAsync_ShouldLogOnlyDroppedMessage(string scenario, bool isCommitCumulative, bool isLogged)
     {
         IConsumer consumer = isCommitCumulative ? Substitute.For<CumulativeCommitConsumer>() : Substitute.For<IConsumer>();
         IConsumerBehavior publisher = Substitute.For<IConsumerBehavior>();

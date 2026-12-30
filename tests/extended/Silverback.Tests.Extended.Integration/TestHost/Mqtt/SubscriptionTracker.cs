@@ -16,6 +16,8 @@ internal sealed class SubscriptionTracker : IDisposable
 {
     private readonly MqttConsumer _consumer;
 
+    private readonly MqttTestBroker _broker;
+
     private readonly System.Threading.Lock _lock = new();
 
     private readonly List<(int Count, TaskCompletionSource Source)> _waiters = [];
@@ -23,9 +25,10 @@ internal sealed class SubscriptionTracker : IDisposable
     private int _count;
 
     // Create the tracker before connecting the consumer, since it subscribes right after the connection
-    public SubscriptionTracker(MqttConsumer consumer)
+    public SubscriptionTracker(MqttConsumer consumer, MqttTestBroker broker)
     {
         _consumer = consumer;
+        _broker = broker;
         _consumer.Client.Subscribed.AddHandler(OnSubscribedAsync);
     }
 
@@ -72,7 +75,7 @@ internal sealed class SubscriptionTracker : IDisposable
                 exception);
         }
 
-        await MqttFixture.WaitUntilSubscriptionsPropagatedAsync(
+        await _broker.WaitUntilSubscriptionsPropagatedAsync(
             _consumer.Configuration.ClientId,
             _consumer.Client.SubscribedTopicsFilters.Select(topicFilter => topicFilter.Topic));
     }

@@ -46,6 +46,8 @@ public abstract class SubstitutableSequence : ISequenceImplementation
 
     public abstract IMessageStreamProvider StreamProvider { get; }
 
+    public abstract bool IsCompletedByTimeout { get; }
+
     public abstract Task SequencerBehaviorsTask { get; }
 
     public abstract Task ProcessingCompletedTask { get; }

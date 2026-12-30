@@ -25,6 +25,10 @@ public interface IConsumerTransactionManager
     /// <summary>
     ///     Gets the <see cref="AsyncEvent{TArg}" /> that is after the consumer is committed.
     /// </summary>
+    /// <remarks>
+    ///     With MQTT, it isn't fired if the messages are processed again because a previous one was rolled back in the meantime. The
+    ///     messages can still be waiting to be acknowledged when it's fired, since they are acknowledged in the order they were received.
+    /// </remarks>
     AsyncEvent<ConsumerPipelineContext> Committed { get; }
 
     /// <summary>
@@ -50,6 +54,10 @@ public interface IConsumerTransactionManager
     ///         previous ones are). With MQTT, it's always fired for a sequence (e.g. a batch) or an incomplete chunked message, and for a
     ///         complete chunked message unless the consumer is stopping. <see cref="Committing" /> and <see cref="Committed" /> are never
     ///         fired for a skipped message.
+    ///     </para>
+    ///     <para>
+    ///         With MQTT, the event is also fired if a previous message was rolled back in the meantime: nothing is committed then, and the
+    ///         message is processed again.
     ///     </para>
     ///     <para>
     ///         The transaction failed: the handlers must not rely on the storage transaction enlisted by the subscribers, which is

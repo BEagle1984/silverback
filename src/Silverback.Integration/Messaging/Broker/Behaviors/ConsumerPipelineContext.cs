@@ -296,7 +296,7 @@ public sealed class ConsumerPipelineContext : IDisposable
     ///     Clones the current context, optionally replacing the envelope.
     /// </summary>
     /// <remarks>
-    ///     A behavior must not pass a clone to the next one: with Kafka the message would be taken for dropped, and before the
+    ///     A behavior must not pass a clone to the next one: the message would be taken for dropped, and before the
     ///     <see cref="RawSequencerConsumerBehavior" /> the chunked messages would be lost. Replace the <see cref="Envelope" /> of the current
     ///     context instead.
     /// </remarks>
@@ -414,7 +414,11 @@ public sealed class ConsumerPipelineContext : IDisposable
     /// <param name="outcome">
     ///     The outcome.
     /// </param>
-    internal void ReportOutcome(DeliveryOutcome outcome) =>
+    /// <returns>
+    ///     <c>true</c> if the outcome was accepted, or <c>false</c> if the messages are processed again anyway (e.g. because a previous message
+    ///     was rolled back in the meantime).
+    /// </returns>
+    internal bool ReportOutcome(DeliveryOutcome outcome) =>
         Incarnation.Ledger.Report(DeliveryTransaction, Envelope.BrokerMessageIdentifier, outcome);
 
     /// <summary>

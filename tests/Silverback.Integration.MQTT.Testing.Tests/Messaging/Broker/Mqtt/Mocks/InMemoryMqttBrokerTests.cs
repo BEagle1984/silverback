@@ -1385,6 +1385,73 @@ public class InMemoryMqttBrokerTests
         broker.GetClientSession("consumer").GetPendingMessagesCount().ShouldBe(1);
     }
 
+    [Fact]
+    public async Task OutOfOrderAcknowledgments_ShouldReturnAcknowledgmentsSentBeforePreviousOnes()
+    {
+        using InMemoryMqttBroker broker = new();
+        ConcurrentQueue<MqttApplicationMessageReceivedEventArgs> received = new();
+        await CreateManuallyAcknowledgingClientAsync(broker, "consumer", false, received);
+        await PublishSequenceAsync(broker, received, 4, MqttQualityOfServiceLevel.AtLeastOnce);
+
+        await received.ElementAt(0).AcknowledgeAsync(CancellationToken.None);
+        broker.OutOfOrderAcknowledgments.ShouldBeEmpty();
+
+        await received.ElementAt(2).AcknowledgeAsync(CancellationToken.None);
+        await received.ElementAt(1).AcknowledgeAsync(CancellationToken.None);
+        await received.ElementAt(3).AcknowledgeAsync(CancellationToken.None);
+
+        broker.OutOfOrderAcknowledgments.ShouldBe(["The message 3 from topic was acknowledged by consumer before the message 2 from topic."]);
+        broker.GetClientSession("consumer").GetPendingMessagesCount().ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task OutOfOrderAcknowledgments_ShouldBeEmpty_WhenQualityOfServiceIsAtMostOnce()
+    {
+        using InMemoryMqttBroker broker = new();
+        ConcurrentQueue<MqttApplicationMessageReceivedEventArgs> received = new();
+        await CreateManuallyAcknowledgingClientAsync(broker, "consumer", false, received);
+        await PublishSequenceAsync(broker, received, 2, MqttQualityOfServiceLevel.AtMostOnce);
+
+        await received.ElementAt(1).AcknowledgeAsync(CancellationToken.None);
+
+        broker.OutOfOrderAcknowledgments.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task OutOfOrderAcknowledgments_ShouldBeEmpty_WhenPreviousMessageRequiresNoAcknowledgment()
+    {
+        using InMemoryMqttBroker broker = new();
+        ConcurrentQueue<MqttApplicationMessageReceivedEventArgs> received = new();
+        await CreateManuallyAcknowledgingClientAsync(broker, "consumer", false, received);
+        await PublishSequenceAsync(broker, received, 1, MqttQualityOfServiceLevel.AtMostOnce);
+        await PublishSequenceAsync(broker, received, 1, MqttQualityOfServiceLevel.AtLeastOnce);
+
+        await received.ElementAt(1).AcknowledgeAsync(CancellationToken.None);
+
+        broker.OutOfOrderAcknowledgments.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task OutOfOrderAcknowledgments_ShouldIgnoreMessagesOfPreviousConnection()
+    {
+        using InMemoryMqttBroker broker = new();
+        ConcurrentQueue<MqttApplicationMessageReceivedEventArgs> received = new();
+        MockedMqttClient consumer = await CreateManuallyAcknowledgingClientAsync(broker, "consumer", false, received);
+        await PublishSequenceAsync(broker, received, 2, MqttQualityOfServiceLevel.AtLeastOnce);
+        MqttClientOptions options = consumer.Options!;
+        await consumer.DisconnectAsync();
+
+        // Ignored by the broker, which delivers the message again
+        await received.ElementAt(1).AcknowledgeAsync(CancellationToken.None);
+        await consumer.ConnectAsync(options);
+        await AsyncTestingUtil.WaitAsync(() => received.Count == 4);
+        await received.ElementAt(2).AcknowledgeAsync(CancellationToken.None);
+        await received.ElementAt(3).AcknowledgeAsync(CancellationToken.None);
+
+        broker.OutOfOrderAcknowledgments.ShouldBeEmpty();
+        broker.GetClientSession("consumer").GetPendingMessagesCount().ShouldBe(0);
+    }
+
     private static MqttClientOptions CreateMqtt5ClientOptions(string clientId, bool cleanStart, uint sessionExpiryInterval) =>
         new MqttClientOptionsBuilder()
             .WithClientId(clientId)
@@ -1393,6 +1460,23 @@ public class InMemoryMqttBrokerTests
             .WithCleanStart(cleanStart)
             .WithSessionExpiryInterval(sessionExpiryInterval)
             .Build();
+
+    private static async Task PublishSequenceAsync(
+        InMemoryMqttBroker broker,
+        ConcurrentQueue<MqttApplicationMessageReceivedEventArgs> received,
+        int count,
+        MqttQualityOfServiceLevel qualityOfServiceLevel)
+    {
+        int expectedCount = received.Count + count;
+        MockedMqttClient publisher = await CreateConnectedClientAsync(broker);
+
+        for (int i = 1; i <= count; i++)
+        {
+            await publisher.PublishAsync(CreateMessage("topic", $"{i}", qualityOfServiceLevel));
+        }
+
+        await AsyncTestingUtil.WaitAsync(() => received.Count == expectedCount);
+    }
 
     private static async Task<MockedMqttClient> CreateManuallyAcknowledgingMqtt5ClientAsync(
         InMemoryMqttBroker broker,

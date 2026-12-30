@@ -132,7 +132,9 @@ The outcome of a consumer transaction whose failure stops the consumer: it isn't
 
 **Released**:
 The outcome of a consumer transaction that is left for redelivery, unless a seek moves past it, without a commit or a counted failed
-attempt. No error policy decided it: none ran, or the one running was canceled or failed because the connection was lost.
+attempt. No error policy decided it: none ran, or the one running was canceled or failed because the connection was lost. A message that
+a policy skips or moves while its consumer is stopping is released as well, since the stop itself can have caused the failure. An MQTT
+batch or custom sequence is skipped nevertheless.
 
 **Primary failure**:
 The one exception the error policies receive for a failed consumer transaction.

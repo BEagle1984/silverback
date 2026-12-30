@@ -167,7 +167,7 @@ public class MqttClientWrapperTests
     [Fact]
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the disconnection, before the harness is disposed")]
-    public async Task DisconnectAsync_ShouldRaiseConnectionClosingAndClosed_AroundNativeDisconnect()
+    public async Task DisconnectAsync_ShouldRaiseConnectionClosing_BetweenCallbackAndNativeCalls()
     {
         IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
         await using SubscriberHarness harness = new(callbacksInvoker: callbacksInvoker);
@@ -184,16 +184,11 @@ public class MqttClientWrapperTests
             return ValueTask.CompletedTask;
         });
 
-        harness.Client.ConnectionClosed.AddHandler(_ =>
-        {
-            harness.NativeCalls.Enqueue("Closed");
-            return ValueTask.CompletedTask;
-        });
         await harness.ConnectAsync();
 
         await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
 
-        harness.NativeCalls.ToArray().ShouldBe(["Subscribe", "Callback", "Closing", "Unsubscribe", "Disconnect", "Closed"]);
+        harness.NativeCalls.ToArray().ShouldBe(["Subscribe", "Callback", "Closing", "Unsubscribe", "Disconnect"]);
     }
 
     [Fact]
@@ -248,6 +243,156 @@ public class MqttClientWrapperTests
 
         harness.ConnectionAttempts.ShouldBe(1);
         harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    // The session of the consumer ends with it: one opened by the attempt in progress would never end
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the disconnection, before the harness is disposed")]
+    public async Task DisconnectAsync_ShouldRaiseConnectionClosingAfterConnectionAttemptInProgress()
+    {
+        await using SubscriberHarness harness = new();
+        bool? isConnected = null;
+        harness.Client.ConnectionClosing.AddHandler(_ =>
+        {
+            isConnected = harness.Client.IsConnected;
+            return ValueTask.CompletedTask;
+        });
+        harness.BlockNextConnection();
+        await harness.Client.ConnectAsync();
+        await harness.ConnectionStarted.Task.WaitAsync(Timeout);
+
+        Task disconnecting = harness.Client.DisconnectAsync().AsTask();
+        await Task.Delay(50);
+        isConnected.ShouldBeNull();
+
+        harness.ReleaseConnection();
+        await disconnecting.WaitAsync(Timeout);
+
+        isConnected.ShouldBe(true);
+        harness.Client.IsConnected.ShouldBeFalse();
+    }
+
+    // The session of a lost connection must end as well
+    [Fact]
+    public async Task DisconnectAsync_ShouldRaiseConnectionClosing_WhenNotConnected()
+    {
+        await using SubscriberHarness harness = new();
+        int closingCount = 0;
+        harness.Client.ConnectionClosing.AddHandler(_ =>
+        {
+            closingCount++;
+            return ValueTask.CompletedTask;
+        });
+        await harness.ConnectAsync();
+        harness.LoseConnection();
+
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        closingCount.ShouldBe(1);
+        harness.NativeCalls.ToArray().ShouldBe(["Subscribe"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CloseBrokenConnection_ShouldDisconnectNativeClientAndLetItConnectAgain_WhenSessionIsCurrent(bool isDisconnectFailing)
+    {
+        await using SubscriberHarness harness = new();
+        ConcurrentQueue<int> openedSessions = new();
+        ConcurrentQueue<int> lostSessions = new();
+        harness.Client.SessionOpening.AddHandler(number =>
+        {
+            openedSessions.Enqueue(number);
+            return ValueTask.CompletedTask;
+        });
+        harness.Client.ConnectionLost.AddHandler(number =>
+        {
+            lostSessions.Enqueue(number);
+            return ValueTask.CompletedTask;
+        });
+        await harness.ConnectAsync();
+        await harness.TimeProvider.WaitForStartedTimersAsync(1);
+
+        // The client is disconnected even if it fails, like MQTTnet when the packet can't be sent
+        if (isDisconnectFailing)
+        {
+            harness.DisconnectException = new MqttCommunicationException("Broken pipe");
+            harness.OnDisconnecting = harness.DropConnection;
+        }
+
+        harness.Client.CloseBrokenConnection(openedSessions.Single());
+
+        await WaitUntilAsync(() => !harness.Client.IsConnected);
+        harness.DisconnectException = null;
+        harness.OnDisconnecting = null;
+        harness.TimeProvider.Advance(ConnectionMonitorInterval);
+        await WaitUntilAsync(() => harness.Client.IsConnected);
+
+        openedSessions.ShouldBe([1, 2]);
+        lostSessions.ShouldBe([1]);
+        harness.NativeCalls.Count(call => call == "Disconnect").ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task CloseBrokenConnection_ShouldLog_WhenNativeDisconnectFails()
+    {
+        await using SubscriberHarness harness = new();
+        await harness.ConnectAsync();
+        harness.DisconnectException = new MqttCommunicationException("Broken pipe");
+
+        harness.Client.CloseBrokenConnection(1);
+
+        await WaitUntilAsync(() => harness.NativeCalls.Contains("Disconnect"));
+
+        // It waits for the failed attempt, which releases the semaphore
+        harness.DisconnectException = null;
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+        harness.Client.IsConnected.ShouldBeFalse();
+        harness.Logger.Received(LogLevel.Warning, typeof(MqttCommunicationException), eventId: MqttLogEvents.ConnectError.EventId.Id);
+    }
+
+    // E.g. the client was disconnected and connected again since the acknowledgment failed
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CloseBrokenConnection_ShouldDoNothing_WhenAnotherSessionIsOpenOrClientIsNotConnected(bool isAnotherSessionOpen)
+    {
+        await using SubscriberHarness harness = new();
+        await harness.ConnectAsync();
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        if (isAnotherSessionOpen)
+        {
+            await harness.Client.ConnectAsync();
+            await WaitUntilAsync(() => harness.Client.IsConnected);
+        }
+
+        harness.Client.CloseBrokenConnection(1);
+        await Task.Delay(50);
+
+        harness.Client.IsConnected.ShouldBe(isAnotherSessionOpen);
+        harness.NativeCalls.Count(call => call == "Disconnect").ShouldBe(1);
+    }
+
+    // It's called by who is awaited by the disconnection, which holds the semaphore
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked by the disconnection, before the harness is disposed")]
+    public async Task CloseBrokenConnection_ShouldNotWaitForDisconnectionInProgress()
+    {
+        await using SubscriberHarness harness = new();
+        harness.Client.ConnectionClosing.AddHandler(async _ =>
+        {
+            harness.Client.CloseBrokenConnection(1);
+
+            // Give it the time to disconnect, which it must not do before the client unsubscribed
+            await Task.Delay(50);
+        });
+        await harness.ConnectAsync();
+
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+        await Task.Delay(50);
+
+        harness.NativeCalls.ToArray().ShouldBe(["Subscribe", "Unsubscribe", "Disconnect"]);
     }
 
     [Theory]
@@ -1501,6 +1646,61 @@ public class MqttClientWrapperTests
             exceptionMessage: "Callback failed.");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task ConnectionLost_ShouldReconnectAndInvokeConnectedCallbacksInOrder_WhenPreviousOnesAreRunning(bool isDisconnected)
+    {
+        IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
+        TaskCompletionSource firstCallbackInvoked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondCallbackInvoked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseFirstCallback = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int callbackCount = 0;
+        int subscribedCount = 0;
+        callbacksInvoker
+            .InvokeAsync(Arg.Any<Func<IMqttClientConnectedCallback, Task>>(), Arg.Any<IServiceProvider?>(), Arg.Any<bool>())
+            .Returns(_ =>
+            {
+                if (Interlocked.Increment(ref callbackCount) > 1)
+                {
+                    secondCallbackInvoked.TrySetResult();
+                    return ValueTask.CompletedTask;
+                }
+
+                firstCallbackInvoked.TrySetResult();
+                return new ValueTask(releaseFirstCallback.Task);
+            });
+        await using SubscriberHarness harness = new(callbacksInvoker: callbacksInvoker);
+        harness.Client.Subscribed.AddHandler(_ =>
+        {
+            Interlocked.Increment(ref subscribedCount);
+
+            return ValueTask.CompletedTask;
+        });
+
+        await harness.ConnectAsync();
+        await firstCallbackInvoked.Task.WaitAsync(Timeout);
+        harness.DropConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval).WaitAsync(Timeout);
+        await WaitUntilAsync(() => subscribedCount == 2);
+
+        harness.ConnectionAttempts.ShouldBe(2);
+        callbackCount.ShouldBe(1);
+
+        if (isDisconnected)
+            await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        releaseFirstCallback.SetResult();
+
+        if (isDisconnected)
+            await Task.Delay(TimeSpan.FromMilliseconds(200));
+        else
+            await secondCallbackInvoked.Task.WaitAsync(Timeout);
+
+        callbackCount.ShouldBe(isDisconnected ? 1 : 2);
+    }
+
     [Fact]
     public async Task ConnectAsync_ShouldStopPreviousConnectionFirst_WhenDisconnectFailedAfterInitializedHandlerFailed()
     {
@@ -1956,6 +2156,7 @@ public class MqttClientWrapperTests
             _nativeClient.DisconnectAsync(Arg.Any<MqttClientDisconnectOptions>(), Arg.Any<CancellationToken>()).Returns(_ =>
             {
                 NativeCalls.Enqueue("Disconnect");
+                OnDisconnecting?.Invoke();
 
                 if (DisconnectException != null)
                     throw DisconnectException;
@@ -2015,6 +2216,8 @@ public class MqttClientWrapperTests
         public TaskCompletionSource ConnectionStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public Exception? DisconnectException { get; set; }
+
+        public Action? OnDisconnecting { get; set; }
 
         // The number of the next subscriptions to fail, timing out
         public int SubscribeFailures { get; set; }

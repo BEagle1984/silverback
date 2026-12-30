@@ -3,7 +3,6 @@
 
 using System;
 using System.Buffers;
-using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
@@ -14,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using MQTTnet;
+using MQTTnet.Exceptions;
 using MQTTnet.Formatter;
 using MQTTnet.Packets;
 using MQTTnet.Protocol;
@@ -27,8 +27,6 @@ using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Messaging.Headers;
 using Silverback.Messaging.Messages;
-using Silverback.Messaging.Sequences;
-using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Tests.Integration.Mqtt.TestTypes;
 using Silverback.Tests.Types.Domain;
 using Silverback.Util;
@@ -44,6 +42,8 @@ public class ConsumerChannelsManagerTests
     private const string ReaderExitedMessage = "Exited processing loop of channel 0";
 
     private const string ReaderStartingMessage = "Starting processing loop of channel 0";
+
+    private const string ReadingMessage = "Reading channel 0";
 
     private const string RestartPlannedMessage = "Stopping processing loop of channel 0";
 
@@ -144,528 +144,6 @@ public class ConsumerChannelsManagerTests
         harness.Behavior.ChannelIds.OrderBy(pair => pair.Key).Select(pair => pair.Value).ShouldBe(["0", "1", "2", "0"]);
     }
 
-    [Theory]
-    [InlineData(0)]
-    [InlineData(2)]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
-    public async Task Read_ShouldAcknowledgeAllChunksOnce_WhenAnyChunkIsCommitted(int committedChunk)
-    {
-        await using ConsumerHarness harness = new();
-        List<IBrokerMessageIdentifier> identifiers = [];
-        harness.Behavior.OnProcessing = async (context, number, _) =>
-        {
-            identifiers.Add(context.Envelope.BrokerMessageIdentifier);
-
-            if (number < 2)
-            {
-                context.BufferedChunk = new BufferedChunk();
-                return false;
-            }
-
-            harness.Acknowledged.ShouldBeEmpty();
-            ((IChunkAssemblingConsumer)harness.Consumer).GroupChunks(identifiers);
-            await context.Consumer.CommitAsync(identifiers[committedChunk]);
-            await context.Consumer.CommitAsync(identifiers[1]);
-            await context.Consumer.RollbackAsync(identifiers[2]);
-
-            return false;
-        };
-        await harness.ConnectAsync();
-
-        for (byte number = 0; number < 3; number++)
-        {
-            await harness.DeliverAsync(number);
-        }
-
-        await harness.WaitUntilAcknowledgedAsync(3);
-
-        harness.Acknowledged.ShouldBe([0, 1, 2]);
-        harness.Behavior.Processed.ShouldBe([0, 1, 2]);
-        harness.InProcessingMessages.ShouldBeEmpty();
-    }
-
-    [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
-    public async Task Read_ShouldReplayAllChunksOnce_WhenLastChunkIsRolledBack()
-    {
-        await using ConsumerHarness harness = new();
-        List<IBrokerMessageIdentifier> identifiers = [];
-        harness.Behavior.OnProcessing = async (context, number, attempt) =>
-        {
-            identifiers.Add(context.Envelope.BrokerMessageIdentifier);
-
-            if (number == 0)
-            {
-                context.BufferedChunk = new BufferedChunk();
-                return false;
-            }
-
-            ((IChunkAssemblingConsumer)harness.Consumer).GroupChunks(identifiers);
-            identifiers.Clear();
-
-            if (attempt > 0)
-                return true;
-
-            await context.Consumer.RollbackAsync(context.Envelope.BrokerMessageIdentifier);
-            return false;
-        };
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        await harness.DeliverAsync(1);
-
-        await harness.WaitUntilAcknowledgedAsync(2);
-
-        harness.Acknowledged.ShouldBe([0, 1]);
-        harness.Behavior.Processed.ShouldBe([0, 1, 0, 1]);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
-    public async Task Commit_ShouldAcknowledgeAllChunksOnce_WhenOtherChunkIsResolvedMeanwhile(bool isRolledBack)
-    {
-        await using ConsumerHarness harness = new();
-        List<IBrokerMessageIdentifier> identifiers = [];
-        IReadOnlyList<int>? acknowledgedMeanwhile = null;
-        harness.Behavior.OnProcessing = async (context, number, attempt) =>
-        {
-            // Only if the rollback wrongly replayed the chunks being committed
-            if (attempt > 0)
-                return true;
-
-            identifiers.Add(context.Envelope.BrokerMessageIdentifier);
-
-            if (number == 0)
-            {
-                context.BufferedChunk = new BufferedChunk();
-                return false;
-            }
-
-            if (number == 2)
-                return true;
-
-            using GatedChunks chunks = new([.. identifiers.Select(harness.GetConsumedMessage)]);
-            harness.Channels.Single().SetChunks(chunks);
-            chunks.BlockNextEnumeration();
-
-            // Blocked after pulling the first chunk and before pulling the other one
-            Task commit = Task.Run(async () => await context.Consumer.CommitAsync(identifiers[0]));
-            await chunks.Blocked.WaitAsync(Timeout);
-
-            await Task.Run(async () =>
-            {
-                if (isRolledBack)
-                    await context.Consumer.RollbackAsync(identifiers[1]);
-                else
-                    await context.Consumer.CommitAsync(identifiers[1]);
-            }).WaitAsync(Timeout);
-            acknowledgedMeanwhile = [.. harness.Acknowledged];
-
-            chunks.Release();
-            await commit.WaitAsync(Timeout);
-
-            return false;
-        };
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        await harness.DeliverAsync(1);
-        await harness.WaitUntilAcknowledgedAsync(2);
-
-        // Processed after any chunk wrongly replayed
-        await harness.DeliverAsync(2);
-        await harness.WaitUntilAcknowledgedAsync(3);
-
-        acknowledgedMeanwhile.ShouldNotBeNull().ShouldBeEmpty();
-        harness.Acknowledged.ShouldBe([0, 1, 2]);
-        harness.Behavior.Processed.ShouldBe([0, 1, 2]);
-    }
-
-    [Fact]
-    public async Task Read_ShouldShareOutcomeOfMessageContext_WhenLastChunkCompletesMessage()
-    {
-        await using ConsumerHarness harness = new();
-        TaskCompletionSource<bool> processing = harness.CreateGate();
-        TaskCompletionSource<bool> awaited = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        ConsumerPipelineContext? firstContext = null;
-        harness.Behavior.OnProcessing = (context, number, _) =>
-        {
-            if (number == 0)
-            {
-                firstContext = context;
-                context.BufferedChunk = new BufferedChunk();
-                return Task.FromResult(false);
-            }
-
-            // The assembled message was discarded because of an aborted sequence, whose processing must be awaited before acknowledging it
-            context.ChunkedMessage = new BufferedChunkedMessage(
-                new ChunkedMessageKey("topic", "message"),
-                2,
-                firstContext.ShouldNotBeNull(),
-                Substitute.For<ISilverbackLogger>());
-            ISequence sequence = CreateSequence(firstContext, processing.Task, awaited, false);
-            sequence.IsAborted.Returns(true);
-            firstContext.SetSequence(sequence, false);
-
-            return Task.FromResult(false);
-        };
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        await harness.DeliverAsync(1);
-
-        await awaited.Task.WaitAsync(Timeout);
-        harness.Acknowledged.ShouldBeEmpty();
-        processing.SetResult(true);
-        await harness.WaitUntilAcknowledgedAsync(1);
-        harness.Acknowledged.ShouldBe([1]);
-    }
-
-    [Fact]
-    public async Task Read_ShouldAcknowledgeMessageOnlyAfterAbortedSequenceIsProcessed()
-    {
-        await using ConsumerHarness harness = new();
-        TaskCompletionSource<bool> sequenceAwaited = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> sequenceProcessed = harness.CreateGate();
-        harness.Behavior.OnProcessing = (context, _, _) =>
-        {
-            // The message wasn't added to the sequence, which was aborted in the meantime
-            ISequence sequence = CreateSequence(context, sequenceProcessed.Task, sequenceAwaited, isPending: false);
-            sequence.IsAborted.Returns(true);
-            context.SetSequence(sequence, false);
-
-            return Task.FromResult(false);
-        };
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        await sequenceAwaited.Task.WaitAsync(Timeout);
-
-        harness.Acknowledged.ShouldBeEmpty();
-
-        sequenceProcessed.TrySetResult(true);
-        await harness.WaitUntilAcknowledgedAsync(1);
-
-        harness.Acknowledged.ShouldBe([0]);
-    }
-
-    [Fact]
-    public async Task Read_ShouldAcknowledgeMessageAfterStartedSequenceIsProcessed()
-    {
-        await using ConsumerHarness harness = new();
-        TaskCompletionSource<bool> sequenceAwaited = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> sequenceProcessed = harness.CreateGate();
-        harness.Behavior.OnProcessing = (context, number, _) =>
-        {
-            if (number != 0)
-                return Task.FromResult(true);
-
-            // The message started the sequence but isn't tracked by it (e.g. no subscriber stream accepted it)
-            context.SetSequence(CreateSequence(context, sequenceProcessed.Task, sequenceAwaited), true);
-
-            return Task.FromResult(false);
-        };
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        await sequenceAwaited.Task.WaitAsync(Timeout);
-
-        harness.Acknowledged.ShouldBeEmpty();
-
-        await harness.DeliverAsync(1);
-        await harness.WaitUntilAcknowledgedAsync(1);
-
-        // The reader moved on, while the message is acknowledged only once the sequence it started is processed
-        harness.Acknowledged.ShouldBe([1]);
-
-        sequenceProcessed.TrySetResult(true);
-        await harness.WaitUntilAcknowledgedAsync(2);
-
-        harness.Acknowledged.ShouldBe([1, 0]);
-    }
-
-    [Fact]
-    public async Task Read_ShouldReplayMessageOnlyOnceStartedSequenceIsProcessed_WhenMessageIsRolledBackInTheMeantime()
-    {
-        await using ConsumerHarness harness = new();
-        TaskCompletionSource<bool> sequenceAwaited = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> sequenceProcessed = harness.CreateGate();
-        TaskCompletionSource<bool> replayStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> releaseReplay = harness.CreateGate();
-        IBrokerMessageIdentifier? identifier = null;
-        ConcurrentQueue<int> failedAttempts = new();
-        harness.Behavior.OnProcessing = async (context, _, attempt) =>
-        {
-            failedAttempts.Enqueue(context.Consumer.IncrementFailedAttempts(context.Envelope));
-
-            if (attempt == 0)
-            {
-                identifier = context.Envelope.BrokerMessageIdentifier;
-                context.SetSequence(CreateSequence(context, sequenceProcessed.Task, sequenceAwaited), true);
-
-                return false;
-            }
-
-            replayStarted.TrySetResult(true);
-            await releaseReplay.Task.WaitAsync(Timeout);
-
-            return true;
-        };
-        await harness.ConnectAsync();
-        await harness.DeliverAsync(0);
-        await sequenceAwaited.Task.WaitAsync(Timeout);
-        ChannelIncarnation incarnation = harness.Channels.Single().Incarnation.ShouldNotBeNull();
-
-        await harness.Consumer.RollbackAsync(identifier.ShouldNotBeNull());
-        await harness.Logger.WaitForAsync(record => record.Message.StartsWith(ReaderExitedMessage, StringComparison.Ordinal));
-
-        // The reader exited, but the acknowledgment that awaits the sequence is still running
-        await ShouldNotBeRestartedAsync(harness, incarnation);
-        harness.Behavior.Processed.ShouldBe([0]);
-
-        sequenceProcessed.TrySetResult(true);
-        await replayStarted.Task.WaitAsync(Timeout);
-
-        incarnation.Dead.IsCompleted.ShouldBeTrue();
-        harness.Acknowledged.ShouldBeEmpty();
-
-        // The late acknowledgment would have reset them
-        failedAttempts.ShouldBe([1, 2]);
-
-        releaseReplay.TrySetResult(true);
-        await harness.WaitUntilAcknowledgedAsync(1);
-
-        harness.Acknowledged.ShouldBe([0]);
-        harness.Behavior.Processed.ShouldBe([0, 0]);
-    }
-
-    [Fact]
-    public async Task Read_ShouldNotReplayMessage_WhenAcknowledgedAfterConsumerWasStopped()
-    {
-        await using ConsumerHarness harness = new();
-        TaskCompletionSource<bool> sequenceAwaited = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> sequenceProcessed = harness.CreateGate();
-        harness.Behavior.OnProcessing = (context, number, _) =>
-        {
-            if (number != 0)
-                return Task.FromResult(true);
-
-            context.SetSequence(CreateSequence(context, sequenceProcessed.Task, sequenceAwaited), true);
-
-            return Task.FromResult(false);
-        };
-        await harness.ConnectAsync();
-        await harness.DeliverAsync(0);
-        await sequenceAwaited.Task.WaitAsync(Timeout);
-
-        await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
-        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
-        await harness.DeliverAsync(1);
-        sequenceProcessed.TrySetResult(true);
-        await harness.WaitUntilAcknowledgedAsync(2);
-
-        harness.Acknowledged.ShouldBe([0, 1]);
-        harness.Behavior.Processed.ShouldBe([0, 1]);
-    }
-
-    [Fact]
-    public async Task Read_ShouldLogFailedCheckForEachMessage_WhenManyAreAcknowledgedWithoutOutcome()
-    {
-        await using ConsumerHarness harness = new();
-
-        // Not committed by the behavior, but by the reader, which knows nothing about them
-        harness.Behavior.OnProcessing = (_, _, _) => Task.FromResult(false);
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        await harness.DeliverAsync(1);
-        await harness.WaitUntilAcknowledgedAsync(2);
-
-        harness.Logger.GetMessages(IntegrationLogEvents.DeliveryCheckFailed.EventId.Id)
-            .Count(message => message.Contains("without being resolved.", StringComparison.Ordinal))
-            .ShouldBe(2);
-
-        // There can be any number of them: the ledger keeps only the first one
-        harness.Channels.Single().Incarnation.ShouldNotBeNull().Ledger.GetUnexplained().Count.ShouldBe(1);
-    }
-
-    // The outcome belongs to the previous incarnation
-    [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing")]
-    public async Task Read_ShouldLogFailedCheck_WhenMessageResolvedBeforeReplayIsAcknowledgedWithoutOutcome()
-    {
-        await using ConsumerHarness harness = new();
-        string messageId = "";
-        harness.Behavior.OnProcessing = async (context, _, attempt) =>
-        {
-            IBrokerMessageIdentifier identifier = context.Envelope.BrokerMessageIdentifier;
-
-            if (attempt > 0)
-                return true;
-
-            messageId = harness.GetConsumedMessage(identifier).Id;
-            context.Incarnation.Ledger.Leave(identifier, DeliveryOutcome.Committed);
-            await context.Consumer.RollbackAsync(identifier);
-
-            return false;
-        };
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        await harness.WaitUntilAcknowledgedAsync(1);
-
-        harness.Behavior.Processed.ShouldBe([0, 0]);
-        harness.Logger.GetMessages(IntegrationLogEvents.DeliveryCheckFailed.EventId.Id).ShouldHaveSingleItem().ShouldContain(
-            $"The message {messageId} is being acknowledged by {harness.Consumer.DisplayName} without being resolved.");
-    }
-
-    [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing")]
-    public async Task Read_ShouldLogFailedCheck_WhenUnresolvedMessageIsLost()
-    {
-        await using ConsumerHarness harness = new();
-        TaskCompletionSource processed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        string messageId = "";
-        harness.Behavior.OnProcessing = (context, _, _) =>
-        {
-            IBrokerMessageIdentifier identifier = context.Envelope.BrokerMessageIdentifier;
-            messageId = identifier.ToVerboseLogString();
-            context.Incarnation.Ledger.Leave(identifier, DeliveryOutcome.RolledBack);
-
-            // Removed from the messages to be replayed, but not acknowledged
-            ConsumedApplicationMessage message = harness.GetConsumedMessage(identifier);
-            message.Channel.Acknowledged(message);
-            context.BufferedChunk = new BufferedChunk();
-            processed.TrySetResult();
-
-            return Task.FromResult(false);
-        };
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        await processed.Task.WaitAsync(Timeout);
-
-        (await StopAndGetFailedChecksAsync(harness, isFailureExpected: true)).ShouldHaveSingleItem().ShouldContain(
-            $"The message {messageId}, and maybe others after it, is unresolved but isn't processed again by " +
-            $"{harness.Consumer.DisplayName}.");
-        harness.Acknowledged.ShouldBeEmpty();
-    }
-
-    [Fact]
-    public async Task Read_ShouldLogFailedCheck_WhenMessageIsProcessedWithoutOutcome()
-    {
-        await using ConsumerHarness harness = new();
-        string messageId = "";
-        harness.Behavior.OnProcessing = (context, number, _) =>
-        {
-            if (number == 0)
-                messageId = context.Envelope.BrokerMessageIdentifier.ToVerboseLogString();
-
-            // Left unacknowledged by the reader
-            context.BufferedChunk = new BufferedChunk();
-
-            return Task.FromResult(false);
-        };
-        await harness.ConnectAsync();
-
-        // The second message is read only once the reader is done with the first one, which otherwise could be released by the stop
-        await harness.DeliverAsync(0);
-        await harness.DeliverAsync(1);
-        await AsyncTestingUtil.WaitAsync(() => harness.Behavior.Processed.Count == 2, Timeout);
-
-        (await StopAndGetFailedChecksAsync(harness, isFailureExpected: true)).ShouldHaveSingleItem().ShouldContain(
-            $"The message {messageId}, and maybe others after it, was processed by {harness.Consumer.DisplayName} without an outcome.");
-        harness.Acknowledged.ShouldBeEmpty();
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Read_ShouldNotLogFailedCheck_WhenMessageIsReleasedByStop(bool isThrowing)
-    {
-        await using ConsumerHarness harness = new();
-        TaskCompletionSource processing = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<bool> released = harness.CreateGate();
-        harness.Behavior.OnProcessing = async (context, _, attempt) =>
-        {
-            if (attempt > 0)
-            {
-                context.Incarnation.Ledger.Leave(context.Envelope.BrokerMessageIdentifier, DeliveryOutcome.Committed);
-
-                return true;
-            }
-
-            processing.TrySetResult();
-            await released.Task.WaitAsync(Timeout);
-
-            if (isThrowing)
-                throw new OperationCanceledException();
-
-            context.BufferedChunk = new BufferedChunk();
-
-            return false;
-        };
-        await harness.ConnectAsync();
-        await harness.DeliverAsync(0);
-        await processing.Task.WaitAsync(Timeout);
-        ChannelIncarnation incarnation = harness.Channels.Single().Incarnation.ShouldNotBeNull();
-
-        await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
-        released.TrySetResult(true);
-        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
-        await incarnation.Dead.WaitAsync(Timeout);
-
-        // Unresolved, but consumed again
-        incarnation.Ledger.GetUnresolved().Count.ShouldBe(1);
-        incarnation.Ledger.GetUnexplained().ShouldBeEmpty();
-
-        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
-        await harness.WaitUntilAcknowledgedAsync(1);
-
-        harness.Behavior.Processed.ShouldBe([0, 0]);
-        (await StopAndGetFailedChecksAsync(harness)).ShouldBeEmpty();
-    }
-
-    [Fact]
-    public async Task Read_ShouldLeaveMessageUnresolvedButExplained_WhenProcessingFails()
-    {
-        await using ConsumerHarness harness = new();
-        harness.Behavior.OnProcessing = (_, _, _) => throw new InvalidOperationException("test");
-        await harness.ConnectAsync();
-        ChannelIncarnation incarnation = harness.Channels.Single().Incarnation.ShouldNotBeNull();
-
-        await harness.DeliverAsync(0);
-        await incarnation.Dead.WaitAsync(Timeout);
-
-        incarnation.Ledger.GetUnresolved().Count.ShouldBe(1);
-        incarnation.Ledger.GetUnexplained().ShouldBeEmpty();
-    }
-
-    [Fact]
-    public async Task Read_ShouldLogFatalError_WhenAcknowledgmentAfterStartedSequenceFails()
-    {
-        await using ConsumerHarness harness = new(qualityOfServiceLevel: MqttQualityOfServiceLevel.ExactlyOnce);
-        InvalidOperationException failure = new("Acknowledgment failed while still connected.");
-        harness.FailAcknowledgment(0, failure);
-        harness.Behavior.OnProcessing = (context, _, _) =>
-        {
-            context.SetSequence(CreateSequence(context, Task.CompletedTask), true);
-
-            return Task.FromResult(false);
-        };
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        LogRecord fatalError = await harness.Logger.WaitForAsync(record => record.EventId == IntegrationLogEvents.ConsumerFatalError.EventId.Id);
-        await AsyncTestingUtil.WaitAsync(() => harness.Client.Status == ClientStatus.Disconnected, Timeout);
-
-        fatalError.Level.ShouldBe(LogLevel.Critical);
-        fatalError.Exception.ShouldBeSameAs(failure);
-        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
-    }
-
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer and clears the log callback first")]
     public async Task Read_ShouldNotProcessMessage_WhenStopIsRequestedWhileWaitingForIt()
@@ -677,7 +155,7 @@ public class ConsumerChannelsManagerTests
         ChannelIncarnation incarnation = channel.Incarnation.ShouldNotBeNull();
 
         // The reader already checked whether the stop is requested
-        await harness.Logger.WaitForAsync(record => record.Message.StartsWith("Reading channel 0", StringComparison.Ordinal));
+        await harness.Logger.WaitForAsync(record => record.Message.StartsWith(ReadingMessage, StringComparison.Ordinal));
 
         // The requested stop is held before it cancels the reading
         harness.Logger.OnLog = record =>
@@ -695,6 +173,9 @@ public class ConsumerChannelsManagerTests
 
             harness.Behavior.Processed.ShouldBeEmpty();
             harness.Acknowledged.ShouldBeEmpty();
+
+            // Replayed if the consumer is started again on the same connection
+            harness.PendingMessagesCount.ShouldBe(1);
         }
         finally
         {
@@ -756,7 +237,7 @@ public class ConsumerChannelsManagerTests
                 return true;
 
             if (isTracked)
-                harness.Consumer.TryMarkTracked((MqttMessageIdentifier)context.Envelope.BrokerMessageIdentifier).ShouldBeTrue();
+                AddToPendingSequence(context);
 
             await context.Consumer.StopAsync(false);
             stopped.TrySetResult(true);
@@ -826,116 +307,6 @@ public class ConsumerChannelsManagerTests
 
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
-    public async Task Read_ShouldDisconnect_WhenAcknowledgmentOfMessageReplayedAfterRestartFails()
-    {
-        await using ConsumerHarness harness = new(qualityOfServiceLevel: MqttQualityOfServiceLevel.ExactlyOnce);
-        TaskCompletionSource<bool> stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        IBrokerMessageIdentifier? identifier = null;
-        harness.FailAcknowledgment(0, new InvalidOperationException("Acknowledgment failed while still connected."));
-        harness.Behavior.OnProcessing = async (context, number, attempt) =>
-        {
-            if (number != 0)
-                return true;
-
-            // Added to a sequence, which commits it later
-            identifier = context.Envelope.BrokerMessageIdentifier;
-            harness.Consumer.TryMarkTracked((MqttMessageIdentifier)identifier).ShouldBeTrue();
-
-            if (attempt == 0)
-            {
-                await context.Consumer.StopAsync(false);
-                stopped.TrySetResult(true);
-            }
-
-            return false;
-        };
-        await harness.ConnectAsync();
-        await harness.DeliverAsync(0);
-        await stopped.Task.WaitAsync(Timeout);
-        await harness.Logger.WaitForAsync(record => record.Message.StartsWith(ReaderExitedMessage, StringComparison.Ordinal));
-        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
-
-        // The reader moved past the replayed message
-        await harness.DeliverAsync(1);
-        await harness.WaitUntilAcknowledgedAsync(1);
-        harness.Behavior.Processed.ShouldBe([0, 0, 1]);
-
-        // The message now belongs to the current processing, which can stop the consumer
-        await Should.ThrowAsync<InvalidOperationException>(
-            () => harness.Consumer.CommitAsync(identifier.ShouldNotBeNull()).AsTask().WaitAsync(Timeout));
-        await AsyncTestingUtil.WaitAsync(() => harness.Client.Status == ClientStatus.Disconnected, Timeout);
-
-        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
-    }
-
-    [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
-    public async Task Commit_ShouldDisconnect_WhenAcknowledgmentOfBufferedChunkFailsWhileWaitingForNextChunk()
-    {
-        await using ConsumerHarness harness = new(qualityOfServiceLevel: MqttQualityOfServiceLevel.ExactlyOnce);
-        TaskCompletionSource<ConsumedApplicationMessage> processed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.FailAcknowledgment(0, new InvalidOperationException("Acknowledgment failed while still connected."));
-        harness.Behavior.OnProcessing = (context, _, _) =>
-        {
-            context.BufferedChunk = new BufferedChunk();
-            processed.TrySetResult(harness.GetConsumedMessage(context.Envelope.BrokerMessageIdentifier));
-
-            return Task.FromResult(false);
-        };
-        await harness.ConnectAsync();
-        await harness.DeliverAsync(0);
-        ConsumedApplicationMessage message = await processed.Task.WaitAsync(Timeout);
-
-        // The reader moved past the chunk, hence it doesn't observe its failure
-        await AsyncTestingUtil.WaitAsync(() => message.IsDeferred, Timeout);
-        message.IsDeferred.ShouldBeTrue();
-        await Should.ThrowAsync<InvalidOperationException>(
-            () => harness.Consumer.CommitAsync(new MqttMessageIdentifier("channels-test", message.Id)).AsTask().WaitAsync(Timeout));
-
-        await AsyncTestingUtil.WaitAsync(() => harness.Client.Status == ClientStatus.Disconnected, Timeout);
-        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
-    }
-
-    [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
-    public async Task Commit_ShouldNotDisconnect_WhenAcknowledgmentOfSequenceMessageFailsAfterConsumerWasRestarted()
-    {
-        await using ConsumerHarness harness = new(qualityOfServiceLevel: MqttQualityOfServiceLevel.ExactlyOnce);
-        TaskCompletionSource<bool> releaseAcknowledgment = harness.BlockAcknowledgment(0);
-        IBrokerMessageIdentifier? identifier = null;
-        harness.FailAcknowledgment(0, new InvalidOperationException("Acknowledgment failed while still connected."));
-        harness.Behavior.OnProcessing = (context, number, _) =>
-        {
-            if (number != 0)
-                return Task.FromResult(true);
-
-            // Added to a sequence, which commits it later
-            identifier = context.Envelope.BrokerMessageIdentifier;
-            harness.Consumer.TryMarkTracked((MqttMessageIdentifier)identifier).ShouldBeTrue();
-
-            return Task.FromResult(false);
-        };
-        await harness.ConnectAsync();
-        await harness.DeliverAsync(0);
-
-        // The reader moved past the message, hence it doesn't observe its failure
-        await harness.DeliverAsync(1);
-        await harness.WaitUntilAcknowledgedAsync(1);
-        Task committing = harness.Consumer.CommitAsync(identifier.ShouldNotBeNull()).AsTask();
-
-        await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
-        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
-        releaseAcknowledgment.TrySetResult(true);
-        await Should.ThrowAsync<InvalidOperationException>(committing.WaitAsync(Timeout));
-
-        await harness.Logger.WaitForAsync(record => record.Message.StartsWith("Ignoring the stop request", StringComparison.Ordinal));
-        await harness.DeliverAsync(2);
-        await harness.WaitUntilAcknowledgedAsync(2);
-        harness.Client.Status.ShouldBe(ClientStatus.Initialized);
-    }
-
-    [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
     public async Task Read_ShouldReplayMessage_WhenLaterMessageIsRolledBackWhileProcessing()
     {
         await using ConsumerHarness harness = new();
@@ -948,7 +319,7 @@ public class ConsumerChannelsManagerTests
             {
                 // Added to two sequences, which are rolled back later
                 identifiers[number] = identifier;
-                harness.Consumer.TryMarkTracked((MqttMessageIdentifier)identifier).ShouldBeTrue();
+                AddToPendingSequence(context);
 
                 return false;
             }
@@ -975,63 +346,168 @@ public class ConsumerChannelsManagerTests
 
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
-    public async Task Read_ShouldNotAcknowledgeMessage_WhenPreviousMessageIsRolledBackWhileProcessing()
+    public async Task Read_ShouldReplayEachMessageOnceInReceiveOrder_WhenStoppedAgainWhileReplaying()
     {
         await using ConsumerHarness harness = new();
-        ConsumerChannel channel = harness.Channels.Single();
-        ConsumedApplicationMessage? trackedMessage = null;
-        ConsumedApplicationMessage? acknowledgingMessage = null;
+        harness.Behavior.OnProcessing = async (context, number, attempt) =>
+        {
+            if (attempt == 0)
+            {
+                AddToPendingSequence(context);
+                return false;
+            }
+
+            if (number != 1 || attempt > 1)
+                return true;
+
+            // The messages after this one are still to be replayed
+            await context.Consumer.StopAsync(false);
+            return false;
+        };
+        await harness.ConnectAsync();
+
+        for (byte number = 0; number < 4; number++)
+        {
+            await harness.DeliverAsync(number);
+        }
+
+        await AsyncTestingUtil.WaitAsync(() => harness.Behavior.Processed.Count == 4, Timeout);
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        await AsyncTestingUtil.WaitAsync(() => harness.Behavior.Processed.Count == 6, Timeout);
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        await harness.WaitUntilAcknowledgedAsync(4);
+
+        harness.Behavior.Processed.ShouldBe([0, 1, 2, 3, 0, 1, 1, 2, 3]);
+        harness.Acknowledged.ShouldBe([0, 1, 2, 3]);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
+    public async Task Read_ShouldReplayMessagesInReceiveOrder_WhenLastOneWasReceivedAfterAnotherWasResolved()
+    {
+        await using ConsumerHarness harness = new();
+        ConcurrentDictionary<int, ConsumedApplicationMessage> messages = new();
         harness.Behavior.OnProcessing = (context, number, attempt) =>
         {
             if (attempt > 0)
                 return Task.FromResult(true);
 
-            ConsumedApplicationMessage message = harness.GetConsumedMessage(context.Envelope.BrokerMessageIdentifier);
-
-            if (number == 0)
-            {
-                trackedMessage = message;
-                harness.Consumer.TryMarkTracked((MqttMessageIdentifier)context.Envelope.BrokerMessageIdentifier).ShouldBeTrue();
-
-                return Task.FromResult(false);
-            }
-
-            // Committed by another sequence while the sequence of the previous message is rolled back
-            acknowledgingMessage = message;
-            channel.BeginAcknowledgment(message).ShouldBeTrue();
-            harness.ChannelsManager.Rollback(channel, [trackedMessage.ShouldNotBeNull()]);
+            AddToPendingSequence(context);
+            messages[number] = harness.GetConsumedMessage(context.Envelope.BrokerMessageIdentifier);
 
             return Task.FromResult(false);
         };
         await harness.ConnectAsync();
 
-        await harness.DeliverAsync(0);
-        await harness.DeliverAsync(1);
-        await harness.WaitUntilAcknowledgedAsync(1);
+        for (byte number = 0; number < 3; number++)
+        {
+            await harness.DeliverAsync(number);
+        }
 
-        // The acknowledgment of the second message is left to that sequence
-        harness.Acknowledged.ShouldBe([0]);
-        harness.Behavior.Processed.ShouldBe([0, 1, 0]);
-        acknowledgingMessage.ShouldNotBeNull().IsReplayPending.ShouldBeFalse();
-        channel.IsPending(acknowledgingMessage).ShouldBeTrue();
+        await AsyncTestingUtil.WaitAsync(() => messages.Count == 3, Timeout);
+        harness.TryResolve(messages[0]).ShouldBeTrue();
+        await harness.DeliverAsync(3);
+        await AsyncTestingUtil.WaitAsync(() => messages.Count == 4, Timeout);
+
+        harness.Rollback(messages[1]);
+        await harness.WaitUntilAcknowledgedAsync(4);
+
+        harness.Behavior.Processed.ShouldBe([0, 1, 2, 3, 1, 2, 3]);
+        harness.Acknowledged.ShouldBe([0, 1, 2, 3]);
     }
 
     [Fact]
-    public async Task Rollback_ShouldEndIncarnationBeforeMarkingMessages()
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
+    public async Task Read_ShouldNotReplayMessage_WhenRolledBackAgainBeforeReadingIt()
     {
         await using ConsumerHarness harness = new();
-        ConsumerChannel channel = harness.Channels.Single();
+        ConcurrentQueue<bool> endingIncarnations = new();
         ConsumedApplicationMessage message = await harness.DeliverTrackedMessageAsync(0);
-        ChannelIncarnation incarnation = channel.Incarnation.ShouldNotBeNull();
-        ObservedChunks chunks = new([message], () => (incarnation.IsEnding, message.IsReplayPending));
-        channel.SetChunks(chunks);
+        harness.Behavior.OnProcessing = (context, _, _) =>
+        {
+            endingIncarnations.Enqueue(context.Incarnation.IsEnding);
+            return Task.FromResult(true);
+        };
 
-        harness.ChannelsManager.Rollback(channel, [message]);
+        // The next incarnation is held after checking whether the reading is stopping
+        await AsyncTestingUtil.WaitAsync(() => harness.Logger.Count(ReadingMessage) == 2, Timeout);
+        harness.Logger.Count(ReadingMessage).ShouldBe(2);
+        using LogGate reading = harness.Logger.HoldNext(ReadingMessage);
+        harness.Rollback(message);
+        await reading.Reached.WaitAsync(Timeout);
 
-        // The processing continues once the message is marked: a cancellation must be attributed to the ending from then on
-        chunks.Observed.ShouldBe([(true, false)]);
+        harness.Rollback(message);
+        reading.Release();
         await harness.WaitUntilAcknowledgedAsync(1);
+
+        endingIncarnations.ShouldBe([false]);
         harness.Behavior.Processed.ShouldBe([0, 0]);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Enumerated before the disposal")]
+    public async Task Read_ShouldNotProcessMessage_WhenPreviousOneIsRolledBackMeanwhile()
+    {
+        await using ConsumerHarness harness = new();
+        ConsumedApplicationMessage message = await harness.DeliverTrackedMessageAsync(0);
+        await AsyncTestingUtil.WaitAsync(() => harness.Logger.Count(ReadingMessage) == 2, Timeout);
+        harness.Logger.Count(ReadingMessage).ShouldBe(2);
+        Task delivery = Task.CompletedTask;
+
+        harness.ChannelsManager.Rollback(DeliverNextMessageAndGetIdentifiers());
+
+        await delivery;
+        await harness.WaitUntilAcknowledgedAsync(2);
+        harness.Behavior.Processed.ShouldBe([0, 0, 1]);
+        harness.Acknowledged.ShouldBe([0, 1]);
+
+        // Enumerated under the lock: the reader gets the message from the queue and then waits for the rollback
+        IEnumerable<IBrokerMessageIdentifier> DeliverNextMessageAndGetIdentifiers()
+        {
+            delivery = harness.DeliverAsync(1);
+            yield return new MqttMessageIdentifier("channels-test", message.Id);
+        }
+    }
+
+    // The previous ones can still be resolved (e.g. with the previous batch)
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
+    public async Task Rollback_ShouldRefuseRolledBackAndLaterMessagesOfSameChannelOnly()
+    {
+        await using ConsumerHarness harness = new(degreeOfParallelism: 2);
+        ConcurrentDictionary<int, ConsumedApplicationMessage> messages = new();
+        TaskCompletionSource<bool> releaseTasks = harness.CreateGate();
+        harness.Behavior.OnProcessing = (context, number, attempt) =>
+        {
+            if (attempt > 0)
+                return Task.FromResult(true);
+
+            AddToPendingSequence(context);
+            messages[number] = harness.GetConsumedMessage(context.Envelope.BrokerMessageIdentifier);
+
+            return Task.FromResult(false);
+        };
+        await harness.ConnectAsync();
+
+        // The channels are filled in turn
+        for (byte number = 0; number < 8; number++)
+        {
+            await harness.DeliverAsync(number);
+        }
+
+        await AsyncTestingUtil.WaitAsync(() => messages.Count == 8, Timeout);
+        harness.Channels.ForEach(channel => channel.Incarnation.ShouldNotBeNull().RunAsync(() => releaseTasks.Task).FireAndForget());
+
+        harness.Rollback(messages[4], messages[2]);
+
+        messages.OrderBy(pair => pair.Key).Select(pair => harness.TryResolve(pair.Value))
+            .ShouldBe([true, true, false, true, false, true, false, true]);
+        releaseTasks.TrySetResult(true);
+        await harness.WaitUntilAcknowledgedAsync(8);
+        harness.Acknowledged.ShouldBe([0, 1, 2, 3, 4, 5, 6, 7]);
+        harness.Behavior.Processed.Skip(8).ShouldBe([2, 4, 6]);
     }
 
     [Fact]
@@ -1043,7 +519,7 @@ public class ConsumerChannelsManagerTests
         ChannelIncarnation incarnation = channel.Incarnation.ShouldNotBeNull();
         await harness.Consumer.CommitAsync(new MqttMessageIdentifier("channels-test", message.Id)).AsTask().WaitAsync(Timeout);
 
-        harness.ChannelsManager.Rollback(channel, [message]);
+        harness.Rollback(message);
 
         incarnation.IsEnding.ShouldBeFalse();
         await harness.DeliverAsync(1);
@@ -1076,11 +552,11 @@ public class ConsumerChannelsManagerTests
             switch (step)
             {
                 case "rollback":
-                    harness.ChannelsManager.Rollback(channel, [message]);
+                    harness.Rollback(message);
                     break;
                 case "two rollbacks":
-                    harness.ChannelsManager.Rollback(channel, [message]);
-                    harness.ChannelsManager.Rollback(channel, [message]);
+                    harness.Rollback(message);
+                    harness.Rollback(message);
                     break;
                 case "stop":
                     await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
@@ -1127,9 +603,9 @@ public class ConsumerChannelsManagerTests
         incarnation.RunAsync(() => releaseTask.Task).FireAndForget();
 
         if (isRolledBackTwice)
-            harness.ChannelsManager.Rollback(channel, [nextMessage]);
+            harness.Rollback(nextMessage);
 
-        harness.ChannelsManager.Rollback(channel, [message]);
+        harness.Rollback(message);
         await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
         releaseTask.TrySetResult(true);
         await harness.Logger.WaitForAsync(record => record.Message.StartsWith(RestartSkippedMessage, StringComparison.Ordinal));
@@ -1155,7 +631,7 @@ public class ConsumerChannelsManagerTests
 
         if (scenario == "rolled back before previous restart")
         {
-            harness.ChannelsManager.Rollback(channel, [message]);
+            harness.Rollback(message);
             await harness.WaitUntilAcknowledgedAsync(1);
         }
 
@@ -1172,14 +648,14 @@ public class ConsumerChannelsManagerTests
             incarnation.IsStopRequested.ShouldBeTrue();
             incarnation.IsEnding.ShouldBeFalse();
 
-            harness.ChannelsManager.Rollback(channel, [message]);
+            harness.Rollback(message);
             consumerStop.Release();
         }
 
         await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
 
         if (scenario == "rolled back by stop")
-            harness.ChannelsManager.Rollback(channel, [message]);
+            harness.Rollback(message);
 
         releaseTask.TrySetResult(true);
         await incarnation.Dead.WaitAsync(Timeout);
@@ -1226,7 +702,7 @@ public class ConsumerChannelsManagerTests
         using LogGate restart = harness.Logger.HoldNext(RestartPlannedMessage);
 
         if (isRolledBack)
-            harness.ChannelsManager.Rollback(channel, [message]);
+            harness.Rollback(message);
 
         await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
         await restart.Reached.WaitAsync(Timeout);
@@ -1262,7 +738,7 @@ public class ConsumerChannelsManagerTests
 
         await channel.Incarnation.ShouldNotBeNull().RunAsync(() =>
         {
-            harness.ChannelsManager.Rollback(channel, [message]);
+            harness.Rollback(message);
 
             return Task.CompletedTask;
         }).WaitAsync(Timeout);
@@ -1283,7 +759,7 @@ public class ConsumerChannelsManagerTests
 
         // The requested reconnection is held before it stops the consumer
         using LogGate consumerStop = harness.Logger.HoldNext("Stopping consumer...");
-        harness.ChannelsManager.Rollback(channel, [message]);
+        harness.Rollback(message);
         incarnation.RequestReconnect();
         releaseTask.TrySetResult(true);
         await harness.Logger.WaitForAsync(record => record.Message.StartsWith(RestartSkippedMessage, StringComparison.Ordinal));
@@ -1321,7 +797,7 @@ public class ConsumerChannelsManagerTests
             throw failure;
         };
 
-        harness.ChannelsManager.Rollback(channel, [message]);
+        harness.Rollback(message);
         await restartFailed.Task.WaitAsync(Timeout);
         await ShouldNotBeRestartedAsync(harness, incarnation);
         harness.Logger.Count(IntegrationLogEvents.ConsumerStartError.EventId.Id).ShouldBe(0);
@@ -1342,7 +818,6 @@ public class ConsumerChannelsManagerTests
     public async Task Restart_ShouldNotReconnect_WhenItFailsAfterConsumerWasStopped(bool isRestarted)
     {
         await using ConsumerHarness harness = new();
-        ConsumerChannel channel = harness.Channels.Single();
         ConsumedApplicationMessage message = await harness.DeliverTrackedMessageAsync(0);
         using ManualResetEventSlim releaseRestart = new();
         TaskCompletionSource<bool> restartHeld = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1358,7 +833,7 @@ public class ConsumerChannelsManagerTests
             throw new InvalidOperationException("The logger failed.");
         };
 
-        harness.ChannelsManager.Rollback(channel, [message]);
+        harness.Rollback(message);
         await restartHeld.Task.WaitAsync(Timeout);
         await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
 
@@ -1395,12 +870,12 @@ public class ConsumerChannelsManagerTests
         harness.Channels[1].Incarnation.ShouldNotBeSameAs(incarnations[1]);
         await harness.DeliverAsync(0);
         await harness.DeliverAsync(1);
-        await harness.WaitUntilAcknowledgedAsync(1);
-        harness.Acknowledged.ShouldBe([1]);
+        await harness.Behavior.WaitUntilProcessedAsync(1);
+        harness.Behavior.Processed.ShouldBe([1]);
 
         releaseTask.TrySetResult(true);
         await harness.WaitUntilAcknowledgedAsync(2);
-        harness.Acknowledged.ShouldBe([1, 0]);
+        harness.Behavior.Processed.ShouldBe([1, 0]);
         await harness.ChannelsManager.Stopping.WaitAsync(Timeout);
     }
 
@@ -1415,39 +890,6 @@ public class ConsumerChannelsManagerTests
 
         harness.Channels.Single().Incarnation.ShouldBeSameAs(incarnation);
         incarnation.IsEnding.ShouldBeFalse();
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task StartReading_ShouldReadAgainFromCompletedChannel_WhenClientDoesNotDisconnect(bool isStopped)
-    {
-        await using ConsumerHarness harness = new();
-        ConsumedApplicationMessage message = await harness.DeliverTrackedMessageAsync(0);
-
-        // As done when the client is disconnecting, which can fail
-        if (isStopped)
-        {
-            await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
-            await harness.DeliverAsync(1);
-            harness.ChannelsManager.CompleteAll();
-            await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
-            await harness.WaitUntilAcknowledgedAsync(2);
-        }
-        else
-        {
-            harness.ChannelsManager.CompleteAll();
-            await harness.WaitUntilAcknowledgedAsync(1);
-            await harness.DeliverAsync(1);
-            await harness.WaitUntilAcknowledgedAsync(2);
-        }
-
-        harness.Behavior.Processed.ShouldBe([0, 0, 1]);
-        harness.Acknowledged.ShouldBe([0, 1]);
-        message.Channel.IsPending(message).ShouldBeFalse();
-
-        // The next reader would otherwise find the channel completed and exit at once, again and again
-        harness.Logger.Count(ReaderStartingMessage).ShouldBe(2);
     }
 
     [Theory]
@@ -1466,8 +908,8 @@ public class ConsumerChannelsManagerTests
         incarnation.RunAsync(() => releaseTask.Task).FireAndForget();
         bool isDiscarded = false;
 
-        harness.ChannelsManager.TryEndSession(1, out CancellationToken processingToken, out Task processing).ShouldBeTrue();
-        processingToken.IsCancellationRequested.ShouldBeTrue();
+        ConsumerSession session = harness.ChannelsManager.EndSession(1).ShouldNotBeNull();
+        session.ProcessingToken.IsCancellationRequested.ShouldBeTrue();
 
         if (startedWhen == "before stopping")
             await RestartAsync();
@@ -1478,19 +920,19 @@ public class ConsumerChannelsManagerTests
             await RestartAsync();
         }
 
-        processing.IsCompleted.ShouldBeFalse();
+        session.Processing.IsCompleted.ShouldBeFalse();
         releaseTask.TrySetResult(true);
-        await processing.WaitAsync(Timeout);
+        await session.Processing.WaitAsync(Timeout);
 
         if (startedWhen == "once dead")
             await RestartAsync();
 
         // Give the restart the time to run: nothing is started until the next session is opened
         await ShouldNotBeRestartedAsync(harness, incarnation);
-        channel.IsPending(message).ShouldBeTrue();
-        harness.ChannelsManager.DiscardEndedSession(() => isDiscarded = true);
+        harness.IsPending(message).ShouldBeTrue();
+        await harness.ChannelsManager.DiscardSessionAsync(session, () => isDiscarded = true).WaitAsync(Timeout);
         isDiscarded.ShouldBeTrue();
-        channel.IsPending(message).ShouldBeFalse();
+        harness.IsPending(message).ShouldBeFalse();
         await ShouldNotBeRestartedAsync(harness, incarnation);
 
         // The messages received late from the lost connection are dropped, without waiting for room in the buffer
@@ -1527,63 +969,126 @@ public class ConsumerChannelsManagerTests
         await ShouldNotBeRestartedAsync(harness, incarnation);
         await harness.DeliverAsync(0);
         await harness.WaitUntilAcknowledgedAsync(1);
-        harness.ChannelsManager.TryEndSession(1, out _, out _).ShouldBeFalse();
-        harness.ChannelsManager.TryEndSession(2, out _, out _).ShouldBeTrue();
+        harness.ChannelsManager.EndSession(1).ShouldBeNull();
+        harness.ChannelsManager.EndSession(2).ShouldNotBeNull();
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task TryEndSession_ShouldDoNothing_WhenSessionIsNotOpenAnymore(bool isNextSessionOpen)
+    public async Task EndSession_ShouldReturnNull_WhenAnotherSessionWasOpenedMeanwhile(bool isMessageReceived)
     {
         await using ConsumerHarness harness = new();
         await harness.ConnectAsync();
-        harness.ChannelsManager.CloseSession(() => { });
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await harness.ChannelsManager.CloseSessionAsync(() => { }).WaitAsync(Timeout);
+        harness.ChannelsManager.OpenSession(2);
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
 
-        if (isNextSessionOpen)
-            harness.ChannelsManager.OpenSession(2);
+        if (isMessageReceived)
+            await harness.DeliverTrackedMessageAsync(0, false);
 
-        harness.ChannelsManager.TryEndSession(1, out CancellationToken processingToken, out Task processing).ShouldBeFalse();
+        harness.ChannelsManager.EndSession(1).ShouldBeNull();
 
-        processingToken.CanBeCanceled.ShouldBeFalse();
-        processing.IsCompletedSuccessfully.ShouldBeTrue();
-        harness.Consumer.StatusInfo.Status.ShouldNotBe(ConsumerStatus.Stopped);
+        await harness.DeliverAsync(1);
+        await harness.Behavior.WaitUntilProcessedAsync(1);
+        harness.Channels.Single().IsEnding.ShouldBeFalse();
     }
 
     [Fact]
-    public async Task DiscardEndedSession_ShouldKeepMessages_WhenNextSessionIsOpen()
+    public async Task EndSession_ShouldReturnNull_WhenNoSessionWasOpened()
     {
         await using ConsumerHarness harness = new();
-        ConsumerChannel channel = harness.Channels.Single();
+
+        harness.ChannelsManager.EndSession(1).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task EndSession_ShouldReturnSessionAgain_WhenAlreadyEnded()
+    {
+        await using ConsumerHarness harness = new();
         await harness.ConnectAsync();
-        harness.ChannelsManager.TryEndSession(1, out _, out Task processing).ShouldBeTrue();
+
+        ConsumerSession session = harness.ChannelsManager.EndSession(1).ShouldNotBeNull();
+        CancellationToken processingToken = session.ProcessingToken;
+
+        // It ended already when an acknowledgment failed, and must still be discarded
+        harness.ChannelsManager.EndSession(1).ShouldBeSameAs(session);
+        session.ProcessingToken.ShouldBe(processingToken);
+    }
+
+    [Fact]
+    public async Task ConnectionLost_ShouldBeIgnored_WhenClientWasConnectedAgainMeanwhile()
+    {
+        await using ConsumerHarness harness = new();
+        await harness.ConnectAsync();
+        await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+        await harness.ConnectAsync();
+
+        await harness.Client.ConnectionLost.InvokeAsync(1).AsTask().WaitAsync(Timeout);
+
+        harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
+        await harness.DeliverAsync(1);
+        await harness.WaitUntilAcknowledgedAsync(1);
+    }
+
+    [Fact]
+    public async Task DiscardSessionAsync_ShouldKeepMessages_WhenNextSessionIsOpen()
+    {
+        await using ConsumerHarness harness = new();
+        await harness.ConnectAsync();
+        ConsumerSession session = harness.ChannelsManager.EndSession(1).ShouldNotBeNull();
         await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
-        await processing.WaitAsync(Timeout);
         harness.ChannelsManager.OpenSession(2);
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
         ConsumedApplicationMessage message = await harness.DeliverTrackedMessageAsync(0, false);
 
         // The loss of the first connection is handled late
-        harness.ChannelsManager.DiscardEndedSession(() => throw new InvalidOperationException("Not expected."));
+        await harness.ChannelsManager
+            .DiscardSessionAsync(session, () => throw new InvalidOperationException("Not expected."))
+            .WaitAsync(Timeout);
 
-        channel.IsPending(message).ShouldBeTrue();
-        channel.IsEnding.ShouldBeFalse();
+        harness.IsPending(message).ShouldBeTrue();
+        harness.Channels.Single().IsEnding.ShouldBeFalse();
+    }
+
+    // The consumer is stopped, so nothing is being processed in the next session
+    [Fact]
+    public async Task DiscardSessionAsync_ShouldKeepMessagesOfNextSession_WhenConsumerIsStopped()
+    {
+        await using ConsumerHarness harness = new();
+        await harness.DeliverTrackedMessageAsync(0);
+        TaskCompletionSource<bool> releaseTask = harness.CreateGate();
+        harness.Channels.Single().Incarnation.ShouldNotBeNull().RunAsync(() => releaseTask.Task).FireAndForget();
+        ConsumerSession session = harness.ChannelsManager.EndSession(1).ShouldNotBeNull();
+        bool isDiscarded = false;
+        Task discarding = harness.ChannelsManager.DiscardSessionAsync(session, () => isDiscarded = true);
+        await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+
+        harness.ChannelsManager.OpenSession(2);
+        await harness.DeliverAsync(5);
+        releaseTask.TrySetResult(true);
+        await discarding.WaitAsync(Timeout);
+
+        isDiscarded.ShouldBeFalse();
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        await harness.Behavior.WaitUntilProcessedAsync(5);
     }
 
     [Fact]
-    public async Task CloseSession_ShouldDiscardMessagesAndIgnoreTheOnesReceivedLater()
+    public async Task CloseSessionAsync_ShouldDiscardMessagesAndIgnoreTheOnesReceivedLater()
     {
         await using ConsumerHarness harness = new();
-        ConsumerChannel channel = harness.Channels.Single();
         ConsumedApplicationMessage message = await harness.DeliverTrackedMessageAsync(0);
         await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
         bool isDiscarded = false;
 
-        harness.ChannelsManager.CloseSession(() => isDiscarded = true);
+        await harness.ChannelsManager.CloseSessionAsync(() => isDiscarded = true).WaitAsync(Timeout);
 
         isDiscarded.ShouldBeTrue();
-        channel.IsPending(message).ShouldBeFalse();
+        harness.IsPending(message).ShouldBeFalse();
         await harness.DeliverMoreThanBufferedAsync();
+        harness.Received.Skip(1).ShouldAllBe(eventArgs => eventArgs.ProcessingFailed && !eventArgs.AutoAcknowledge);
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
         harness.Channels.Single().IsEnding.ShouldBeTrue();
 
@@ -1594,47 +1099,460 @@ public class ConsumerChannelsManagerTests
     }
 
     [Fact]
+    public async Task CloseSessionAsync_ShouldWaitForAcknowledgmentBeingSentAndSendNoOther()
+    {
+        await using ConsumerHarness harness = new();
+        TaskCompletionSource<bool> releaseAcknowledgment = harness.BlockAcknowledgment(0);
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await harness.DeliverAsync(1);
+        await harness.Behavior.WaitUntilProcessedAsync(1);
+        await AsyncTestingUtil.WaitAsync(() => harness.PendingMessagesCount == 0, Timeout);
+
+        Task closing = harness.ChannelsManager.CloseSessionAsync(() => { });
+        await Task.Delay(50);
+        closing.IsCompleted.ShouldBeFalse();
+
+        releaseAcknowledgment.TrySetResult(true);
+        await closing.WaitAsync(Timeout);
+
+        harness.Acknowledged.ShouldBe([0]);
+    }
+
+    // The client can be disconnected while its consumer is being disposed
+    [Fact]
+    public async Task CloseSessionAsync_ShouldNeitherWaitForProcessingNorDiscardItsMessages()
+    {
+        await using ConsumerHarness harness = new();
+        ConsumedApplicationMessage message = await harness.DeliverTrackedMessageAsync(0);
+        TaskCompletionSource<bool> releaseTask = harness.CreateGate();
+        ChannelIncarnation incarnation = harness.Channels.Single().Incarnation.ShouldNotBeNull();
+        incarnation.RunAsync(() => releaseTask.Task).FireAndForget();
+        bool isDiscarded = false;
+
+        await harness.ChannelsManager.CloseSessionAsync(() => isDiscarded = true).WaitAsync(Timeout);
+
+        incarnation.Dead.IsCompleted.ShouldBeFalse();
+        isDiscarded.ShouldBeFalse();
+        harness.IsPending(message).ShouldBeTrue();
+        releaseTask.TrySetResult(true);
+    }
+
+    // The session ended before the processing (e.g. because an acknowledgment failed), and the client disconnects as soon as the consumer
+    // stopped. Repeated because the tasks that wait for the same processing complete in any order.
+    [Fact]
+    public async Task CloseSessionAsync_ShouldDiscardMessages_WhenSessionEndedBeforeConsumerStopped()
+    {
+        for (int i = 0; i < 100; i++)
+        {
+            await using ConsumerHarness harness = new(degreeOfParallelism: 3);
+            ConsumedApplicationMessage message = await harness.DeliverTrackedMessageAsync(0);
+            TaskCompletionSource<bool> releaseTask = harness.CreateGate();
+            harness.Channels.ForEach(channel => channel.Incarnation.ShouldNotBeNull().RunAsync(() => releaseTask.Task).FireAndForget());
+            harness.ChannelsManager.EndSession(1).ShouldNotBeNull();
+            harness.ChannelsManager.StopReading();
+            bool isDiscarded = false;
+
+            releaseTask.TrySetResult(true);
+            await harness.ChannelsManager.Stopping.WaitAsync(Timeout);
+            await harness.ChannelsManager.CloseSessionAsync(() => isDiscarded = true).WaitAsync(Timeout);
+
+            isDiscarded.ShouldBeTrue();
+            harness.IsPending(message).ShouldBeFalse();
+        }
+    }
+
+    [Fact]
+    public async Task CloseSessionAsync_ShouldDoNothing_WhenNoSessionWasOpened()
+    {
+        await using ConsumerHarness harness = new();
+        bool isDiscarded = false;
+
+        await harness.ChannelsManager.CloseSessionAsync(() => isDiscarded = true).WaitAsync(Timeout);
+
+        isDiscarded.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task Resolve_ShouldAcknowledgeInReceiveOrderAcrossChannelsWithoutDelayingProcessing()
+    {
+        await using ConsumerHarness harness = new(degreeOfParallelism: 3);
+        TaskCompletionSource<bool> releaseFirst = harness.CreateGate();
+        harness.Behavior.OnProcessing = async (_, number, _) =>
+        {
+            if (number == 0)
+                await releaseFirst.Task.WaitAsync(Timeout);
+
+            return true;
+        };
+        await harness.ConnectAsync();
+
+        // The channels are filled in turn: the slow message keeps only the first one busy
+        for (byte number = 0; number < 6; number++)
+        {
+            await harness.DeliverAsync(number);
+        }
+
+        await AsyncTestingUtil.WaitAsync(() => harness.Behavior.Processed.Count == 5, Timeout);
+        harness.Behavior.Processed.Order().ShouldBe([0, 1, 2, 4, 5]);
+        await Task.Delay(50);
+        harness.Acknowledged.ShouldBeEmpty();
+
+        releaseFirst.TrySetResult(true);
+        await harness.WaitUntilAcknowledgedAsync(6);
+
+        harness.Acknowledged.ShouldBe([0, 1, 2, 3, 4, 5]);
+    }
+
+    [Fact]
+    public async Task Resolve_ShouldHoldBackNextAcknowledgmentsUntilReplayIsResolved_WhenMessageIsRolledBack()
+    {
+        await using ConsumerHarness harness = new(degreeOfParallelism: 2);
+        TaskCompletionSource<bool> releaseReplay = harness.CreateGate();
+        harness.Behavior.OnProcessing = async (context, number, attempt) =>
+        {
+            if (number != 0)
+                return true;
+
+            if (attempt > 0)
+            {
+                await releaseReplay.Task.WaitAsync(Timeout);
+                return true;
+            }
+
+            await context.Consumer.RollbackAsync(context.Envelope.BrokerMessageIdentifier);
+            return false;
+        };
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await harness.DeliverAsync(1);
+        await AsyncTestingUtil.WaitAsync(() => harness.Behavior.Processed.Count == 3, Timeout);
+        await Task.Delay(50);
+
+        harness.Behavior.Processed.Order().ShouldBe([0, 0, 1]);
+        harness.Acknowledged.ShouldBeEmpty();
+
+        releaseReplay.TrySetResult(true);
+        await harness.WaitUntilAcknowledgedAsync(2);
+        harness.Acknowledged.ShouldBe([0, 1]);
+    }
+
+    // E.g. a batch whose first message is rolled back with the one of another endpoint
+    [Fact]
+    public async Task TryResolve_ShouldRefuseAllMessages_WhenAnyIsReplayed()
+    {
+        await using ConsumerHarness harness = new();
+        ConsumedApplicationMessage message0 = await harness.DeliverTrackedMessageAsync(0);
+        ConsumedApplicationMessage message1 = await harness.DeliverTrackedMessageAsync(1, false);
+        TaskCompletionSource<bool> releaseTask = harness.CreateGate();
+        harness.Channels.Single().Incarnation.ShouldNotBeNull().RunAsync(() => releaseTask.Task).FireAndForget();
+
+        harness.Rollback(message1);
+
+        harness.TryResolve(message0, message1).ShouldBeFalse();
+        harness.IsPending(message0).ShouldBeTrue();
+        await Task.Delay(50);
+        harness.Acknowledged.ShouldBeEmpty();
+
+        // The previous one can still be resolved
+        harness.TryResolve(message0).ShouldBeTrue();
+        await harness.WaitUntilAcknowledgedAsync(1);
+        releaseTask.TrySetResult(true);
+        await harness.WaitUntilAcknowledgedAsync(2);
+        harness.Acknowledged.ShouldBe([0, 1]);
+        harness.Behavior.Processed.ShouldBe([0, 1, 1]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TryResolve_ShouldForgetFailedAttempts_UnlessMessageIsReplayed(bool isReplayed)
+    {
+        await using ConsumerHarness harness = new();
+        ConsumedApplicationMessage message = await harness.DeliverTrackedMessageAsync(0);
+        TaskCompletionSource<bool> releaseTask = harness.CreateGate();
+        harness.Channels.Single().Incarnation.ShouldNotBeNull().RunAsync(() => releaseTask.Task).FireAndForget();
+        IInboundEnvelope envelope = Substitute.For<IInboundEnvelope>();
+        envelope.BrokerMessageIdentifier.Returns(new MqttMessageIdentifier("channels-test", message.Id));
+        envelope.Headers.Returns([]);
+        harness.Consumer.IncrementFailedAttempts(envelope).ShouldBe(1);
+
+        if (isReplayed)
+            harness.Rollback(message);
+
+        harness.TryResolve(message).ShouldBe(!isReplayed);
+
+        harness.Consumer.IncrementFailedAttempts(envelope).ShouldBe(isReplayed ? 2 : 1);
+    }
+
+    // They are delivered again, but the processing that is still running completed them
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TryResolve_ShouldReturnTrueWithoutAcknowledging_WhenSessionEnded(bool isDiscarded)
+    {
+        await using ConsumerHarness harness = new();
+        ConsumedApplicationMessage message = await harness.DeliverTrackedMessageAsync(0);
+        ConsumerSession session = harness.ChannelsManager.EndSession(1).ShouldNotBeNull();
+
+        if (isDiscarded)
+            await harness.ChannelsManager.DiscardSessionAsync(session, () => { }).WaitAsync(Timeout);
+
+        harness.TryResolve(message).ShouldBeTrue();
+
+        await Task.Delay(50);
+        harness.IsPending(message).ShouldBeFalse();
+        harness.Acknowledged.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Resolve_ShouldNotHoldBackQoS0Messages()
+    {
+        await using ConsumerHarness harness = new(qualityOfServiceLevel: MqttQualityOfServiceLevel.AtMostOnce);
+        ConsumedApplicationMessage message = await harness.DeliverTrackedMessageAsync(0);
+
+        // The native client is notified as soon as each message is handled
+        await harness.DeliverAsync(1);
+        await harness.WaitUntilAcknowledgedAsync(1);
+        harness.TryResolve(message).ShouldBeTrue();
+        await harness.WaitUntilAcknowledgedAsync(2);
+
+        harness.Acknowledged.ShouldBe([1, 0]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnMessageReceived_ShouldIgnoreMessageSentAgain_WhenNotAcknowledgedYet(bool isResolved)
+    {
+        await using ConsumerHarness harness = new();
+
+        // Holds back the acknowledgment of the next message
+        ConsumedApplicationMessage firstMessage = await harness.DeliverTrackedMessageAsync(0);
+        ConsumedApplicationMessage message = await harness.DeliverTrackedMessageAsync(1, false);
+
+        if (isResolved)
+            harness.TryResolve(message).ShouldBeTrue();
+
+        await harness.DeliverAsync(1, new Dictionary<string, string>(), message.PacketIdentifier, true);
+        MqttApplicationMessageReceivedEventArgs resentEventArgs = harness.Received.Last();
+        resentEventArgs.AutoAcknowledge.ShouldBeFalse();
+        resentEventArgs.ProcessingFailed.ShouldBeFalse();
+
+        if (!isResolved)
+            harness.TryResolve(message).ShouldBeTrue();
+
+        harness.TryResolve(firstMessage).ShouldBeTrue();
+        await harness.DeliverAsync(2);
+        await harness.WaitUntilAcknowledgedAsync(3);
+        harness.Behavior.Processed.ShouldBe([0, 1, 2]);
+        harness.Acknowledged.ShouldBe([0, 1, 2]);
+    }
+
+    [Fact]
+    public async Task OnMessageReceived_ShouldProcessMessageAsNewAndNotAcknowledgeOlderOne_WhenPacketIdentifierIsReused()
+    {
+        await using ConsumerHarness harness = new();
+        ConsumedApplicationMessage olderMessage = await harness.DeliverTrackedMessageAsync(0);
+
+        await harness.DeliverAsync(1, new Dictionary<string, string>(), olderMessage.PacketIdentifier);
+        await harness.WaitUntilAcknowledgedAsync(1);
+        harness.TryResolve(olderMessage).ShouldBeTrue();
+        await Task.Delay(50);
+
+        harness.Behavior.Processed.ShouldBe([0, 1]);
+        harness.Acknowledged.ShouldBe([1]);
+    }
+
+    [Fact]
+    public async Task Read_ShouldDisconnectWithoutAcknowledging_WhenProcessingFails()
+    {
+        await using ConsumerHarness harness = new();
+        harness.Behavior.OnProcessing = (_, number, _) =>
+            number == 1 ? throw new InvalidOperationException("Not handled by any policy.") : Task.FromResult(true);
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(1);
+        await harness.DeliverAsync(2);
+        await AsyncTestingUtil.WaitAsync(() => harness.Client.Status == ClientStatus.Disconnected, Timeout);
+
+        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
+        harness.Behavior.Processed.ShouldBe([1]);
+        harness.Acknowledged.ShouldBeEmpty();
+    }
+
+    // E.g. a custom behavior that doesn't pass on some of the messages
+    [Fact]
+    public async Task Read_ShouldSkipMessage_WhenDroppedByBehavior()
+    {
+        await using ConsumerHarness harness = new();
+        string messageId = "";
+        harness.Behavior.OnProcessing = (context, number, _) =>
+        {
+            if (number == 0)
+                messageId = context.Envelope.BrokerMessageIdentifier.ToLogString();
+
+            return Task.FromResult(number != 0);
+        };
+        await harness.ConnectAsync();
+
+        await harness.DeliverAsync(0);
+        await harness.DeliverAsync(1);
+        await harness.WaitUntilAcknowledgedAsync(2);
+
+        harness.Acknowledged.ShouldBe([0, 1]);
+        harness.Logger.GetMessages(IntegrationLogEvents.DroppedMessageSkipped.EventId.Id).ShouldHaveSingleItem().ShouldContain(messageId);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing")]
+    public async Task Read_ShouldReplayMessageInsteadOfSkippingIt_WhenProcessingIsInterruptedByStop()
+    {
+        await using ConsumerHarness harness = new();
+        TaskCompletionSource<bool> stopped = harness.CreateGate();
+        harness.Behavior.OnProcessing = async (context, _, attempt) =>
+        {
+            if (attempt > 0)
+                return true;
+
+            await context.Consumer.StopAsync(false);
+            stopped.TrySetResult(true);
+
+            return false;
+        };
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await stopped.Task.WaitAsync(Timeout);
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+
+        harness.Acknowledged.ShouldBeEmpty();
+        harness.Logger.Count(IntegrationLogEvents.DroppedMessageSkipped.EventId.Id).ShouldBe(0);
+
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        await harness.WaitUntilAcknowledgedAsync(1);
+        harness.Behavior.Processed.ShouldBe([0, 0]);
+    }
+
+    // The processing that is still running commits it, e.g. a batch
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited by the consumer, which the harness stops when it's disposed")]
+    public async Task StartReading_ShouldNotReplayMessage_WhenResolvedAfterConsumerWasStopped()
+    {
+        await using ConsumerHarness harness = new();
+        ConsumedApplicationMessage message = await harness.DeliverTrackedMessageAsync(0);
+        TaskCompletionSource<bool> releaseTask = harness.CreateGate();
+        harness.Channels.Single().Incarnation.ShouldNotBeNull().RunAsync(async () =>
+        {
+            await releaseTask.Task;
+            harness.TryResolve(message).ShouldBeTrue();
+        }).FireAndForget();
+
+        await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        await harness.DeliverAsync(1);
+        releaseTask.TrySetResult(true);
+        await harness.WaitUntilAcknowledgedAsync(2);
+
+        harness.Acknowledged.ShouldBe([0, 1]);
+        harness.Behavior.Processed.ShouldBe([0, 1]);
+    }
+
+    [Fact]
+    public async Task OnMessageReceived_ShouldRefuseMessage_WhenAcknowledgmentFailedAndConnectionIsNotClosedYet()
+    {
+        await using ConsumerHarness harness = new();
+        harness.FailAcknowledgment(0, new InvalidOperationException("Broken pipe."));
+        using LogGate failure = harness.Logger.HoldNext("Failed to acknowledge");
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await failure.Reached.WaitAsync(Timeout);
+
+        harness.Client.IsConnected.ShouldBeTrue();
+        await harness.DeliverAsync(1);
+        harness.Received.Last().ProcessingFailed.ShouldBeTrue();
+
+        failure.Release();
+        await harness.Reconnected.Task.WaitAsync(Timeout);
+        await harness.DeliverAsync(2);
+        await harness.WaitUntilAcknowledgedAsync(1);
+
+        harness.Behavior.Processed.ShouldBe([0, 2]);
+        harness.Acknowledged.ShouldBe([2]);
+    }
+
+    [Fact]
+    public async Task ConnectionLost_ShouldNotLogFailedAcknowledgment_WhenSessionEndedAlready()
+    {
+        await using ConsumerHarness harness = new();
+        TaskCompletionSource<bool> releaseAcknowledgment = harness.BlockAcknowledgment(0);
+        harness.FailAcknowledgment(0, new InvalidOperationException("Failed because of the lost connection."));
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await harness.Behavior.WaitUntilProcessedAsync(0);
+
+        harness.LoseConnection();
+        await AsyncTestingUtil.WaitAsync(() => harness.Channels.Single().IsEnding, Timeout);
+        releaseAcknowledgment.TrySetResult(true);
+        await harness.Reconnected.Task.WaitAsync(Timeout);
+
+        harness.Logger.Count("Failed to acknowledge").ShouldBe(0);
+        harness.Connections.ShouldBe(2);
+    }
+
+    // The loss of the connection is logged anyway
+    [Fact]
+    public async Task ConnectionLost_ShouldNotLogFailedAcknowledgment_WhenClientIsNotConnected()
+    {
+        await using ConsumerHarness harness = new();
+        harness.FailAcknowledgment(0, new MqttClientNotConnectedException());
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await AsyncTestingUtil.WaitAsync(() => harness.Channels.Single().IsEnding, Timeout);
+        await harness.DeliverAsync(1);
+
+        harness.Received.Last().ProcessingFailed.ShouldBeTrue();
+        await harness.Reconnected.Task.WaitAsync(Timeout);
+        harness.Logger.Count("Failed to acknowledge").ShouldBe(0);
+        harness.Connections.ShouldBe(2);
+    }
+
+    [Fact]
     public async Task ConnectionLost_ShouldForgetUnresolvedMessages()
     {
         await using ConsumerHarness harness = new();
         await harness.DeliverTrackedMessageAsync(0);
-        harness.InProcessingMessages.Count.ShouldBe(1);
+        harness.PendingMessagesCount.ShouldBe(1);
 
         harness.LoseConnection();
         await harness.Reconnected.Task.WaitAsync(Timeout);
 
-        harness.InProcessingMessages.ShouldBeEmpty();
+        harness.PendingMessagesCount.ShouldBe(0);
     }
 
     [Fact]
-    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Disposing the harness stops the consumer, which awaits the processing and clears the log callback first")]
-    public async Task ConnectionLost_ShouldPreventAcknowledgmentOfPreviousSession_WhenCommitIsInProgress()
+    public async Task ConnectionLost_ShouldSendNoOtherAcknowledgmentOfPreviousSession()
     {
         await using ConsumerHarness harness = new();
-        ConcurrentQueue<IBrokerMessageIdentifier> identifiers = new();
-        harness.Behavior.OnProcessing = (context, _, _) =>
-        {
-            harness.Consumer.TryMarkTracked((MqttMessageIdentifier)context.Envelope.BrokerMessageIdentifier).ShouldBeTrue();
-            identifiers.Enqueue(context.Envelope.BrokerMessageIdentifier);
-
-            return Task.FromResult(false);
-        };
-        await harness.ConnectAsync();
         TaskCompletionSource<bool> releaseAcknowledgment = harness.BlockAcknowledgment(0);
+        await harness.ConnectAsync();
         await harness.DeliverAsync(0);
         await harness.DeliverAsync(1);
-        await AsyncTestingUtil.WaitAsync(() => identifiers.Count == 2, Timeout);
+        await AsyncTestingUtil.WaitAsync(
+            () => harness.Behavior.Processed.Count == 2 && harness.PendingMessagesCount == 0,
+            Timeout);
 
-        // Not part of the processing, which the end of the session waits for
-        Task committing = harness.Consumer.CommitAsync([.. identifiers]).AsTask();
+        // The client connects again only once the acknowledgment being sent is completed
         harness.LoseConnection();
-        await harness.Reconnected.Task.WaitAsync(Timeout);
-        committing.IsCompleted.ShouldBeFalse();
+        await AsyncTestingUtil.WaitAsync(() => harness.Channels.Single().IsEnding, Timeout);
+        await Task.Delay(700);
+        harness.Connections.ShouldBe(1);
 
         releaseAcknowledgment.TrySetResult(true);
-        await committing.WaitAsync(Timeout);
+        await harness.Reconnected.Task.WaitAsync(Timeout);
+        await harness.DeliverAsync(2);
+        await harness.WaitUntilAcknowledgedAsync(2);
 
-        harness.Acknowledged.ShouldBe([0]);
+        harness.Acknowledged.ShouldBe([0, 2]);
     }
 
     // The first channel could be started right away, since only the other one is still processing
@@ -1695,6 +1613,24 @@ public class ConsumerChannelsManagerTests
         await harness.DeliverAsync(4);
         await harness.WaitUntilAcknowledgedAsync(1);
         harness.Behavior.Processed.ShouldBe([4]);
+    }
+
+    // The client stays connected and can be used by the producers
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Enumerated right away")]
+    public async Task Dispose_ShouldReleaseReceivedMessages_WhenClientIsConnected()
+    {
+        await using ConsumerHarness harness = new();
+        await harness.ConnectAsync();
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        Task receiving = Task.WhenAll(Enumerable.Range(0, 4).Select(number => harness.DeliverAsync((byte)number)));
+        receiving.IsCompleted.ShouldBeFalse();
+
+        await Task.Run(harness.Consumer.Dispose).WaitAsync(Timeout);
+
+        await receiving.WaitAsync(Timeout);
+        harness.Received.Last().ProcessingFailed.ShouldBeTrue();
+        harness.Client.IsConnected.ShouldBeTrue();
     }
 
     [Theory]
@@ -2065,7 +2001,7 @@ public class ConsumerChannelsManagerTests
     }
 
     [Fact]
-    public async Task Dispose_ShouldRemoveSessionHandlers()
+    public async Task Dispose_ShouldEndSessionForGood()
     {
         await using ConsumerHarness harness = new();
         ConsumedApplicationMessage message = await harness.DeliverTrackedMessageAsync(0);
@@ -2073,10 +2009,16 @@ public class ConsumerChannelsManagerTests
 
         await harness.Client.ConnectionLost.InvokeAsync(1).AsTask().WaitAsync(Timeout);
         await harness.Client.SessionOpening.InvokeAsync(2).AsTask().WaitAsync(Timeout);
-        await harness.Client.ConnectionClosed.InvokeAsync(harness.Client).AsTask().WaitAsync(Timeout);
+        await harness.Client.ConnectionClosing.InvokeAsync(harness.Client).AsTask().WaitAsync(Timeout);
+        harness.ChannelsManager.OpenSession(3);
 
-        message.Channel.IsPending(message).ShouldBeTrue();
-        harness.ChannelsManager.TryEndSession(1, out _, out _).ShouldBeTrue();
+        // The handlers are removed, hence it isn't discarded
+        harness.IsPending(message).ShouldBeTrue();
+
+        // Refused, since they would be acknowledged otherwise
+        await harness.DeliverMoreThanBufferedAsync();
+        harness.Received.Skip(1).ShouldAllBe(eventArgs => eventArgs.ProcessingFailed && !eventArgs.AutoAcknowledge);
+        harness.Behavior.Processed.ShouldBe([0]);
     }
 
     [Fact]
@@ -2088,12 +2030,13 @@ public class ConsumerChannelsManagerTests
         harness.Channels.Single().Incarnation.ShouldNotBeNull().RunAsync(() => releaseTask.Task).FireAndForget();
 
         Task firstHandling = harness.Client.ConnectionLost.InvokeAsync(1).AsTask();
-        await harness.Client.ConnectionLost.InvokeAsync(1).AsTask().WaitAsync(Timeout);
+        Task secondHandling = harness.Client.ConnectionLost.InvokeAsync(1).AsTask();
         firstHandling.IsCompleted.ShouldBeFalse();
+        secondHandling.IsCompleted.ShouldBeFalse();
         releaseTask.TrySetResult(true);
-        await firstHandling.WaitAsync(Timeout);
+        await Task.WhenAll(firstHandling, secondHandling).WaitAsync(Timeout);
 
-        message.Channel.IsPending(message).ShouldBeFalse();
+        harness.IsPending(message).ShouldBeFalse();
         await harness.Client.SessionOpening.InvokeAsync(2).AsTask().WaitAsync(Timeout);
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
         await harness.DeliverAsync(1);
@@ -2199,6 +2142,118 @@ public class ConsumerChannelsManagerTests
         await harness.DisposeAsync();
     }
 
+    // The client connects again only once the loss is handled, and the publishing fails only until then
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited before the harness is disposed")]
+    public async Task ConnectionLost_ShouldWaitForProcessingWithoutFailing_WhenConsumerIsBeingDisposed()
+    {
+        await using ConsumerHarness harness = new();
+        await harness.ConnectAsync();
+        TaskCompletionSource<bool> releaseTask = harness.CreateGate();
+        harness.Channels.Single().Incarnation.ShouldNotBeNull().RunAsync(() => releaseTask.Task).FireAndForget();
+        Task disposing = Task.Run(harness.Consumer.Dispose);
+        await AsyncTestingUtil.WaitAsync(() => harness.Channels.Single().IsEnding, Timeout);
+
+        // The time to stop the consumer, before waiting for the processing
+        await Task.Delay(50);
+
+        Task handling = harness.Client.ConnectionLost.InvokeAsync(1).AsTask();
+        await Task.Delay(50);
+
+        handling.IsCompleted.ShouldBeFalse();
+        disposing.IsCompleted.ShouldBeFalse();
+        releaseTask.TrySetResult(true);
+        await handling.WaitAsync(Timeout);
+        await disposing.WaitAsync(Timeout);
+    }
+
+    // The publish can't succeed until the client is connected again, which waits for the processing
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited before the harness is disposed")]
+    public async Task Dispose_ShouldComplete_WhenConnectionIsLostWhileSubscriberIsPublishing()
+    {
+        await using ConsumerHarness harness = new();
+        TaskCompletionSource<bool> releaseProcessing = harness.CreateGate();
+        TaskCompletionSource<Exception?> published = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Behavior.OnProcessing = async (_, _, _) =>
+        {
+            await releaseProcessing.Task.WaitAsync(Timeout);
+            harness.Produce(_ => published.TrySetResult(null), published.SetResult);
+            await published.Task.WaitAsync(Timeout);
+            return false;
+        };
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await harness.Behavior.WaitUntilProcessedAsync(0);
+
+        Task disposing = Task.Run(harness.Consumer.Dispose);
+        await AsyncTestingUtil.WaitAsync(() => harness.Channels.Single().IsEnding, Timeout);
+        harness.LoseConnection();
+        releaseProcessing.TrySetResult(true);
+
+        // The loss is noticed within half a second
+        (await published.Task.WaitAsync(TimeSpan.FromSeconds(5))).ShouldBeOfType<ProduceException>();
+        await disposing.WaitAsync(Timeout);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited before the harness is disposed")]
+    public async Task Dispose_ShouldSendDueAcknowledgments_UnlessOneFails(bool isFailing)
+    {
+        await using ConsumerHarness harness = new();
+        TaskCompletionSource<bool> releaseAcknowledgment = harness.BlockAcknowledgment(0);
+
+        if (isFailing)
+            harness.FailAcknowledgment(0, new InvalidOperationException("Broken pipe."));
+
+        await harness.ConnectAsync();
+        await harness.DeliverAsync(0);
+        await harness.DeliverAsync(1);
+        await harness.Behavior.WaitUntilProcessedAsync(1);
+        await AsyncTestingUtil.WaitAsync(() => harness.PendingMessagesCount == 0, Timeout);
+
+        Task disposing = Task.Run(harness.Consumer.Dispose);
+        await Task.Delay(50);
+        disposing.IsCompleted.ShouldBeFalse();
+
+        releaseAcknowledgment.TrySetResult(true);
+        await disposing.WaitAsync(Timeout);
+
+        harness.Acknowledged.ShouldBe(isFailing ? [] : [0, 1]);
+    }
+
+    // Otherwise the broker would deliver the processed messages again. E.g. the host is disposed without being stopped.
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Awaited before the harness is disposed")]
+    public async Task Dispose_ShouldSendAcknowledgmentsOfMessagesProcessedMeanwhile()
+    {
+        await using ConsumerHarness harness = new(degreeOfParallelism: 3);
+        TaskCompletionSource<bool> releaseProcessing = harness.CreateGate();
+        harness.Behavior.OnProcessing = async (_, _, _) =>
+        {
+            await releaseProcessing.Task.WaitAsync(Timeout);
+            return true;
+        };
+        await harness.ConnectAsync();
+
+        for (byte number = 0; number < 3; number++)
+        {
+            harness.DelayAcknowledgment(number, TimeSpan.FromMilliseconds(20));
+            await harness.DeliverAsync(number);
+        }
+
+        await AsyncTestingUtil.WaitAsync(() => harness.Behavior.Processed.Count == 3, Timeout);
+
+        Task disposing = Task.Run(harness.Consumer.Dispose);
+        await AsyncTestingUtil.WaitAsync(() => harness.Channels.All(channel => channel.IsEnding), Timeout);
+        releaseProcessing.TrySetResult(true);
+        await disposing.WaitAsync(Timeout);
+
+        harness.Acknowledged.ShouldBe([0, 1, 2]);
+    }
+
     // Leaves a restart started too early the time to run
     private static async Task ShouldNotBeRestartedAsync(ConsumerHarness harness, ChannelIncarnation incarnation)
     {
@@ -2208,38 +2263,9 @@ public class ConsumerChannelsManagerTests
         harness.Logger.Count(ReaderStartingMessage).ShouldBe(1);
     }
 
-    private static ISequence CreateSequence(
-        ConsumerPipelineContext context,
-        Task processingTask,
-        TaskCompletionSource<bool>? awaited = null,
-        bool isPending = true)
-    {
-        ConsumerPipelineContext sequenceContext = context.Clone();
-        sequenceContext.ProcessingTask = processingTask;
-
-        ISequence sequence = Substitute.For<ISequence>();
-        sequence.SequenceId.Returns(Guid.NewGuid().ToString("N"));
-        sequence.IsPending.Returns(isPending);
-        sequence.Context.Returns(_ =>
-        {
-            awaited?.TrySetResult(true);
-
-            return sequenceContext;
-        });
-
-        return sequence;
-    }
-
-    // The checks of the ended incarnation are logged after it's reported as dead, while a stop doesn't wait for them
-    private static async Task<IReadOnlyList<string>> StopAndGetFailedChecksAsync(ConsumerHarness harness, bool isFailureExpected = false)
-    {
-        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
-        await AsyncTestingUtil.WaitAsync(
-            () => harness.Logger.Count(IntegrationLogEvents.DeliveryCheckFailed.EventId.Id) > 0,
-            isFailureExpected ? Timeout : TimeSpan.FromMilliseconds(200));
-
-        return harness.Logger.GetMessages(IntegrationLogEvents.DeliveryCheckFailed.EventId.Id);
-    }
+    // The transaction of the sequence isn't completed by the tests: they resolve or roll back its messages directly
+    private static void AddToPendingSequence(ConsumerPipelineContext context) =>
+        context.Incarnation.Ledger.Join(context.Envelope.BrokerMessageIdentifier, new DeliveryTransaction());
 
     private static T GetFieldValue<T>(object target, Type type, string fieldName)
     {
@@ -2255,13 +2281,23 @@ public class ConsumerChannelsManagerTests
 
         private readonly MqttQualityOfServiceLevel _qualityOfServiceLevel;
 
+        private readonly MqttProducerEndpoint _producerEndpoint;
+
         private readonly ConcurrentQueue<TaskCompletionSource<bool>> _gates = new();
 
         private readonly ConcurrentDictionary<int, Exception> _acknowledgmentFailures = new();
 
         private readonly ConcurrentDictionary<int, Task> _acknowledgmentGates = new();
 
+        private readonly ConcurrentDictionary<int, TimeSpan> _acknowledgmentDelays = new();
+
+        private readonly System.Threading.Lock _stateLock;
+
+        private readonly Dictionary<string, ConsumedApplicationMessage> _pendingMessages;
+
         private TaskCompletionSource<bool> _subscribed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private int _lastPacketIdentifier;
 
         private int _connections;
 
@@ -2304,8 +2340,10 @@ public class ConsumerChannelsManagerTests
                 .WithClientId("channels-test")
                 .UseProtocolVersion(protocolVersion)
                 .EnableParallelProcessing(degreeOfParallelism)
+                .Produce<TestEventOne>(endpoint => endpoint.ProduceTo("output"))
                 .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom("topic"))
                 .Build();
+            _producerEndpoint = new MqttProducerEndpoint("output", configuration.ProducerEndpoints.Single());
             Client = new MqttClientWrapper(
                 "channels-test",
                 _nativeClient,
@@ -2338,6 +2376,11 @@ public class ConsumerChannelsManagerTests
 
             ChannelsManager = GetFieldValue<ConsumerChannelsManager>(Consumer, typeof(MqttConsumer), "_channelsManager");
             Channels = GetFieldValue<ConsumerChannel[]>(ChannelsManager, typeof(ConsumerChannelsManager), "_channels");
+            _stateLock = GetFieldValue<System.Threading.Lock>(ChannelsManager, typeof(ConsumerChannelsManager), "_stateLock");
+            _pendingMessages = GetFieldValue<Dictionary<string, ConsumedApplicationMessage>>(
+                ChannelsManager,
+                typeof(ConsumerChannelsManager),
+                "_pendingMessages");
         }
 
         public MqttClientWrapper Client { get; }
@@ -2348,8 +2391,16 @@ public class ConsumerChannelsManagerTests
 
         public IReadOnlyList<ConsumerChannel> Channels { get; }
 
-        public ConcurrentDictionary<string, ConsumedApplicationMessage> InProcessingMessages =>
-            GetFieldValue<ConcurrentDictionary<string, ConsumedApplicationMessage>>(Consumer, typeof(MqttConsumer), "_inProcessingMessages");
+        public int PendingMessagesCount
+        {
+            get
+            {
+                lock (_stateLock)
+                {
+                    return _pendingMessages.Count;
+                }
+            }
+        }
 
         public RecordingLogger Logger { get; } = new();
 
@@ -2384,6 +2435,8 @@ public class ConsumerChannelsManagerTests
 
         public void FailAcknowledgment(int number, Exception exception) => _acknowledgmentFailures[number] = exception;
 
+        public void DelayAcknowledgment(int number, TimeSpan delay) => _acknowledgmentDelays[number] = delay;
+
         public TaskCompletionSource<bool> BlockAcknowledgment(int number)
         {
             TaskCompletionSource<bool> gate = CreateGate();
@@ -2392,8 +2445,30 @@ public class ConsumerChannelsManagerTests
             return gate;
         }
 
-        public ConsumedApplicationMessage GetConsumedMessage(IBrokerMessageIdentifier identifier) =>
-            InProcessingMessages[identifier.ShouldBeOfType<MqttMessageIdentifier>().MessageId];
+        public ConsumedApplicationMessage GetConsumedMessage(IBrokerMessageIdentifier identifier)
+        {
+            lock (_stateLock)
+            {
+                return _pendingMessages[identifier.ShouldBeOfType<MqttMessageIdentifier>().MessageId];
+            }
+        }
+
+        public bool IsPending(ConsumedApplicationMessage message)
+        {
+            lock (_stateLock)
+            {
+                return _pendingMessages.ContainsKey(message.Id);
+            }
+        }
+
+        public bool TryResolve(params ConsumedApplicationMessage[] messages) =>
+            ChannelsManager.TryResolve(messages.Select(message => new MqttMessageIdentifier("channels-test", message.Id)));
+
+        public void Rollback(params ConsumedApplicationMessage[] messages) =>
+            ChannelsManager.Rollback(messages.Select(message => new MqttMessageIdentifier("channels-test", message.Id)));
+
+        public void Produce(Action<IBrokerMessageIdentifier?> onSuccess, Action<Exception> onError) =>
+            Client.Produce([42], null, _producerEndpoint, onSuccess, onError);
 
         public async Task ConnectAsync()
         {
@@ -2402,7 +2477,7 @@ public class ConsumerChannelsManagerTests
             await _subscribed.Task.WaitAsync(Timeout);
         }
 
-        // Tracked like the message of a sequence, which nothing commits: it's committed when it's replayed, as are the other messages
+        // Added to a sequence, which nothing commits: it's committed when it's replayed, as are the other messages
         public async Task<ConsumedApplicationMessage> DeliverTrackedMessageAsync(byte number, bool connect = true)
         {
             TaskCompletionSource<ConsumedApplicationMessage> processed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -2411,7 +2486,7 @@ public class ConsumerChannelsManagerTests
                 if (processedNumber != number || attempt > 0)
                     return Task.FromResult(true);
 
-                Consumer.TryMarkTracked((MqttMessageIdentifier)context.Envelope.BrokerMessageIdentifier).ShouldBeTrue();
+                AddToPendingSequence(context);
                 processed.TrySetResult(GetConsumedMessage(context.Envelope.BrokerMessageIdentifier));
 
                 return Task.FromResult(false);
@@ -2421,13 +2496,8 @@ public class ConsumerChannelsManagerTests
                 await ConnectAsync();
 
             await DeliverAsync(number);
-            ConsumedApplicationMessage message = await processed.Task.WaitAsync(Timeout);
 
-            // Until the reader moved past it
-            await AsyncTestingUtil.WaitAsync(() => message.IsDeferred, Timeout);
-            message.IsDeferred.ShouldBeTrue();
-
-            return message;
+            return await processed.Task.WaitAsync(Timeout);
         }
 
         // The native client waits for all of them before it connects again
@@ -2447,7 +2517,11 @@ public class ConsumerChannelsManagerTests
             return DeliverAsync(number, userProperties);
         }
 
-        public Task DeliverAsync(byte number, IReadOnlyDictionary<string, string> headers)
+        public Task DeliverAsync(
+            byte number,
+            IReadOnlyDictionary<string, string> headers,
+            ushort? packetIdentifier = null,
+            bool isDuplicate = false)
         {
             List<MqttUserProperty> userProperties =
                 [.. headers.Select(header => new MqttUserProperty(header.Key, Encoding.UTF8.GetBytes(header.Value)))];
@@ -2459,13 +2533,21 @@ public class ConsumerChannelsManagerTests
                     Topic = "topic",
                     Payload = new ReadOnlySequence<byte>([number]),
                     QualityOfServiceLevel = _qualityOfServiceLevel,
+                    Dup = isDuplicate,
                     UserProperties = userProperties.Count > 0 ? userProperties : null
                 },
-                new MqttPublishPacket { QualityOfServiceLevel = _qualityOfServiceLevel },
+                new MqttPublishPacket
+                {
+                    QualityOfServiceLevel = _qualityOfServiceLevel,
+                    PacketIdentifier = packetIdentifier ?? (ushort)Interlocked.Increment(ref _lastPacketIdentifier)
+                },
                 async (_, _) =>
                 {
                     if (_acknowledgmentGates.TryGetValue(number, out Task? gate))
                         await gate.WaitAsync(Timeout, CancellationToken.None);
+
+                    if (_acknowledgmentDelays.TryGetValue(number, out TimeSpan delay))
+                        await Task.Delay(delay, CancellationToken.None);
 
                     if (_acknowledgmentFailures.TryGetValue(number, out Exception? failure))
                         throw failure;
@@ -2500,80 +2582,6 @@ public class ConsumerChannelsManagerTests
             await Client.DisposeAsync();
             _nativeClient.Dispose();
         }
-    }
-
-    // Blocks the thread that enumerates the chunks, to run another one in the meantime
-    private sealed class GatedChunks : IReadOnlyList<ConsumedApplicationMessage>, IDisposable
-    {
-        private readonly IReadOnlyList<ConsumedApplicationMessage> _chunks;
-
-        private readonly TaskCompletionSource _blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        private readonly ManualResetEventSlim _released = new();
-
-        private int _isNextEnumerationBlocked;
-
-        public GatedChunks(IReadOnlyList<ConsumedApplicationMessage> chunks)
-        {
-            _chunks = chunks;
-        }
-
-        public Task Blocked => _blocked.Task;
-
-        public int Count => _chunks.Count;
-
-        public ConsumedApplicationMessage this[int index] => _chunks[index];
-
-        public void BlockNextEnumeration() => Interlocked.Exchange(ref _isNextEnumerationBlocked, 1);
-
-        public void Release() => _released.Set();
-
-        public IEnumerator<ConsumedApplicationMessage> GetEnumerator()
-        {
-            if (Interlocked.Exchange(ref _isNextEnumerationBlocked, 0) == 1)
-            {
-                _blocked.TrySetResult();
-                _released.Wait(Timeout).ShouldBeTrue();
-            }
-
-            return _chunks.GetEnumerator();
-        }
-
-        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
-
-        public void Dispose() => _released.Dispose();
-    }
-
-    // Records the observed value when the first chunk is accessed
-    private sealed class ObservedChunks : IReadOnlyList<ConsumedApplicationMessage>
-    {
-        private readonly IReadOnlyList<ConsumedApplicationMessage> _chunks;
-
-        private readonly Func<(bool IsEnding, bool IsReplayPending)> _observe;
-
-        public ObservedChunks(IReadOnlyList<ConsumedApplicationMessage> chunks, Func<(bool IsEnding, bool IsReplayPending)> observe)
-        {
-            _chunks = chunks;
-            _observe = observe;
-        }
-
-        public ConcurrentQueue<(bool IsEnding, bool IsReplayPending)> Observed { get; } = new();
-
-        public int Count => _chunks.Count;
-
-        public ConsumedApplicationMessage this[int index]
-        {
-            get
-            {
-                Observed.Enqueue(_observe());
-
-                return _chunks[index];
-            }
-        }
-
-        public IEnumerator<ConsumedApplicationMessage> GetEnumerator() => _chunks.GetEnumerator();
-
-        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     // Holds the thread that logs a message
@@ -2628,6 +2636,13 @@ public class ConsumerChannelsManagerTests
 
         public ConcurrentDictionary<int, string> ChannelIds { get; } = new();
 
+        public async Task WaitUntilProcessedAsync(int number)
+        {
+            await AsyncTestingUtil.WaitAsync(() => Processed.Contains(number), Timeout);
+
+            Processed.ShouldContain(number);
+        }
+
         public async ValueTask HandleAsync(ConsumerPipelineContext context, ConsumerBehaviorHandler next, CancellationToken cancellationToken)
         {
             using (context)
@@ -2639,8 +2654,11 @@ public class ConsumerChannelsManagerTests
 
                 bool isCommitted = OnProcessing == null || await OnProcessing(context, number, attempt);
 
-                if (isCommitted)
-                    await context.Consumer.CommitAsync(context.Envelope.BrokerMessageIdentifier);
+                if (!isCommitted)
+                    return;
+
+                context.Incarnation.Ledger.Leave(context.Envelope.BrokerMessageIdentifier, DeliveryOutcome.Committed);
+                await context.Consumer.CommitAsync(context.Envelope.BrokerMessageIdentifier);
             }
         }
     }

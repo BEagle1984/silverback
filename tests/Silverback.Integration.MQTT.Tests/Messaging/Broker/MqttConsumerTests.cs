@@ -745,8 +745,7 @@ public partial class MqttConsumerTests
         harness.PendingReceive = releaseConnection.Task;
         harness.LoseConnection();
 
-        // Longer than the interval of the connection checks
-        await Task.Delay(700);
+        await AsyncTestingUtil.WaitAsync(() => harness.Disconnections > 0, ReconnectTimeout);
         harness.Disconnections.ShouldBe(1);
         harness.Behavior.ReleaseFirst.TrySetResult(true);
         await harness.Reconnecting.Task.WaitAsync(ReconnectTimeout);
@@ -852,53 +851,16 @@ public partial class MqttConsumerTests
         await harness.ConnectAsync();
 
         await harness.DeliverAsync(0);
-        await AsyncTestingUtil.WaitAsync(() => !harness.Behavior.Processed.IsEmpty || harness.Behavior.CommitFailure.Task.IsCompleted);
+        await AsyncTestingUtil.WaitAsync(() => harness.BeforeAcknowledge == null);
         harness.LoseConnection();
         await harness.Reconnected.Task.WaitAsync(ReconnectTimeout);
         await harness.DeliverAsync(2);
         await harness.Behavior.FreshMessageProcessed.Task.WaitAsync(ReconnectTimeout);
         await harness.Consumer.StopAsync().AsTask().WaitAsync(ReconnectTimeout);
 
-        harness.Behavior.CommitFailure.Task.IsCompleted.ShouldBeFalse();
         harness.Behavior.Processed.ShouldBe([0, 2]);
         harness.Acknowledged.ShouldBe([new Acknowledgement(2, 2, 2)]);
         harness.Disconnections.ShouldBe(1);
-    }
-
-    [Fact]
-    public async Task CommitAsync_ShouldPreserveQoS2AcknowledgementFailure_WhenTransportIsStillConnected()
-    {
-        await using ReconnectConsumerHarness harness = new(MqttQualityOfServiceLevel.ExactlyOnce);
-        harness.Behavior.ReleaseFirst.TrySetResult(true);
-        InvalidOperationException failure = new("Acknowledgement failed while still connected.");
-        harness.BeforeAcknowledge = () => throw failure;
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        Exception actualFailure = await harness.Behavior.CommitFailure.Task.WaitAsync(ReconnectTimeout);
-
-        actualFailure.ShouldBeSameAs(failure);
-        harness.Acknowledged.ShouldBeEmpty();
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task CommitAsync_ShouldDisconnect_WhenQoS2AcknowledgementFailureIsHandled(bool timeout)
-    {
-        await using ReconnectConsumerHarness harness = new(MqttQualityOfServiceLevel.ExactlyOnce);
-        harness.Behavior.ReleaseFirst.TrySetResult(true);
-        harness.Behavior.RollbackFailedCommit = true;
-        harness.BeforeAcknowledge = () => throw (timeout
-            ? new OperationCanceledException("Acknowledgement timed out.")
-            : new InvalidOperationException("Acknowledgement failed while still connected."));
-        await harness.ConnectAsync();
-
-        await harness.DeliverAsync(0);
-        await AsyncTestingUtil.WaitAsync(() => harness.Client.Status == ClientStatus.Disconnected, ReconnectTimeout);
-
-        harness.Client.Status.ShouldBe(ClientStatus.Disconnected);
-        harness.Acknowledged.ShouldBeEmpty();
     }
 
     [Theory]
@@ -1138,6 +1100,8 @@ public partial class MqttConsumerTests
 
         private bool _isConnected;
 
+        private int _lastPacketIdentifier;
+
         public BackpressureConsumerHarness(int degreeOfParallelism, int? backpressureLimit)
         {
             Behavior = new BackpressureBlockingBehavior(degreeOfParallelism);
@@ -1225,7 +1189,11 @@ public partial class MqttConsumerTests
                     Payload = new ReadOnlySequence<byte>([checked((byte)number)]),
                     QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce
                 },
-                new MqttPublishPacket { QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce },
+                new MqttPublishPacket
+                {
+                    QualityOfServiceLevel = MqttQualityOfServiceLevel.AtLeastOnce,
+                    PacketIdentifier = (ushort)Interlocked.Increment(ref _lastPacketIdentifier)
+                },
                 (_, _) =>
                 {
                     Acknowledged.Enqueue(number);
@@ -1332,6 +1300,8 @@ public partial class MqttConsumerTests
         private int _connection;
 
         private bool _isConnected;
+
+        private int _lastPacketIdentifier;
 
         public ReconnectConsumerHarness(MqttQualityOfServiceLevel qualityOfServiceLevel, int degreeOfParallelism = 1)
         {
@@ -1501,7 +1471,11 @@ public partial class MqttConsumerTests
                     Payload = new ReadOnlySequence<byte>([number]),
                     QualityOfServiceLevel = _qualityOfServiceLevel
                 },
-                new MqttPublishPacket { QualityOfServiceLevel = _qualityOfServiceLevel },
+                new MqttPublishPacket
+                {
+                    QualityOfServiceLevel = _qualityOfServiceLevel,
+                    PacketIdentifier = (ushort)Interlocked.Increment(ref _lastPacketIdentifier)
+                },
                 (_, _) =>
                 {
                     if (!_isConnected)
@@ -1568,8 +1542,6 @@ public partial class MqttConsumerTests
 
         public bool RollbackFirstAttempt { get; set; }
 
-        public bool RollbackFailedCommit { get; set; }
-
         public bool StopBeforeRollback { get; set; }
 
         public bool RollbackCanceledProcessing { get; set; }
@@ -1579,8 +1551,6 @@ public partial class MqttConsumerTests
         public TaskCompletionSource<bool> CanceledProcessingRetried { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public int ExpectedMessages { get; set; } = 3;
-
-        public TaskCompletionSource<Exception> CommitFailure { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public TaskCompletionSource<bool> AllProcessed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1636,23 +1606,7 @@ public partial class MqttConsumerTests
                     return;
                 }
 
-                try
-                {
-                    await context.Consumer.CommitAsync(context.Envelope.BrokerMessageIdentifier);
-                }
-                catch (Exception ex)
-                {
-                    CommitFailure.TrySetResult(ex);
-
-                    // Handle the failure like a retry error policy
-                    if (RollbackFailedCommit)
-                    {
-                        await context.Consumer.RollbackAsync(context.Envelope.BrokerMessageIdentifier);
-                        return;
-                    }
-
-                    throw;
-                }
+                await context.Consumer.CommitAsync(context.Envelope.BrokerMessageIdentifier);
 
                 Processed.Enqueue(number);
 

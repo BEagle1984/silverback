@@ -214,9 +214,17 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
     ///     <c>true</c> if the message is consumed again, otherwise <c>false</c>.
     /// </returns>
     internal bool IsSkippedAgain() =>
-        _context.Consumer is ICumulativeCommitConsumer && !IsIncomplete() &&
-        (_context.Incarnation.IsStopRequested || _context.StoppingToken.IsCancellationRequested ||
-         _context.Incarnation.IsRepositioned || _context.Incarnation.IsPartitionTakenAway);
+        _context.Consumer is ICumulativeCommitConsumer && !IsIncomplete() && IsConsumedAgain();
+
+    /// <summary>
+    ///     Checks whether the message was dropped by a custom behavior and is consumed again, for the same reasons as in
+    ///     <see cref="IsSkippedAgain" />. The behavior might have dropped it only because it was canceled (e.g. while waiting for a rate
+    ///     limiter), so the message must be neither committed nor acknowledged, whatever the broker.
+    /// </summary>
+    /// <returns>
+    ///     <c>true</c> if the message was dropped and is consumed again, otherwise <c>false</c>.
+    /// </returns>
+    internal bool IsDroppedAgain() => _context.IsDropped && IsConsumedAgain();
 
     /// <summary>
     ///     Rolls back the transaction without committing the consumer and stops the consumer, when the error handling fails (e.g., an
@@ -291,14 +299,19 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
         await Committing.InvokeAsync(_context).ConfigureAwait(false);
 
         // Before committing the consumer, which doesn't commit past the messages that aren't resolved if the commit is cumulative (Kafka)
-        _context.ReportOutcome(DeliveryOutcome.Committed);
+        bool isAccepted = _context.ReportOutcome(DeliveryOutcome.Committed);
 
-        await _context.Consumer.CommitAsync(GetIdentifiersToCommit()).ConfigureAwait(false);
+        if (isAccepted)
+            await _context.Consumer.CommitAsync(GetIdentifiersToCommit()).ConfigureAwait(false);
 
         lock (_syncLock)
         {
             _isConsumerCommitted = true;
         }
+
+        // The messages are processed again, because a previous one was rolled back in the meantime (MQTT)
+        if (!isAccepted)
+            return;
 
         await Committed.InvokeAsync(_context).ConfigureAwait(false);
 
@@ -330,46 +343,50 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
         }
 
         if (commitConsumer)
-        {
-            // The handlers aren't invoked while other sequences are pending or unresolved: they could wait for a sequence that waits for the
-            // next message (see ConsumerPipelineContext.CommitSkippedAsync). The unbounded sequences don't count: their messages are
-            // committed one by one by their own pipelines, like the messages outside a sequence.
-            // With MQTT the message isn't acknowledged either then, nor while the consumer is stopping: it's consumed (and skipped) again.
-            if (IsSkippedAgain())
-            {
-                _context.ReportOutcome(DeliveryOutcome.Released);
-                ResetFailedAttempts();
-            }
-            else if (CanCommitSkipped())
-            {
-                await Skipping.InvokeAsync(_context).ConfigureAwait(false);
-
-                _context.ReportOutcome(DeliveryOutcome.Skipped);
-
-                await _context.Consumer.CommitAsync(GetIdentifiersToCommit()).ConfigureAwait(false);
-            }
-            else
-            {
-                _context.ReportOutcome(DeliveryOutcome.Skipped);
-
-                // Only when the message might be consumed again because of the stop or the ending: while another sequence is just pending,
-                // each retry of a later message would otherwise repeat all the retries of the skipped ones
-                if (IsStoppingOrEnding())
-                    ResetFailedAttempts();
-
-                await _context.CommitSkippedAsync(GetIdentifiersToCommit()).ConfigureAwait(false);
-            }
-        }
+            await SkipAsync().ConfigureAwait(false);
         else
-        {
             await RollbackConsumerAsync(stopConsuming).ConfigureAwait(false);
-        }
 
         await Aborted.InvokeAsync(_context).ConfigureAwait(false);
 
         _logger.LogConsumerTransactionAborted(_context.Envelope);
 
         return true;
+    }
+
+    // The handlers aren't invoked while other sequences are pending or unresolved: they could wait for a sequence that waits for the next
+    // message (see ConsumerPipelineContext.CommitSkippedAsync). The unbounded sequences don't count: their messages are committed one by one
+    // by their own pipelines, like the messages outside a sequence.
+    private async Task SkipAsync()
+    {
+        if (IsSkippedAgain())
+        {
+            _context.ReportOutcome(DeliveryOutcome.Released);
+            ResetFailedAttempts();
+            return;
+        }
+
+        if (CanCommitSkipped())
+        {
+            await Skipping.InvokeAsync(_context).ConfigureAwait(false);
+
+            if (_context.ReportOutcome(DeliveryOutcome.Skipped))
+                await _context.Consumer.CommitAsync(GetIdentifiersToCommit()).ConfigureAwait(false);
+
+            return;
+        }
+
+        // With MQTT, the message is acknowledged on its own: the failure can have been caused by the stop
+        bool isReleased = _context.Consumer is not ICumulativeCommitConsumer && _context.Incarnation.IsStopRequested;
+        bool isAccepted = _context.ReportOutcome(isReleased ? DeliveryOutcome.Released : DeliveryOutcome.Skipped);
+
+        // Only when the message might be consumed again because of the stop or the ending: while another sequence is just pending, each
+        // retry of a later message would otherwise repeat all the retries of the skipped ones
+        if (IsStoppingOrEnding())
+            ResetFailedAttempts();
+
+        if (isAccepted)
+            await _context.CommitSkippedAsync(GetIdentifiersToCommit()).ConfigureAwait(false);
     }
 
     private ValueTask RollbackConsumerAsync(bool stopConsuming)
@@ -395,6 +412,10 @@ public sealed class ConsumerTransactionManager : IConsumerTransactionManager
 
     private void ResetFailedAttempts() =>
         (_context.Consumer as IConsumerRequestHandler)?.ResetFailedAttempts(_context.Envelope.BrokerMessageIdentifier);
+
+    private bool IsConsumedAgain() =>
+        _context.Incarnation.IsStopRequested || _context.StoppingToken.IsCancellationRequested ||
+        _context.Incarnation.IsRepositioned || _context.Incarnation.IsPartitionTakenAway;
 
     private bool IsIncomplete() =>
         _context.Sequence == null

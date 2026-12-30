@@ -174,7 +174,7 @@ internal static partial class IntegrationLoggerExtensions
             sequence.Length);
     }
 
-    public static void LogIncompleteSequenceSkipped(this ISilverbackLogger logger, IncompleteSequence sequence) =>
+    public static void LogIncompleteSequenceSkipped(this ISilverbackLogger logger, ISequence sequence) =>
         IncompleteSequenceSkipped(logger.InnerLogger, sequence.SequenceId);
 
     public static void LogSequenceTimeoutError(this ISilverbackLogger logger, ISequence sequence, Exception exception)
@@ -475,9 +475,6 @@ internal static partial class IntegrationLoggerExtensions
     public static void LogEndpointBuilderError(this ISilverbackLogger logger, string? endpointName, Exception exception) =>
         EndpointBuilderError(logger.InnerLogger, endpointName, exception);
 
-    public static void LogDeliveryCheckFailed(this ISilverbackLogger logger, string failure) =>
-        DeliveryCheckFailed(logger.InnerLogger, failure);
-
     /// <summary>
     ///     Gets the <see cref="LogEvent" /> representing the log that is written when a consumed message is being processed.
     /// </summary>
@@ -654,8 +651,9 @@ internal static partial class IntegrationLoggerExtensions
     private static partial void IncompleteSequenceAborted(ILogger logger, string sequenceType, string sequenceId, int sequenceLength);
 
     /// <summary>
-    ///     Gets the <see cref="LogEvent" /> representing the log that is written when an incomplete sequence is  skipped because the first
-    ///     consumed message of that sequence doesn't correspond to the actual sequence beginning (e.g., the first chunk).
+    ///     Gets the <see cref="LogEvent" /> representing the log that is written when an incomplete sequence is skipped because the first
+    ///     consumed message of that sequence doesn't correspond to the actual sequence beginning (e.g., the first chunk), or because its
+    ///     timeout completed the sequence before the message could be added.
     /// </summary>
     [LoggerMessage(
         1017,
@@ -1134,17 +1132,4 @@ internal static partial class IntegrationLoggerExtensions
         "Failed to configure endpoint {EndpointName}",
         EventName = "Silverback.Integration_EndpointBuilderError")]
     private static partial void EndpointBuilderError(ILogger logger, string? endpointName, Exception exception);
-
-    /// <summary>
-    ///     Gets the <see cref="LogEvent" /> representing the log that is written when the internal check of the consumed messages fails,
-    ///     because a message is acknowledged before being completely processed or more than once, or because a message was processed without
-    ///     being committed, skipped or rolled back, or wouldn't be processed again after a rollback or stop. The check only logs and doesn't
-    ///     affect the consumer. Only with MQTT.
-    /// </summary>
-    [LoggerMessage(
-        1998,
-        LogLevel.Error,
-        "Internal check failed: {Failure}",
-        EventName = "Silverback.Integration_DeliveryCheckFailed")]
-    private static partial void DeliveryCheckFailed(ILogger logger, string failure);
 }

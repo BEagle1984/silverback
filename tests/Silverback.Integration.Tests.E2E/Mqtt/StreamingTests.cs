@@ -1,8 +1,10 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
@@ -18,6 +20,8 @@ namespace Silverback.Tests.Integration.E2E.Mqtt;
 
 public partial class StreamingTests : MqttTests
 {
+    private static readonly TimeSpan AcknowledgmentTimeout = TimeSpan.FromSeconds(10);
+
     public StreamingTests(ITestOutputHelper testOutputHelper)
         : base(testOutputHelper)
     {
@@ -49,7 +53,7 @@ public partial class StreamingTests : MqttTests
         {
             foreach (TestEventOne message in stream)
             {
-                DefaultClientSession.GetPendingMessagesCount().ShouldBe(15 - receivedMessages.Count);
+                ShouldReachPendingMessagesCount(15 - receivedMessages.Count);
                 receivedMessages.Add(message);
             }
         }
@@ -96,7 +100,7 @@ public partial class StreamingTests : MqttTests
         {
             foreach (IInboundEnvelope<TestEventOne> envelope in stream)
             {
-                DefaultClientSession.GetPendingMessagesCount().ShouldBe(15 - receivedMessages.Count);
+                ShouldReachPendingMessagesCount(15 - receivedMessages.Count);
                 receivedMessages.Add(envelope.Message!);
             }
         }
@@ -143,7 +147,7 @@ public partial class StreamingTests : MqttTests
         {
             await foreach (TestEventOne message in stream)
             {
-                DefaultClientSession.GetPendingMessagesCount().ShouldBe(15 - receivedMessages.Count);
+                ShouldReachPendingMessagesCount(15 - receivedMessages.Count);
                 receivedMessages.Add(message);
             }
         }
@@ -190,7 +194,7 @@ public partial class StreamingTests : MqttTests
         {
             foreach (TestEventOne message in stream)
             {
-                DefaultClientSession.GetPendingMessagesCount().ShouldBe(15 - receivedMessages.Count);
+                ShouldReachPendingMessagesCount(15 - receivedMessages.Count);
                 receivedMessages.Add(message);
             }
         }
@@ -237,7 +241,7 @@ public partial class StreamingTests : MqttTests
         {
             await foreach (TestEventOne message in stream)
             {
-                DefaultClientSession.GetPendingMessagesCount().ShouldBe(15 - receivedMessages.Count);
+                ShouldReachPendingMessagesCount(15 - receivedMessages.Count);
                 receivedMessages.Add(message);
             }
         }
@@ -258,4 +262,8 @@ public partial class StreamingTests : MqttTests
 
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
     }
+
+    // The previous messages are acknowledged in the background. A message acknowledged too early would lower the count below the expected one.
+    private void ShouldReachPendingMessagesCount(int count) =>
+        SpinWait.SpinUntil(() => DefaultClientSession.GetPendingMessagesCount() == count, AcknowledgmentTimeout).ShouldBeTrue();
 }
