@@ -641,6 +641,10 @@ public class ConsumerChannelsManagerTests
 
         if (scenario == "rolled back while stopping")
         {
+            // A reader that is still processing the message would see the request and end the incarnation by itself
+            await AsyncTestingUtil.WaitAsync(() => harness.Logger.Count(ReadingMessage) == 2, Timeout);
+            harness.Logger.Count(ReadingMessage).ShouldBe(2);
+
             // Held once the processing requested the stop (e.g. because it failed), before it ends the incarnation
             using LogGate consumerStop = harness.Logger.HoldNext("Stopping consumer...");
             incarnation.RequestStop();
