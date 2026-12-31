@@ -151,7 +151,7 @@ public class ConfluentConsumerWrapperTests
             }.AsValueReadOnlyCollection()
         };
 
-        ConfluentConsumerWrapper consumer = new(
+        await using ConfluentConsumerWrapper consumer = new(
             "test",
             _consumerBuilder,
             configuration,
@@ -967,7 +967,7 @@ public class ConfluentConsumerWrapperTests
                     })
             }.AsValueReadOnlyCollection()
         };
-        ConfluentConsumerWrapper consumer = new(
+        await using ConfluentConsumerWrapper consumer = new(
             "test",
             _consumerBuilder,
             configuration,
