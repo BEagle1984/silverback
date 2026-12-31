@@ -1133,8 +1133,14 @@ public class MqttClientWrapperTests
         // Nothing is being processed anymore: the message waits for the new connection
         harness.ReleaseDisconnection();
         await WaitUntilAsync(() => !harness.Client.IsConnected);
-        Task publishing = harness.ProduceAsync(2);
+        harness.HoldNextConnection();
         await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+
+        // A message published while the lost connection is still being handled would fail
+        await WaitUntilAsync(() => harness.ConnectionAttempts >= 2);
+        Task publishing = harness.ProduceAsync(2);
+        publishing.IsCompleted.ShouldBeFalse();
+        harness.ReleaseConnection();
         await publishing.WaitAsync(Timeout);
         harness.Published.ToArray().ShouldBe([2]);
 
