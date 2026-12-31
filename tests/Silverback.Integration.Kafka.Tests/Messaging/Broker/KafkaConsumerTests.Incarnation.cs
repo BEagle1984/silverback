@@ -146,7 +146,11 @@ public partial class KafkaConsumerTests
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The revocation is awaited before the disposal")]
     public async Task OnPartitionsRevoked_ShouldCancelDelaysOfRevokedPartitionsBeforeWaitingForProcessing(bool isIndependent)
     {
-        await using LifecycleHarness harness = new(configuration => configuration with { ProcessPartitionsIndependently = isIndependent });
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            ProcessPartitionsIndependently = isIndependent,
+            PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky
+        });
         TaskCompletionSource<ChannelIncarnation> processing = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<ChannelIncarnation> retainedPartitionProcessing = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<bool> releaseRetainedPartition = NewSignal();

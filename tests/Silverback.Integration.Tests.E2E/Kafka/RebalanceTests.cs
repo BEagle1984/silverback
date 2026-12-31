@@ -577,6 +577,7 @@ public class RebalanceTests : KafkaTests
         await Helper.WaitUntilAllMessagesAreConsumedAsync();
 
         receivedMessages.ShouldBe(["1", "1", "2"]);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 2);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(2);
     }
 
@@ -725,6 +726,7 @@ public class RebalanceTests : KafkaTests
         completedBatches.ShouldBe(5);
         receivedBatches.Sum(batch => batch.Count).ShouldBe(15 * 5);
 
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 10 * 5);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(10 * 5);
 
         // Connect the second consumer to trigger the rebalance
@@ -817,6 +819,7 @@ public class RebalanceTests : KafkaTests
         completedBatches.ShouldBe(5);
         receivedBatches.Sum(batch => batch.Count).ShouldBe(15 * 5);
 
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 10 * 5);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(10 * 5);
 
         // Connect the second consumer to trigger the rebalance

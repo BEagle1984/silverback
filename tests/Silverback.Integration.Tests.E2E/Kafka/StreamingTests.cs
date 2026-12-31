@@ -1,8 +1,10 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
@@ -45,6 +47,10 @@ public partial class StreamingTests : KafkaTests
         {
             foreach (TestEventOne message in stream)
             {
+                SpinWait.SpinUntil(
+                    () => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == receivedMessages.Count,
+                    TimeSpan.FromSeconds(10));
+
                 DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(receivedMessages.Count);
                 receivedMessages.Add(message);
             }
@@ -88,6 +94,10 @@ public partial class StreamingTests : KafkaTests
         {
             foreach (IInboundEnvelope<TestEventOne> envelope in stream)
             {
+                SpinWait.SpinUntil(
+                    () => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == receivedMessages.Count,
+                    TimeSpan.FromSeconds(10));
+
                 DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(receivedMessages.Count);
                 receivedMessages.Add(envelope.Message!);
             }
@@ -131,6 +141,9 @@ public partial class StreamingTests : KafkaTests
         {
             await foreach (TestEventOne message in stream)
             {
+                await AsyncTestingUtil.WaitAsync(() =>
+                    DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == receivedMessages.Count);
+
                 DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(receivedMessages.Count);
                 receivedMessages.Add(message);
             }
@@ -174,6 +187,10 @@ public partial class StreamingTests : KafkaTests
         {
             foreach (TestEventOne message in stream)
             {
+                SpinWait.SpinUntil(
+                    () => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == receivedMessages.Count,
+                    TimeSpan.FromSeconds(10));
+
                 DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(receivedMessages.Count);
                 receivedMessages.Add(message);
             }
@@ -217,6 +234,9 @@ public partial class StreamingTests : KafkaTests
         {
             await foreach (TestEventOne message in stream)
             {
+                await AsyncTestingUtil.WaitAsync(() =>
+                    DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == receivedMessages.Count);
+
                 DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(receivedMessages.Count);
                 receivedMessages.Add(message);
             }

@@ -33,7 +33,6 @@ public class MockedConfluentConsumerTests
         ["IncrementalAssign(TopicPartitionOffset)"] = consumer => consumer.IncrementalAssign([new TopicPartitionOffset(Partition0, 0)]),
         ["IncrementalAssign(TopicPartition)"] = consumer => consumer.IncrementalAssign([Partition0]),
         ["IncrementalUnassign"] = consumer => consumer.IncrementalUnassign([Partition0]),
-        ["Commit(TopicPartitionOffset)"] = consumer => consumer.Commit([new TopicPartitionOffset(Partition0, 0)]),
         ["Commit(ConsumeResult)"] = consumer => consumer.Commit(new ConsumeResult<byte[]?, byte[]?>()),
         ["Committed"] = consumer => consumer.Committed(TimeSpan.Zero),
         ["Committed(TopicPartition)"] = consumer => consumer.Committed([Partition0], TimeSpan.Zero),
@@ -233,6 +232,150 @@ public class MockedConfluentConsumerTests
         Action act = () => consumer.Commit();
 
         act.ShouldThrow<ArgumentException>();
+    }
+
+    [Fact]
+    public void Commit_ShouldThrow_WhenOffsetsAreSpecifiedAndGroupIdIsNotSet()
+    {
+        MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup(), configure: config => config.GroupId = null);
+
+        Action act = () => consumer.Commit([new TopicPartitionOffset(Partition0, 1)]);
+
+        act.ShouldThrow<ArgumentException>();
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    public void Commit_ShouldSkipPartition_WhenStoredOffsetIsNotGreaterThanLastCommittedOne(long storedOffset)
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new();
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 5));
+        consumer.Commit().ShouldBe([new TopicPartitionOffset(Partition0, 5)]);
+
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, storedOffset));
+        consumer.StoreOffset(new TopicPartitionOffset(Partition1, 1));
+
+        consumer.Commit().ShouldBe([new TopicPartitionOffset(Partition1, 1)]);
+        consumerGroup.Commits.ShouldBe([new TopicPartitionOffset(Partition0, 5), new TopicPartitionOffset(Partition1, 1)]);
+    }
+
+    [Fact]
+    public void Commit_ShouldSkipPartition_WhenStoredOffsetIsLowerThanTheOneItStartedFrom()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0, Partition1] };
+        consumerGroup.StoredCommittedOffsets[Partition0] = new TopicPartitionOffset(Partition0, 5);
+        consumerGroup.StoredCommittedOffsets[Partition1] = new TopicPartitionOffset(Partition1, 5);
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+
+        // The committed offset of a partition assigned with an explicit offset isn't known by the client
+        consumer.PartitionsAssignedHandler = (_, _) =>
+        [
+            new TopicPartitionOffset(Partition0, Offset.Unset),
+            new TopicPartitionOffset(Partition1, 0)
+        ];
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.Seek(new TopicPartitionOffset(Partition0, 0));
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 1));
+        consumer.StoreOffset(new TopicPartitionOffset(Partition1, 1));
+
+        consumer.Commit().ShouldBe([new TopicPartitionOffset(Partition1, 1)]);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked before the disposal")]
+    public void Commit_ShouldSkipPartition_WhenStoredOffsetIsLowerThanTheOneCommittedDuringRebalance()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        consumerGroup.StoredCommittedOffsets[Partition0] = new TopicPartitionOffset(Partition0, 2);
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+
+        // The previous owner commits after the partition is assigned, before the rebalance completes
+        bool isCommitted = false;
+        consumerGroup.RebalancingCallback = () =>
+        {
+            if (consumer.Assignment.Count == 0 || isCommitted)
+                return;
+
+            isCommitted = true;
+            consumerGroup.StoredCommittedOffsets[Partition0] = new TopicPartitionOffset(Partition0, 5);
+        };
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 3));
+
+        isCommitted.ShouldBeTrue();
+        consumer.Commit().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Commit_ShouldSkipPartition_WhenStoredOffsetIsLowerThanTheOneManualAssignmentStartedFrom()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new();
+        consumerGroup.StoredCommittedOffsets[Partition0] = new TopicPartitionOffset(Partition0, 5);
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        consumer.Assign(new TopicPartitionOffset(Partition0, Offset.Stored));
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 1));
+
+        consumer.Commit().ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void Commit_ShouldAdvanceFromLowerOffset_WhenItIsSpecified()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new();
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 5));
+        consumer.Commit();
+
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 1));
+        consumer.Commit([new TopicPartitionOffset(Partition0, 1)]);
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 2));
+
+        consumer.Commit().ShouldBe([new TopicPartitionOffset(Partition0, 2)]);
+        consumerGroup.Commits.Select(offset => offset.Offset.Value).ShouldBe([5, 1, 2]);
+    }
+
+    [Fact]
+    public void Commit_ShouldCommitStoredOffsetAgain_WhenLowerOneWasSpecified()
+    {
+        using MockedConfluentConsumer consumer = GetConsumer(new FakeInternalMockedConsumerGroup());
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 2));
+        consumer.Commit();
+
+        consumer.Commit([new TopicPartitionOffset(Partition0, 1)]);
+
+        consumer.Commit().ShouldBe([new TopicPartitionOffset(Partition0, 2)]);
+    }
+
+    [Fact]
+    public void Commit_ShouldNotChangeKnownOffset_WhenItFails()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { NextCommitException = new KafkaException(ErrorCode.Local_Transport) };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 5));
+
+        Should.Throw<KafkaException>(consumer.Commit);
+
+        consumer.Commit().ShouldBe([new TopicPartitionOffset(Partition0, 5)]);
+    }
+
+    [Fact]
+    public void Commit_ShouldThrow_WhenAssignmentIsLost()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 5));
+        consumer.OnAssignmentLost();
+
+        Should.Throw<KafkaException>(consumer.Commit).Error.Code.ShouldBe(ErrorCode.Local_AssignmentLost);
+        Should.Throw<KafkaException>(() => consumer.Commit([new TopicPartitionOffset(Partition0, 5)]))
+            .Error.Code.ShouldBe(ErrorCode.UnknownMemberId);
+
+        consumerGroup.Commits.ShouldBeEmpty();
     }
 
     [Fact]
@@ -1543,6 +1686,23 @@ public class MockedConfluentConsumerTests
         revokedCallbacks.ShouldBe(0);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Close_ShouldAutoCommitLowerOffsetOfManualAssignment(bool enableAutoCommit)
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new();
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, enableAutoCommit);
+        consumer.Assign([new TopicPartitionOffset(Partition0, Offset.Unset)]);
+        consumer.Commit([new TopicPartitionOffset(Partition0, 5)]);
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 1));
+        consumerGroup.Commits.Clear();
+
+        consumer.Close();
+
+        consumerGroup.Commits.ShouldBe(enableAutoCommit ? [new TopicPartitionOffset(Partition0, 1)] : []);
+    }
+
     [Fact]
     public void MemberId_ShouldBeClearedAfterRevocation_WhenUnsubscribing()
     {
@@ -1579,6 +1739,60 @@ public class MockedConfluentConsumerTests
         consumer.Close();
 
         consumer.MemberId.ShouldBe(memberId);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(GroupProtocol.Consumer)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Not an issue")]
+    public void MemberId_ShouldChangeOnceAssignmentIsLost_WhenUsingClassicProtocol(GroupProtocol? groupProtocol)
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, groupProtocol: groupProtocol);
+        consumer.Subscribe("topic");
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        string memberId = consumer.MemberId;
+        string? memberIdDuringLoss = null;
+        consumer.PartitionsLostHandler = (_, _) => memberIdDuringLoss = consumer.MemberId;
+
+        consumer.OnAssignmentLost();
+
+        consumer.MemberId.ShouldBe(groupProtocol == null ? "" : memberId);
+
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        memberIdDuringLoss.ShouldBe(groupProtocol == null ? "" : memberId);
+        consumer.MemberId.ShouldNotBeEmpty();
+        (consumer.MemberId == memberId).ShouldBe(groupProtocol != null);
+    }
+
+    [Fact]
+    public void MemberId_ShouldBeSetAgain_WhenAssignmentIsLostBeforeAnyPartitionIsAssigned()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        consumer.Subscribe("topic");
+
+        consumer.OnAssignmentLost();
+        consumer.MemberId.ShouldBeEmpty();
+        consumer.EnsurePartitionsAssigned(CancellationToken.None);
+
+        consumer.MemberId.ShouldNotBeEmpty();
+    }
+
+    [Fact]
+    public void MemberId_ShouldStayEmpty_WhenAssignmentIsLostWhileUnsubscribing()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        consumer.Subscribe("topic");
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+
+        consumer.Unsubscribe();
+        consumer.OnAssignmentLost();
+        consumer.EnsurePartitionsAssigned(CancellationToken.None);
+
+        consumer.MemberId.ShouldBeEmpty();
     }
 
     [Fact]
@@ -2115,6 +2329,174 @@ public class MockedConfluentConsumerTests
         consumerGroup.NextCommitException.ShouldBeNull();
     }
 
+    [Fact]
+    public async Task AutoCommit_ShouldInvokeOffsetsCommittedHandler()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new();
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, true, autoCommitIntervalMs: 10);
+        TaskCompletionSource<CommittedOffsets> notified = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.OffsetsCommittedHandler = (_, offsets) => notified.TrySetResult(offsets);
+
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 5));
+        CommittedOffsets committedOffsets = await notified.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        committedOffsets.Error.IsError.ShouldBeFalse();
+        TopicPartitionOffsetError committedOffset = committedOffsets.Offsets.ShouldHaveSingleItem();
+        committedOffset.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 5));
+        committedOffset.Error.IsError.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task AutoCommit_ShouldBeSupported_WhenNoOffsetsCommittedHandlerIsSet()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new();
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, true, autoCommitIntervalMs: 10);
+        TaskCompletionSource committed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumerGroup.CommitCallback = _ => committed.TrySetResult();
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 5));
+        await committed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.Delay(50);
+
+        Should.NotThrow(consumer.Close);
+    }
+
+    [Fact]
+    public void OnPartitionsRevoked_ShouldAutoCommitLowerOffsetOfRevokedPartitionsOnly()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0, Partition1] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, true);
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.Commit([new TopicPartitionOffset(Partition0, 5), new TopicPartitionOffset(Partition1, 5)]);
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 1));
+        consumer.StoreOffset(new TopicPartitionOffset(Partition1, 6));
+        consumerGroup.Commits.Clear();
+
+        consumer.OnPartitionsRevoked([Partition0]);
+
+        consumerGroup.Commits.ShouldBe([new TopicPartitionOffset(Partition0, 1)]);
+    }
+
+    // Like librdkafka, which keeps the last committed offset it knows also while the partition isn't assigned
+    [Fact]
+    public void Commit_ShouldNotLowerOffset_WhenPartitionIsAssignedAgainAtLowerOffset()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup);
+        consumer.PartitionsAssignedHandler = (_, partitions) => partitions.Select(partition => new TopicPartitionOffset(partition, 0));
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.Commit([new TopicPartitionOffset(Partition0, 5)]);
+
+        consumer.OnPartitionsRevoked([Partition0]);
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 1));
+
+        consumer.Commit().ShouldBeEmpty();
+    }
+
+    // The group can assign the partitions as soon as the consumer leaves, while its revoked handler is still running
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AutoCommit_ShouldNotReplaceOffsetOfNextOwner_WhenRevokedHandlerIsStillRunningAfterLeaving(bool unsubscribe)
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, true);
+        consumer.PartitionsRevokedHandler = (_, partitions) =>
+        {
+            consumerGroup.Commit([new TopicPartitionOffset(Partition0, 2)]);
+            return partitions;
+        };
+        consumer.Subscribe("topic");
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.Commit([new TopicPartitionOffset(Partition0, 5)]);
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 1));
+        consumerGroup.Commits.Clear();
+        consumerGroup.LeaveCallback = () => consumerGroup.Commits.ShouldBe([new TopicPartitionOffset(Partition0, 1)]);
+
+        if (unsubscribe)
+            consumer.Unsubscribe();
+
+        consumer.Close();
+
+        consumerGroup.LeavesCount.ShouldBe(unsubscribe ? 2 : 1);
+        consumerGroup.Commits.ShouldBe([new TopicPartitionOffset(Partition0, 1), new TopicPartitionOffset(Partition0, 2)]);
+    }
+
+    [Theory]
+    [InlineData("close")]
+    [InlineData("unsubscribe")]
+    [InlineData("rebalance")]
+    [InlineData("close with manual assignment")]
+    public void AutoCommit_ShouldInvokeOffsetsCommittedHandlerOnce_WhenPartitionIsReleased(string release)
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, true);
+        List<CommittedOffsets> notifications = [];
+        consumer.OffsetsCommittedHandler = (_, offsets) => notifications.Add(offsets);
+
+        if (release == "close with manual assignment")
+        {
+            consumer.Assign(new TopicPartitionOffset(Partition0, 0));
+        }
+        else
+        {
+            consumer.Subscribe("topic");
+            consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        }
+
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 5));
+
+        if (release == "unsubscribe")
+            consumer.Unsubscribe();
+        else if (release == "rebalance")
+            consumer.OnPartitionsRevoked([Partition0]);
+
+        consumer.Close();
+
+        CommittedOffsets notification = notifications.ShouldHaveSingleItem();
+        notification.Error.IsError.ShouldBeFalse();
+        notification.Offsets.ShouldHaveSingleItem().TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 5));
+    }
+
+    [Fact]
+    public void AutoCommit_ShouldNotCommit_WhenLostPartitionIsReleased()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, true);
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 5));
+
+        consumer.OnAssignmentLost();
+        consumer.EnsurePartitionsAssigned(CancellationToken.None);
+
+        consumerGroup.Commits.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task Close_ShouldWaitForOffsetsCommittedHandlerOfAutoCommitInProgress()
+    {
+        FakeInternalMockedConsumerGroup consumerGroup = new() { Assignment = [Partition0] };
+        using MockedConfluentConsumer consumer = GetConsumer(consumerGroup, true, autoCommitIntervalMs: 10);
+        TaskCompletionSource handlerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseHandler = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.OffsetsCommittedHandler = (_, _) =>
+        {
+            // Only the first one, or the release would wait for its own handler
+            if (handlerStarted.TrySetResult())
+                releaseHandler.Task.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+        };
+        consumer.EnsurePartitionsAssigned(CancellationToken.None).ShouldBeTrue();
+        consumer.StoreOffset(new TopicPartitionOffset(Partition0, 5));
+        await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Task closing = Task.Run(consumer.Close);
+        await Task.Delay(100);
+        closing.IsCompleted.ShouldBeFalse();
+
+        releaseHandler.SetResult();
+        await closing.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     private static void PushMessages(IInMemoryTopicCollection topics, TopicPartition topicPartition, int count)
     {
         IInMemoryTopic topic = topics.Get(topicPartition.Topic, MockBootstrapServers);
@@ -2172,8 +2554,10 @@ public class MockedConfluentConsumerTests
         MockedKafkaOptions? options = null,
         Action<ConsumerConfig>? configure = null)
     {
+        // Without an explicit interval, only the release of the partitions auto-commits, or the outcome would depend on the timing
         options ??= new MockedKafkaOptions
         {
+            OverriddenAutoCommitIntervalMs = autoCommitIntervalMs ?? 3_600_000,
             PartitionsAssignmentDelay = TimeSpan.Zero
         };
 
@@ -2249,6 +2633,10 @@ public class MockedConfluentConsumerTests
 
         public Action? AssignCallback { get; set; }
 
+        public Action? LeaveCallback { get; set; }
+
+        public int LeavesCount { get; private set; }
+
         public Action? GetAssignmentCallback { get; set; }
 
         public Action? RebalancingCallback { get; set; }
@@ -2305,9 +2693,7 @@ public class MockedConfluentConsumerTests
         {
         }
 
-        public void Unsubscribe(IMockedConfluentConsumer consumer)
-        {
-        }
+        public void Unsubscribe(IMockedConfluentConsumer consumer) => Leave();
 
         public void Assign(IMockedConfluentConsumer consumer, IEnumerable<TopicPartition> partitions)
         {
@@ -2317,9 +2703,7 @@ public class MockedConfluentConsumerTests
 
         public void Unassign(IMockedConfluentConsumer consumer) => Assignment = [];
 
-        public void Remove(IMockedConfluentConsumer consumer)
-        {
-        }
+        public void Remove(IMockedConfluentConsumer consumer) => Leave();
 
         public void LoseAssignment(TopicPartition topicPartition)
         {
@@ -2349,5 +2733,13 @@ public class MockedConfluentConsumerTests
             StoredCommittedOffsets.GetValueOrDefault(topicPartition);
 
         public void NotifyAssignmentComplete(MockedConfluentConsumer consumer) => AssignmentCompleteCount++;
+
+        private void Leave()
+        {
+            LeavesCount++;
+
+            if (LeavesCount == 1)
+                LeaveCallback?.Invoke();
+        }
     }
 }

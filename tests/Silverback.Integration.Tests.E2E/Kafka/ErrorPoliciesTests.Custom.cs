@@ -107,6 +107,7 @@ public partial class ErrorPoliciesTests
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
         receivedMessages.ShouldBe(["1", "2"]);
         handledExceptions.Count.ShouldBe(scenario == "not handled" ? 0 : 1);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 1);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(1);
     }
 }

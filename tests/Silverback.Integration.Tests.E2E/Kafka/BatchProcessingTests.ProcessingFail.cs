@@ -202,6 +202,7 @@ public partial class BatchProcessingTests
                     : ["Message 1", "Message 2", "Message 3"]);
             transactionEventsTracker.Events.Take(3).ShouldBe(["Committing", "Aborting", "Aborted"]);
             transactionEventsTracker.Events.Count(transactionEvent => transactionEvent == "Aborted").ShouldBe(1);
+            await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 3);
             DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
             logEventsCollector.ContainsProcessingFatalError().ShouldBeFalse();
         }
@@ -631,6 +632,7 @@ public partial class BatchProcessingTests
         successfulBatches.ShouldHaveSingleItem().ShouldBe(["1", "2"]);
         consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Consuming);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 2);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(2);
     }
 

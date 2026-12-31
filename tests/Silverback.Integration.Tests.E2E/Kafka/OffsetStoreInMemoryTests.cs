@@ -252,30 +252,30 @@ public class OffsetStoreInMemoryTests : KafkaTests
     public async Task OffsetStore_ShouldRetryProcessing_WhenCommitOfPreviousMessageFailed()
     {
         int tryCount = 0;
-        FailingOffsetCommittedCallback callback = new();
+        FirstCommitFailure commitFailure = new();
 
-        await Host.ConfigureServicesAndRunAsync(services => services
-            .AddLogging()
-            .AddSilverback()
-            .WithConnectionToMessageBroker(options => options
-                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1))
-                .AddInMemoryKafkaOffsetStore())
-            .AddKafkaClients(clients => clients
-                .WithBootstrapServers("PLAINTEXT://e2e")
-                .AddConsumer(consumer => consumer
-                    .WithGroupId(DefaultGroupId)
-                    .DisableAutoCommit()
-                    .CommitOffsetEach(1)
-                    .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory())
-                    .Consume(endpoint => endpoint
-                        .ConsumeFrom(DefaultTopicName)
-                        .OnError(policy => policy
-                            .Skip(skipPolicy => skipPolicy.ApplyTo<BrokerClientCallbackInvocationException>())
-                            .ThenRetry(1)))))
-            .AddSingletonBrokerClientCallback(callback)
-            .AddDelegateSubscriber<TestEventOne, KafkaOffsetStoreScope>(HandleMessageAsync));
+        await Host.ConfigureServicesAndRunAsync(services =>
+        {
+            services
+                .AddLogging()
+                .AddSilverback()
+                .WithConnectionToMessageBroker(options => options
+                    .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1))
+                    .AddInMemoryKafkaOffsetStore())
+                .AddKafkaClients(clients => clients
+                    .WithBootstrapServers("PLAINTEXT://e2e")
+                    .AddConsumer(consumer => consumer
+                        .WithGroupId(DefaultGroupId)
+                        .DisableAutoCommit()
+                        .CommitOffsetEach(1)
+                        .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory())
+                        .Consume(endpoint => endpoint
+                            .ConsumeFrom(DefaultTopicName)
+                            .OnError(policy => policy.Retry(1)))))
+                .AddDelegateSubscriber<TestEventOne, KafkaOffsetStoreScope>(HandleMessageAsync);
+            commitFailure.Register(services);
+        });
 
-        // The failed commit of the first message is committed again by the skip policy, not rolled back
         async Task HandleMessageAsync(TestEventOne message, KafkaOffsetStoreScope offsetStoreScope)
         {
             if (Interlocked.Increment(ref tryCount) != 2)
@@ -297,6 +297,8 @@ public class OffsetStoreInMemoryTests : KafkaTests
 
         IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
         await producer.ProduceAsync(new TestEventOne());
+        await AsyncTestingUtil.WaitAsync(() => commitFailure.HasOccurred);
+        commitFailure.HasOccurred.ShouldBeTrue();
         await producer.ProduceAsync(new TestEventOne());
 
         await Helper.WaitUntilAllMessagesAreConsumedAsync();
@@ -309,28 +311,29 @@ public class OffsetStoreInMemoryTests : KafkaTests
     public async Task OffsetStore_ShouldRetryProcessing_WhenSeekingBackAfterFailedCommit()
     {
         int tryCount = 0;
-        FailingOffsetCommittedCallback callback = new();
+        FirstCommitFailure commitFailure = new();
 
-        await Host.ConfigureServicesAndRunAsync(services => services
-            .AddLogging()
-            .AddSilverback()
-            .WithConnectionToMessageBroker(options => options
-                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1))
-                .AddInMemoryKafkaOffsetStore())
-            .AddKafkaClients(clients => clients
-                .WithBootstrapServers("PLAINTEXT://e2e")
-                .AddConsumer(consumer => consumer
-                    .WithGroupId(DefaultGroupId)
-                    .DisableAutoCommit()
-                    .CommitOffsetEach(1)
-                    .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory())
-                    .Consume(endpoint => endpoint
-                        .ConsumeFrom(DefaultTopicName)
-                        .OnError(policy => policy
-                            .Skip(skipPolicy => skipPolicy.ApplyTo<BrokerClientCallbackInvocationException>())
-                            .ThenRetry(1)))))
-            .AddSingletonBrokerClientCallback(callback)
-            .AddDelegateSubscriber<TestEventOne>(HandleMessage));
+        await Host.ConfigureServicesAndRunAsync(services =>
+        {
+            services
+                .AddLogging()
+                .AddSilverback()
+                .WithConnectionToMessageBroker(options => options
+                    .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1))
+                    .AddInMemoryKafkaOffsetStore())
+                .AddKafkaClients(clients => clients
+                    .WithBootstrapServers("PLAINTEXT://e2e")
+                    .AddConsumer(consumer => consumer
+                        .WithGroupId(DefaultGroupId)
+                        .DisableAutoCommit()
+                        .CommitOffsetEach(1)
+                        .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory())
+                        .Consume(endpoint => endpoint
+                            .ConsumeFrom(DefaultTopicName)
+                            .OnError(policy => policy.Retry(1)))))
+                .AddDelegateSubscriber<TestEventOne>(HandleMessage);
+            commitFailure.Register(services);
+        });
 
         // The first attempt after seeking back fails
         void HandleMessage(TestEventOne message)
@@ -343,6 +346,8 @@ public class OffsetStoreInMemoryTests : KafkaTests
         IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
         await producer.ProduceAsync(new TestEventOne());
         await Helper.WaitUntilAllMessagesAreConsumedAsync();
+        await AsyncTestingUtil.WaitAsync(() => commitFailure.HasOccurred);
+        commitFailure.HasOccurred.ShouldBeTrue();
 
         consumer.Seek(new TopicPartitionOffset(DefaultTopicName, 0, 0));
         await AsyncTestingUtil.WaitAsync(() => tryCount >= 3, TimeSpan.FromSeconds(2));
@@ -355,26 +360,29 @@ public class OffsetStoreInMemoryTests : KafkaTests
     {
         int received = 0;
         int disconnections = 0;
-        FailingOffsetCommittedCallback callback = new();
+        FirstCommitFailure commitFailure = new();
 
-        await Host.ConfigureServicesAndRunAsync(services => services
-            .AddLogging()
-            .AddSilverback()
-            .WithConnectionToMessageBroker(options => options
-                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1))
-                .AddInMemoryKafkaOffsetStore())
-            .AddKafkaClients(clients => clients
-                .WithBootstrapServers("PLAINTEXT://e2e")
-                .AddConsumer(consumer => consumer
-                    .WithGroupId(DefaultGroupId)
-                    .DisableAutoCommit()
-                    .CommitOffsetEach(1)
-                    .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory())
-                    .Consume(endpoint => endpoint
-                        .ConsumeFrom(DefaultTopicName)
-                        .OnError(policy => policy.Retry(1)))))
-            .AddSingletonBrokerClientCallback(callback)
-            .AddDelegateSubscriber<TestEventOne>(_ => Interlocked.Increment(ref received)));
+        await Host.ConfigureServicesAndRunAsync(services =>
+        {
+            services
+                .AddLogging()
+                .AddSilverback()
+                .WithConnectionToMessageBroker(options => options
+                    .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1))
+                    .AddInMemoryKafkaOffsetStore())
+                .AddKafkaClients(clients => clients
+                    .WithBootstrapServers("PLAINTEXT://e2e")
+                    .AddConsumer(consumer => consumer
+                        .WithGroupId(DefaultGroupId)
+                        .DisableAutoCommit()
+                        .CommitOffsetEach(1)
+                        .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory())
+                        .Consume(endpoint => endpoint
+                            .ConsumeFrom(DefaultTopicName)
+                            .OnError(policy => policy.Retry(1)))))
+                .AddDelegateSubscriber<TestEventOne>(_ => Interlocked.Increment(ref received));
+            commitFailure.Register(services);
+        });
 
         KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().First();
         consumer.Client.Disconnecting.AddHandler(_ =>
@@ -385,6 +393,8 @@ public class OffsetStoreInMemoryTests : KafkaTests
 
         IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
         await producer.ProduceAsync(new TestEventOne());
+        await AsyncTestingUtil.WaitAsync(() => commitFailure.HasOccurred);
+        commitFailure.HasOccurred.ShouldBeTrue();
         await producer.ProduceAsync(new TestEventOne());
 
         await Helper.WaitUntilAllMessagesAreConsumedAsync();
@@ -1369,6 +1379,7 @@ public class OffsetStoreInMemoryTests : KafkaTests
         // that failed
         batches.ShouldBe([["1"]]);
         GetStoredOffsets(consumer).ShouldHaveSingleItem().Offset.Value.ShouldBe(0);
+        await AsyncTestingUtil.WaitAsync(() => GetCommittedOffset() == 1);
         GetCommittedOffset().ShouldBe(1);
     }
 
@@ -1854,15 +1865,20 @@ public class OffsetStoreInMemoryTests : KafkaTests
         }
     }
 
-    private sealed class FailingOffsetCommittedCallback : IKafkaOffsetCommittedCallback
+    private sealed class FirstCommitFailure : NativeCommitInterceptor
     {
-        private int _commitCount;
+        private int _commitsCount;
 
-        public void OnOffsetsCommitted(CommittedOffsets offsets, IKafkaConsumer consumer)
+        public FirstCommitFailure()
         {
-            if (Interlocked.Increment(ref _commitCount) == 1)
-                throw new InvalidOperationException("Commit failed.");
+            OnCommit = () =>
+            {
+                if (Interlocked.Increment(ref _commitsCount) == 1)
+                    throw new KafkaException(ErrorCode.RequestTimedOut);
+            };
         }
+
+        public bool HasOccurred => _commitsCount > 0;
     }
 
     private sealed class RevokedPartitionsCallback : IKafkaPartitionsRevokedCallback

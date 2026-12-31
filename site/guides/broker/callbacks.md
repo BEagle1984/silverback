@@ -64,7 +64,8 @@ Available callbacks for Kafka consumers:
 - <xref:Silverback.Messaging.Broker.Callbacks.IKafkaPartitionsRevokedCallback>\
   Triggered when partition assignments are revoked, once the subscribers processing their messages returned. It's also triggered when they are lost (e.g. after a session timeout), but without waiting for the subscribers: don't release resources that they may still be using.
 - <xref:Silverback.Messaging.Broker.Callbacks.IKafkaOffsetCommittedCallback>\
-  Triggered when the consumer commits offsets.
+  Triggered in the background when the consumer committed offsets, or failed to. It isn't invoked for each message: the commits requested during another one are merged, and so are the results reported before a call begins, e.g. while the previous one is running. It isn't part of the processing: a stop of the consumer that it requests waits for the messages in progress. Don't wait in it for the client to connect, disconnect or reconnect, nor for the consumer to start, which can block forever. An exception is logged and has no other effect, except that the callbacks registered after it aren't invoked for the same commit.\
+  When the application stops, the producers are disconnected at the same time as the consumers: a message produced by the callback can fail then, and it's lost, since the offset is already committed and the callback isn't invoked again for it.
 - <xref:Silverback.Messaging.Broker.Callbacks.IKafkaConsumerErrorCallback>\
   Triggered when an error occurs.
 - <xref:Silverback.Messaging.Broker.Callbacks.IKafkaConsumerStatisticsCallback>\

@@ -354,6 +354,8 @@ If committing the consumed message fails (e.g., a handler of the <xref:Silverbac
 
 If the commit failed after the consumer was committed (e.g., a handler of the <xref:Silverback.Messaging.Consuming.Transaction.IConsumerTransactionManager.Committed> event throws), the message was already processed and committed and can't be rolled back anymore. Since `Retry`, `Skip` and `MoveTo` all require rolling back the message, the error policies aren't applied and the consumer is stopped, whatever policy is configured: the error is logged, the <xref:Silverback.Messaging.Consuming.ErrorHandling.IStopConsumerErrorPolicyCallback> callbacks are invoked and the client is disconnected, as when `Stop` applies. The callbacks of the other policies aren't invoked, and the committed message isn't processed again when the consumer is restarted.
 
+With Kafka, the offsets are sent to the broker in the background, after the message is committed. If that fails, or an <xref:Silverback.Messaging.Broker.Callbacks.IKafkaOffsetCommittedCallback> throws, the error policies aren't applied and the error is logged. The offsets that couldn't be committed are part of the next commit, and the messages can be consumed again if the application crashes before it.
+
 ## Batches, Chunking and Sequences
 
 When the consumed messages are part of a sequence (a batch, a chunked message, etc.), the error policy is applied to the whole sequence:

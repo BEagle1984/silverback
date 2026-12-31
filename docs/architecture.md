@@ -50,6 +50,10 @@ through a lowest common denominator. Kafka and MQTT, which differ a lot, are the
   `ResolvedPrefixTracker` of the partition. The resolved prefix is the only source of the offsets that are committed, stored client-side or
   sent to a transaction, and of the position that a partition restarts from, unless it was sought (`PartitionPositions` holds both). A
   tracker is replaced and never reset when the partition is assigned, sought or restarted, so a late outcome can't move the new position.
+  The offsets are sent to the broker by the `OffsetsCommitter` of the consumer, in the background except for the final commit of a
+  revocation or a disconnection. Since the parameterless commit of librdkafka never lowers a committed offset, every commit specifies the
+  offsets that aren't committed yet. With the auto-commit enabled, all the commits are left to librdkafka. The commit lock is taken before
+  the assignment lock, which isn't held while waiting for the broker.
   Consumer and producer settings are fluent builders, such as `KafkaConsumerConfigurationBuilder`, that produce immutable configuration
   records validated on build.
 - **Silverback.Integration.MQTT** follows the same structure, with MQTTnet behind `IMqttNetClientFactory`/`IMqttClientWrapper`. The

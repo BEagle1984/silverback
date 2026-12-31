@@ -59,10 +59,13 @@ public sealed class KafkaTestHarness : BrokerTestHarness
     }
 
     // Creates the topics with a single partition and waits until every broker knows them
-    public async Task CreateTopicsAsync(params string[] topics)
+    public Task CreateTopicsAsync(params string[] topics) => CreateTopicsAsync(1, topics);
+
+    public async Task CreateTopicsAsync(int partitions, params string[] topics)
     {
-        await Admin.CreateTopicsAsync(topics.Select(topic => new TopicSpecification { Name = topic, NumPartitions = 1, ReplicationFactor = 1 }));
-        await KafkaFixture.WaitUntilTopicsArePropagatedAsync(topics, partitions: 1);
+        await Admin.CreateTopicsAsync(
+            topics.Select(topic => new TopicSpecification { Name = topic, NumPartitions = partitions, ReplicationFactor = 1 }));
+        await KafkaFixture.WaitUntilTopicsArePropagatedAsync(topics, partitions: partitions);
     }
 
     public Task<DeliveryResult<Null, byte[]>> ProduceJsonAsync<TMessage>(string topic, TMessage message) =>

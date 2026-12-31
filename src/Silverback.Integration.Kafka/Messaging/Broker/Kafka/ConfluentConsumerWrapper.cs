@@ -22,8 +22,6 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
 
     private static readonly TimeSpan LeaveGroupPollTimeout = TimeSpan.FromMilliseconds(100);
 
-    private readonly IBrokerClientCallbacksInvoker _brokerClientCallbacksInvoker;
-
     private readonly IKafkaOffsetStoreFactory _offsetStoreFactory;
 
     private readonly IServiceProvider _serviceProvider;
@@ -42,6 +40,11 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
 
     private int _disconnectingThreadId;
 
+    // The native calls in progress that wait for the broker, and the signal set by the last of them for the disconnect
+    private int _blockingCallsCount;
+
+    private TaskCompletionSource? _blockingCallsCompletion;
+
     private IAdminClient? _adminClient;
 
     public ConfluentConsumerWrapper(
@@ -57,14 +60,14 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
         : base(name, timeProvider, logger)
     {
         Configuration = Check.NotNull(configuration);
-        _brokerClientCallbacksInvoker = Check.NotNull(brokerClientCallbacksInvoker);
+        Check.NotNull(brokerClientCallbacksInvoker);
         _offsetStoreFactory = Check.NotNull(offsetStoreFactory);
         _serviceProvider = Check.NotNull(serviceProvider);
         _logger = Check.NotNull(logger);
 
         _consumerBuilder = Check.NotNull(consumerBuilder)
             .SetConfig(configuration.ToConfluentConfig())
-            .SetEventsHandlers(this, _brokerClientCallbacksInvoker, _logger);
+            .SetEventsHandlers(this, brokerClientCallbacksInvoker, _logger);
         _adminClientFactory = Check.NotNull(adminClientFactory);
     }
 
@@ -126,51 +129,25 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
         }
     }
 
-    public void Commit()
+    public CommittedOffsets Commit() => CommitCore(confluentConsumer => confluentConsumer.Commit());
+
+    public CommittedOffsets Commit(IReadOnlyCollection<TopicPartitionOffset> offsets)
     {
-        if (Status is not ClientStatus.Initialized and not ClientStatus.Disconnecting)
-            throw new InvalidOperationException(NotConnectedMessage);
+        // Copied for the same reason as in OffsetsForTimes, and to report exactly what was committed
+        TopicPartitionOffset[] offsetsToCommit = [.. offsets];
 
-        try
+        return CommitCore(confluentConsumer =>
         {
-            List<TopicPartitionOffset> offsets;
+            // Unlike for a parameterless commit, librdkafka doesn't check whether the assignment was lost. If the member id was cleared with
+            // it, the broker can fence a static member (group.instance.id) that commits, which is a fatal error. Otherwise it only refuses
+            // the commit.
+            if (!Configuration.IsStaticAssignment && string.IsNullOrEmpty(confluentConsumer.MemberId))
+                throw new KafkaException(ErrorCode.Local_AssignmentLost);
 
-            // The commit blocks until the broker responds: holding the lock only delays a concurrent disconnect or native call
-            lock (_confluentConsumerLock)
-            {
-                IConsumer<byte[]?, byte[]?> confluentConsumer = GetConfluentConsumer();
+            confluentConsumer.Commit(offsetsToCommit);
 
-                if (!Configuration.CommitOffsets)
-                    return;
-
-                offsets = confluentConsumer.Commit();
-            }
-
-            CommittedOffsets committedOffsets = new(
-                [.. offsets.Select(offset => new TopicPartitionOffsetError(offset, new Error(ErrorCode.NoError)))],
-                new Error(ErrorCode.NoError));
-
-            _brokerClientCallbacksInvoker.Invoke<IKafkaOffsetCommittedCallback>(callback =>
-                callback.OnOffsetsCommitted(committedOffsets, Consumer));
-        }
-        catch (TopicPartitionOffsetException ex)
-        {
-            foreach (TopicPartitionOffsetError result in ex.Results.Where(result => result.Error.IsError))
-            {
-                _logger.LogOffsetCommitError(result, Consumer);
-            }
-
-            _brokerClientCallbacksInvoker.Invoke<IKafkaOffsetCommittedCallback>(callback =>
-                callback.OnOffsetsCommitted(new CommittedOffsets(ex.Results, ex.Error), Consumer));
-        }
-        catch (KafkaException ex)
-        {
-            if (ex.Error.Code != ErrorCode.Local_NoOffset)
-                _logger.LogConsumerCommitError(Consumer, [], ex);
-
-            _brokerClientCallbacksInvoker.Invoke<IKafkaOffsetCommittedCallback>(callback =>
-                callback.OnOffsetsCommitted(new CommittedOffsets(null, ex.Error), Consumer));
-        }
+            return offsetsToCommit;
+        });
     }
 
     public void Seek(TopicPartitionOffset topicPartitionOffset)
@@ -211,11 +188,10 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
         if (Status != ClientStatus.Initialized)
             throw new InvalidOperationException(NotConnectedMessage);
 
-        // The lookup blocks until the broker responds or times out: holding the lock only delays a concurrent disconnect or native call
-        lock (_confluentConsumerLock)
-        {
-            return GetConfluentConsumer().OffsetsForTimes(timestampsToSearch, timeout);
-        }
+        // Copied before the call, because the enumeration can run user code and a disconnection waits for the call to complete
+        TopicPartitionTimestamp[] timestamps = [.. timestampsToSearch];
+
+        return InvokeBlocking(confluentConsumer => confluentConsumer.OffsetsForTimes(timestamps, timeout));
     }
 
     public Offset GetPosition(TopicPartition topicPartition)
@@ -245,10 +221,16 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
         {
             // The failed connection isn't disconnected, so the native consumer is released here. It doesn't need to be closed, since it
             // hasn't polled yet: it hasn't joined the group nor consumed anything.
+            Task blockingCallsCompletion;
+
             lock (_confluentConsumerLock)
             {
                 _confluentConsumer = null;
+                blockingCallsCompletion = GetBlockingCallsCompletionAsync();
             }
+
+            // E.g. a lookup that found the client connected, before it was disconnected and connected again
+            await blockingCallsCompletion.ConfigureAwait(false);
 
             confluentConsumer.Dispose();
 
@@ -256,53 +238,65 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
         }
     }
 
-    protected override ValueTask DisconnectCoreAsync()
+    protected override async ValueTask DisconnectCoreAsync()
     {
-        IConsumer<byte[]?, byte[]?> confluentConsumer;
-
-        // Close also releases the native handle, but neither it nor leaving the group can hold the lock: they run the revocation
-        // callbacks, which wait for the processing, which may commit from other threads. Instead, from here on only this thread may use
-        // the native consumer: the pending native calls complete first and the calls from the other threads fail without reaching it.
-        lock (_confluentConsumerLock)
-        {
-            if (_confluentConsumer == null)
-                return default;
-
-            confluentConsumer = _confluentConsumer;
-            _disconnectingThreadId = Environment.CurrentManagedThreadId;
-        }
+        // While the other threads can still use the native consumer, since a commit might be in progress. Nothing is processed anymore,
+        // unless the consumer was disposed before its client.
+        Consumer.CommitStoredOffsets();
 
         try
         {
-            if (!Configuration.EnableAutoCommit)
-                Commit();
+            Release();
         }
         finally
         {
-            try
-            {
-                if (!Configuration.IsStaticAssignment)
-                    PrepareClose(confluentConsumer);
+            // Including the ones of the commits made while closing
+            await Consumer.WaitForCommitNotificationsAsync().ConfigureAwait(false);
+        }
+    }
 
-                confluentConsumer.Close();
-            }
-            finally
-            {
-                lock (_confluentConsumerLock)
-                {
-                    _confluentConsumer = null;
-                    _disconnectingThreadId = 0;
-                }
+    private void Release()
+    {
+        IConsumer<byte[]?, byte[]?> confluentConsumer;
+        Task blockingCallsCompletion;
 
-                // The assignment ends with the native consumer: a static one isn't revoked, and Close might have failed
-                Consumer.ResetAssignment([]);
+        // Close also releases the native handle, but neither it nor leaving the group can hold the lock: they run the revocation
+        // callbacks, which wait for the processing, which may commit from other threads. Instead, from here on only this thread may use
+        // the native consumer: the native calls in progress complete first and the calls from the other threads fail without reaching it.
+        lock (_confluentConsumerLock)
+        {
+            if (_confluentConsumer == null)
+                return;
 
-                // No other thread can reach the native consumer anymore (it's a no-op unless Close failed)
-                confluentConsumer.Dispose();
-            }
+            confluentConsumer = _confluentConsumer;
+            _disconnectingThreadId = Environment.CurrentManagedThreadId;
+            blockingCallsCompletion = GetBlockingCallsCompletionAsync();
         }
 
-        return default;
+        // Without awaiting, since the disconnecting thread is the only one that can use the native consumer from here on
+        blockingCallsCompletion.SafeWait();
+
+        try
+        {
+            if (!Configuration.IsStaticAssignment)
+                PrepareClose(confluentConsumer);
+
+            confluentConsumer.Close();
+        }
+        finally
+        {
+            lock (_confluentConsumerLock)
+            {
+                _confluentConsumer = null;
+                _disconnectingThreadId = 0;
+            }
+
+            // The assignment ends with the native consumer: a static one isn't revoked, and Close might have failed
+            Consumer.ResetAssignment([]);
+
+            // No other thread can reach the native consumer anymore (it's a no-op unless Close failed)
+            confluentConsumer.Dispose();
+        }
     }
 
     // Close runs the pending rebalance callbacks while the consumer is terminating, when librdkafka can hang on an assignment and
@@ -470,6 +464,67 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
         ];
 
         return await partitionOffsetsProvider.Invoke(availablePartitions).ConfigureAwait(false);
+    }
+
+    private CommittedOffsets CommitCore(Func<IConsumer<byte[]?, byte[]?>, IEnumerable<TopicPartitionOffset>> commitFunction)
+    {
+        if (Status is not ClientStatus.Initialized and not ClientStatus.Disconnecting)
+            throw new InvalidOperationException(NotConnectedMessage);
+
+        try
+        {
+            IEnumerable<TopicPartitionOffset> offsets = InvokeBlocking(confluentConsumer =>
+                Configuration.CommitOffsets ? commitFunction.Invoke(confluentConsumer) : []);
+
+            return new CommittedOffsets(
+                [.. offsets.Select(offset => new TopicPartitionOffsetError(offset, new Error(ErrorCode.NoError)))],
+                new Error(ErrorCode.NoError));
+        }
+        catch (TopicPartitionOffsetException ex)
+        {
+            return new CommittedOffsets(ex.Results, ex.Error);
+        }
+        catch (KafkaException ex)
+        {
+            return new CommittedOffsets(null, ex.Error);
+        }
+    }
+
+    // The call waits for the broker without holding the lock, which would delay every other native call. The disconnect waits for it, since
+    // the native consumer can't be released in the meantime.
+    private T InvokeBlocking<T>(Func<IConsumer<byte[]?, byte[]?>, T> function)
+    {
+        IConsumer<byte[]?, byte[]?> confluentConsumer;
+
+        lock (_confluentConsumerLock)
+        {
+            confluentConsumer = GetConfluentConsumer();
+            _blockingCallsCount++;
+        }
+
+        try
+        {
+            return function.Invoke(confluentConsumer);
+        }
+        finally
+        {
+            lock (_confluentConsumerLock)
+            {
+                if (--_blockingCallsCount == 0)
+                    _blockingCallsCompletion?.TrySetResult();
+            }
+        }
+    }
+
+    // Must be called while holding the lock, in the same section that prevents further calls
+    private Task GetBlockingCallsCompletionAsync()
+    {
+        if (_blockingCallsCount == 0)
+            return Task.CompletedTask;
+
+        _blockingCallsCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        return _blockingCallsCompletion.Task;
     }
 
     // Must be called while holding the lock. While disconnecting, only the disconnecting thread can use the native consumer.

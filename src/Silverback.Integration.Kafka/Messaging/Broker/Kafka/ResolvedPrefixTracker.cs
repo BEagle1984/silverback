@@ -159,7 +159,7 @@ internal sealed class ResolvedPrefixTracker
     }
 
     /// <summary>
-    ///     Prevents the prefix from passing a record that is consumed again, even if it's resolved because only its commit failed.
+    ///     Prevents the prefix from passing a record that is consumed again, even if it's resolved.
     /// </summary>
     /// <param name="offset">
     ///     The offset of the record. A special offset is ignored.

@@ -31,17 +31,6 @@ internal class StoredOffsetsLoader
         _serviceProvider = Check.NotNull(serviceProvider);
     }
 
-    public bool IsLoaded => _storedOffsets != null;
-
-    public void LoadStoredOffsets()
-    {
-        if (_configuration.ClientSideOffsetStore == null)
-            return;
-
-        _storedOffsets ??= _offsetStoreFactory.GetStore(_configuration.ClientSideOffsetStore, _serviceProvider)
-            .GetStoredOffsets(_configuration.GroupId ?? throw new InvalidOperationException("GroupId not set."));
-    }
-
     public IReadOnlyCollection<TopicPartitionOffset> ApplyStoredOffsets(IReadOnlyCollection<TopicPartitionOffset> topicPartitionOffsets) =>
         _configuration.ClientSideOffsetStore == null
             ? topicPartitionOffsets
@@ -52,9 +41,10 @@ internal class StoredOffsetsLoader
         if (_configuration.ClientSideOffsetStore == null)
             return topicPartitionOffset;
 
-        LoadStoredOffsets();
+        _storedOffsets ??= _offsetStoreFactory.GetStore(_configuration.ClientSideOffsetStore, _serviceProvider)
+            .GetStoredOffsets(_configuration.GroupId ?? throw new InvalidOperationException("GroupId not set."));
 
-        KafkaOffset? storedOffset = _storedOffsets!.FirstOrDefault(offset => offset.TopicPartition == topicPartitionOffset.TopicPartition);
+        KafkaOffset? storedOffset = _storedOffsets.FirstOrDefault(offset => offset.TopicPartition == topicPartitionOffset.TopicPartition);
 
         if (storedOffset != null && storedOffset.Offset >= topicPartitionOffset.Offset)
             return new TopicPartitionOffset(storedOffset.TopicPartition, storedOffset.Offset + 1); // Kafka works with the next offset (+1)

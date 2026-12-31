@@ -121,6 +121,7 @@ public partial class ChunkingTests
 
         // All the chunks are consumed twice, except the last one, which is produced after the rollback
         consumer.StatusInfo.ConsumedMessagesCount.ShouldBe(11);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 6);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(6);
     }
 
@@ -205,6 +206,7 @@ public partial class ChunkingTests
         skipsCount.ShouldBe(1);
         successfulBatches.ShouldHaveSingleItem().ShouldBe(["1", "2"]);
         Helper.GetConsumerForEndpoint(DefaultTopicName).StatusInfo.History.ShouldNotContain(change => change.Status == ConsumerStatus.Stopped);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 5);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(5);
     }
 

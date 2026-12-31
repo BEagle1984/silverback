@@ -425,6 +425,10 @@ public partial class ConsumerEndpointTests : KafkaTests
         await producer.ProduceAsync(new TestEventOne { ContentEventOne = "1" });
         await producer.ProduceAsync(new TestEventOne { ContentEventOne = "0" });
         await producer.ProduceAsync(new TestEventOne { ContentEventOne = "1" });
+
+        // The commits requested before the callback is invoked would be merged
+        await AsyncTestingUtil.WaitAsync(() => offsetCommittedCallback.CallsCount >= 1);
+
         await producer.ProduceAsync(new TestEventOne { ContentEventOne = "0" });
         await producer.ProduceAsync(new TestEventOne { ContentEventOne = "0" });
 
@@ -475,9 +479,9 @@ public partial class ConsumerEndpointTests : KafkaTests
 
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
 
-        // Committed before leaving the group and again by the revocation, which has nothing left to commit
+        // Committed before leaving the group, so the revocation has nothing left to commit
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
-        offsetCommittedCallback.CallsCount.ShouldBe(2);
+        offsetCommittedCallback.CallsCount.ShouldBe(1);
     }
 
     [Fact]

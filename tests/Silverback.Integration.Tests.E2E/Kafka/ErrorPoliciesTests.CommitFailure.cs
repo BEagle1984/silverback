@@ -251,6 +251,7 @@ public partial class ErrorPoliciesTests
             await producer.RawProduceAsync("Message 2"u8.ToArray(), HeadersHelper.GetHeaders("1"));
 
         await committed.Task.WaitAsync(timeout);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) > 0);
         long committedOffsetsCount = DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName);
 
         await Task.Run(DefaultConsumerGroup.Rebalance).WaitAsync(timeout);
@@ -344,6 +345,7 @@ public partial class ErrorPoliciesTests
                     : ["Message 1", "Message 2", "Message 3"]);
             transactionEventsTracker.Events.Take(3).ShouldBe(["Committing", "Aborting", "Aborted"]);
             transactionEventsTracker.Events.Count(transactionEvent => transactionEvent == "Aborted").ShouldBe(1);
+            await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 3);
             DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
             logEventsCollector.ContainsProcessingFatalError().ShouldBeFalse();
         }

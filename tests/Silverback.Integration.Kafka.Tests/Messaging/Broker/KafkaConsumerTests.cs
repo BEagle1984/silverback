@@ -1129,6 +1129,7 @@ public partial class KafkaConsumerTests
         await active.ReaderStopped.Task.WaitAsync(Timeout);
         active.Release.TrySetResult(true);
         await stop.WaitAsync(Timeout);
+        await harness.WaitForCommitAsync(0, 1);
 
         harness.CommittedOffset(0).ShouldBe(1);
 
@@ -1603,44 +1604,6 @@ public partial class KafkaConsumerTests
 
         harness.Completed.Select(item => item.Offset).ShouldBe([20L]);
         harness.Errors.ShouldBeEmpty();
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Restart_ShouldSeekToRecord_WhenStoringItsOffsetFailed(bool independent)
-    {
-        await using PollHarness harness = new(independent);
-        await harness.StartAsync(0);
-
-        ProcessingGate active = harness.Block(0, 0);
-        active.SkipCommit = true;
-        await harness.DeliverAsync((0, 0));
-        await active.Started.Task.WaitAsync(Timeout);
-
-        IBrokerMessageIdentifier offset = active.Context!.Envelope.BrokerMessageIdentifier;
-        harness.BeforeStore = _ => throw new KafkaException(ErrorCode.Local_State);
-        active.Context.ReportOutcome(DeliveryOutcome.Committed);
-
-        await Should.ThrowAsync<KafkaException>(() => harness.Consumer.CommitAsync(offset).AsTask());
-
-        // Rolled back by its error policies
-        await harness.Consumer.RollbackAsync(offset);
-        harness.BeforeStore = null;
-        active.Release.TrySetResult(true);
-
-        // The record whose offset couldn't be stored isn't committed and must be consumed again
-        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
-        await harness.StartAgainAsync();
-
-        harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0)]);
-
-        await harness.DeliverAsync((0, 0));
-        await harness.WaitForCommitAsync(0, 1);
-
-        harness.Completed.Select(item => item.Offset).ShouldBe([0L]);
-        harness.UnsafeCommits.ShouldBeEmpty();
-        harness.Errors.ShouldHaveSingleItem().ShouldStartWith("HarnessConsumer commit failed");
     }
 
     [Fact]
@@ -2295,19 +2258,10 @@ public partial class KafkaConsumerTests
                 }
             });
 
-            Client.When(client => client.Commit()).Do(_ =>
-            {
-                foreach ((int partition, long offset) in _stored)
-                {
-                    for (long earlier = 0; earlier < offset; earlier++)
-                    {
-                        if (!_completed.ContainsKey((partition, earlier)))
-                            UnsafeCommits.Enqueue(new TopicPartitionOffset("topic", partition, offset));
-                    }
-
-                    _committed[partition] = offset;
-                }
-            });
+            Client.Commit().Returns(_ =>
+                Commit([.. _stored.Select(stored => new TopicPartitionOffset("topic", stored.Key, stored.Value))]));
+            Client.Commit(Arg.Any<IReadOnlyCollection<TopicPartitionOffset>>())
+                .Returns(call => Commit(call.Arg<IReadOnlyCollection<TopicPartitionOffset>>()));
 
             Client.When(client => client.Seek(Arg.Any<TopicPartitionOffset>())).Do(call =>
             {
@@ -2494,6 +2448,10 @@ public partial class KafkaConsumerTests
         // The blocking stop waits for the processing of the ended channels, but not for their restart, which unregisters them
         public Task WaitUntilChannelsUnregisteredAsync() => WaitUntilAsync(() => Channels.GetRegisteredChannels().Count == 0);
 
+        // Unless the test holds the restarts back
+        public Task WaitForPendingRestartsAsync() =>
+            BeforeRestart == null ? LifecycleHarness.WaitForPendingRestartsAsync(Channels) : Task.CompletedTask;
+
         // Every ended channel is replaced, either by its restart or by the new consume loop, and the seeks are followed by another poll
         public async Task WaitUntilRestartedAsync()
         {
@@ -2517,6 +2475,8 @@ public partial class KafkaConsumerTests
 
         public async ValueTask RaiseClientInitializedAsync()
         {
+            await WaitForPendingRestartsAsync();
+
             BrokerClient client = Substitute.For<BrokerClient>("client", TimeProvider.System, Substitute.For<ISilverbackLogger>());
             await Client.Initializing.InvokeAsync(client);
             await Client.Initialized.InvokeAsync(client);
@@ -2524,6 +2484,7 @@ public partial class KafkaConsumerTests
 
         public async Task StartAsync(params int[] partitions)
         {
+            await WaitForPendingRestartsAsync();
             await Consumer.StartAsync();
             await PollAsync(() =>
             {
@@ -2734,6 +2695,22 @@ public partial class KafkaConsumerTests
                 Errors.Enqueue(formatter(state, exception));
 
             OnLog?.Invoke(text);
+        }
+
+        private CommittedOffsets Commit(IReadOnlyCollection<TopicPartitionOffset> offsets)
+        {
+            foreach (TopicPartitionOffset offset in offsets)
+            {
+                for (long earlier = 0; earlier < offset.Offset.Value; earlier++)
+                {
+                    if (!_completed.ContainsKey((offset.Partition.Value, earlier)))
+                        UnsafeCommits.Enqueue(offset);
+                }
+
+                _committed[offset.Partition.Value] = offset.Offset.Value;
+            }
+
+            return new CommittedOffsets([], new Error(ErrorCode.NoError));
         }
 
         // Stops the consumer, like the disconnecting client does

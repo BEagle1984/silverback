@@ -74,10 +74,13 @@ public interface IKafkaConsumer : IConsumer
     ///     </para>
     ///     <para>
     ///         If the consumer is stopped, the new position is used by the next start. If the client reconnects or the partition is reassigned
-    ///         instead, the partition is consumed from the committed offset or, with a static assignment, from the configured one. After
-    ///         seeking back, the broker keeps the previous committed offset until the messages up to it are processed again. With a client
-    ///         side offset store, the partition is consumed from after the last stored offset instead, once a message was processed after the
-    ///         seek, but never from before the configured offset.
+    ///         instead, the partition is consumed from the committed offset or, with a static assignment, from the configured one. A seek
+    ///         alone doesn't change the committed offset. After seeking back, it's lowered by the first commit that includes a message of the
+    ///         partition processed since then. With the auto-commit, that's only when the client disconnects or the partition is revoked: if
+    ///         the application crashes, or the partition is lost, before the messages up to the previous committed offset are processed
+    ///         again, the rest of them is skipped. With <see cref="KafkaConsumerConfiguration.CommitOffsetEach" />, the next commit already
+    ///         lowers it: the lower the value, the shorter that time. With a client side offset store, the partition is consumed from after
+    ///         the last stored offset instead, once a message was processed after the seek, but never from before the configured offset.
     ///     </para>
     ///     <para>
     ///         If the partitions are processed together (see <see cref="KafkaConsumerConfiguration.ProcessPartitionsIndependently" />), the

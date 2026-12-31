@@ -31,7 +31,7 @@ public class StoredOffsetLoaderTests
     }
 
     [Fact]
-    public void LoadStoredOffsets_ShouldNotReadStoreAgain_WhenApplyingOffsets()
+    public void ApplyStoredOffset_ShouldReadStoreOnlyOnce()
     {
         IKafkaOffsetStore store = Substitute.For<IKafkaOffsetStore>();
         store.GetStoredOffsets("test-group").Returns([new KafkaOffset("test-topic", 42, 5)]);
@@ -39,26 +39,15 @@ public class StoredOffsetLoaderTests
         storeFactory.AddFactory<InMemoryKafkaOffsetStoreSettings>((_, _) => store);
 
         StoredOffsetsLoader loader = new(storeFactory, _consumerConfiguration, _serviceProvider);
-        loader.LoadStoredOffsets();
 
-        TopicPartitionOffset result = loader.ApplyStoredOffset(new TopicPartitionOffset("test-topic", 42, 3));
+        loader.ApplyStoredOffset(new TopicPartitionOffset("test-topic", 42, 3)).Offset.Value.ShouldBe(6);
+        loader.ApplyStoredOffset(new TopicPartitionOffset("test-topic", 13, 3)).Offset.Value.ShouldBe(3);
 
-        result.Offset.Value.ShouldBe(6);
         store.Received(1).GetStoredOffsets("test-group");
     }
 
     [Fact]
-    public void LoadStoredOffsets_ShouldDoNothing_WhenOffsetStoreIsNotConfigured()
-    {
-        StoredOffsetsLoader loader = new(_storeFactory, new KafkaConsumerConfiguration { GroupId = "test-group" }, _serviceProvider);
-
-        loader.LoadStoredOffsets();
-
-        loader.ApplyStoredOffset(new TopicPartitionOffset("test-topic", 42, 3)).Offset.Value.ShouldBe(3);
-    }
-
-    [Fact]
-    public void LoadStoredOffsets_ShouldThrow_WhenGroupIdIsNotSet()
+    public void ApplyStoredOffset_ShouldThrow_WhenGroupIdIsNotSet()
     {
         IKafkaOffsetStore store = Substitute.For<IKafkaOffsetStore>();
         KafkaOffsetStoreFactory storeFactory = new();
@@ -68,7 +57,7 @@ public class StoredOffsetLoaderTests
             new KafkaConsumerConfiguration { ClientSideOffsetStore = new InMemoryKafkaOffsetStoreSettings() },
             _serviceProvider);
 
-        Action act = loader.LoadStoredOffsets;
+        Action act = () => loader.ApplyStoredOffset(new TopicPartitionOffset("test-topic", 42, 3));
 
         act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("GroupId not set.");
         store.DidNotReceive().GetStoredOffsets(Arg.Any<string>());

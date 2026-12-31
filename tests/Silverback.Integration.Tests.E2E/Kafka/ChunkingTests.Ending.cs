@@ -176,6 +176,9 @@ public partial class ChunkingTests
         else
             exception.ShouldBeAssignableTo<OperationCanceledException>();
 
+        if (isCommittedWhileEnding)
+            await AsyncTestingUtil.WaitAsync(() => GetCommittedOffset(0) > 0);
+
         // Nothing is committed past the first chunk, and the error policies aren't applied (they would disconnect). A subscriber that
         // leaves a batch whose max wait time elapsed can precede the tracking of the last message, unless it's also the first one. The
         // message is then consumed again.

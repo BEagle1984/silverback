@@ -268,7 +268,7 @@ public class KafkaEventsBinderTests
     [InlineData(null)]
     [InlineData(PartitionAssignmentStrategy.Range)]
     [InlineData(PartitionAssignmentStrategy.CooperativeSticky)]
-    public void PartitionsRevokedHandler_ShouldRevokeFromConsumerAndLogAndInvokeCallbacks(PartitionAssignmentStrategy? strategy)
+    public async Task PartitionsRevokedHandler_ShouldRevokeFromConsumerAndLogAndInvokeCallbacks(PartitionAssignmentStrategy? strategy)
     {
         IKafkaPartitionsRevokedCallback callback = Substitute.For<IKafkaPartitionsRevokedCallback>();
         SetupCallbacks(callback);
@@ -279,6 +279,10 @@ public class KafkaEventsBinderTests
                 EnableAutoCommit = false,
                 PartitionAssignmentStrategy = strategy
             });
+        KafkaConsumer consumer = consumerWrapper.Consumer;
+        consumer.ResetAssignment([new TopicPartitionOffset("topic1", 0, 42), new TopicPartitionOffset("topic1", 1, 13)]);
+        await StartAndWaitForFirstPollAsync(consumerWrapper);
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
         IConfluentConsumerBuilder builder = GetConsumerBuilder();
         builder.SetEventsHandlers(consumerWrapper, _callbacksInvoker, _logger);
 
@@ -297,7 +301,7 @@ public class KafkaEventsBinderTests
 
         revokedHandler.Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), topicPartitionOffsets);
 
-        consumerWrapper.Received(1).Commit();
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
         callback.Received(1).OnPartitionsRevoked(topicPartitionOffsets, consumerWrapper.Consumer);
         _loggerSubstitute.Received(LogLevel.Information, null, "Revoked partition topic1[0]@42 | ConsumerName: consumer1");
         _loggerSubstitute.Received(LogLevel.Information, null, "Revoked partition topic1[1]@13 | ConsumerName: consumer1");
@@ -428,7 +432,7 @@ public class KafkaEventsBinderTests
     }
 
     [Fact]
-    public async Task PartitionsLostHandler_ShouldForgetAssignmentThenLogAndInvokeCallbacksWithoutCommitting()
+    public async Task PartitionsLostHandler_ShouldForgetAssignmentThenLogAndInvokeCallbacks()
     {
         IKafkaPartitionsRevokedCallback callback = Substitute.For<IKafkaPartitionsRevokedCallback>();
         SetupCallbacks(callback);
@@ -461,7 +465,6 @@ public class KafkaEventsBinderTests
 
         lostHandler.Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), topicPartitionOffsets);
 
-        consumerWrapper.DidNotReceive().Commit();
         callback.Received(1).OnPartitionsRevoked(topicPartitionOffsets, consumerWrapper.Consumer);
 
         // The assignment is already forgotten when the callback is invoked
@@ -526,7 +529,8 @@ public class KafkaEventsBinderTests
     }
 
     [Fact]
-    public void OffsetsCommittedHandler_ShouldLogCommittedOffsetsAndErrorsAndInvokeCallbacks()
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks are awaited before the disposal")]
+    public async Task OffsetsCommittedHandler_ShouldLogCommittedOffsetsAndErrorsAndInvokeCallbacksInBackground()
     {
         IKafkaOffsetCommittedCallback callback = Substitute.For<IKafkaOffsetCommittedCallback>();
         SetupCallbacks(callback);
@@ -545,9 +549,29 @@ public class KafkaEventsBinderTests
             ],
             new Error(ErrorCode.NoError));
 
-        committedHandler.Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), committedOffsets);
+        using SemaphoreSlim handlerReturned = new(0);
+        bool isCallbackBlocking = true;
+        CommittedOffsets? notifiedOffsets = null;
+        callback.When(substitute => substitute.OnOffsetsCommitted(Arg.Any<CommittedOffsets>(), consumerWrapper.Consumer))
+            .Do(call =>
+            {
+                notifiedOffsets = call.Arg<CommittedOffsets>();
+                isCallbackBlocking = !handlerReturned.Wait(TimeSpan.FromSeconds(10));
+            });
 
-        callback.Received(1).OnOffsetsCommitted(committedOffsets, consumerWrapper.Consumer);
+        committedHandler.Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), committedOffsets);
+        handlerReturned.Release();
+        await consumerWrapper.Consumer.WaitForCommitNotificationsAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        isCallbackBlocking.ShouldBeFalse();
+        notifiedOffsets.ShouldNotBeNull();
+        notifiedOffsets.Error.IsError.ShouldBeFalse();
+        notifiedOffsets.Offsets.Select(offset => (offset.Partition.Value, offset.Offset.Value, offset.Error.Code)).ShouldBe(
+        [
+            (1, 10, ErrorCode.NoError),
+            (2, 20, ErrorCode.NoError),
+            (3, 30, ErrorCode.Local_Transport)
+        ]);
         _loggerSubstitute.DidNotReceive(
             KafkaLogEvents.OffsetCommitted.Level,
             null,
@@ -753,37 +777,6 @@ public class KafkaEventsBinderTests
             consumerWrapper.ReceivedCalls().Any(call => call.GetMethodInfo().Name == nameof(IBrokerClient.ReconnectAsync));
     }
 
-    private static IConfluentConsumerWrapper GetConsumerWrapper(
-        KafkaConsumerConfiguration? consumerConfiguration = null,
-        ClientStatus status = ClientStatus.Initialized)
-    {
-        IConfluentConsumerWrapper consumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
-        consumerWrapper.Status.Returns(status);
-        consumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
-        consumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
-        consumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
-        consumerWrapper.Consume(Arg.Any<TimeSpan>()).Returns(_ =>
-        {
-            // Bounds the polls of a started consumer
-            Thread.Sleep(10);
-
-            return null;
-        });
-
-        KafkaConsumer consumer = new(
-            "consumer1",
-            consumerWrapper,
-            consumerConfiguration ?? new KafkaConsumerConfiguration(),
-            Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
-            Substitute.For<IBrokerClientCallbacksInvoker>(),
-            Substitute.For<IKafkaOffsetStoreFactory>(),
-            ServiceProviderHelper.GetSubstitute(),
-            Substitute.For<ISilverbackLogger<KafkaConsumer>>());
-        consumerWrapper.Consumer.Returns(consumer);
-
-        return consumerWrapper;
-    }
-
     private static IConfluentProducerWrapper GetProducerWrapper(ClientStatus status = ClientStatus.Initialized)
     {
         IConfluentProducerWrapper producerWrapper = Substitute.For<IConfluentProducerWrapper>();
@@ -840,6 +833,37 @@ public class KafkaEventsBinderTests
 
         return GetRegisteredHandler<Func<IConsumer<byte[]?, byte[]?>, List<TopicPartition>, IEnumerable<TopicPartitionOffset>>>(builder)
             .Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), [new TopicPartition("topic1", 0), new TopicPartition("topic1", 1)]);
+    }
+
+    private IConfluentConsumerWrapper GetConsumerWrapper(
+        KafkaConsumerConfiguration? consumerConfiguration = null,
+        ClientStatus status = ClientStatus.Initialized)
+    {
+        IConfluentConsumerWrapper consumerWrapper = Substitute.For<IConfluentConsumerWrapper>();
+        consumerWrapper.Status.Returns(status);
+        consumerWrapper.Initializing.Returns(new AsyncEvent<BrokerClient>());
+        consumerWrapper.Initialized.Returns(new AsyncEvent<BrokerClient>());
+        consumerWrapper.Disconnecting.Returns(new AsyncEvent<BrokerClient>());
+        consumerWrapper.Consume(Arg.Any<TimeSpan>()).Returns(_ =>
+        {
+            // Bounds the polls of a started consumer
+            Thread.Sleep(10);
+
+            return null;
+        });
+
+        KafkaConsumer consumer = new(
+            "consumer1",
+            consumerWrapper,
+            consumerConfiguration ?? new KafkaConsumerConfiguration(),
+            Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
+            _callbacksInvoker,
+            Substitute.For<IKafkaOffsetStoreFactory>(),
+            ServiceProviderHelper.GetSubstitute(),
+            Substitute.For<ISilverbackLogger<KafkaConsumer>>());
+        consumerWrapper.Consumer.Returns(consumer);
+
+        return consumerWrapper;
     }
 
     private void AssertLogged(bool handled, LogEvent logEvent)

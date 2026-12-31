@@ -37,7 +37,7 @@ internal static class KafkaEventsBinder
                 consumerWrapper,
                 callbacksInvoker,
                 logger))
-            .SetOffsetsCommittedHandler((_, offsets) => OnOffsetsCommitted(offsets, consumerWrapper, callbacksInvoker, logger))
+            .SetOffsetsCommittedHandler((_, offsets) => OnOffsetsCommitted(offsets, consumerWrapper, logger))
             .SetErrorHandler((_, error) => OnError(error, consumerWrapper, callbacksInvoker, logger))
             .SetLogHandler((_, logMessage) => OnLog(logMessage, consumerWrapper, callbacksInvoker, logger));
 
@@ -203,7 +203,6 @@ internal static class KafkaEventsBinder
     private static void OnOffsetsCommitted(
         CommittedOffsets offsets,
         IConfluentConsumerWrapper consumerWrapper,
-        IBrokerClientCallbacksInvoker callbacksInvoker,
         ISilverbackLogger logger)
     {
         foreach (TopicPartitionOffsetError? topicPartitionOffsetError in offsets.Offsets)
@@ -222,7 +221,8 @@ internal static class KafkaEventsBinder
             }
         }
 
-        callbacksInvoker.Invoke<IKafkaOffsetCommittedCallback>(callback => callback.OnOffsetsCommitted(offsets, consumerWrapper.Consumer));
+        // Not invoked here, since the poll would wait for the callbacks and throw their exceptions
+        consumerWrapper.Consumer.OnAutoCommitted(offsets);
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]

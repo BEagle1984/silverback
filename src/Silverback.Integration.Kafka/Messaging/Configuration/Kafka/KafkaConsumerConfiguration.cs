@@ -59,12 +59,13 @@ public sealed partial record KafkaConsumerConfiguration : KafkaClientConfigurati
     public bool EnableAutoCommit { get; init; } = true;
 
     /// <summary>
-    ///     Gets the number of messages to be processed before committing the offset to the server. The most
-    ///     reliable level is 1, but it reduces throughput.
+    ///     Gets the number of messages to be processed before committing the offset to the server. The most reliable level is 1.
     /// </summary>
     /// <remarks>
-    ///     As with automatic commits, Kafka commit failures are logged without interrupting consumption or invoking message error policies.
-    ///     Uncommitted messages may be processed again after a restart or rebalance.
+    ///     A sequence, such as a batch or a chunked message, counts as a single message.<br />
+    ///     The offsets are committed in the background, without delaying the processing, and the commits requested during another one are
+    ///     merged. As with automatic commits, Kafka commit failures are logged without interrupting consumption or invoking message error
+    ///     policies. Uncommitted messages may be processed again after a crash, a restart or a rebalance.
     /// </remarks>
     public int? CommitOffsetEach { get; init; }
 

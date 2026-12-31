@@ -2,7 +2,6 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System.Diagnostics.CodeAnalysis;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
@@ -198,31 +197,6 @@ public partial class KafkaConsumerTests
         await DeliverAndWaitAsync(harness, (0, 1));
 
         GetReplacement(harness, 0, 1).ShouldBeNull();
-    }
-
-    // The offset stored before the partition was sought back or retried isn't the one of the failed commit
-    [Theory]
-    [InlineData(9, 1)]
-    [InlineData(2, 1)]
-    [InlineData(1, 2)]
-    [InlineData(0, 1)]
-    public async Task Rollback_ShouldSkipStoredRecordsUpToFailedCommitOnly(long storedOffset, long expectedSeekOffset)
-    {
-        await using LifecycleHarness harness = new(configuration => WithOffsetStore(configuration, true));
-        await harness.StartAsync(0);
-        await DeliverAndWaitAsync(harness, (0, 0));
-        harness.OnMessage = (_, _) => Task.CompletedTask;
-        await harness.DeliverAsync((0, 1), (0, 2));
-        await LifecycleHarness.WaitUntilAsync(() => harness.Contexts.Count == 3);
-        harness.SetStoredOffsets(new KafkaOffset("topic", 0, storedOffset));
-
-        harness.BeforeStore = _ => throw new KafkaException(ErrorCode.Local_State);
-        await Should.ThrowAsync<KafkaException>(() => harness.Consumer.CommitAsync(harness.Handled.ElementAt(1)).AsTask());
-        harness.BeforeStore = null;
-        await harness.Consumer.RollbackAsync(harness.Handled.ElementAt(1));
-        await harness.WaitUntilRestartedAsync();
-
-        harness.Seeks.ShouldBe([ToOffset(0, expectedSeekOffset)]);
     }
 
     private static async Task DeliverAndWaitAsync(LifecycleHarness harness, params (int Partition, long Offset)[] records)

@@ -305,6 +305,7 @@ public partial class StreamingTests
 
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
         consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 1);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(1);
         callback.StoppingCalls.ShouldBeEmpty();
 

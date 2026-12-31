@@ -57,7 +57,7 @@ public partial class KafkaConsumerTests
         await harness.DeliverAsync((0, 3));
         await LifecycleHarness.WaitUntilAsync(() => harness.Handled.Count == 4);
 
-        // Resolved, but its commit failed
+        // Resolved, but consumed again
         await harness.Consumer.CommitAsync(harness.Handled.ElementAt(1));
         await harness.Consumer.RollbackAsync(harness.Handled.ElementAt(1));
 

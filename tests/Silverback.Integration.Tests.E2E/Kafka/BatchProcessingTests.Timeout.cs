@@ -153,6 +153,7 @@ public partial class BatchProcessingTests
         receivedBatches[1].Count.ShouldBe(5);
         completedBatches.ShouldBe(1);
 
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 10);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(10);
 
         timeProvider.Advance(maxWaitTime);
@@ -371,6 +372,7 @@ public partial class BatchProcessingTests
         receivedBatches[1].Count.ShouldBe(5);
         completedBatches.ShouldBe(1);
 
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 10);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(10);
 
         await Helper.WaitUntilAllMessagesAreCommittedAsync();
@@ -638,6 +640,7 @@ public partial class BatchProcessingTests
         await Helper.WaitUntilAllMessagesAreConsumedAsync();
 
         successfulBatches.SelectMany(batch => batch).ShouldBe(["3"]);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 3);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
     }
 
@@ -697,6 +700,7 @@ public partial class BatchProcessingTests
         // The refused message is consumed again after the seek and processed once
         failedBatches.ShouldBe(1);
         successfulBatches.SelectMany(batch => batch).ShouldBe(["1", "2", "3"]);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 3);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
     }
 
