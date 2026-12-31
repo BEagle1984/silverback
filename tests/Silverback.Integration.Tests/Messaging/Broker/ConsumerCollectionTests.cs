@@ -137,6 +137,24 @@ public class ConsumerCollectionTests
     }
 
     [Fact]
+    public async Task StopAllAsync_ShouldStopConsumersForShutdown()
+    {
+        ConsumerCollection consumerCollection = [];
+        RequestHandlingConsumer consumer1 = RequestHandlingConsumer.CreateSubstitute();
+        consumer1.Name.Returns("consumer1");
+        IConsumer consumer2 = Substitute.For<IConsumer>();
+        consumer2.Name.Returns("consumer2");
+        consumerCollection.Add(consumer1);
+        consumerCollection.Add(consumer2);
+
+        await consumerCollection.StopAllAsync();
+
+        await consumer1.Received(1).StopForShutdownAsync();
+        await consumer1.DidNotReceiveWithAnyArgs().StopAsync();
+        await consumer2.Received(1).StopAsync();
+    }
+
+    [Fact]
     public void Dispose_ShouldDisposeConsumers()
     {
         ConsumerCollection consumerCollection = [];

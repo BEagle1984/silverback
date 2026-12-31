@@ -13,6 +13,7 @@ using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Broker.Mqtt.Mocks;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
@@ -20,6 +21,7 @@ using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
 using Silverback.Testing;
 using Silverback.Tests.Integration.E2E.TestHost;
+using Silverback.Tests.Integration.E2E.TestTypes;
 using Silverback.Tests.Integration.E2E.TestTypes.Messages;
 using Xunit;
 
@@ -296,5 +298,205 @@ public class BrokerClientsShutdownTests : E2ETests
             mqttSession.ShouldNotBeNull().GetPendingMessagesCount().ShouldBe(1);
         else
             kafka.GetConsumerGroup("shutdown-group").GetCommittedOffsetsCount(inputTopic).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task HostStopAsync_ShouldNotWaitForPublishOfOtherClient_WhenConnectionsAreLost()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(15);
+        TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource canceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<Exception?> publishResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await Host.ConfigureServicesAndRunAsync(services =>
+        {
+            services.AddLogging()
+                .AddSilverback()
+                .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+                .AddMqttClients(clients => clients
+                    .ConnectViaTcp("e2e-mqtt-broker")
+                    .AddClient(client => client
+                        .WithClientId("shutdown-consumer")
+                        .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom("shutdown-input")))
+                    .AddClient(client => client
+                        .WithClientId("shutdown-producer")
+                        .Produce<TestEventTwo>(endpoint => endpoint.ProduceTo("shutdown-output"))))
+                .AddDelegateSubscriber<TestEventOne, IPublisher, CancellationToken>(HandleEventAsync);
+            services.AddSingleton<IMqttNetClientFactory, RecordingMqttNetClientFactory>();
+        });
+
+        async Task HandleEventAsync(TestEventOne message, IPublisher publisher, CancellationToken cancellationToken)
+        {
+            await using CancellationTokenRegistration registration = cancellationToken.Register(() => canceled.TrySetResult());
+            started.TrySetResult();
+            await canceled.Task.WaitAsync(timeout, CancellationToken.None);
+
+            // Waits for the connection of the other client, until it's disconnected
+            Exception? exception = await Record.ExceptionAsync(async () =>
+                await publisher.PublishAsync(new TestEventTwo(), cancellationToken: CancellationToken.None));
+            publishResult.TrySetResult(exception);
+        }
+
+        RecordingMqttNetClientFactory clientFactory =
+            (RecordingMqttNetClientFactory)Host.ServiceProvider.GetRequiredService<IMqttNetClientFactory>();
+        IHost application = Host.ServiceProvider.GetRequiredService<IHost>();
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+
+        await Host.ServiceProvider.GetRequiredService<IMqttTestingHelper>().GetProducerForEndpoint("shutdown-input")
+            .ProduceAsync(new TestEventOne());
+        await started.Task.WaitAsync(timeout);
+
+        // The processing is canceled when the consumer notices the lost connection
+        await clientFactory.MakeBrokerUnavailableAsync("shutdown-producer");
+        clientFactory.LoseConnection("shutdown-consumer");
+        await canceled.Task.WaitAsync(timeout);
+
+        try
+        {
+            await application.StopAsync().WaitAsync(timeout);
+        }
+        finally
+        {
+            clientFactory.IsBrokerUnavailable = false;
+        }
+
+        (await publishResult.Task.WaitAsync(timeout)).ShouldNotBeNull();
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+        consumer.Client.Status.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopAsync_ShouldLetMessageBeConsumedAgain_WhenPublishIsCanceledWhileMqttBrokerIsUnavailable(bool skipFailedMessages)
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(15);
+        TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int attempts = 0;
+
+        await Host.ConfigureServicesAndRunAsync(services =>
+        {
+            services.AddLogging()
+                .AddSilverback()
+                .WithConnectionToMessageBroker(options => options
+                    .AddMockedKafka(kafka => kafka.WithDefaultPartitionsCount(1))
+                    .AddMockedMqtt())
+                .AddKafkaClients(clients => clients
+                    .WithBootstrapServers("PLAINTEXT://e2e")
+                    .AddConsumer(consumer => consumer
+                        .WithGroupId("shutdown-group")
+                        .CommitOffsetEach(1)
+                        .Consume<TestEventOne>(endpoint =>
+                        {
+                            endpoint.ConsumeFrom("shutdown-input");
+
+                            if (skipFailedMessages)
+                                endpoint.OnError(policy => policy.Skip());
+                        })))
+                .AddMqttClients(clients => clients
+                    .ConnectViaTcp("e2e-mqtt-broker")
+                    .AddClient(client => client
+                        .WithClientId("shutdown-producer")
+                        .Produce<TestEventTwo>(endpoint => endpoint.ProduceTo("shutdown-output"))))
+                .AddDelegateSubscriber<TestEventOne, IPublisher, CancellationToken>(HandleEventAsync);
+            services.AddSingleton<IMqttNetClientFactory, RecordingMqttNetClientFactory>();
+        });
+
+        async Task HandleEventAsync(TestEventOne message, IPublisher publisher, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref attempts);
+            Task publishing = publisher.PublishAsync(new TestEventTwo { ContentEventTwo = message.ContentEventOne }, cancellationToken);
+
+            // The message is queued already
+            started.TrySetResult();
+            await publishing;
+        }
+
+        RecordingMqttNetClientFactory clientFactory =
+            (RecordingMqttNetClientFactory)Host.ServiceProvider.GetRequiredService<IMqttNetClientFactory>();
+        IKafkaTestingHelper kafkaHelper = Host.ServiceProvider.GetRequiredService<IKafkaTestingHelper>();
+        IMqttTestingHelper mqttHelper = Host.ServiceProvider.GetRequiredService<IMqttTestingHelper>();
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        await clientFactory.MakeBrokerUnavailableAsync("shutdown-producer");
+        await kafkaHelper.GetProducerForEndpoint("shutdown-input").ProduceAsync(new TestEventOne { ContentEventOne = "message" });
+        await started.Task.WaitAsync(timeout);
+
+        try
+        {
+            await consumer.StopAsync().AsTask().WaitAsync(timeout);
+        }
+        finally
+        {
+            clientFactory.IsBrokerUnavailable = false;
+        }
+
+        kafkaHelper.GetConsumerGroup("shutdown-group").GetCommittedOffsetsCount("shutdown-input").ShouldBe(0);
+
+        await consumer.StartAsync();
+        await AsyncTestingUtil.WaitAsync(
+            () => kafkaHelper.GetConsumerGroup("shutdown-group").GetCommittedOffsetsCount("shutdown-input") == 1,
+            timeout);
+        attempts.ShouldBe(2);
+
+        // The first one was still queued
+        mqttHelper.GetMessages("shutdown-output").Count.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task StopAsync_ShouldWaitForPublishOfOtherClient_WhenConnectionsAreLost()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(15);
+        TaskCompletionSource canceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<Exception?> publishResult = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await Host.ConfigureServicesAndRunAsync(services =>
+        {
+            services.AddLogging()
+                .AddSilverback()
+                .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+                .AddMqttClients(clients => clients
+                    .ConnectViaTcp("e2e-mqtt-broker")
+                    .AddClient(client => client
+                        .WithClientId("shutdown-consumer")
+                        .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom("shutdown-input")))
+                    .AddClient(client => client
+                        .WithClientId("shutdown-producer")
+                        .Produce<TestEventTwo>(endpoint => endpoint.ProduceTo("shutdown-output"))))
+                .AddDelegateSubscriber<TestEventOne, IPublisher, CancellationToken>(HandleEventAsync);
+            services.AddSingleton<IMqttNetClientFactory, RecordingMqttNetClientFactory>();
+        });
+
+        async Task HandleEventAsync(TestEventOne message, IPublisher publisher, CancellationToken cancellationToken)
+        {
+            await using CancellationTokenRegistration registration = cancellationToken.Register(() => canceled.TrySetResult());
+            started.TrySetResult();
+            await canceled.Task.WaitAsync(timeout, CancellationToken.None);
+            Exception? exception = await Record.ExceptionAsync(async () =>
+                await publisher.PublishAsync(new TestEventTwo(), cancellationToken: CancellationToken.None));
+            publishResult.TrySetResult(exception);
+        }
+
+        RecordingMqttNetClientFactory clientFactory =
+            (RecordingMqttNetClientFactory)Host.ServiceProvider.GetRequiredService<IMqttNetClientFactory>();
+        IMqttTestingHelper helper = Host.ServiceProvider.GetRequiredService<IMqttTestingHelper>();
+        IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
+        await helper.GetProducerForEndpoint("shutdown-input").ProduceAsync(new TestEventOne());
+        await started.Task.WaitAsync(timeout);
+
+        await clientFactory.MakeBrokerUnavailableAsync("shutdown-producer");
+        clientFactory.LoseConnection("shutdown-consumer");
+        await canceled.Task.WaitAsync(timeout);
+        Task stopping = consumer.StopAsync().AsTask();
+        await Task.Delay(300);
+        stopping.IsCompleted.ShouldBeFalse();
+
+        clientFactory.IsBrokerUnavailable = false;
+        await stopping.WaitAsync(timeout);
+
+        publishResult.Task.IsCompleted.ShouldBeTrue();
+        (await publishResult.Task).ShouldBeNull();
+        helper.GetMessages("shutdown-output").Count.ShouldBe(1);
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
     }
 }

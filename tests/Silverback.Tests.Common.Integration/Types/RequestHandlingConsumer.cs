@@ -17,7 +17,7 @@ namespace Silverback.Tests.Types;
 ///     can't be substituted directly.
 /// </summary>
 [SuppressMessage("Security", "CA2119:Seal methods that satisfy private interfaces", Justification = "Substituted in the tests")]
-public abstract class RequestHandlingConsumer : IConsumer, IConsumerRequestHandler
+public abstract class RequestHandlingConsumer : IConsumer, IConsumerRequestHandler, IConsumerShutdownHandler
 {
     public abstract string Name { get; }
 
@@ -54,6 +54,8 @@ public abstract class RequestHandlingConsumer : IConsumer, IConsumerRequestHandl
     public abstract ValueTask StartAsync();
 
     public abstract ValueTask StopAsync(bool waitUntilStopped = true);
+
+    public abstract ValueTask StopForShutdownAsync();
 
     public abstract ValueTask CommitAsync(IBrokerMessageIdentifier brokerMessageIdentifier);
 

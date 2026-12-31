@@ -23,7 +23,7 @@ namespace Silverback.Messaging.Broker;
 /// <typeparam name="TIdentifier">
 ///     The type of the <see cref="IBrokerMessageIdentifier" /> used by the consumer implementation.
 /// </typeparam>
-public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler, IDisposable
+public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler, IConsumerShutdownHandler, IDisposable
     where TIdentifier : class, IBrokerMessageIdentifier
 {
     private readonly IReadOnlyList<IConsumerBehavior> _behaviors;
@@ -205,17 +205,12 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     }
 
     /// <inheritdoc cref="IConsumer.StopAsync(bool)" />
-    public ValueTask StopAsync(bool waitUntilStopped = true)
-    {
-        ChannelIncarnation? callingProcessing = ChannelIncarnation.GetCallingProcessing(Client);
+    public ValueTask StopAsync(bool waitUntilStopped = true) =>
+        StopByUserAsync(waitUntilStopped, waitIfAlreadyStopped: waitUntilStopped);
 
-        // No further message must be processed, even if a start or stop in progress delays this stop
-        callingProcessing?.CancelProcessing();
-
-        return ChannelIncarnation.CarryOutCallAsync(
-            callingProcessing,
-            () => StopCoreAsync(waitUntilStopped, processingToken: null, isRequestedByUser: true).AsTask());
-    }
+    /// <inheritdoc cref="IConsumerShutdownHandler.StopForShutdownAsync" />
+    ValueTask IConsumerShutdownHandler.StopForShutdownAsync() =>
+        StopByUserAsync(waitUntilStopped: true, waitIfAlreadyStopped: false);
 
     /// <inheritdoc cref="IConsumerRequestHandler.RequestStop" />
     void IConsumerRequestHandler.RequestStop(IBrokerMessageIdentifier? brokerMessageIdentifier, CancellationToken processingToken)
@@ -585,12 +580,21 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
     ///     A value indicating whether the user is stopping the consumer, whose status is then <see cref="ConsumerStatus.Stopped" /> in any
     ///     case. Otherwise the caller sets the status, e.g. not to report as stopped a consumer whose lost connection is being recovered.
     /// </param>
+    /// <param name="waitIfAlreadyStopped">
+    ///     A value indicating whether to wait for the processing to complete also if the consumer is already stopped, for example because the
+    ///     connection was lost.
+    /// </param>
     /// <returns>
     ///     A <see cref="ValueTask" /> representing the asynchronous operation.
     /// </returns>
-    private protected async ValueTask StopCoreAsync(bool waitUntilStopped, CancellationToken? processingToken, bool isRequestedByUser = false)
+    private protected async ValueTask StopCoreAsync(
+        bool waitUntilStopped,
+        CancellationToken? processingToken,
+        bool isRequestedByUser = false,
+        bool waitIfAlreadyStopped = false)
     {
         Task semaphoreTask;
+        Task? stoppedProcessing = null;
 
         // Before waiting for the semaphore, for a later start or connect not to be undone. Atomic for the same reason as in StartCoreAsync.
         lock (_stateLock)
@@ -615,29 +619,35 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
             if (processingToken == null)
                 DropPendingReconnect();
 
-            if (!isStopBegun)
+            if (isStopBegun)
             {
-                // The reconnection dropped above might have stopped the consumer already, without changing its status
+                _logger.LogConsumerStopping(this);
+
+                // Stop reading before notifying subscribers, which may finish as soon as their token is canceled. The consumer is still
+                // started and processing if it fails, for the next stop to try again.
+                await StopCoreAsync().ConfigureAwait(false);
+                IsStarted = false;
+                CancelProcessingToken();
+
+                await CancelSubscribersAsync().ConfigureAwait(false);
+
+                if (waitUntilStopped)
+                    await WaitUntilConsumingStoppedAsync().ConfigureAwait(false);
+                else if (isRequestedByUser)
+                    _statusInfo.SetStopped();
+            }
+            else
+            {
+                // Whatever stopped it (e.g. a lost connection or a reconnection dropped above) might not have changed the status
                 if (isRequestedByUser)
                     _statusInfo.SetStopped();
 
-                return;
+                if (!waitIfAlreadyStopped)
+                    return;
+
+                // Retrieved before the consumer can be started again, for the next processing not to be waited for
+                stoppedProcessing = WaitUntilProcessingCompletedCoreAsync().AsTask();
             }
-
-            _logger.LogConsumerStopping(this);
-
-            // Stop reading before notifying subscribers, which may finish as soon as their token is canceled. The consumer is still started
-            // and processing if it fails, for the next stop to try again.
-            await StopCoreAsync().ConfigureAwait(false);
-            IsStarted = false;
-            CancelProcessingToken();
-
-            await CancelSubscribersAsync().ConfigureAwait(false);
-
-            if (waitUntilStopped)
-                await WaitUntilConsumingStoppedAsync().ConfigureAwait(false);
-            else if (isRequestedByUser)
-                _statusInfo.SetStopped();
         }
         catch (Exception ex)
         {
@@ -651,8 +661,26 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
             _startStopSemaphore.Release();
         }
 
+        // Without holding the semaphore, for a slow subscriber not to delay the calls that don't wait for it (e.g. StartAsync)
+        if (stoppedProcessing != null)
+        {
+            _logger.LogWaitingUntilConsumerStops(this);
+            await stoppedProcessing.ConfigureAwait(false);
+
+            return;
+        }
+
         _logger.LogConsumerStopped(this);
     }
+
+    /// <summary>
+    ///     Waits until the processing found by the last stop is completed. Unlike with <see cref="WaitUntilConsumingStoppedCoreAsync" />, the
+    ///     consumer can be started again meanwhile: nothing that belongs to the next start must be waited for.
+    /// </summary>
+    /// <returns>
+    ///     A <see cref="ValueTask" /> representing the asynchronous operation.
+    /// </returns>
+    private protected virtual ValueTask WaitUntilProcessingCompletedCoreAsync() => WaitUntilConsumingStoppedCoreAsync();
 
     private static ValueTask ExecutePipelineAsync(ConsumerPipelineContext context, CancellationToken cancellationToken)
     {
@@ -965,6 +993,18 @@ public abstract class Consumer<TIdentifier> : IConsumer, IConsumerRequestHandler
             await StopCoreAsync().ConfigureAwait(false);
 
         await WaitUntilConsumingStoppedAsync().ConfigureAwait(false);
+    }
+
+    private ValueTask StopByUserAsync(bool waitUntilStopped, bool waitIfAlreadyStopped)
+    {
+        ChannelIncarnation? callingProcessing = ChannelIncarnation.GetCallingProcessing(Client);
+
+        // No further message must be processed, even if a start or stop in progress delays this stop
+        callingProcessing?.CancelProcessing();
+
+        return ChannelIncarnation.CarryOutCallAsync(
+            callingProcessing,
+            () => StopCoreAsync(waitUntilStopped, processingToken: null, isRequestedByUser: true, waitIfAlreadyStopped).AsTask());
     }
 
     private async ValueTask WaitUntilConsumingStoppedAsync()

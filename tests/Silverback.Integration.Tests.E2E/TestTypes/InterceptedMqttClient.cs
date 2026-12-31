@@ -3,6 +3,7 @@
 
 using System;
 using System.Buffers;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -69,6 +70,12 @@ internal sealed class InterceptedMqttClient : IMqttClient
 
     public Task<MqttClientConnectResult> ConnectAsync(MqttClientOptions options, CancellationToken cancellationToken = default)
     {
+        if (_factory.IsBrokerUnavailable)
+        {
+            _factory.OnConnectionRefused(options.ClientId);
+            throw new SocketException((int)SocketError.ConnectionRefused);
+        }
+
         Interlocked.Increment(ref _connectionNumber);
 
         return MockedClient.ConnectAsync(options, cancellationToken);

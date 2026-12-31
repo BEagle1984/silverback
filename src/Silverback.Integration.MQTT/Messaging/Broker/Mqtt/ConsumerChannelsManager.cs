@@ -81,6 +81,12 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
     public Task Stopping { get; private set; } = Task.CompletedTask;
 
     /// <summary>
+    ///     Gets a <see cref="Task" /> that completes when all the processing found by the last stop is completed. The acknowledgments aren't
+    ///     waited for, since the ones of the next start are sent together with them.
+    /// </summary>
+    public Task StoppedProcessing { get; private set; } = Task.CompletedTask;
+
+    /// <summary>
     ///     Starts reading the channels, without waiting. A channel whose previous incarnation isn't dead yet is started as soon as it is.
     /// </summary>
     public void StartReading()
@@ -101,7 +107,8 @@ internal class ConsumerChannelsManager : ConsumerChannelsManager<ConsumerChannel
         {
             _isReadingStarted = false;
             _channels.ForEach(EndChannelCore);
-            Stopping = WaitForProcessingAndAcknowledgmentsAsync(WaitForProcessingCoreAsync(), _session);
+            StoppedProcessing = WaitForProcessingCoreAsync();
+            Stopping = WaitForProcessingAndAcknowledgmentsAsync(StoppedProcessing, _session);
         }
     }
 

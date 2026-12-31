@@ -1646,11 +1646,14 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
     private async Task WaitUntilConsumeLoopHandlerStopsAsync()
     {
-        _logger.LogConsumeLoopHandlerStopAwaiting(this, _consumeLoopHandler.Id, _consumeLoopHandler.Stopping.Id);
+        // The consumer can be started again while waiting, and the property then returns the task of the next loop
+        Task stopping = _consumeLoopHandler.Stopping;
 
-        await _consumeLoopHandler.Stopping.ConfigureAwait(false);
+        _logger.LogConsumeLoopHandlerStopAwaiting(this, _consumeLoopHandler.Id, stopping.Id);
 
-        _logger.LogConsumeLoopHandlerStopped(this, _consumeLoopHandler.Id, _consumeLoopHandler.Stopping.Id);
+        await stopping.ConfigureAwait(false);
+
+        _logger.LogConsumeLoopHandlerStopped(this, _consumeLoopHandler.Id, stopping.Id);
     }
 
     private async Task WaitUntilChannelsManagerStopsAsync()
