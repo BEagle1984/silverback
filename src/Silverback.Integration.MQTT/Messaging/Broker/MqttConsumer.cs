@@ -207,6 +207,10 @@ public class MqttConsumer : Consumer<MqttMessageIdentifier>, IChunkAssemblingCon
         Client.ConnectionLost.RemoveHandler(OnClientConnectionLostAsync);
     }
 
+    /// <inheritdoc cref="Consumer{TIdentifier}.WaitUntilProcessingCompletedCoreAsync" />
+    private protected override async ValueTask WaitUntilProcessingCompletedCoreAsync() =>
+        await _channelsManager.StoppedProcessing.ConfigureAwait(false);
+
     // The native client connects in the background, before or after the client is initialized: the consumer is started by the last one
     private ValueTask OnClientInitializedAsync(BrokerClient client) => Client.IsConnected ? StartByConnectionAsync() : ValueTask.CompletedTask;
 

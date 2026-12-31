@@ -91,9 +91,10 @@ public interface IConsumer
     ///     <see cref="IBrokerClient.ConnectAsync" /> while the client isn't connected (see its remarks for the exact conditions). The first
     ///     connect requested starts it in any case, unless it's stopped meanwhile.
     ///     If a reconnection is pending (see <see cref="TriggerReconnectAsync" />) it's dropped, unless the client is already reconnecting.
-    ///     The method doesn't wait for the processing in this case.
+    ///     If asked to wait, the method also waits for the messages still being processed by a consumer that is already stopped (e.g. because
+    ///     the connection was lost). The consumer can be started again in the meantime.
     ///     The status is <see cref="ConsumerStatus.Stopped" /> once the method completes, even if it didn't wait for the processing, unless
-    ///     the method is called by the code processing the messages.
+    ///     the consumer was started again or the method is called by the code processing the messages.
     ///     <para>
     ///         When called by the code processing the messages (e.g. a subscriber or an error policy callback), the method doesn't wait,
     ///         since the stop waits for that very processing to complete. No further message is taken up, but the consumer may be stopped
@@ -109,8 +110,8 @@ public interface IConsumer
     ///     A value indicating whether the method should wait until the consumer has been effectively stopped.
     /// </param>
     /// <returns>
-    ///     A <see cref="ValueTask" /> representing the stop request. If <paramref name="waitUntilStopped" /> is <c>true</c>,
-    ///     accepted stop requests also wait for message processing to finish, unless requested by that processing.
+    ///     A <see cref="ValueTask" /> representing the asynchronous operation. If <paramref name="waitUntilStopped" /> is <c>true</c>, it
+    ///     completes once the messages being processed are completed, unless the method is called by that processing.
     /// </returns>
     ValueTask StopAsync(bool waitUntilStopped = true);
 

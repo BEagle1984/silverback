@@ -42,6 +42,20 @@ public partial class ConsumerTests
         consumer.DrainCalls.ShouldBe(waitUntilStopped ? 1 : 0);
     }
 
+    [Fact]
+    public async Task StopForShutdownAsync_ShouldNotWait_WhenCalledByProcessing()
+    {
+        using TestConsumer consumer = CreateConsumer();
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        CancellationToken processingToken = consumer.ProcessingToken;
+
+        await ProcessAsync(consumer, async () => await ((IConsumerShutdownHandler)consumer).StopForShutdownAsync());
+
+        processingToken.IsCancellationRequested.ShouldBeTrue();
+        await WaitUntilAsync(() => consumer.StatusInfo.Status == ConsumerStatus.Stopped);
+        consumer.Started.ShouldBeFalse();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

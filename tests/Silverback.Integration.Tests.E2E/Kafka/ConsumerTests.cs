@@ -15,6 +15,7 @@ using Shouldly;
 using Silverback.Configuration;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Messages;
 using Silverback.Tests.Integration.E2E.TestHost;
@@ -553,6 +554,134 @@ public class ConsumerTests : KafkaTests
         await consumer.StopAsync();
         done.ShouldBeTrue();
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+    }
+
+    [Theory]
+    [InlineData("stop without waiting")]
+    [InlineData("disconnect")]
+    [InlineData("reconnect")]
+    [InlineData("trigger reconnect")]
+    [InlineData("poll timeout")]
+    public async Task StopAsync_ShouldBlockUntilProcessingFinished_WhenProcessingIsAlreadyCanceled(string cause)
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        TaskCompletionSource processingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource processingCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseProcessing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool isDone = false;
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .Consume(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
+            .AddDelegateSubscriber<TestEventOne, CancellationToken>(HandleEventAsync));
+
+        async Task HandleEventAsync(TestEventOne message, CancellationToken cancellationToken)
+        {
+            processingStarted.TrySetResult();
+
+            // Ignores the cancellation
+            await using CancellationTokenRegistration registration = cancellationToken.Register(() => processingCanceled.TrySetResult());
+            await releaseProcessing.Task.WaitAsync(timeout, CancellationToken.None);
+            isDone = true;
+        }
+
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+        await producer.ProduceAsync(new TestEventOne());
+        await processingStarted.Task.WaitAsync(timeout);
+
+        Task action = cause switch
+        {
+            "stop without waiting" => consumer.StopAsync(false).AsTask(),
+            "disconnect" => consumer.Client.DisconnectAsync().AsTask(),
+            "reconnect" => consumer.Client.ReconnectAsync().AsTask(),
+            "trigger reconnect" => consumer.TriggerReconnectAsync().AsTask(),
+            _ => Task.CompletedTask
+        };
+
+        if (cause == "poll timeout")
+        {
+            Host.ServiceProvider.GetServices<IBrokerClientCallback>().OfType<KafkaConsumerLocalTimeoutMonitor>().Single().OnConsumerLog(
+                new LogMessage(
+                    "rdkafka#consumer-1",
+                    SyslogLevel.Warning,
+                    "MAXPOLL",
+                    "[thrd:main]: Application maximum poll interval (10000ms) exceeded by 89ms (adjust max.poll.interval.ms for long-running message processing): leaving group"),
+                consumer);
+        }
+
+        await processingCanceled.Task.WaitAsync(timeout);
+        Task stopping = consumer.StopAsync().AsTask();
+
+        // Longer than the polling timeout, since the stop waits for the consume loop too
+        await Task.Delay(300);
+        stopping.IsCompleted.ShouldBeFalse();
+
+        releaseProcessing.SetResult();
+        await stopping.WaitAsync(timeout);
+        isDone.ShouldBeTrue();
+        await action.WaitAsync(timeout);
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+    }
+
+    [Fact]
+    public async Task StopAsync_ShouldNotWaitForNextStart_WhenAlreadyStopped()
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        TaskCompletionSource firstStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource secondStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseFirst = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseSecond = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(2)))
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddProducer(producer => producer
+                    .Produce<TestEventOne>("first", endpoint => endpoint.ProduceTo(DefaultTopicName, 0))
+                    .Produce<TestEventOne>("second", endpoint => endpoint.ProduceTo(DefaultTopicName, 1)))
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .Consume(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
+            .AddDelegateSubscriber<TestEventOne>(HandleEventAsync));
+
+        async Task HandleEventAsync(TestEventOne message)
+        {
+            bool isFirst = message.ContentEventOne == "first";
+            (isFirst ? firstStarted : secondStarted).TrySetResult();
+            await (isFirst ? releaseFirst : releaseSecond).Task.WaitAsync(timeout);
+        }
+
+        KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+        await Helper.GetProducerForEndpoint("first").ProduceAsync(new TestEventOne { ContentEventOne = "first" });
+        await firstStarted.Task.WaitAsync(timeout);
+
+        await consumer.StopAsync(false);
+        Task stopping = consumer.StopAsync().AsTask();
+        await consumer.StartAsync();
+        await Helper.GetProducerForEndpoint("second").ProduceAsync(new TestEventOne { ContentEventOne = "second" });
+        await secondStarted.Task.WaitAsync(timeout);
+        stopping.IsCompleted.ShouldBeFalse();
+
+        try
+        {
+            releaseFirst.SetResult();
+            await stopping.WaitAsync(timeout / 2);
+        }
+        finally
+        {
+            releaseSecond.SetResult();
+        }
     }
 
     [Fact]

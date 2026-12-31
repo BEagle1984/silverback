@@ -25,6 +25,8 @@ public sealed class RecordingMqttNetClientFactory : IMqttNetClientFactory
 
     private readonly ConcurrentQueue<(string Payload, bool IsCurrentConnection)> _acknowledgments = new();
 
+    private readonly ConcurrentQueue<string> _refusedClientIds = new();
+
     public RecordingMqttNetClientFactory(IServiceProvider serviceProvider)
     {
         _serviceProvider = serviceProvider;
@@ -46,6 +48,9 @@ public sealed class RecordingMqttNetClientFactory : IMqttNetClientFactory
 
     // Awaited before the native client with the specified id is disconnected by its owner, which fails if it throws
     public Func<string, Task>? Disconnecting { get; set; }
+
+    // Prevents the clients from connecting, but doesn't close the current connections
+    public bool IsBrokerUnavailable { get; set; }
 
     public IMqttClient CreateClient()
     {
@@ -69,11 +74,23 @@ public sealed class RecordingMqttNetClientFactory : IMqttNetClientFactory
         }
     }
 
+    // Closes the connection of the client and prevents the clients from connecting again. Once a new connection is refused, the client has
+    // handled the loss of the previous one, during which publishing fails.
+    public Task MakeBrokerUnavailableAsync(string clientId)
+    {
+        IsBrokerUnavailable = true;
+        LoseConnection(clientId);
+
+        return AsyncTestingUtil.WaitAsync(() => _refusedClientIds.Contains(clientId));
+    }
+
     // Delivers a message that the mocked broker doesn't know, e.g. to simulate the behavior of another broker
     public Task DeliverAsync(string clientId, string topic, string payload, ushort packetIdentifier, bool isDuplicate = false) =>
         _clients
             .Single(client => client.IsConnected && client.Options.ClientId == clientId)
             .DeliverAsync(topic, payload, packetIdentifier, isDuplicate);
+
+    internal void OnConnectionRefused(string clientId) => _refusedClientIds.Enqueue(clientId);
 
     internal Task OnDisconnectingAsync(string clientId) => Disconnecting?.Invoke(clientId) ?? Task.CompletedTask;
 

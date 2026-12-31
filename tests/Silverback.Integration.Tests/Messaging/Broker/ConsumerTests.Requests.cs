@@ -463,6 +463,28 @@ public partial class ConsumerTests
     }
 
     [Fact]
+    public async Task StopAsync_ShouldWaitForProcessing_WhenStopIsPending()
+    {
+        TestBrokerClient client = new();
+        await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
+        using TestConsumer consumer = await CreateStartedConsumerAsync(client);
+        TaskCompletionSource releaseDrain = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.DrainGate = releaseDrain.Task;
+        Request(consumer, isReconnect: false, consumer.ProcessingToken);
+        await WaitUntilAsync(() => consumer.DrainCalls == 1);
+
+        Task stopping = consumer.StopAsync().AsTask();
+        await Task.Delay(SettleDelay);
+        stopping.IsCompleted.ShouldBeFalse();
+
+        releaseDrain.SetResult();
+        await stopping.WaitAsync(Timeout);
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+        await WaitUntilAsync(() => client.Status == ClientStatus.Disconnected);
+        client.DisconnectCalls.ShouldBe(1);
+    }
+
+    [Fact]
     public async Task DisconnectAsync_ShouldWaitForProcessingAndAllowConnect_WhenStopIsPending()
     {
         TestBrokerClient client = new();
@@ -521,9 +543,11 @@ public partial class ConsumerTests
         Request(consumer, isReconnect: true, consumer.ProcessingToken);
         await WaitUntilAsync(() => consumer.DrainCalls == 1);
 
-        // Doesn't wait for the processing stopped by the reconnection, which could be the one calling it
-        await consumer.StopAsync(waitUntilStopped).AsTask().WaitAsync(Timeout);
+        Task stopping = consumer.StopAsync(waitUntilStopped).AsTask();
+        await Task.Delay(SettleDelay);
+        stopping.IsCompleted.ShouldBe(!waitUntilStopped);
         releaseDrain.SetResult();
+        await stopping.WaitAsync(Timeout);
 
         await WaitUntilIgnoredAsync(consumer, isReconnect: true);
         consumer.Started.ShouldBeFalse();

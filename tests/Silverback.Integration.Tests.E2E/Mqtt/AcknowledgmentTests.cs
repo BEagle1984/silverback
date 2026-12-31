@@ -196,6 +196,78 @@ public class AcknowledgmentTests : MqttTests
     }
 
     [Theory]
+    [InlineData("acknowledgment failed")]
+    [InlineData("connection lost")]
+    [InlineData("stop without waiting")]
+    [InlineData("disconnect")]
+    [InlineData("reconnect")]
+    [InlineData("trigger reconnect")]
+    [InlineData("message failed")]
+    public async Task StopAsync_ShouldBlockUntilProcessingFinished_WhenProcessingIsAlreadyCanceled(string cause)
+    {
+        TaskCompletionSource slowStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource slowCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseSlow = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await RunHostAsync(
+            async (message, cancellationToken) =>
+            {
+                if (message != "slow")
+                {
+                    if (cause != "message failed")
+                        return;
+
+                    await slowStarted.Task.WaitAsync(Timeout, CancellationToken.None);
+                    throw new InvalidOperationException("The message failed.");
+                }
+
+                slowStarted.TrySetResult();
+
+                // Ignores the cancellation
+                await using CancellationTokenRegistration registration = cancellationToken.Register(() => slowCanceled.TrySetResult());
+                await releaseSlow.Task.WaitAsync(Timeout, CancellationToken.None);
+            },
+            client => client.EnableParallelProcessing(2));
+        ClientFactory.Acknowledging = async (_, _) =>
+        {
+            await slowStarted.Task.WaitAsync(Timeout, CancellationToken.None);
+
+            if (cause == "acknowledgment failed" && !slowCanceled.Task.IsCompleted)
+                throw new InvalidOperationException("The acknowledgment failed.");
+        };
+        await PublishAsync("fast", "slow");
+        await slowStarted.Task.WaitAsync(Timeout);
+
+        Task action = cause switch
+        {
+            "stop without waiting" => Consumer.StopAsync(false).AsTask(),
+            "disconnect" => Client.DisconnectAsync().AsTask(),
+            "reconnect" => Client.ReconnectAsync().AsTask(),
+            "trigger reconnect" => Consumer.TriggerReconnectAsync().AsTask(),
+            _ => Task.CompletedTask
+        };
+
+        if (cause == "connection lost")
+            ClientFactory.LoseConnection(DefaultClientId);
+
+        await slowCanceled.Task.WaitAsync(Timeout);
+        Task stopping = Consumer.StopAsync().AsTask();
+        await Task.Delay(100);
+        stopping.IsCompleted.ShouldBeFalse();
+
+        releaseSlow.SetResult();
+        await stopping.WaitAsync(Timeout);
+        _processed.ShouldContain("slow");
+        Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+        await action.WaitAsync(Timeout);
+
+        // It stays stopped when the client connects again
+        if (cause is "acknowledgment failed" or "connection lost" or "reconnect")
+            await WaitUntilAsync(() => _reconnectionsCount == 1);
+
+        Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Acknowledgment_ShouldNotBeSentOnNextConnection_WhenConnectionIsLost(bool isLossNoticedFirst)

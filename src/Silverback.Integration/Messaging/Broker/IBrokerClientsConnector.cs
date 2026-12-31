@@ -32,7 +32,8 @@ public interface IBrokerClientsConnector
     ValueTask ConnectAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    ///     Stops all the consumers to prevent them from consuming any more messages.
+    ///     Stops all the consumers to prevent them from consuming any more messages, and waits for the ones being processed. The messages
+    ///     still being processed by a consumer that is already stopped (e.g. because the connection was lost) aren't waited for.
     /// </summary>
     /// <returns>
     ///     A <see cref="ValueTask" /> representing the asynchronous operation.

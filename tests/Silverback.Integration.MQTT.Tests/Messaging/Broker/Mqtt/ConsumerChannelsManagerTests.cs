@@ -669,6 +669,39 @@ public class ConsumerChannelsManagerTests
         harness.Logger.Count(RestartSkippedMessage).ShouldBe(0);
     }
 
+    // The acknowledgments of the next start are sent together with the last ones, and would be waited for too
+    [Fact]
+    public async Task StopAsync_ShouldNotWaitForAcknowledgments_WhenAlreadyStopped()
+    {
+        await using ConsumerHarness harness = new();
+        await harness.ConnectAsync();
+        TaskCompletionSource<bool> processingStarted = harness.CreateGate();
+        TaskCompletionSource<bool> releaseProcessing = harness.CreateGate();
+        TaskCompletionSource<bool> releaseAcknowledgment = harness.BlockAcknowledgment(1);
+
+        harness.Behavior.OnProcessing = async (_, _, _) =>
+        {
+            processingStarted.TrySetResult(true);
+            await releaseProcessing.Task;
+
+            return true;
+        };
+
+        await harness.DeliverAsync(1);
+        await processingStarted.Task.WaitAsync(Timeout);
+
+        await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+        Task stopping = harness.Consumer.StopAsync().AsTask();
+        stopping.IsCompleted.ShouldBeFalse();
+
+        releaseProcessing.TrySetResult(true);
+        await stopping.WaitAsync(Timeout);
+        harness.Acknowledged.ShouldBeEmpty();
+
+        releaseAcknowledgment.TrySetResult(true);
+        await harness.WaitUntilAcknowledgedAsync(1);
+    }
+
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The start is awaited before the harness is disposed")]
     public async Task Restart_ShouldBeLeftToStart_WhenPreviousIncarnationDiesWhileConsumerIsStarting()

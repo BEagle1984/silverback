@@ -299,6 +299,11 @@ public class ConsumerManagementService
 
 A consumer stopped with `StopAsync`, or by an error policy, stays stopped when its client reconnects, whether because of `ReconnectAsync` or of a lost connection. It's started again by `StartAsync`, or by `ConnectAsync` if its client was disconnected.
 
+`StopAsync` waits for the subscribers that are processing a message, unless it's called with `waitUntilStopped: false`. If they are producing with another MQTT client that isn't connected to the broker, `StopAsync` and the shutdown of the application may therefore wait until the broker is available again. To avoid it, pass the `CancellationToken` of the subscriber when producing, and let the `OperationCanceledException` through, for the message being processed not to be committed or acknowledged. The produced message may still be published once the client is connected. The messages returned by the subscribers or moved by an error policy are always waited for.
+
+> [!Important]
+> The handlers of the events of an MQTT client, such as `Disconnected`, must not wait for `StopAsync`, not even with `waitUntilStopped: false`, if the subscribers of that consumer produce with the client: it's connected again only once the handlers return, and producing with it fails or waits until then. Start the call without waiting for it. The same applies to the callbacks passed to the `Produce` and `RawProduce` methods of the <xref:Silverback.Messaging.Broker.IProducer>, since the next messages are confirmed as produced only once they return.
+
 > [!Tip]
 > Assigning unique names to clients helps manage them programmatically.
 

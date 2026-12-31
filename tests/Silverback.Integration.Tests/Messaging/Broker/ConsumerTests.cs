@@ -114,6 +114,111 @@ public partial class ConsumerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task StopAsync_ShouldHonorWaitUntilStopped_WhenAlreadyStoppedWithoutWaiting(bool waitUntilStopped)
+    {
+        using TestConsumer consumer = CreateConsumer();
+        TaskCompletionSource releaseDrain = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.DrainGate = releaseDrain.Task;
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        await consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+
+        Task stopping = consumer.StopAsync(waitUntilStopped).AsTask();
+
+        try
+        {
+            consumer.StopCalls.ShouldBe(1);
+            consumer.DrainCalls.ShouldBe(waitUntilStopped ? 1 : 0);
+            stopping.IsCompleted.ShouldBe(!waitUntilStopped);
+        }
+        finally
+        {
+            releaseDrain.SetResult();
+            await stopping.WaitAsync(Timeout);
+        }
+
+        consumer.Started.ShouldBeFalse();
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+    }
+
+    [Fact]
+    public async Task StopAsync_ShouldNotHoldBackNextStart_WhenWaitingForProcessingAlreadyStopped()
+    {
+        using TestConsumer consumer = CreateConsumer();
+        TaskCompletionSource releaseDrain = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.DrainGate = releaseDrain.Task;
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        await consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+
+        Task stopping = consumer.StopAsync().AsTask();
+        await consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+        stopping.IsCompleted.ShouldBeFalse();
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
+
+        releaseDrain.SetResult();
+        await stopping.WaitAsync(Timeout);
+
+        consumer.StartedAndNotStopping.ShouldBeTrue();
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StopForShutdownAsync_ShouldWaitForProcessing_UnlessAlreadyStopped(bool isAlreadyStopped)
+    {
+        using TestConsumer consumer = CreateConsumer();
+        TaskCompletionSource releaseDrain = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.DrainGate = releaseDrain.Task;
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+
+        if (isAlreadyStopped)
+            await consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+
+        Task stopping = ((IConsumerShutdownHandler)consumer).StopForShutdownAsync().AsTask();
+
+        try
+        {
+            consumer.StopCalls.ShouldBe(1);
+            stopping.IsCompleted.ShouldBe(isAlreadyStopped);
+        }
+        finally
+        {
+            releaseDrain.SetResult();
+            await stopping.WaitAsync(Timeout);
+        }
+
+        consumer.Started.ShouldBeFalse();
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
+    }
+
+    // The processing of the next start would otherwise be waited for
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callback completes before the consumer is disposed")]
+    public async Task StopAsync_ShouldRetrieveProcessingBeforeNextStart_WhenAlreadyStopped()
+    {
+        using TestConsumer consumer = CreateConsumer();
+        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        await consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+        Task starting = Task.CompletedTask;
+        int startCalls = 0;
+        consumer.DrainCoreCallback = () =>
+        {
+            starting = consumer.StartAsync().AsTask();
+            startCalls = consumer.StartCalls;
+        };
+
+        await consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await starting.WaitAsync(Timeout);
+
+        startCalls.ShouldBe(1);
+        consumer.StartCalls.ShouldBe(2);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task StopAsync_ShouldReportStoppedUntilStartedAgain(bool waitUntilStopped)
     {
         TestBrokerClient client = new();
