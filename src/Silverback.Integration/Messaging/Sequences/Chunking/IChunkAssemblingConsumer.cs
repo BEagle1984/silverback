@@ -32,7 +32,8 @@ internal interface IChunkAssemblingConsumer
     ChunkedMessageKey? GetChunkedMessageKey(IInboundEnvelope envelope);
 
     /// <summary>
-    ///     Makes the chunks share their outcome from now on: committing or rolling back any of them applies to all.
+    ///     Gets the identifiers to be used to commit the message, once it's complete or skipped as incomplete. With Kafka, it also sets the
+    ///     offset of the last received chunk on the first one.
     /// </summary>
     /// <param name="brokerMessageIdentifiers">
     ///     The identifiers of all the received chunks of the message, in the order they were received.

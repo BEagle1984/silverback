@@ -741,7 +741,8 @@ public sealed partial class MqttClientsConfigurationBuilder
     ///     seconds.
     /// </summary>
     /// <param name="timeout">
-    ///     The maximum time to wait for the acknowledgment operation to complete. Must be greater than <see cref="TimeSpan.Zero" />.
+    ///     The maximum time to wait for the acknowledgment operation to complete. Must be greater than <see cref="TimeSpan.Zero" /> and can't
+    ///     exceed 49 days.
     /// </param>
     /// <returns>
     ///     The <see cref="MqttClientsConfigurationBuilder" /> so that additional calls can be chained.

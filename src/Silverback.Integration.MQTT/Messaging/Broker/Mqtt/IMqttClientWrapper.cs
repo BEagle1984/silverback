@@ -32,8 +32,8 @@ public interface IMqttClientWrapper : IBrokerClient
     ///     Gets the <see cref="AsyncEvent{TArg}" /> that is fired when the client is about to close the connection with the broker, after the
     ///     <see cref="IBrokerClient.Disconnecting" /> event and the <see cref="IMqttClientDisconnectingCallback" />, also if the connection
     ///     was lost or not established yet. No connection is established until the next connect, and the current one is closed only once the
-    ///     handlers complete, also if one fails: they must not wait for the client to be disconnected or reconnected. It isn't fired when the
-    ///     connection is lost.
+    ///     handlers complete, also if one fails: they must not wait for the client to be disconnected or reconnected. The loss of the
+    ///     connection doesn't fire it by itself (see <see cref="ConnectionLost" />).
     /// </summary>
     AsyncEvent<BrokerClient> ConnectionClosing { get; }
 
