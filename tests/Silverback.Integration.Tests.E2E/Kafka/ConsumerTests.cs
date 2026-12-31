@@ -713,6 +713,7 @@ public class ConsumerTests : KafkaTests
         await consumer.StopAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
         invocationsCount.ShouldBe(1);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 1);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(1);
         Helper.GetTopic("output").GetAllMessages().GetContentAsString().ShouldBe(
             new[] { 1, 2, 3 }.Select(number => $"{{\"ContentEventTwo\":\"{number}\"}}"));

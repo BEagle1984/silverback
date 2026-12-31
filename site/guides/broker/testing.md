@@ -319,7 +319,9 @@ The timestamps of the messages written to the mocked Kafka topics follow the `Ti
 
 ### Auto-Commit Interval
 
-`WaitUntilAllMessagesAreConsumedAsync()` uses locally stored offsets, so it does not depend on the auto-commit interval or require broker commits to be enabled. Use `WaitUntilAllMessagesAreCommittedAsync()` when asserting committed offsets.
+`WaitUntilAllMessagesAreConsumedAsync()` uses locally stored offsets, so it does not depend on the auto-commit interval or require broker commits to be enabled. Use `WaitUntilAllMessagesAreCommittedAsync()` when asserting committed offsets, with `CommitOffsetEach` too: Kafka commits in the background, after the messages are processed.
+
+After a seek back, `WaitUntilAllMessagesAreCommittedAsync()` can return before the lower offset is committed, because the previous one already covers all the messages. Wait until <xref:Silverback.Messaging.Broker.Kafka.Mocks.IMockedConsumerGroup.GetCommittedOffset(Confluent.Kafka.TopicPartition)> returns the expected offset instead. With auto-commit enabled, the lower offset is committed only when the partition is released, so disconnect the client first.
 
 Mocked Kafka automatically overrides the auto-commit interval to **50 milliseconds** to speed up commit waits when auto-commit is enabled. No explicit configuration is needed. Use <xref:Silverback.Messaging.Configuration.Kafka.IMockedKafkaOptionsBuilder.OverrideAutoCommitIntervalMs(System.Nullable{System.Int32})> only when a test requires different commit timing. Passing `null` disables the override and uses the consumer's configured interval, or 5 seconds if no interval is configured.
 

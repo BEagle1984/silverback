@@ -13,7 +13,6 @@ using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
-using Silverback.Messaging.Consuming.KafkaOffsetStore;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Broker;
@@ -974,15 +973,14 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldBeEmpty();
     }
 
-    // The channel is replaced by the consume loop, while its restart is still loading the stored offsets
+    // The consumer is stopped and started again while the restart of the channel is pending
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
-    public async Task EndOfPartition_ShouldBeReadByNextChannel_WhenConsumeLoopReplacesStoppedChannel()
+    public async Task EndOfPartition_ShouldBeReadByNextChannel_WhenConsumerIsRestartedWhileRestartIsPending()
     {
         await using LifecycleHarness harness = new(configuration => configuration with
         {
-            ProcessPartitionsIndependently = false,
-            ClientSideOffsetStore = new InMemoryKafkaOffsetStoreSettings()
+            ProcessPartitionsIndependently = false
         });
         Func<int> getCallbacksCount = CountEndOfPartitionCallbacks(harness);
         Gate processing = HoldFirstDelivery(harness, 0, 0);
@@ -992,32 +990,23 @@ public partial class KafkaConsumerTests
         await harness.DeliverEndOfPartitionAsync(1, 5);
         PartitionChannel channel = harness.GetChannel(0);
 
-        // The stored offsets are loaded after a failed commit only
-        KafkaOffset handledOffset = harness.Handled.ShouldHaveSingleItem();
-        harness.BeforeStore = _ => throw new KafkaException(ErrorCode.Local_State);
-        await Should.ThrowAsync<KafkaException>(() => harness.Consumer.CommitAsync(handledOffset).AsTask());
-        harness.BeforeStore = null;
-
-        Gate loading = new();
-        harness.BeforeGetStore = () =>
-        {
-            harness.BeforeGetStore = null;
-            loading.Started.TrySetResult(true);
-            loading.Release.Task.Wait(Timeout).ShouldBeTrue();
-        };
-        await harness.Consumer.RollbackAsync(handledOffset);
+        TaskCompletionSource<bool> releaseRestart = NewSignal();
+        HoldRestart(harness, releaseRestart);
+        await harness.Consumer.RollbackAsync(harness.Handled.ShouldHaveSingleItem());
         processing.Release.TrySetResult(true);
-        await loading.Started.Task.WaitAsync(Timeout);
+        await channel.Incarnation!.Dead.WaitAsync(Timeout);
 
         await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        releaseRestart.TrySetResult(true);
         await LifecycleHarness.WaitUntilAsync(() => harness.Channels.GetRegisteredChannels().All(registered => registered != channel));
-        loading.Release.TrySetResult(true);
 
+        // The end is handed over right before the next poll
+        await harness.PollAsync(() => null);
         await ProcessRecordAsync(harness, 1, 6);
 
         getCallbacksCount.Invoke().ShouldBe(1);
-        harness.Errors.ShouldHaveSingleItem().ShouldStartWith("LifecycleConsumer commit failed");
+        harness.Errors.ShouldBeEmpty();
     }
 
     // The offset of the end isn't a position to start from

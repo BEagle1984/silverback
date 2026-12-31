@@ -53,7 +53,7 @@ public partial class KafkaConsumerTests
         await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1 && harness.Channels.GetRegisteredChannels().Count == 0);
 
         harness.Stored.ShouldBeEmpty();
-        harness.Client.DidNotReceive().Commit();
+        harness.Commits.ShouldBeEmpty();
         harness.Errors.ShouldBeEmpty();
     }
 
@@ -348,6 +348,49 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldBeEmpty();
     }
 
+    [Fact]
+    public async Task OnPartitionsLost_ShouldWaitForCommitInProgressAndExcludePartitionFromNextOne()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky
+        });
+        TaskCompletionSource<bool> commitStarted = NewSignal();
+        TaskCompletionSource<bool> releaseCommit = NewSignal();
+        harness.OnCommit = () =>
+        {
+            commitStarted.TrySetResult(true);
+            releaseCommit.Task.WaitAsync(Timeout).GetAwaiter().GetResult();
+
+            return new CommittedOffsets(null, new Error(ErrorCode.Local_TimedOut));
+        };
+        await harness.StartAsync(0, 1);
+        await harness.DeliverAsync((0, 0));
+        await commitStarted.Task.WaitAsync(Timeout);
+        await harness.DeliverAsync((1, 0));
+        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 2);
+        ChannelIncarnation lostIncarnation = harness.GetChannel(0).Incarnation.ShouldNotBeNull();
+
+        // Waits for the commit in progress already when the partition is lost, so it runs before the lost callback completes
+        Task queuedCommit = Task.Run(harness.Consumer.CommitStoredOffsets);
+        await Task.Delay(50);
+
+        Task lossTask = LoseAsync(harness, 0);
+
+        // The delays aren't held up by the broker
+        await LifecycleHarness.WaitUntilAsync(() => lostIncarnation.DelaysCancellationToken.IsCancellationRequested);
+        await Should.ThrowAsync<TimeoutException>(() => lossTask.WaitAsync(TimeSpan.FromMilliseconds(100)));
+
+        harness.OnCommit = null;
+        releaseCommit.TrySetResult(true);
+        await Task.WhenAll(lossTask, queuedCommit).WaitAsync(Timeout);
+
+        // The commit of the lost partition failed, but isn't repeated
+        await harness.ShouldHaveCommittedAsync(2);
+        harness.Commits.First().ShouldBe([ToOffset(0, 1)]);
+        harness.Commits.Last().ShouldBe([ToOffset(1, 1)]);
+    }
+
     // Its stored offset can't be changed by the processing of the lost partition
     [Fact]
     public async Task OnPartitionsLost_ShouldNotReconnect_WhenOtherPartitionOfSameChannelIsAssigned()
@@ -491,6 +534,7 @@ public partial class KafkaConsumerTests
         await using LifecycleHarness harness = new();
         await harness.StartAsync(0);
         await StopAsync(harness);
+        await LifecycleHarness.WaitUntilAsync(() => harness.Channels.GetRegisteredChannels().Count == 0);
         harness.Consumer.TryHandleRebalanceFailure(new InvalidOperationException("test")).ShouldBeFalse();
 
         await ReconnectAsync(harness);
@@ -563,16 +607,12 @@ public partial class KafkaConsumerTests
         harness.Stored.ShouldBeEmpty();
     }
 
-    // The processing is completed, and the new assignment read the offsets stored by then: nothing is left to wait for
+    // The processing is completed, and the new assignment read the offsets stored by then
     [Theory]
-    [InlineData(true, true, new[] { 0 })]
-    [InlineData(false, true, new[] { 0 })]
-    [InlineData(true, false, new[] { 0 })]
-    [InlineData(false, false, new[] { 0 })]
-    [InlineData(true, false, new[] { 0, 1 })]
-    [InlineData(false, false, new[] { 0, 1 })]
-    public async Task OnPartitionsLost_ShouldReadPartitionAtOnce_WhenAssignedWhileRestartIsLoadingStoredOffsets(
-        bool isLoadFailing,
+    [InlineData(true, new[] { 0 })]
+    [InlineData(false, new[] { 0 })]
+    [InlineData(false, new[] { 0, 1 })]
+    public async Task OnPartitionsLost_ShouldReadPartitionFromStoredOffset_WhenAssignedWhileRestartIsPending(
         bool isIndependent,
         int[] assignedPartitions)
     {
@@ -581,7 +621,8 @@ public partial class KafkaConsumerTests
             ProcessPartitionsIndependently = isIndependent
         });
         await harness.StartAsync(0);
-        Gate loading = await RestartLoadingStoredOffsetsAsync(harness, isLoadFailing);
+        Gate restart = await HoldRestartOfRolledBackChannelAsync(harness);
+        PartitionChannel lostChannel = harness.GetChannel(0);
         harness.OnMessage = null;
         await LoseAsync(harness, 0);
         harness.SetStoredOffsets(new KafkaOffset("topic", 0, 4));
@@ -594,42 +635,15 @@ public partial class KafkaConsumerTests
 
             return null;
         });
-        PartitionChannel channel = harness.GetChannel(0);
+        restart.Release.TrySetResult(true);
+        await LifecycleHarness.WaitUntilAsync(() => !harness.Channels.GetRegisteredChannels().Contains(lostChannel));
 
         returnedOffsets.ShouldContain(ToOffset(0, 5));
-        channel.IsEnding.ShouldBeFalse();
         await harness.DeliverAsync((0, 5));
         await LifecycleHarness.WaitUntilAsync(() => harness.Handled.Last().Offset == 5);
 
-        loading.Release.TrySetResult(true);
-        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(RollbackRestartSkippedLog));
-
-        harness.GetChannel(0).ShouldBeSameAs(channel);
-        channel.IsEnding.ShouldBeFalse();
+        harness.GetChannel(0).IsEnding.ShouldBeFalse();
         harness.Seeks.ShouldBeEmpty();
-        CountReconnects(harness).ShouldBe(0);
-    }
-
-    // The failed commit of the partition that wasn't lost still needs the stored offsets
-    [Fact]
-    public async Task OnPartitionsLost_ShouldWaitForStoredOffsets_WhenOtherPartitionOfSameChannelHasFailedCommit()
-    {
-        await using LifecycleHarness harness = new(configuration => WithOffsetStore(configuration, true) with
-        {
-            ProcessPartitionsIndependently = false,
-            PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky
-        });
-        await harness.StartAsync(0, 1);
-        Gate loading = await RestartLoadingStoredOffsetsAsync(harness, false);
-        PartitionChannel channel = harness.GetChannel(0);
-
-        await LoseAsync(harness, 1);
-        await AssignAsync(harness, new TopicPartitionOffset("topic", 1, Offset.Unset));
-
-        harness.GetChannel(0).ShouldBeSameAs(channel);
-        loading.Release.TrySetResult(true);
-        await WaitUntilStartedAgainAsync(harness);
-        harness.Seeks.ShouldContain(ToOffset(0, 2));
         CountReconnects(harness).ShouldBe(0);
     }
 

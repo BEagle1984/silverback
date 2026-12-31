@@ -418,6 +418,7 @@ public partial class SeekAndPauseTests
         if (ending == "stop")
         {
             _received.ShouldBe(["completed"]);
+            await AsyncTestingUtil.WaitAsync(() => CommittedOffsetsCount == 3);
             CommittedOffsetsCount.ShouldBe(3);
 
             return;

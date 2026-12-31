@@ -448,10 +448,6 @@ public partial class KafkaConsumerTests
     [InlineData(false, "commit")]
     [InlineData(true, "rollback")]
     [InlineData(false, "rollback")]
-    [InlineData(true, "failed commit")]
-    [InlineData(false, "failed commit")]
-    [InlineData(true, "failed commit before")]
-    [InlineData(false, "failed commit before")]
     public async Task Seek_ShouldWinOverOutcomeOfPreviousProcessing(bool isIndependent, string outcome)
     {
         await using LifecycleHarness harness = new(configuration => configuration with
@@ -469,16 +465,11 @@ public partial class KafkaConsumerTests
         harness.SetStoredOffsets(new KafkaOffset("topic", 0, 3));
         harness.OffsetStore.ClearReceivedCalls();
 
-        if (outcome == "failed commit before")
-            await FailCommitAsync(harness, processedOffset);
-
         harness.Seek(ToOffset(0, 1));
 
-        if (outcome == "failed commit")
-            await FailCommitAsync(harness, processedOffset);
-        else if (outcome == "commit")
+        if (outcome == "commit")
             await harness.Consumer.CommitAsync(processedOffset);
-        else if (outcome == "rollback")
+        else
             await harness.Consumer.RollbackAsync(processedOffset);
 
         harness.Stored.Contains(ToOffset(0, 3)).ShouldBe(outcome == "commit");
@@ -498,24 +489,20 @@ public partial class KafkaConsumerTests
 
         harness.Handled.Where(offset => offset.TopicPartition.Partition == 0).Select(offset => offset.Offset.Value).ShouldBe([0L, 1L, 2L, 1L]);
         harness.Stored.Last(offset => offset.Partition == 0).ShouldBe(ToOffset(0, 2));
-        harness.Errors.Count.ShouldBe(outcome.StartsWith("failed commit", StringComparison.Ordinal) ? 1 : 0);
+        harness.Errors.ShouldBeEmpty();
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Seek_ShouldWinOverStoredOffsets_WhenTheyAreBeingLoadedByRestart(bool isIndependent)
+    public async Task Seek_ShouldWinOverRollback_WhenRestartIsPending(bool isIndependent)
     {
-        await using LifecycleHarness harness = new(configuration => configuration with
-        {
-            ProcessPartitionsIndependently = isIndependent,
-            ClientSideOffsetStore = Substitute.For<KafkaOffsetStoreSettings>()
-        });
+        await using LifecycleHarness harness = new(configuration => configuration with { ProcessPartitionsIndependently = isIndependent });
         await harness.StartAsync(0, 1);
-        Gate loading = await RestartLoadingStoredOffsetsAsync(harness, false);
+        Gate restart = await HoldRestartOfRolledBackChannelAsync(harness);
 
         harness.Seek(ToOffset(0, 0));
-        loading.Release.TrySetResult(true);
+        restart.Release.TrySetResult(true);
         await harness.WaitUntilRestartedAsync();
 
         harness.Seeks.Where(offset => offset.Partition == 0).ShouldBe([ToOffset(0, 0), ToOffset(0, 0)]);
@@ -647,36 +634,6 @@ public partial class KafkaConsumerTests
         await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 3);
 
         harness.Stored.ShouldBe([ToOffset(0, 1)]);
-    }
-
-    // The offset stored before the failure would skip the sought message
-    [Fact]
-    public async Task Seek_ShouldForgetFailedCommit_WhenSoughtMessageIsRolledBack()
-    {
-        await using LifecycleHarness harness = new(configuration => configuration with
-        {
-            ClientSideOffsetStore = Substitute.For<KafkaOffsetStoreSettings>()
-        });
-        Gate processing = HoldFirstDelivery(harness, 0, 2);
-        await harness.StartAsync(0);
-        await harness.DeliverAsync((0, 0), (0, 1), (0, 2));
-        await processing.Started.Task.WaitAsync(Timeout);
-        harness.SetStoredOffsets(new KafkaOffset("topic", 0, 3));
-        harness.OffsetStore.ClearReceivedCalls();
-
-        await FailCommitAsync(harness, harness.Handled.Last());
-        harness.Seek(ToOffset(0, 1));
-        processing.Release.TrySetResult(true);
-        await harness.WaitUntilRestartedAsync();
-
-        harness.OnMessage = (_, _) => Task.CompletedTask;
-        await harness.DeliverAsync((0, 1));
-        await LifecycleHarness.WaitUntilAsync(() => harness.Handled.Count == 4);
-        await harness.Consumer.RollbackAsync(harness.Handled.Last());
-        await harness.WaitUntilRestartedAsync();
-
-        harness.Seeks.ShouldBe(Enumerable.Repeat(ToOffset(0, 1), 3));
-        harness.OffsetStore.DidNotReceiveWithAnyArgs().GetStoredOffsets(null!);
     }
 
     // Everything was read already: only the message being processed is missing, and it's skipped
@@ -971,19 +928,6 @@ public partial class KafkaConsumerTests
 
             return onMessage(offset, cancellationToken);
         };
-    }
-
-    private static async Task FailCommitAsync(LifecycleHarness harness, KafkaOffset offset)
-    {
-        // The commits of the other partitions, which might be concurrent, don't fail
-        harness.BeforeStore = storedOffset =>
-        {
-            if (storedOffset.TopicPartition == offset.TopicPartition)
-                throw new KafkaException(ErrorCode.Local_State);
-        };
-
-        await Should.ThrowAsync<KafkaException>(() => harness.Consumer.CommitAsync(offset).AsTask());
-        harness.BeforeStore = null;
     }
 
     // Without waiting for the channel that is still ending

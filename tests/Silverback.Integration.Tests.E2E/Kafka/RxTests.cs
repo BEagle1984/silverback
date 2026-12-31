@@ -71,6 +71,10 @@ public class RxTests : KafkaTests
 
         void HandleContent(string? content)
         {
+            SpinWait.SpinUntil(
+                () => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == receivedMessages.Count,
+                TimeSpan.FromSeconds(10));
+
             // Leave the time to commit the message too early
             Thread.Sleep(20);
             committedOffsets.Add(DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName));

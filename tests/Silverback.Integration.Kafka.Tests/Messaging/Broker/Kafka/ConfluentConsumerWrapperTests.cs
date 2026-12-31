@@ -2,10 +2,12 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
@@ -37,6 +39,8 @@ public class ConfluentConsumerWrapperTests
 
     private readonly IConfluentAdminClientFactory _adminClientFactory = Substitute.For<IConfluentAdminClientFactory>();
 
+    private readonly IBrokerClientCallbacksInvoker _consumerCallbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
+
     private readonly IKafkaOffsetStoreFactory _offsetStoreFactory = Substitute.For<IKafkaOffsetStoreFactory>();
 
     private readonly IServiceProvider _serviceProvider = Substitute.For<IServiceProvider>();
@@ -54,6 +58,7 @@ public class ConfluentConsumerWrapperTests
         _consumerBuilder.SetErrorHandler(Arg.Any<Action<IConsumer<byte[]?, byte[]?>, Error>>()).Returns(_consumerBuilder);
         _consumerBuilder.Build().Returns(_confluentConsumer);
         _confluentConsumer.Assignment.Returns(_ => []);
+        _confluentConsumer.MemberId.Returns("member-1");
     }
 
     [Fact]
@@ -179,80 +184,249 @@ public class ConfluentConsumerWrapperTests
         TopicPartitionOffset offset = new("topic", 0, 2);
 
         consumer.StoreOffset(offset);
-        consumer.Commit();
+        consumer.Commit().Offsets.ShouldBeEmpty();
+        consumer.Commit([offset]).Offsets.ShouldBeEmpty();
         await consumer.DisconnectAsync();
 
         _confluentConsumer.Received(1).StoreOffset(offset);
         _confluentConsumer.DidNotReceive().Commit();
+        _confluentConsumer.DidNotReceive().Commit(Arg.Any<IEnumerable<TopicPartitionOffset>>());
     }
 
     [Theory]
-    [InlineData(ErrorCode.UnknownMemberId)]
-    [InlineData(ErrorCode.Local_TimedOut)]
-    [InlineData(ErrorCode.GroupAuthorizationFailed)]
-    public async Task Commit_ShouldLogAndNotifyCallback_WhenKafkaExceptionIsThrown(ErrorCode errorCode)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Commit_ShouldReturnCommittedOffsets(bool isExplicit)
     {
         await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
+        TopicPartitionOffset[] offsets = [new("topic", 0, 2), new("topic", 1, 5)];
+        _confluentConsumer.Commit().Returns([.. offsets]);
+
+        CommittedOffsets committedOffsets = isExplicit ? consumer.Commit(offsets) : consumer.Commit();
+
+        committedOffsets.Error.Code.ShouldBe(ErrorCode.NoError);
+        committedOffsets.Offsets.Select(offset => offset.TopicPartitionOffset).ShouldBe(offsets);
+        committedOffsets.Offsets.ShouldAllBe(offset => !offset.Error.IsError);
+        _confluentConsumer.Received(isExplicit ? 1 : 0).Commit(ArgIsSequence(offsets));
+        _confluentConsumer.Received(isExplicit ? 0 : 1).Commit();
+    }
+
+    [Theory]
+    [InlineData(ErrorCode.UnknownMemberId, false)]
+    [InlineData(ErrorCode.UnknownMemberId, true)]
+    [InlineData(ErrorCode.Local_TimedOut, false)]
+    [InlineData(ErrorCode.Local_TimedOut, true)]
+    [InlineData(ErrorCode.Local_NoOffset, false)]
+    public async Task Commit_ShouldReturnError_WhenKafkaExceptionIsThrown(ErrorCode errorCode, bool isExplicit)
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
+        TopicPartitionOffset[] offsets = [new("topic", 0, 2)];
         KafkaException exception = new(new Error(errorCode));
-        TopicPartitionOffset offset = new("topic", 0, 2);
-        IKafkaOffsetCommittedCallback callback = Substitute.For<IKafkaOffsetCommittedCallback>();
-        _confluentConsumer.Commit().Returns(_ => throw exception, _ => [offset]);
-
-        _callbacksInvoker.When(invoker => invoker.Invoke(Arg.Any<Action<IKafkaOffsetCommittedCallback>>()))
-            .Do(call => call.Arg<Action<IKafkaOffsetCommittedCallback>>()(callback));
-
-        Action act = consumer.Commit;
-
-        act.ShouldNotThrow();
-        _loggerSubstitute.Received(LogLevel.Error, typeof(KafkaException), eventId: 1033, exceptionMessage: exception.Message);
-        callback.Received(1).OnOffsetsCommitted(
-            Arg.Is<CommittedOffsets>(offsets => offsets.Error.Code == errorCode),
-            consumer.Consumer);
-
-        consumer.Commit();
-
-        callback.Received(1).OnOffsetsCommitted(
-            Arg.Is<CommittedOffsets>(offsets => !offsets.Error.IsError && offsets.Offsets.Single().TopicPartitionOffset == offset),
-            consumer.Consumer);
-    }
-
-    [Fact]
-    public async Task Commit_ShouldLogAndNotifyCallback_WhenPartitionCommitFails()
-    {
-        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
-        TopicPartitionOffsetException exception = new(
-        [
-            new TopicPartitionOffsetError(new TopicPartitionOffset("topic", 0, 1), new Error(ErrorCode.UnknownMemberId))
-        ]);
-        IKafkaOffsetCommittedCallback callback = Substitute.For<IKafkaOffsetCommittedCallback>();
         _confluentConsumer.Commit().Returns(_ => throw exception);
+        _confluentConsumer.When(native => native.Commit(ArgIsSequence(offsets))).Do(_ => throw exception);
 
-        _callbacksInvoker.When(invoker => invoker.Invoke(Arg.Any<Action<IKafkaOffsetCommittedCallback>>()))
-            .Do(call => call.Arg<Action<IKafkaOffsetCommittedCallback>>()(callback));
+        CommittedOffsets committedOffsets = isExplicit ? consumer.Commit(offsets) : consumer.Commit();
 
-        Action act = consumer.Commit;
+        committedOffsets.Error.Code.ShouldBe(errorCode);
+        committedOffsets.Offsets.ShouldBeNull();
+    }
 
-        act.ShouldNotThrow();
-        _loggerSubstitute.Received(
-            LogLevel.Error,
-            null,
-            "Error occurred committing offset topic[0]@1: 'Broker: Unknown member' (25) | ConsumerName: test",
-            2038);
-        callback.Received(1).OnOffsetsCommitted(
-            Arg.Is<CommittedOffsets>(offsets => offsets.Offsets.Single().Error.Code == ErrorCode.UnknownMemberId),
-            consumer.Consumer);
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Commit_ShouldReturnErrorOfEachPartition_WhenPartitionCommitFails(bool isExplicit)
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
+        TopicPartitionOffset[] offsets = [new("topic", 0, 1)];
+        List<TopicPartitionOffsetError> results = [new(offsets[0], new Error(ErrorCode.UnknownMemberId))];
+        TopicPartitionOffsetException exception = new(results);
+        _confluentConsumer.Commit().Returns(_ => throw exception);
+        _confluentConsumer.When(native => native.Commit(ArgIsSequence(offsets))).Do(_ => throw exception);
+
+        CommittedOffsets committedOffsets = isExplicit ? consumer.Commit(offsets) : consumer.Commit();
+
+        committedOffsets.Error.ShouldBe(exception.Error);
+        committedOffsets.Offsets.ShouldBe(results);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Commit_ShouldNotSendOffsets_WhenAssignmentIsLost(bool isStaticAssignment)
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync(false, staticAssignment: isStaticAssignment);
+        TopicPartitionOffset[] offsets = [new("topic", 0, 2)];
+        _confluentConsumer.MemberId.Returns("");
+
+        CommittedOffsets committedOffsets = consumer.Commit(offsets);
+
+        // A static assignment never has a member id
+        committedOffsets.Error.Code.ShouldBe(isStaticAssignment ? ErrorCode.NoError : ErrorCode.Local_AssignmentLost);
+        _confluentConsumer.Received(isStaticAssignment ? 1 : 0).Commit(ArgIsSequence(offsets));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Commit_ShouldThrow_WhenNotConnected(bool isExplicit)
+    {
+        ConfluentConsumerWrapper consumer = GetConsumer();
+
+        Action act = () => _ = isExplicit ? consumer.Commit([new TopicPartitionOffset("topic", 0, 2)]) : consumer.Commit();
+
+        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The consumer is not connected.");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The tasks are awaited before the consumer is disposed")]
+    public async Task CommitAndOffsetsForTimes_ShouldNotBlockOtherCallsButDelayRelease(bool commit)
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
+        TopicPartitionOffset offset = new("topic", 0, 2);
+        ConcurrentQueue<string> nativeCalls = [];
+        TaskCompletionSource blockingCallStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseBlockingCall = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        List<TopicPartitionOffset> WaitForBroker()
+        {
+            blockingCallStarted.TrySetResult();
+            releaseBlockingCall.Task.WaitAsync(Timeout).GetAwaiter().GetResult();
+            nativeCalls.Enqueue("BlockingCall");
+            return [];
+        }
+
+        _confluentConsumer.Commit().Returns(_ => WaitForBroker());
+        _confluentConsumer.OffsetsForTimes(Arg.Any<IEnumerable<TopicPartitionTimestamp>>(), Arg.Any<TimeSpan>())
+            .Returns(_ => WaitForBroker());
+        _confluentConsumer.When(native => native.Unsubscribe()).Do(_ => nativeCalls.Enqueue("Unsubscribe"));
+        _confluentConsumer.When(native => native.Close()).Do(_ => nativeCalls.Enqueue("Close"));
+
+        Task blockingCall = Task.Run(() =>
+        {
+            if (commit)
+                consumer.Commit();
+            else
+                consumer.OffsetsForTimes([], TimeSpan.FromSeconds(1));
+        });
+        await blockingCallStarted.Task.WaitAsync(Timeout);
+
+        await Task.Run(() => consumer.StoreOffset(offset)).WaitAsync(Timeout);
+
+        Task disconnectTask = Task.Run(() => consumer.DisconnectAsync().AsTask());
+        await AsyncTestingUtil.WaitAsync(() => IsRefusingCalls(consumer), Timeout);
+
+        nativeCalls.ShouldBeEmpty();
+        disconnectTask.IsCompleted.ShouldBeFalse();
+
+        releaseBlockingCall.SetResult();
+        await Task.WhenAll(blockingCall, disconnectTask).WaitAsync(Timeout);
+
+        nativeCalls.ShouldBe(["BlockingCall", "Unsubscribe", "Close"]);
     }
 
     [Fact]
-    public async Task Commit_ShouldNotThrow_WhenNoOffsetIsStored()
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The tasks are awaited before the consumer is disposed")]
+    public async Task DisconnectAsync_ShouldWaitForAllBlockingCalls()
     {
         await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
-        _confluentConsumer.Commit().Returns(_ => throw new KafkaException(new Error(ErrorCode.Local_NoOffset)));
+        ConcurrentQueue<string> nativeCalls = [];
+        using SemaphoreSlim blockingCallsStarted = new(0);
+        TaskCompletionSource releaseCommit = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseLookup = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        Action act = consumer.Commit;
+        List<TopicPartitionOffset> WaitForBroker(string name, TaskCompletionSource release)
+        {
+            blockingCallsStarted.Release();
+            release.Task.WaitAsync(Timeout).GetAwaiter().GetResult();
+            nativeCalls.Enqueue(name);
+            return [];
+        }
 
-        act.ShouldNotThrow();
-        _loggerSubstitute.DidNotReceive(LogLevel.Error, typeof(KafkaException));
+        _confluentConsumer.Commit().Returns(_ => WaitForBroker("Commit", releaseCommit));
+        _confluentConsumer.OffsetsForTimes(Arg.Any<IEnumerable<TopicPartitionTimestamp>>(), Arg.Any<TimeSpan>())
+            .Returns(_ => WaitForBroker("Lookup", releaseLookup));
+        _confluentConsumer.When(native => native.Unsubscribe()).Do(_ => nativeCalls.Enqueue("Unsubscribe"));
+        _confluentConsumer.When(native => native.Close()).Do(_ => nativeCalls.Enqueue("Close"));
+
+        Task commit = Task.Run(() => consumer.Commit());
+        Task lookup = Task.Run(() => consumer.OffsetsForTimes([], TimeSpan.FromSeconds(1)));
+        (await blockingCallsStarted.WaitAsync(Timeout)).ShouldBeTrue();
+        (await blockingCallsStarted.WaitAsync(Timeout)).ShouldBeTrue();
+        Task disconnectTask = Task.Run(() => consumer.DisconnectAsync().AsTask());
+        await AsyncTestingUtil.WaitAsync(() => IsRefusingCalls(consumer), Timeout);
+
+        releaseCommit.SetResult();
+        await commit.WaitAsync(Timeout);
+        await Task.Delay(100);
+        nativeCalls.ShouldBe(["Commit"]);
+
+        releaseLookup.SetResult();
+        await Task.WhenAll(lookup, disconnectTask).WaitAsync(Timeout);
+        nativeCalls.ShouldBe(["Commit", "Lookup", "Unsubscribe", "Close"]);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The disconnection is awaited before the disposal")]
+    public async Task DisconnectAsync_ShouldWaitForCommittedCallbacks_WhenCloseFails()
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
+        TaskCompletionSource callbackStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource callbackReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _consumerCallbacksInvoker.When(invoker => invoker.Invoke(Arg.Any<Action<IKafkaOffsetCommittedCallback>>())).Do(_ =>
+        {
+            callbackStarted.TrySetResult();
+            callbackReleased.Task.WaitAsync(Timeout).GetAwaiter().GetResult();
+        });
+        KafkaConsumer kafkaConsumer = consumer.Consumer;
+        _confluentConsumer.When(native => native.Close()).Do(_ =>
+        {
+            kafkaConsumer.OnAutoCommitted(
+                new CommittedOffsets(
+                    [new TopicPartitionOffsetError("topic", 0, 1, new Error(ErrorCode.NoError))],
+                    new Error(ErrorCode.NoError)));
+            throw new KafkaException(ErrorCode.Local_State);
+        });
+
+        Task disconnectTask = Task.Run(() => consumer.DisconnectAsync().AsTask());
+        await callbackStarted.Task.WaitAsync(Timeout);
+
+        await Should.ThrowAsync<TimeoutException>(() => disconnectTask.WaitAsync(TimeSpan.FromMilliseconds(100)));
+
+        callbackReleased.SetResult();
+        await Should.ThrowAsync<KafkaException>(() => disconnectTask.WaitAsync(Timeout));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The disconnection is awaited before the disposal")]
+    public async Task DisconnectAsync_ShouldWaitForCommittedCallbacks(bool enableAutoCommit)
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync(enableAutoCommit);
+        TaskCompletionSource callbackStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseCallback = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _consumerCallbacksInvoker.When(invoker => invoker.Invoke(Arg.Any<Action<IKafkaOffsetCommittedCallback>>())).Do(_ =>
+        {
+            callbackStarted.TrySetResult();
+            releaseCallback.Task.WaitAsync(Timeout).GetAwaiter().GetResult();
+        });
+        KafkaConsumer kafkaConsumer = consumer.Consumer;
+
+        static CommittedOffsets CreateAutoCommitResult() =>
+            new([new TopicPartitionOffsetError("topic", 0, 1, new Error(ErrorCode.NoError))], new Error(ErrorCode.NoError));
+
+        _confluentConsumer.When(native => native.Close())
+            .Do(_ => kafkaConsumer.OnAutoCommitted(CreateAutoCommitResult()));
+
+        Task disconnectTask = Task.Run(() => consumer.DisconnectAsync().AsTask());
+        await callbackStarted.Task.WaitAsync(Timeout);
+
+        await Should.ThrowAsync<TimeoutException>(() => disconnectTask.WaitAsync(TimeSpan.FromMilliseconds(100)));
+
+        releaseCallback.SetResult();
+        await disconnectTask.WaitAsync(Timeout);
     }
 
     [Theory]
@@ -263,7 +437,7 @@ public class ConfluentConsumerWrapperTests
     {
         await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
         TopicPartitionOffset offset = new("topic", 0, 2);
-        Action act = commit ? consumer.Commit : () => consumer.StoreOffset(offset);
+        Action act = commit ? () => consumer.Commit() : () => consumer.StoreOffset(offset);
         Task lateCall = Task.CompletedTask;
         bool lateCallCompleted = false;
 
@@ -288,14 +462,21 @@ public class ConfluentConsumerWrapperTests
     [InlineData(true)]
     public async Task DisconnectAsync_ShouldCloseAndDisposeClient_WhenFinalCommitFails(bool partitionError)
     {
-        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync(false);
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync(false, staticAssignment: true, commitOffsetEach: 100);
         KafkaException exception = partitionError
             ? new TopicPartitionOffsetException(
                 [
                     new TopicPartitionOffsetError(new TopicPartitionOffset("topic", 0, 1), new Error(ErrorCode.UnknownMemberId))
                 ])
             : new KafkaException(new Error(ErrorCode.UnknownMemberId));
-        _confluentConsumer.Commit().Returns(_ => throw exception);
+        ConcurrentQueue<string> nativeCalls = [];
+        _confluentConsumer.When(native => native.Commit(Arg.Any<IEnumerable<TopicPartitionOffset>>())).Do(call =>
+        {
+            nativeCalls.Enqueue($"Commit {string.Join(',', call.Arg<IEnumerable<TopicPartitionOffset>>())}");
+            throw exception;
+        });
+        _confluentConsumer.When(native => native.Close()).Do(_ => nativeCalls.Enqueue("Close"));
+        await ConsumeAndStoreOffsetAsync(consumer);
 
         await consumer.DisconnectAsync();
 
@@ -306,7 +487,7 @@ public class ConfluentConsumerWrapperTests
         // Repeated cleanup must not commit or dispose the released native client again
         await consumer.DisconnectAsync();
 
-        _confluentConsumer.Received(1).Commit();
+        nativeCalls.ShouldBe(["Commit topic [[0]] @1", "Close"]);
         _confluentConsumer.Received(1).Dispose();
     }
 
@@ -330,12 +511,14 @@ public class ConfluentConsumerWrapperTests
     }
 
     [Fact]
-    public async Task DisconnectAsync_ShouldCloseAndDisposeClient_WhenNoOffsetIsStored()
+    public async Task DisconnectAsync_ShouldNotCommit_WhenNoOffsetIsStored()
     {
         await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync(false);
-        _confluentConsumer.Commit().Returns(_ => throw new KafkaException(new Error(ErrorCode.Local_NoOffset)));
 
         await consumer.DisconnectAsync();
+
+        _confluentConsumer.DidNotReceive().Commit();
+        _confluentConsumer.DidNotReceive().Commit(Arg.Any<IEnumerable<TopicPartitionOffset>>());
 
         consumer.Status.ShouldBe(ClientStatus.Disconnected);
         _confluentConsumer.Received(1).Close();
@@ -397,7 +580,7 @@ public class ConfluentConsumerWrapperTests
     {
         await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
         TopicPartitionOffset offset = new("topic", 0, 2);
-        Action act = commit ? consumer.Commit : () => consumer.StoreOffset(offset);
+        Action act = commit ? () => consumer.Commit() : () => consumer.StoreOffset(offset);
         ConcurrentQueue<string> nativeCalls = [];
         Task lateCall = Task.CompletedTask;
         bool lateCallCompleted = false;
@@ -1178,9 +1361,36 @@ public class ConfluentConsumerWrapperTests
         await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
         TopicPartitionTimestamp[] timestamps = [new("topic", 0, new Timestamp(DateTime.UtcNow))];
         List<TopicPartitionOffset> offsets = [new("topic", 0, 42)];
-        _confluentConsumer.OffsetsForTimes(timestamps, TimeSpan.FromSeconds(3)).Returns(offsets);
+        _confluentConsumer.OffsetsForTimes(ArgIsSequence(timestamps), TimeSpan.FromSeconds(3)).Returns(offsets);
 
         consumer.OffsetsForTimes(timestamps, TimeSpan.FromSeconds(3)).ShouldBeSameAs(offsets);
+    }
+
+    // The disconnection waits for the native call to complete
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The task is awaited before the consumer is disposed")]
+    public async Task CommitAndOffsetsForTimes_ShouldEnumerateCollectionBeforeCallingConfluentConsumer(bool commit)
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
+        _confluentConsumer.When(native => native.Commit(Arg.Any<IEnumerable<TopicPartitionOffset>>()))
+            .Do(call => _ = call.Arg<IEnumerable<TopicPartitionOffset>>().ToList());
+        _confluentConsumer.OffsetsForTimes(Arg.Any<IEnumerable<TopicPartitionTimestamp>>(), Arg.Any<TimeSpan>())
+            .Returns(call => [.. call.Arg<IEnumerable<TopicPartitionTimestamp>>().Select(_ => new TopicPartitionOffset("topic", 0, 1))]);
+        TopicPartitionOffset offset = new("topic", 0, 1);
+        TopicPartitionTimestamp timestamp = new("topic", 0, new Timestamp(DateTime.UtcNow));
+
+        Task call = Task.Run(() =>
+        {
+            if (commit)
+                consumer.Commit(new DisconnectingCollection<TopicPartitionOffset>(consumer, offset));
+            else
+                consumer.OffsetsForTimes(new DisconnectingCollection<TopicPartitionTimestamp>(consumer, timestamp), TimeSpan.FromSeconds(1));
+        });
+
+        await Should.ThrowAsync<InvalidOperationException>(() => call.WaitAsync(Timeout + Timeout));
+        consumer.Status.ShouldBe(ClientStatus.Disconnected);
     }
 
     [Fact]
@@ -1260,6 +1470,86 @@ public class ConfluentConsumerWrapperTests
         nativeCalls.ShouldBe(["Unsubscribe", "Consume 0", "Consume 10", "Close"]);
     }
 
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Assigned before the client is connected")]
+    public async Task ConnectAsync_ShouldWaitForLookupBeforeDisposingClient_WhenAssignmentFails()
+    {
+        IAdminClient adminClient = Substitute.For<IAdminClient>();
+        adminClient.GetMetadata("topic1", Arg.Any<TimeSpan>()).Returns(GetMetadata("topic1", 0));
+        _adminClientFactory.GetClient(Arg.Any<AdminClientConfig>()).Returns(adminClient);
+        ConcurrentQueue<string> nativeCalls = [];
+        TaskCompletionSource lookupStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource lookupReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _confluentConsumer.OffsetsForTimes(Arg.Any<IEnumerable<TopicPartitionTimestamp>>(), Arg.Any<TimeSpan>()).Returns(_ =>
+        {
+            lookupStarted.SetResult();
+            lookupReleased.Task.WaitAsync(Timeout).GetAwaiter().GetResult();
+            nativeCalls.Enqueue("lookup completed");
+
+            return [];
+        });
+        _confluentConsumer.When(confluentConsumer => confluentConsumer.Dispose()).Do(_ => nativeCalls.Enqueue("disposed"));
+
+        FieldInfo statusField = typeof(BrokerClient).GetField("_status", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        ConfluentConsumerWrapper? consumer = null;
+        Task? lookup = null;
+        KafkaConsumerConfiguration configuration = new()
+        {
+            Endpoints = new[] { GetProviderEndpointConfiguration("topic1", _ => FailDuringLookup()) }.AsValueReadOnlyCollection()
+        };
+        consumer = new ConfluentConsumerWrapper(
+            "test",
+            _consumerBuilder,
+            configuration,
+            _adminClientFactory,
+            _callbacksInvoker,
+            _offsetStoreFactory,
+            _serviceProvider,
+            TimeProvider.System,
+            _logger);
+        consumer.Consumer = GetKafkaConsumer(consumer);
+
+        IEnumerable<TopicPartitionOffset> FailDuringLookup()
+        {
+            // Stands for a call that checked the status before the client was disconnected and connected again
+            object status = statusField.GetValue(consumer)!;
+            statusField.SetValue(consumer, (int)ClientStatus.Initialized);
+            lookup = Task.Run(() => consumer!.OffsetsForTimes([], TimeSpan.FromSeconds(1)));
+            lookupStarted.Task.WaitAsync(Timeout).GetAwaiter().GetResult();
+            statusField.SetValue(consumer, status);
+
+            throw new InvalidOperationException("test");
+        }
+
+        Task connecting = Task.Run(() => consumer.ConnectAsync().AsTask());
+
+        await lookupStarted.Task.WaitAsync(Timeout);
+        await Task.Delay(100);
+        nativeCalls.ShouldBeEmpty();
+
+        lookupReleased.SetResult();
+        await Should.ThrowAsync<InvalidOperationException>(() => connecting.WaitAsync(Timeout));
+        await lookup.ShouldNotBeNull().WaitAsync(Timeout);
+
+        nativeCalls.ShouldBe(["lookup completed", "disposed"]);
+    }
+
+    private static IEnumerable<T> ArgIsSequence<T>(IEnumerable<T> expected) =>
+        Arg.Is<IEnumerable<T>>(actual => actual.SequenceEqual(expected));
+
+    private static bool IsRefusingCalls(ConfluentConsumerWrapper consumer)
+    {
+        try
+        {
+            consumer.StoreOffset(new TopicPartitionOffset("topic", 0, 2));
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+    }
+
     private static Metadata GetMetadata(string topic, params int[] partitions) =>
         new(
             [],
@@ -1284,12 +1574,12 @@ public class ConfluentConsumerWrapperTests
             PartitionOffsetsProvider = partitions => ValueTask.FromResult(partitionOffsetsProvider(partitions))
         };
 
-    private static KafkaConsumer GetKafkaConsumer(IConfluentConsumerWrapper consumerWrapper) => new(
+    private KafkaConsumer GetKafkaConsumer(IConfluentConsumerWrapper consumerWrapper, KafkaConsumerConfiguration? configuration = null) => new(
         "test",
         consumerWrapper,
-        new KafkaConsumerConfiguration(),
+        configuration ?? new KafkaConsumerConfiguration(),
         Substitute.For<IBrokerBehaviorsProvider<IConsumerBehavior>>(),
-        Substitute.For<IBrokerClientCallbacksInvoker>(),
+        _consumerCallbacksInvoker,
         Substitute.For<IKafkaOffsetStoreFactory>(),
         ServiceProviderHelper.GetSubstitute(),
         Substitute.For<ISilverbackLogger<KafkaConsumer>>());
@@ -1304,6 +1594,34 @@ public class ConfluentConsumerWrapperTests
         int CountPolls() => _confluentConsumer.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IConsumer<,>.Consume));
     }
 
+    // Of the message at the offset 0 of the statically assigned partition
+    private async Task ConsumeAndStoreOffsetAsync(ConfluentConsumerWrapper consumer)
+    {
+        bool isConsumed = false;
+        _confluentConsumer.Consume(Arg.Any<TimeSpan>()).Returns(_ =>
+        {
+            if (isConsumed)
+                return null;
+
+            isConsumed = true;
+            return new ConsumeResult<byte[]?, byte[]?>
+            {
+                TopicPartitionOffset = new TopicPartitionOffset("topic", 0, 0),
+                Message = new Message<byte[]?, byte[]?> { Headers = [] }
+            };
+        });
+
+        await consumer.Consumer.StartAsync();
+        await AsyncTestingUtil.WaitAsync(
+            async () =>
+            {
+                await consumer.Consumer.CommitAsync(new KafkaOffset("topic", 0, 0));
+                return _confluentConsumer.ReceivedCalls().Any(call => call.GetMethodInfo().Name == nameof(IConsumer<,>.StoreOffset));
+            },
+            Timeout);
+        _confluentConsumer.Received(1).StoreOffset(new TopicPartitionOffset("topic", 0, 1));
+    }
+
     private async Task<ConfluentConsumerWrapper> GetConnectedConsumerAsync(
         bool enableAutoCommit = true,
         bool commitOffsets = true,
@@ -1311,7 +1629,8 @@ public class ConfluentConsumerWrapperTests
         GroupProtocol? groupProtocol = null,
         PartitionAssignmentStrategy? partitionAssignmentStrategy = null,
         string? groupInstanceId = null,
-        TimeSpan? pollingTimeout = null)
+        TimeSpan? pollingTimeout = null,
+        int commitOffsetEach = 1)
     {
         KafkaConsumerConfiguration configuration = new()
         {
@@ -1320,7 +1639,7 @@ public class ConfluentConsumerWrapperTests
             PartitionAssignmentStrategy = partitionAssignmentStrategy,
             GroupInstanceId = groupInstanceId,
             EnableAutoCommit = enableAutoCommit,
-            CommitOffsetEach = enableAutoCommit ? null : 1,
+            CommitOffsetEach = enableAutoCommit || !commitOffsets ? null : commitOffsetEach,
             CommitOffsets = commitOffsets,
             PollingTimeout = pollingTimeout ?? TimeSpan.FromMilliseconds(100),
             Endpoints = new[]
@@ -1344,7 +1663,7 @@ public class ConfluentConsumerWrapperTests
             _serviceProvider,
             TimeProvider.System,
             _logger);
-        consumer.Consumer = GetKafkaConsumer(consumer);
+        consumer.Consumer = GetKafkaConsumer(consumer, configuration);
 
         await consumer.ConnectAsync();
 
@@ -1372,5 +1691,29 @@ public class ConfluentConsumerWrapperTests
         });
 
         _confluentConsumer.When(native => native.Close()).Do(_ => nativeCalls.Enqueue("Close"));
+    }
+
+    private sealed class DisconnectingCollection<T> : IReadOnlyCollection<T>
+    {
+        private readonly ConfluentConsumerWrapper _consumer;
+
+        private readonly T _item;
+
+        public DisconnectingCollection(ConfluentConsumerWrapper consumer, T item)
+        {
+            _consumer = consumer;
+            _item = item;
+        }
+
+        public int Count => 1;
+
+        public IEnumerator<T> GetEnumerator()
+        {
+            // On another thread, for the timeout to apply also to the synchronous part
+            Task.Run(() => _consumer.DisconnectAsync().AsTask()).WaitAsync(Timeout).GetAwaiter().GetResult();
+            yield return _item;
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }

@@ -213,10 +213,12 @@ public partial class KafkaConsumerConfigurationBuilder
     }
 
     /// <summary>
-    ///     Defines the number of message to be processed before committing the offset to the server. The most
-    ///     reliable level is 1 but it reduces throughput.
+    ///     Defines the number of message to be processed before committing the offset to the server. The most reliable level is 1.
     /// </summary>
     /// <remarks>
+    ///     A sequence, such as a batch or a chunked message, counts as a single message.<br />
+    ///     The offsets are committed in the background, without delaying the processing, and the commits requested during another one are
+    ///     merged. The messages processed since the last commit may be processed again after a crash.<br />
     ///     Setting this value automatically disables automatic offset commit (see <see cref="EnableAutoCommit" />/<see cref="DisableAutoCommit" />).
     /// </remarks>
     /// <param name="commitOffsetEach">

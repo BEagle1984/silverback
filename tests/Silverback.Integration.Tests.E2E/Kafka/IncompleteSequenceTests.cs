@@ -76,6 +76,7 @@ public class IncompleteSequenceTests : KafkaTests
         await StopConsumerAsync();
 
         received.ShouldBe(["one", "two", "next"]);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 3);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
     }
 
@@ -137,6 +138,7 @@ public class IncompleteSequenceTests : KafkaTests
         await StopConsumerAsync();
 
         received.ShouldBe(["one", "two", "next"]);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 3);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(3);
     }
 
@@ -169,6 +171,7 @@ public class IncompleteSequenceTests : KafkaTests
         await StopConsumerAsync();
 
         received.ShouldBe(["next"]);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 2);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(2);
     }
 

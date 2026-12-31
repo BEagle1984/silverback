@@ -514,7 +514,7 @@ public partial class StreamingTests
             await foreach (IIntegrationEvent message in stream)
             {
                 if (message is TestEventOne { ContentEventOne: "2" })
-                    await releaseOtherSubscriberTaskCompletionSource.Task;
+                    await releaseOtherSubscriberTaskCompletionSource.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
                 otherReceivedMessages.Add(((TestEventOne)message).ContentEventOne);
             }
@@ -529,6 +529,8 @@ public partial class StreamingTests
 
         // The message is committed only once the other subscriber processed it as well
         await enumerationAbortedTaskCompletionSource.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 1);
 
         // The subscriber is detached right after returning: nothing signals it, so give it time to commit the message too early
         await Task.Delay(200);
@@ -829,6 +831,7 @@ public partial class StreamingTests
         await consumer.StopAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
         invocationsCount.ShouldBe(1);
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 1);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(1);
     }
 
@@ -945,6 +948,7 @@ public partial class StreamingTests
         IConsumer consumer = Helper.GetConsumerForEndpoint(DefaultTopicName);
         await consumer.StopAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 1);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(1);
     }
 

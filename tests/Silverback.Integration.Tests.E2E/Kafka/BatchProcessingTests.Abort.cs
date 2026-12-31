@@ -41,7 +41,10 @@ public partial class BatchProcessingTests
 
         async ValueTask HandleBatch(IAsyncEnumerable<TestEventOne> batch)
         {
-            Interlocked.Increment(ref receivedBatches);
+            int previousBatches = Interlocked.Increment(ref receivedBatches) - 1;
+
+            // The commits requested before the callback is invoked would be merged
+            await AsyncTestingUtil.WaitAsync(() => offsetCommittedCallback.CallsCount >= previousBatches);
 
             int count = 0;
             await foreach (TestEventOne dummy in batch)

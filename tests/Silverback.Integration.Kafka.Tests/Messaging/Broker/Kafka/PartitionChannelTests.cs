@@ -3,22 +3,18 @@
 
 using System;
 using System.Threading;
-using System.Threading.Tasks;
 using Confluent.Kafka;
 using NSubstitute;
 using Shouldly;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Kafka;
-using Silverback.Util;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Broker.Kafka;
 
 public class PartitionChannelTests
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
-
     [Fact]
     public void InstanceId_ShouldDistinguishChannelsOfSamePartition()
     {
@@ -44,45 +40,6 @@ public class PartitionChannelTests
         channel.CancelReading();
 
         channel.IsEnding.ShouldBeTrue();
-    }
-
-    [Fact]
-    public async Task IsStoppedAndDead_ShouldReturnTrueOnceProcessingIsCompleted_WhenStopIsRequested()
-    {
-        using PartitionChannel channel = CreateChannel();
-        using CancellationTokenSource processingTokenSource = new();
-
-        channel.IsStoppedAndDead.ShouldBeFalse();
-
-        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>(), processingTokenSource.Token);
-        channel.StartReading(incarnation);
-        TaskCompletionSource processing = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        incarnation.RunAsync(() => processing.Task).FireAndForget();
-
-        channel.IsStoppedAndDead.ShouldBeFalse();
-
-        await processingTokenSource.CancelAsync();
-
-        channel.IsStoppedAndDead.ShouldBeFalse();
-
-        processing.TrySetResult();
-        await incarnation.Dead.WaitAsync(Timeout);
-
-        channel.IsStoppedAndDead.ShouldBeTrue();
-    }
-
-    [Fact]
-    public async Task IsStoppedAndDead_ShouldReturnFalse_WhenStopIsNotRequested()
-    {
-        using PartitionChannel channel = CreateChannel();
-        ChannelIncarnation incarnation = new(Substitute.For<IConsumer>(), CancellationToken.None);
-        channel.StartReading(incarnation);
-
-        channel.CancelReading();
-        await incarnation.RunAsync(() => Task.CompletedTask);
-        await incarnation.Dead.WaitAsync(Timeout);
-
-        channel.IsStoppedAndDead.ShouldBeFalse();
     }
 
     [Fact]

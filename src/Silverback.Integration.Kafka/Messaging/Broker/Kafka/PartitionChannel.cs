@@ -41,12 +41,6 @@ internal sealed class PartitionChannel : ConsumerChannel<ConsumeResult<byte[]?, 
     public HashSet<TopicPartition> LostPartitions { get; } = [];
 
     /// <summary>
-    ///     Gets a value indicating whether the channel was ended by a stop and nothing is being processed anymore. Its restart can still be
-    ///     loading the stored offsets, which aren't needed after a stop.
-    /// </summary>
-    public bool IsStoppedAndDead => IsStopRequested && Incarnation!.Dead.IsCompleted;
-
-    /// <summary>
     ///     Gets or sets a value indicating whether a message read by the channel was rolled back.
     /// </summary>
     public bool IsRolledBack { get; set; }

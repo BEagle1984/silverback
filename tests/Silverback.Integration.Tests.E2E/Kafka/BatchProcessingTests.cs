@@ -75,6 +75,7 @@ public partial class BatchProcessingTests : KafkaTests
         receivedBatches[1].Count.ShouldBe(5);
         completedBatches.ShouldBe(1);
 
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 10);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(10);
 
         for (int i = 16; i <= 20; i++)
@@ -140,6 +141,7 @@ public partial class BatchProcessingTests : KafkaTests
         receivedBatches[1].Count.ShouldBe(5);
         completedBatches.ShouldBe(1);
 
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 10);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(10);
 
         for (int i = 16; i <= 20; i++)
@@ -205,6 +207,7 @@ public partial class BatchProcessingTests : KafkaTests
         receivedBatches[1].Count.ShouldBe(5);
         completedBatches.ShouldBe(1);
 
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 10);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(10);
 
         for (int i = 16; i <= 20; i++)
@@ -270,6 +273,7 @@ public partial class BatchProcessingTests : KafkaTests
         receivedBatches[1].Count.ShouldBe(5);
         completedBatches.ShouldBe(1);
 
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 10);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(10);
 
         for (int i = 16; i <= 20; i++)
@@ -335,6 +339,7 @@ public partial class BatchProcessingTests : KafkaTests
         receivedBatches[1].Count.ShouldBe(5);
         completedBatches.ShouldBe(1);
 
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 10);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(10);
 
         for (int i = 16; i <= 20; i++)
@@ -406,6 +411,7 @@ public partial class BatchProcessingTests : KafkaTests
         receivedBatches[1].Count.ShouldBe(5);
         completedBatches.ShouldBe(1);
 
+        await AsyncTestingUtil.WaitAsync(() => DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == 10);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(10);
 
         for (int i = 16; i <= 20; i++)

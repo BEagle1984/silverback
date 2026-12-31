@@ -13,7 +13,6 @@ using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
-using Silverback.Messaging.Consuming.KafkaOffsetStore;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Broker;
@@ -492,20 +491,13 @@ public partial class KafkaConsumerTests
     }
 
     [Theory]
-    [InlineData("stop", false)]
-    [InlineData("stop", true)]
-    [InlineData("restart", false)]
-    [InlineData("restart", true)]
-    [InlineData("revocation", false)]
-    [InlineData("revocation", true)]
-    [InlineData("reassignment", false)]
-    [InlineData("reassignment", true)]
-    public async Task Restart_ShouldStartAtMostOneChannel_WhenOvertaken(string overtakingEvent, bool isLoadingStoredOffsets)
+    [InlineData("stop")]
+    [InlineData("restart")]
+    [InlineData("revocation")]
+    [InlineData("reassignment")]
+    public async Task Restart_ShouldStartAtMostOneChannel_WhenOvertaken(string overtakingEvent)
     {
-        await using LifecycleHarness harness = new(configuration => configuration with
-        {
-            ClientSideOffsetStore = new InMemoryKafkaOffsetStoreSettings()
-        });
+        await using LifecycleHarness harness = new();
         harness.OnMessage = (_, _) => Task.CompletedTask;
         await harness.StartAsync(0);
         await harness.DeliverAsync((0, 0), (0, 1), (0, 2));
@@ -514,31 +506,15 @@ public partial class KafkaConsumerTests
         PartitionChannel channel = harness.GetChannel(0);
         await harness.Consumer.CommitAsync(handled[0]);
 
-        // The stored offsets are loaded after a failed commit only
-        harness.BeforeStore = _ => throw new KafkaException(ErrorCode.Local_State);
-        await Should.ThrowAsync<KafkaException>(() => harness.Consumer.CommitAsync(handled[1]).AsTask());
-        harness.BeforeStore = null;
-
-        // The restart is overtaken either before the processing is completed or while loading the stored offsets
-        if (isLoadingStoredOffsets)
+        // Before the processing is completed
+        harness.OnLog = log =>
         {
-            harness.BeforeGetStore = () =>
-            {
-                harness.BeforeGetStore = null;
-                Overtake();
-            };
-        }
-        else
-        {
-            harness.OnLog = log =>
-            {
-                if (!log.StartsWith(ChannelStoppingLog, StringComparison.Ordinal))
-                    return;
+            if (!log.StartsWith(ChannelStoppingLog, StringComparison.Ordinal))
+                return;
 
-                harness.OnLog = null;
-                Overtake();
-            };
-        }
+            harness.OnLog = null;
+            Overtake();
+        };
 
         await harness.Consumer.RollbackAsync(handled[1]);
 
@@ -642,54 +618,6 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
-    public async Task Restart_ShouldNotLoadStoredOffsets_WhenConsumerIsStoppedAndStartedMeanwhile()
-    {
-        await using LifecycleHarness harness = new(configuration => WithOffsetStore(configuration, true));
-        TaskCompletionSource<bool> processing = NewSignal();
-        TaskCompletionSource<bool> release = NewSignal();
-        harness.OnMessage = async (offset, _) =>
-        {
-            if (offset.Offset != 1)
-                return;
-
-            processing.TrySetResult(true);
-            await release.Task.WaitAsync(Timeout, CancellationToken.None);
-        };
-        await harness.StartAsync(0);
-        await harness.DeliverAsync((0, 0), (0, 1));
-        await processing.Task.WaitAsync(Timeout);
-        KafkaOffset failedOffset = harness.Handled.First();
-        PartitionChannel channel = harness.GetChannel(0);
-
-        harness.SetStoredOffsets(new KafkaOffset("topic", 0, 0));
-        harness.BeforeStore = _ => throw new KafkaException(ErrorCode.Local_State);
-        await Should.ThrowAsync<KafkaException>(() => harness.Consumer.CommitAsync(failedOffset).AsTask());
-        harness.BeforeStore = null;
-
-        bool isLoaded = false;
-        harness.BeforeGetStore = () => isLoaded = true;
-
-        await harness.Consumer.RollbackAsync(failedOffset);
-        await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
-        await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
-
-        // Only the new loop can poll once the previous one stopped, and it reads the assignment before its first poll
-        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
-        await harness.PollAsync(() => null);
-
-        // Left to its restart by the new consume loop
-        harness.GetChannel(0).ShouldBeSameAs(channel);
-
-        release.TrySetResult(true);
-        await harness.WaitUntilRestartedAsync();
-
-        harness.GetChannel(0).ShouldNotBeSameAs(channel);
-        harness.Seeks.ShouldBe([ToOffset(0, 0)]);
-        isLoaded.ShouldBeFalse();
-        harness.HasLog(RestartFailedLog).ShouldBeFalse();
-    }
-
-    [Fact]
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     public async Task Restart_ShouldTriggerReconnect_WhenSeekFailsAfterConsumerIsStoppedAndStarted()
     {
@@ -722,56 +650,15 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldHaveSingleItem().ShouldStartWith(RestartFailedLog);
     }
 
-    // The store is usually a database, which can be slow or unavailable
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task Start_ShouldReplaceStoppedChannel_WhenItsRestartIsLoadingStoredOffsets(bool waitUntilStopped, bool isLoadFailing)
+    [Fact]
+    public async Task Restart_ShouldStartChannelOnce_WhenConsumerIsRestartedWhileRestartIsPending()
     {
-        await using LifecycleHarness harness = new(configuration => WithOffsetStore(configuration, true));
+        await using LifecycleHarness harness = new();
         await harness.StartAsync(0);
-        Gate loading = await RestartLoadingStoredOffsetsAsync(harness, isLoadFailing);
-        PartitionChannel replacement;
-
-        try
-        {
-            await harness.Consumer.StopAsync(waitUntilStopped).AsTask().WaitAsync(Timeout);
-            await harness.StartAgainAsync();
-            replacement = harness.GetChannel(0);
-
-            // The stored offsets aren't skipped after a stop
-            harness.Seeks.ShouldBe([ToOffset(0, 1)]);
-
-            await harness.DeliverAsync((0, 1));
-            await LifecycleHarness.WaitUntilAsync(() => harness.Handled.Count == 3);
-        }
-        finally
-        {
-            loading.Release.TrySetResult(true);
-        }
-
-        // Logged by the last step of the outdated restart
-        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(RollbackRestartSkippedLog));
-
-        harness.Channels.GetRegisteredChannels().ShouldHaveSingleItem().ShouldBeSameAs(replacement);
-        harness.Handled.Select(offset => offset.Offset.Value).ShouldBe([0L, 1L, 1L]);
-        harness.Seeks.ShouldHaveSingleItem();
-        harness.HasLog(RestartFailedLog).ShouldBeFalse();
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Restart_ShouldNotDependOnStoredOffsets_WhenConsumerIsRestartedWhileLoadingThem(bool isLoadFailing)
-    {
-        await using LifecycleHarness harness = new(configuration => WithOffsetStore(configuration, true));
-        await harness.StartAsync(0);
-        Gate loading = await RestartLoadingStoredOffsetsAsync(harness, isLoadFailing);
+        Gate restart = await HoldRestartOfRolledBackChannelAsync(harness);
         PartitionChannel channel = harness.GetChannel(0);
 
-        // The new consume loop can't replace the channel until the previous one exits
+        // The previous consume loop is still polling, so that the restart starts the next channel, and not the new consume loop
         Gate poll = new();
         Task pendingPoll = harness.PollAsync(() =>
         {
@@ -786,16 +673,12 @@ public partial class KafkaConsumerTests
             await poll.Started.Task.WaitAsync(Timeout);
             await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
             await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
-            loading.Release.TrySetResult(true);
+            restart.Release.TrySetResult(true);
             await LifecycleHarness.WaitUntilAsync(() => !harness.Channels.GetRegisteredChannels().Contains(channel));
-
-            // Logged by the last step of the failed restart, after deciding whether to reconnect
-            if (isLoadFailing)
-                await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(RollbackRestartSkippedLog));
         }
         finally
         {
-            loading.Release.TrySetResult(true);
+            restart.Release.TrySetResult(true);
             poll.Release.TrySetResult(true);
         }
 
@@ -813,17 +696,16 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
-    public async Task OnPartitionsAssigned_ShouldReplaceStoppedSharedChannel_WhenItsRestartIsLoadingStoredOffsets()
+    public async Task Restart_ShouldReadPartitionAssignedMeanwhile_WhenConsumerIsRestartedWithSharedChannel()
     {
-        await using LifecycleHarness harness = new(configuration => WithOffsetStore(configuration, true) with
+        await using LifecycleHarness harness = new(configuration => configuration with
         {
             ProcessPartitionsIndependently = false,
             PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky
         });
         await harness.StartAsync(0);
-        Gate loading = await RestartLoadingStoredOffsetsAsync(harness, false);
+        Gate restart = await HoldRestartOfRolledBackChannelAsync(harness);
         PartitionChannel channel = harness.GetChannel(0);
-        PartitionChannel? replacement = null;
 
         // The previous consume loop is still in the callback when the consumer is started again
         Gate poll = new();
@@ -832,7 +714,6 @@ public partial class KafkaConsumerTests
             poll.Started.TrySetResult(true);
             poll.Release.Task.Wait(Timeout).ShouldBeTrue();
             harness.AssignOffsets([ToOffset(1, 0)]);
-            replacement = harness.GetChannel(1);
 
             return null;
         });
@@ -845,7 +726,8 @@ public partial class KafkaConsumerTests
             poll.Release.TrySetResult(true);
             await rebalance;
 
-            replacement.ShouldNotBeSameAs(channel);
+            restart.Release.TrySetResult(true);
+            await LifecycleHarness.WaitUntilAsync(() => !harness.Channels.GetRegisteredChannels().Contains(channel));
             await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
             await harness.DeliverAsync((1, 0), (0, 1));
             await LifecycleHarness.WaitUntilAsync(() => harness.Handled.Count == 4);
@@ -853,13 +735,11 @@ public partial class KafkaConsumerTests
         finally
         {
             poll.Release.TrySetResult(true);
-            loading.Release.TrySetResult(true);
+            restart.Release.TrySetResult(true);
         }
 
-        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(RollbackRestartSkippedLog));
-
-        harness.Channels.GetRegisteredChannels().ShouldHaveSingleItem().ShouldBeSameAs(replacement);
-        harness.Seeks.ShouldBe([ToOffset(0, 1), ToOffset(1, 0)]);
+        harness.Channels.GetRegisteredChannels().ShouldHaveSingleItem();
+        harness.Seeks.ShouldBe([ToOffset(0, 1), ToOffset(1, 0)], ignoreOrder: true);
         harness.HasLog(RestartFailedLog).ShouldBeFalse();
     }
 
@@ -1210,12 +1090,13 @@ public partial class KafkaConsumerTests
     {
         await using LifecycleHarness harness = new(configuration => configuration with
         {
+            CommitOffsetEach = 2,
             ProcessPartitionsIndependently = false,
             PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky
         });
-        Gate gate = HoldFirstDelivery(harness, 0, 0);
+        Gate gate = HoldFirstDelivery(harness, 0, 1);
         await harness.StartAsync(0, 1);
-        await harness.DeliverAsync((0, 0));
+        await harness.DeliverAsync((0, 0), (0, 1));
         await gate.Started.Task.WaitAsync(Timeout);
         PartitionChannel channel = harness.GetChannel(0);
 
@@ -1236,16 +1117,16 @@ public partial class KafkaConsumerTests
         });
 
         await LifecycleHarness.WaitUntilAsync(() => IsRevocationWaiting(channel));
-        harness.Client.ClearReceivedCalls();
+        harness.Commits.ShouldBeEmpty();
         gate.Release.TrySetResult(true);
         await rebalance;
 
-        harness.Client.Received(1).Commit();
+        harness.Commits.ShouldHaveSingleItem().ShouldBe([ToOffset(0, 1)]);
 
         // The retained partition is read again
         await harness.WaitUntilRestartedAsync();
         await harness.DeliverAsync((1, 0));
-        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
+        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 2);
 
         harness.Errors.ShouldBeEmpty();
     }
@@ -1509,36 +1390,32 @@ public partial class KafkaConsumerTests
         return gate;
     }
 
-    // Rolls back the second record, whose commit failed after its offset was stored to the client side offset store, and holds the restart of
-    // the channel while it loads the stored offsets
-    private static async Task<Gate> RestartLoadingStoredOffsetsAsync(LifecycleHarness harness, bool isLoadFailing)
+    // Rolls back the second record and holds the restart of the channel, whose processing is completed
+    private static async Task<Gate> HoldRestartOfRolledBackChannelAsync(LifecycleHarness harness)
     {
         harness.OnMessage = (_, _) => Task.CompletedTask;
         await harness.DeliverAsync((0, 0), (0, 1));
         await LifecycleHarness.WaitUntilAsync(() => harness.Handled.Count == 2);
         KafkaOffset[] handled = [.. harness.Handled];
+        PartitionChannel channel = harness.GetChannel(0);
         await harness.Consumer.CommitAsync(handled[0]);
 
-        harness.SetStoredOffsets(new KafkaOffset("topic", 0, 1));
-        harness.BeforeStore = _ => throw new KafkaException(ErrorCode.Local_State);
-        await Should.ThrowAsync<KafkaException>(() => harness.Consumer.CommitAsync(handled[1]).AsTask());
-        harness.BeforeStore = null;
-
-        Gate loading = new();
-        harness.BeforeGetStore = () =>
+        Gate restart = new();
+        harness.OnLog = log =>
         {
-            harness.BeforeGetStore = null;
-            loading.Started.TrySetResult(true);
-            loading.Release.Task.Wait(Timeout).ShouldBeTrue();
+            if (!log.StartsWith(ChannelStoppingLog, StringComparison.Ordinal))
+                return;
 
-            if (isLoadFailing)
-                throw new InvalidOperationException("The offset store is unavailable.");
+            harness.OnLog = null;
+            restart.Started.TrySetResult(true);
+            restart.Release.Task.Wait(Timeout).ShouldBeTrue();
         };
 
         await harness.Consumer.RollbackAsync(handled[1]);
-        await loading.Started.Task.WaitAsync(Timeout);
+        await restart.Started.Task.WaitAsync(Timeout);
+        await channel.Incarnation!.Dead.WaitAsync(Timeout);
 
-        return loading;
+        return restart;
     }
 
     private sealed class Gate

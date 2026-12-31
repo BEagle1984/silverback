@@ -485,6 +485,21 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldBeEmpty();
     }
 
+    [Fact]
+    public async Task TryHandleRebalanceFailure_ShouldForgetUncommittedOffsets()
+    {
+        await using LifecycleHarness harness = new();
+        harness.OnCommit = () => new CommittedOffsets(null, new Error(ErrorCode.Local_TimedOut));
+        await harness.StartAsync(0);
+        await harness.DeliverAsync((0, 0));
+        await harness.ShouldHaveCommittedAsync(1);
+
+        harness.Consumer.TryHandleRebalanceFailure(new InvalidOperationException("test")).ShouldBeFalse();
+        harness.Consumer.CommitStoredOffsets();
+
+        await harness.ShouldHaveCommittedAsync(1);
+    }
+
     // The client keeps the assignment, or it couldn't be closed anymore
     [Theory]
     [InlineData(true)]

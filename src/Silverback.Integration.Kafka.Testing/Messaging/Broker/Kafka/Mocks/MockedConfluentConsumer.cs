@@ -30,17 +30,26 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
     // Guards the assignment state, including the current and EOF offsets. Taken before the offsets lock when nested.
     private readonly System.Threading.Lock _assignmentStateLock = new();
 
+    // Taken before the other locks
+    private readonly System.Threading.Lock _autoCommitLock = new();
+
     private readonly Dictionary<TopicPartition, TopicPartitionOffset> _currentOffsets = [];
 
     // The offsets following the last returned records. Like in librdkafka, a seek unsets them.
     private readonly Dictionary<TopicPartition, Offset> _positions = [];
 
-    // Guards the stored and the pending commit offsets
+    // Guards the stored, the committable and the known committed offsets
     private readonly System.Threading.Lock _offsetsLock = new();
 
+    // The processing progress: the offsets passed to StoreOffset or Seek
     private readonly Dictionary<TopicPartition, TopicPartitionOffset> _storedOffsets = [];
 
-    private readonly Dictionary<TopicPartition, TopicPartitionOffset> _pendingCommitOffsets = [];
+    // The offsets passed to StoreOffset. Like in librdkafka, they are kept after a commit.
+    private readonly Dictionary<TopicPartition, TopicPartitionOffset> _committableOffsets = [];
+
+    // The committed offset the partition started from, or the last one committed by this consumer. Like in librdkafka, neither a seek nor
+    // a revocation resets it.
+    private readonly Dictionary<TopicPartition, Offset> _knownCommittedOffsets = [];
 
     private readonly Dictionary<TopicPartition, Offset> _lastEofOffsets = [];
 
@@ -248,8 +257,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         _subscription = [.. topicsList];
         _consumerGroup.Subscribe(this, topicsList);
 
-        if (MemberId.Length == 0)
-            MemberId = Guid.NewGuid().ToString("N");
+        SetMemberIdIfSubscribed();
     }
 
     public void Subscribe(string topic) => Subscribe([topic]);
@@ -260,6 +268,9 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         CheckGroupIdNotEmpty();
 
         bool subscribed = _subscription.Count > 0;
+
+        if (subscribed)
+            AutoCommitReleasedPartitions(Assignment);
 
         _consumerGroup.Unsubscribe(this);
         _subscription = [];
@@ -352,13 +363,59 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         lock (_offsetsLock)
         {
             _storedOffsets[offset.TopicPartition] = offset;
-            _pendingCommitOffsets[offset.TopicPartition] = offset;
+            _committableOffsets[offset.TopicPartition] = offset;
         }
     }
 
-    public List<TopicPartitionOffset> Commit() => CommitCore(false);
+    // Like librdkafka, skip the partitions whose stored offset isn't greater than the committed one, as far as this consumer knows
+    public List<TopicPartitionOffset> Commit()
+    {
+        Check.ThrowObjectDisposedIf(IsDisposed, GetType());
+        CheckGroupIdNotEmpty();
 
-    public void Commit(IEnumerable<TopicPartitionOffset> offsets) => throw new NotSupportedException();
+        lock (_assignmentStateLock)
+        {
+            lock (_offsetsLock)
+            {
+                List<TopicPartitionOffset> offsets =
+                [
+                    .. _committableOffsets.Values.Where(offset =>
+                        !_knownCommittedOffsets.TryGetValue(offset.TopicPartition, out Offset committedOffset) ||
+                        offset.Offset > committedOffset)
+                ];
+
+                if (offsets.Count == 0)
+                    return [];
+
+                if (_isAssignmentLost)
+                    throw new KafkaException(ErrorCode.Local_AssignmentLost);
+
+                CommitCore(offsets);
+
+                return offsets;
+            }
+        }
+    }
+
+    // Like librdkafka, commit the specified offsets as they are, also if lower than the committed ones. Only the broker can refuse them.
+    public void Commit(IEnumerable<TopicPartitionOffset> offsets)
+    {
+        IReadOnlyCollection<TopicPartitionOffset> offsetsCollection = Check.NotNull(offsets).AsReadOnlyCollection();
+
+        Check.ThrowObjectDisposedIf(IsDisposed, GetType());
+        CheckGroupIdNotEmpty();
+
+        lock (_assignmentStateLock)
+        {
+            if (_isAssignmentLost)
+                throw new KafkaException(ErrorCode.UnknownMemberId);
+
+            lock (_offsetsLock)
+            {
+                CommitCore(offsetsCollection);
+            }
+        }
+    }
 
     public void Commit(ConsumeResult<byte[]?, byte[]?> result) => throw new NotSupportedException();
 
@@ -454,11 +511,14 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
     {
         bool subscribed = _subscription.Count > 0;
 
+        // Like librdkafka, commit a manual assignment too
+        AutoCommitReleasedPartitions(Assignment);
+
         _consumerGroup.Remove(this);
         _subscription = [];
 
         // Like librdkafka, revoke the assignment of a consumer closed while still subscribed (e.g. a static member, which doesn't
-        // unsubscribe in order to keep its membership)
+        // unsubscribe in order to keep its membership). A manual assignment isn't revoked.
         try
         {
             RevokeAssignmentOnLeave(subscribed);
@@ -526,6 +586,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         lock (_assignmentStateLock)
         {
             _isAssignmentLost = true;
+            ClearClassicMemberId();
             _rebalanceGeneration++;
             _partitionsAssigned = false;
         }
@@ -689,10 +750,8 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
     {
         try
         {
-            // Like librdkafka, which commits the released partitions even if the handler fails. The consumer might have been disposed
-            // while a handler was running.
-            if (!IsDisposed && Config.EnableAutoCommit != false && !string.IsNullOrEmpty(Config.GroupId) && !IsAssignmentLost())
-                Commit();
+            // Like librdkafka, which commits the released partitions even if the handler fails
+            AutoCommitReleasedPartitions(topicPartitions);
         }
         finally
         {
@@ -704,7 +763,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
                     lock (_offsetsLock)
                     {
-                        _pendingCommitOffsets.Remove(topicPartition);
+                        _committableOffsets.Remove(topicPartition);
 
                         if (!keepAssignment)
                             _storedOffsets.Remove(topicPartition);
@@ -721,9 +780,45 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
                 }
 
                 if (_assignment.Count == 0)
+                {
                     _isAssignmentLost = false;
+                    SetMemberIdIfSubscribed();
+                }
             }
         }
+    }
+
+    // Like librdkafka, commit also an offset lower than the committed one. The consumer might have been disposed while a handler was running.
+    // A consumer leaving the group must call it before, because the partitions can be assigned to another consumer while its revoked handler
+    // is still running: once committed, the offsets aren't committed again, or they could replace the ones of the new owner.
+    private void AutoCommitReleasedPartitions(IReadOnlyCollection<TopicPartition> topicPartitions)
+    {
+        if (IsDisposed || Config.EnableAutoCommit == false || string.IsNullOrEmpty(Config.GroupId))
+            return;
+
+        AutoCommit(() =>
+        {
+            lock (_assignmentStateLock)
+            {
+                if (_isAssignmentLost)
+                    return [];
+
+                lock (_offsetsLock)
+                {
+                    List<TopicPartitionOffset> offsets =
+                        [.. _committableOffsets.Values.Where(offset => topicPartitions.Contains(offset.TopicPartition))];
+
+                    CommitCore(offsets);
+
+                    foreach (TopicPartitionOffset offset in offsets)
+                    {
+                        _committableOffsets.Remove(offset.TopicPartition);
+                    }
+
+                    return offsets;
+                }
+            }
+        });
     }
 
     private bool IsAssignmentLost()
@@ -750,6 +845,10 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
             {
                 // The revocation in progress, if any, releases the partitions
                 _isAssignmentLost = _assignment.Count > 0;
+
+                if (!_isAssignmentLost)
+                    SetMemberIdIfSubscribed();
+
                 return;
             }
         }
@@ -934,6 +1033,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
             if (committedOffset != null &&
                 ReferenceEquals(_currentOffsets.GetValueOrDefault(provisionalOffset.TopicPartition), provisionalOffset))
             {
+                SetKnownCommittedOffset(committedOffset);
                 Seek(committedOffset);
             }
         }
@@ -1018,7 +1118,14 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
             return topicPartitionOffset;
 
         if (offset == Offset.Stored || offset == Offset.Unset)
-            offset = _consumerGroup.GetCommittedOffset(topicPartitionOffset.TopicPartition)?.Offset ?? Offset.Unset;
+        {
+            TopicPartitionOffset? committedOffset = _consumerGroup.GetCommittedOffset(topicPartitionOffset.TopicPartition);
+
+            if (committedOffset != null)
+                SetKnownCommittedOffset(committedOffset);
+
+            offset = committedOffset?.Offset ?? Offset.Unset;
+        }
 
         IInMemoryTopic topic = _topics.Get(topicPartitionOffset.Topic, Config);
 
@@ -1058,7 +1165,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
             try
             {
-                CommitCore(true);
+                AutoCommit(Commit);
             }
             catch (Exception)
             {
@@ -1067,43 +1174,41 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         }
     }
 
-    private List<TopicPartitionOffset> CommitCore(bool isAutoCommit)
+    // The lock lets the release of the partitions wait for the handler of the commit made by the timer
+    private void AutoCommit(Func<List<TopicPartitionOffset>> commitFunction)
     {
-        Check.ThrowObjectDisposedIf(IsDisposed, GetType());
-        CheckGroupIdNotEmpty();
-
-        List<TopicPartitionOffset> committedOffsets;
-
-        lock (_assignmentStateLock)
+        lock (_autoCommitLock)
         {
-            lock (_offsetsLock)
-            {
-                if (_pendingCommitOffsets.Count == 0)
-                    return [];
+            List<TopicPartitionOffset> offsets = commitFunction.Invoke();
 
-                if (_isAssignmentLost)
-                    throw new KafkaException(ErrorCode.Local_AssignmentLost);
+            if (offsets.Count == 0)
+                return;
 
-                committedOffsets = [.. _pendingCommitOffsets.Values];
-                _consumerGroup.Commit(committedOffsets);
-                _pendingCommitOffsets.Clear();
-            }
+            OffsetsCommittedHandler?.Invoke(
+                this,
+                new CommittedOffsets(
+                    [.. offsets.Select(offset => new TopicPartitionOffsetError(offset, new Error(ErrorCode.NoError)))],
+                    new Error(ErrorCode.NoError)));
         }
+    }
 
-        // Invoked outside the locks, like the other callbacks
-        if (isAutoCommit)
+    // Must be called holding the offsets lock
+    private void CommitCore(IReadOnlyCollection<TopicPartitionOffset> offsets)
+    {
+        _consumerGroup.Commit(offsets);
+
+        foreach (TopicPartitionOffset offset in offsets)
         {
-            List<TopicPartitionOffsetError> topicPartitionOffsetErrors =
-            [
-                .. committedOffsets
-                    .Select(topicPartitionOffset =>
-                        new TopicPartitionOffsetError(topicPartitionOffset, null))
-            ];
-
-            OffsetsCommittedHandler?.Invoke(this, new CommittedOffsets(topicPartitionOffsetErrors, null));
+            _knownCommittedOffsets[offset.TopicPartition] = offset.Offset;
         }
+    }
 
-        return committedOffsets;
+    private void SetKnownCommittedOffset(TopicPartitionOffset committedOffset)
+    {
+        lock (_offsetsLock)
+        {
+            _knownCommittedOffsets[committedOffset.TopicPartition] = committedOffset.Offset;
+        }
     }
 
     // Must be called holding the assignment state lock
@@ -1159,6 +1264,13 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
         }
 
         OnPartitionsRevoked(partitionsToRevoke);
+    }
+
+    // Like librdkafka, which gets a new member id when it joins the group (again)
+    private void SetMemberIdIfSubscribed()
+    {
+        if (MemberId.Length == 0 && _subscription.Count > 0)
+            MemberId = Guid.NewGuid().ToString("N");
     }
 
     private void ClearClassicMemberId()

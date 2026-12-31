@@ -912,6 +912,7 @@ public class CommittedOffsetsTests : KafkaTests
         if (cause == "stop")
         {
             await Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+            await AsyncTestingUtil.WaitAsync(() => GetCommittedOffset(0) == 1);
             GetCommittedOffset(0).ShouldBe(1);
             await Consumer.StartAsync();
         }

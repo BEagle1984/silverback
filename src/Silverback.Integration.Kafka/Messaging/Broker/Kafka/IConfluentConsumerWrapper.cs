@@ -51,7 +51,7 @@ public interface IConfluentConsumerWrapper : IBrokerClient
     /// <summary>
     ///     Stores the specified offset for the specified partition. <br />
     ///     The offset will be committed (written) to the offset store according to <see cref="KafkaConsumerConfiguration.AutoCommitIntervalMs" />
-    ///     or with a call to the <see cref="Commit" /> method.
+    ///     or with a call to the <see cref="Commit()" /> method.
     /// </summary>
     /// <param name="topicPartitionOffset">
     ///     The offset to be stored.
@@ -59,9 +59,37 @@ public interface IConfluentConsumerWrapper : IBrokerClient
     void StoreOffset(TopicPartitionOffset topicPartitionOffset);
 
     /// <summary>
-    ///     Commits all stored offsets. Kafka commit failures are logged and reported to the offset-committed callbacks without being rethrown.
+    ///     Commits the stored offsets. The partitions whose stored offset isn't greater than the last committed one known by the client are
+    ///     skipped: use <see cref="Commit(IReadOnlyCollection{TopicPartitionOffset})" /> to lower a committed offset.
     /// </summary>
-    void Commit();
+    /// <returns>
+    ///     The result of the commit, per partition. The failures reported by Kafka are part of it, and aren't thrown: if the whole request
+    ///     failed, or there was nothing to commit (<see cref="ErrorCode.Local_NoOffset" />), <c>Error</c> is set and <c>Offsets</c> can be
+    ///     <c>null</c>. If only some partitions failed, <c>Error</c> is <see cref="ErrorCode.Local_Partial" />. It's empty if the offsets
+    ///     commit is disabled.
+    /// </returns>
+    /// <exception cref="InvalidOperationException">
+    ///     The consumer isn't connected.
+    /// </exception>
+    CommittedOffsets Commit();
+
+    /// <summary>
+    ///     Commits the specified offsets as they are, also if lower than the committed ones. It fails with
+    ///     <see cref="ErrorCode.Local_AssignmentLost" />, without sending anything to the broker, if the client lost its member ID together
+    ///     with the assignment. After the other losses (e.g. with the consumer group protocol), the broker refuses the commit.
+    /// </summary>
+    /// <param name="offsets">
+    ///     The offsets to be committed.
+    /// </param>
+    /// <returns>
+    ///     The result of the commit, per partition. The failures reported by Kafka are part of it, and aren't thrown: if the whole request
+    ///     failed, <c>Error</c> is set and <c>Offsets</c> can be <c>null</c>. If only some partitions failed, <c>Error</c> is
+    ///     <see cref="ErrorCode.Local_Partial" />. It's empty if the offsets commit is disabled.
+    /// </returns>
+    /// <exception cref="InvalidOperationException">
+    ///     The consumer isn't connected.
+    /// </exception>
+    CommittedOffsets Commit(IReadOnlyCollection<TopicPartitionOffset> offsets);
 
     /// <summary>
     ///     Pauses the consumption of the specified partitions.

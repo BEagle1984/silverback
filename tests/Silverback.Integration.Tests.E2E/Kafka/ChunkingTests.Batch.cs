@@ -66,6 +66,9 @@ public partial class ChunkingTests
             {
                 list.Add(message);
 
+                await AsyncTestingUtil.WaitAsync(() =>
+                    DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == chunksPerMessage * batchSize * (batches.Count - 1));
+
                 long actualCommittedOffsets = DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName);
                 int expectedCommittedOffsets = chunksPerMessage * batchSize * (batches.Count - 1);
 
@@ -117,6 +120,9 @@ public partial class ChunkingTests
         batches[2][1].ContentEventOne.ShouldBe("Long message 8");
         batches[2][2].ContentEventOne.ShouldBe("Long message 9");
 
+        await AsyncTestingUtil.WaitAsync(() =>
+            DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == chunksPerMessage * messagesCount);
+
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(chunksPerMessage * messagesCount);
     }
 
@@ -157,6 +163,9 @@ public partial class ChunkingTests
 
             await foreach (BinaryMessage message in streamEnumerable)
             {
+                await AsyncTestingUtil.WaitAsync(() =>
+                    DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == chunksPerMessage * batchSize * (batches.Count - 1));
+
                 long actualCommittedOffsets = DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName);
                 int expectedCommittedOffsets = chunksPerMessage * batchSize * (batches.Count - 1);
 
@@ -213,6 +222,9 @@ public partial class ChunkingTests
         batches[2][2].ShouldBe("Long message 13");
         batches[2][3].ShouldBe("Long message 14");
         batches[2][4].ShouldBe("Long message 15");
+
+        await AsyncTestingUtil.WaitAsync(() =>
+            DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == chunksPerMessage * messagesCount);
 
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(chunksPerMessage * messagesCount);
     }
@@ -256,6 +268,9 @@ public partial class ChunkingTests
             {
                 list.Add(message);
 
+                await AsyncTestingUtil.WaitAsync(() =>
+                    DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == chunksPerMessage * batchSize * (batches.Count - 1));
+
                 long actualCommittedOffsets = DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName);
                 int expectedCommittedOffsets = chunksPerMessage * batchSize * (batches.Count - 1);
 
@@ -307,6 +322,9 @@ public partial class ChunkingTests
         batches[2][1].ContentEventOne.ShouldBe("Long message 8");
         batches[2][2].ContentEventOne.ShouldBe("Long message 9");
 
+        await AsyncTestingUtil.WaitAsync(() =>
+            DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == chunksPerMessage * messagesCount);
+
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(chunksPerMessage * messagesCount);
     }
 
@@ -347,6 +365,9 @@ public partial class ChunkingTests
 
             await foreach (BinaryMessage message in streamEnumerable)
             {
+                await AsyncTestingUtil.WaitAsync(() =>
+                    DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == chunksPerMessage * batchSize * (batches.Count - 1));
+
                 long actualCommittedOffsets = DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName);
                 int expectedCommittedOffsets = chunksPerMessage * batchSize * (batches.Count - 1);
 
@@ -403,6 +424,9 @@ public partial class ChunkingTests
         batches[2][2].ShouldBe("Long message 13");
         batches[2][3].ShouldBe("Long message 14");
         batches[2][4].ShouldBe("Long message 15");
+
+        await AsyncTestingUtil.WaitAsync(() =>
+            DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName) == chunksPerMessage * messagesCount);
 
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(chunksPerMessage * messagesCount);
     }

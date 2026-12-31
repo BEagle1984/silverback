@@ -87,6 +87,10 @@ public partial class KafkaConsumerTests
                 Stored.Enqueue(offset);
             });
 
+            Client.Commit().Returns(_ => Commit(null));
+            Client.Commit(Arg.Any<IReadOnlyCollection<TopicPartitionOffset>>())
+                .Returns(call => Commit(call.Arg<IReadOnlyCollection<TopicPartitionOffset>>()));
+
             Client.When(client => client.Seek(Arg.Any<TopicPartitionOffset>())).Do(call => Seeks.Enqueue(call.Arg<TopicPartitionOffset>()));
 
             Client.When(client => client.Pause(Arg.Any<IEnumerable<TopicPartition>>())).Do(call =>
@@ -235,6 +239,11 @@ public partial class KafkaConsumerTests
 
         public ConcurrentQueue<KafkaOffset> HandlerCommits { get; } = new();
 
+        // The offsets committed explicitly, or null for a parameterless commit
+        public ConcurrentQueue<IReadOnlyCollection<TopicPartitionOffset>?> Commits { get; } = new();
+
+        public Func<CommittedOffsets>? OnCommit { get; set; }
+
         public ConcurrentQueue<TopicPartitionOffset> Stored { get; } = new();
 
         public ConcurrentQueue<TopicPartitionOffset> Seeks { get; } = new();
@@ -279,7 +288,22 @@ public partial class KafkaConsumerTests
                     false)
                 .ShouldBeEmpty();
 
+        // The restart of a dead channel is detached. A record delivered before it is dropped, and the scripted polls don't repeat it when
+        // the channel seeks back.
+        public static Task WaitForPendingRestartsAsync(ConsumerChannelsManager channels) =>
+            WaitUntilAsync(() => channels.GetRegisteredChannels()
+                .All(channel => !channel.IsEnding || channel.Incarnation is not { Dead.IsCompleted: true }));
+
         public void SetStoredOffsets(params KafkaOffset[] offsets) => _storedOffsets = offsets;
+
+        // The commits run in the background: the delay lets an unexpected one show up
+        public async Task ShouldHaveCommittedAsync(int count)
+        {
+            await WaitUntilAsync(() => Commits.Count >= count);
+            await Task.Delay(20);
+
+            Commits.Count.ShouldBe(count);
+        }
 
         public Task StartAsync(params int[] partitions) =>
             StartAsync([.. partitions.Select(partition => new TopicPartitionOffset("topic", partition, 0))]);
@@ -409,6 +433,8 @@ public partial class KafkaConsumerTests
 
         public async ValueTask RaiseClientInitializedAsync()
         {
+            await WaitForPendingRestartsAsync(Channels);
+
             BrokerClient client = Substitute.For<BrokerClient>("client", TimeProvider.System, Substitute.For<ISilverbackLogger>());
             await Client.Initializing.InvokeAsync(client);
             await Client.Initialized.InvokeAsync(client);
@@ -476,6 +502,15 @@ public partial class KafkaConsumerTests
         }
 
         public bool HasLog(string prefix) => Logs.Any(log => log.StartsWith(prefix, StringComparison.Ordinal));
+
+        private CommittedOffsets Commit(IReadOnlyCollection<TopicPartitionOffset>? offsets)
+        {
+            // Read first, since a test can replace it as soon as the commit is recorded
+            Func<CommittedOffsets>? onCommit = OnCommit;
+            Commits.Enqueue(offsets);
+
+            return onCommit?.Invoke() ?? new CommittedOffsets([], new Error(ErrorCode.NoError));
+        }
 
         private int CountConsumeLoops() => Logs.Count(log => log.StartsWith("Starting consume loop", StringComparison.Ordinal));
     }
