@@ -47,16 +47,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
     private readonly PartitionStates _partitions;
 
-    // The offsets sought since the current Consume was called, either by the channels started in the meantime or to move the position (see
-    // MovePositionCore). They're kept while the consumer is stopping (see PrepareToPoll).
-    private readonly Dictionary<TopicPartition, TopicPartitionOffset> _restartOffsets = [];
-
-    // The ends of partition returned while the position isn't known, because the client is looking it up in the background, until a channel can
-    // take them. They aren't reported again like the others, since both pausing and seeking the partition would start the lookup over, and
-    // skip the records produced in the meantime. Also the ends that the client doesn't report, because the partition was paused when a later
-    // record was polled (see TryLeaveRecordPastEndCore).
-    private readonly Dictionary<TopicPartition, ConsumeResult<byte[]?, byte[]?>> _heldResults = [];
-
     private readonly PartitionPauses _pauses;
 
     private readonly OffsetsCommitter _committer;
@@ -68,6 +58,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     private Task _channelsStopping = Task.CompletedTask;
 
     private int _messagesSinceCommit;
+
+    private long _pollNumber;
 
     private bool _isDisposed;
 
@@ -286,7 +278,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             foreach (TopicPartitionOffset topicPartitionOffset in topicPartitionOffsets)
             {
                 _partitions.GetOrAdd(topicPartitionOffset.TopicPartition).Assign(topicPartitionOffset.Offset);
-                ForgetHeldResultCore(topicPartitionOffset.TopicPartition);
+                ForgetUnreadEndCore(topicPartitionOffset.TopicPartition);
             }
 
             PartitionState[] partitions = [.. topicPartitionOffsets.Select(offset => _partitions.GetOrAdd(offset.TopicPartition))];
@@ -337,11 +329,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         lock (_assignmentLock)
         {
-            foreach (PartitionState partition in partitions)
-            {
-                partition.EndRevocation();
-                _restartOffsets.Remove(partition.TopicPartition);
-            }
+            partitions.ForEach(partition => partition.EndRevocation());
 
             // The others are left to their restart
             foreach (PartitionChannel channel in channels.Where(channel => _partitions.GetAssigned(channel.TopicPartition).Count == 0))
@@ -367,11 +355,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         {
             IReadOnlyCollection<PartitionState> partitions = GetReleasedPartitionsCore(topicPartitionOffsets);
 
-            foreach (TopicPartition topicPartition in partitions.Select(partition => partition.TopicPartition))
-            {
-                _channelsManager.GetChannel(topicPartition)?.LostPartitions.Add(topicPartition);
-                _restartOffsets.Remove(topicPartition);
-            }
+            partitions.ForEach(partition => _channelsManager.GetChannel(partition.TopicPartition)?.LostPartitions.Add(partition.TopicPartition));
 
             channels = ReleasePartitionsCore(partitions, partition => partition.Lose());
             _committer.ReleaseCore(partitions.Select(partition => partition.TopicPartition));
@@ -547,13 +531,16 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         lock (_assignmentLock)
         {
+            _pollNumber++;
+
             // Kept while stopping: a result dropped because of the seek isn't tracked, and neither can be the ones that follow it
             if (TryGetStartToken(out _))
-                _restartOffsets.Clear();
+                _partitions.All.ForEach(partition => partition.ForgetRestartOffset());
 
-            return _heldResults.Count == 0
-                ? null
-                : _heldResults.Values.FirstOrDefault(result => GetLiveChannelCore(result.TopicPartition) != null);
+            // In the order they were held, since the callback for the end of a partition can seek another one
+            return _partitions.All
+                .Where(partition => partition.HeldResult != null && GetLiveChannelCore(partition.TopicPartition) != null)
+                .MinBy(partition => partition.HeldAtPoll)?.HeldResult;
         }
     }
 
@@ -593,7 +580,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
                 else
                     channel?.SetTracker(consumeResult.TopicPartition, partition.Position.GetOrAddTracker());
 
-                isHeld = _heldResults.GetValueOrDefault(consumeResult.TopicPartition) == consumeResult;
+                isHeld = partition.HeldResult == consumeResult;
             }
 
             if (channel == null)
@@ -888,8 +875,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         lock (_assignmentLock)
         {
             _partitions.Clear();
-            _heldResults.Clear();
-            _restartOffsets.Clear();
             _channelsManager.GetRegisteredChannels().ForEach(channel => channel.UnreadEnds.Clear());
             _catchUp.Reset();
         }
@@ -916,7 +901,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         if (!partition.IsAssigned)
         {
             // The eager revocation doesn't list the partitions added to the assignment by a callback
-            _heldResults.Remove(topicPartition);
+            partition.ForgetHeldResult();
             return null;
         }
 
@@ -924,19 +909,16 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         if (isFirstAttempt && !consumeResult.IsPartitionEOF)
             _catchUp.OnRecordPolled(consumeResult.TopicPartitionOffset);
 
-        if (IsWaitingForLookupCore(consumeResult, isFirstAttempt))
+        if (IsWaitingForLookupCore(partition, consumeResult, isFirstAttempt))
             return null;
 
-        if (_heldResults.TryGetValue(topicPartition, out ConsumeResult<byte[]?, byte[]?>? heldResult))
-        {
-            if (heldResult == consumeResult)
-                return GetChannelForHeldResultCore(partition, consumeResult);
+        if (partition.HeldResult == consumeResult)
+            return GetChannelForHeldResultCore(partition, consumeResult);
 
-            // Reported again after the later record
-            _heldResults.Remove(topicPartition);
-        }
+        // Reported again after the later record
+        partition.ForgetHeldResult();
 
-        if (!consumeResult.IsPartitionEOF && !_restartOffsets.ContainsKey(topicPartition) &&
+        if (!consumeResult.IsPartitionEOF && partition.RestartOffset == null &&
             partition.Position.SoughtOffset is { } soughtOffset)
         {
             LeaveRecordToNextChannelCore(partition, consumeResult, soughtOffset);
@@ -949,10 +931,10 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         // The partition was sought since Consume was called: nothing tells whether the result was fetched before or after the seek, and a later
         // record must not be processed before the sought one. Tracking it isn't needed, since it's fetched again. If no channel was started
         // from the sought offset yet, the partition is still paused.
-        if (_restartOffsets.TryGetValue(topicPartition, out TopicPartitionOffset? restartOffset))
+        if (partition.RestartOffset is { } restartOffset)
         {
             if (partition.Position.SoughtOffset == null)
-                Client.Seek(restartOffset);
+                Client.Seek(new TopicPartitionOffset(topicPartition, restartOffset));
 
             return null;
         }
@@ -967,7 +949,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         if (channel != null)
         {
-            _heldResults.Remove(heldResult.TopicPartition);
+            partition.ForgetHeldResult();
             TrackEndOfPartitionCore(partition, heldResult.Offset);
         }
 
@@ -1002,7 +984,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         bool isFirstAttempt)
     {
         TopicPartition topicPartition = consumeResult.TopicPartition;
-        bool isSought = _restartOffsets.ContainsKey(topicPartition) || partition.Position.SoughtOffset?.Value >= 0;
+        bool isSought = partition.RestartOffset != null || partition.Position.SoughtOffset?.Value >= 0;
 
         if (isFirstAttempt && !isSought)
             TryTrackPolledResultCore(partition, consumeResult);
@@ -1014,7 +996,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             return channel;
 
         if (partition.Position.IsUnknown)
-            _heldResults[topicPartition] = consumeResult;
+            partition.Hold(consumeResult, _pollNumber);
 
         return null;
     }
@@ -1036,7 +1018,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         // The partition can be neither paused nor sought, for its end to be reported again
         if (consumeResult.IsPartitionEOF && partition.Position.IsUnknown)
         {
-            _heldResults[topicPartition] = consumeResult;
+            partition.Hold(consumeResult, _pollNumber);
             return null;
         }
 
@@ -1052,20 +1034,18 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // Must be called while holding the assignment lock. Returns whether the result must be dropped because the partition was sought to an offset
     // that the client looks up in the background, and the result doesn't belong to the new position or can't be told from an older one.
     // Otherwise the wait ends, and an end of partition is held until a channel can take it.
-    private bool IsWaitingForLookupCore(ConsumeResult<byte[]?, byte[]?> consumeResult, bool isFirstAttempt)
+    private bool IsWaitingForLookupCore(PartitionState partition, ConsumeResult<byte[]?, byte[]?> consumeResult, bool isFirstAttempt)
     {
-        TopicPartition topicPartition = consumeResult.TopicPartition;
-
-        if (!_restartOffsets.TryGetValue(topicPartition, out TopicPartitionOffset? restartOffset) || restartOffset.Offset.Value >= 0)
+        if (partition.RestartOffset is not { Value: < 0 } restartOffset)
             return false;
 
-        if (!IsReturnedAfterLookupCore(consumeResult, restartOffset, isFirstAttempt))
+        if (!IsReturnedAfterLookupCore(consumeResult, new TopicPartitionOffset(partition.TopicPartition, restartOffset), isFirstAttempt))
             return true;
 
-        _restartOffsets.Remove(topicPartition);
+        partition.ForgetRestartOffset();
 
         if (consumeResult.IsPartitionEOF)
-            _heldResults[topicPartition] = consumeResult;
+            partition.Hold(consumeResult, _pollNumber);
 
         return false;
     }
@@ -1160,11 +1140,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         SeekCore(record);
 
         // The client doesn't report the end of a paused partition: it's dispatched before the next poll
-        _heldResults[record.TopicPartition] = new ConsumeResult<byte[]?, byte[]?>
-        {
-            IsPartitionEOF = true,
-            TopicPartitionOffset = record
-        };
+        partition.Hold(new ConsumeResult<byte[]?, byte[]?> { IsPartitionEOF = true, TopicPartitionOffset = record }, _pollNumber);
 
         return true;
     }
@@ -1313,7 +1289,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         foreach (PartitionState partition in partitions)
         {
             release.Invoke(partition);
-            ForgetHeldResultCore(partition.TopicPartition);
+            ForgetUnreadEndCore(partition.TopicPartition);
         }
 
         // The partitions that aren't released but share the channel, whose records are consumed again
@@ -1389,12 +1365,9 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             if (partition.Position.Tracker?.RestartOffset is not { } firstOffset)
                 continue;
 
-            TopicPartitionOffset restartOffset = new(partition.TopicPartition, firstOffset);
-
-            SeekCore(restartOffset);
-            partition.Position.Restart(firstOffset);
-            _restartOffsets[partition.TopicPartition] = restartOffset;
-            ForgetHeldResultCore(partition.TopicPartition);
+            SeekCore(new TopicPartitionOffset(partition.TopicPartition, firstOffset));
+            partition.Restart(firstOffset);
+            ForgetUnreadEndCore(partition.TopicPartition);
         }
 
         ResumePausedPartitionsCore(partitions);
@@ -1409,12 +1382,9 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         if (soughtOffset.Value >= 0)
         {
-            TopicPartitionOffset topicPartitionOffset = new(partition.TopicPartition, soughtOffset);
-
             // Resumed first, since only the seek makes an idle client fetch the records at once
             ResumePausedPartitionsCore([partition]);
-            SeekCore(topicPartitionOffset);
-            _restartOffsets[partition.TopicPartition] = topicPartitionOffset;
+            SeekCore(new TopicPartitionOffset(partition.TopicPartition, soughtOffset));
         }
 
         // Not if the client failed: the next start seeks the partition again
@@ -1430,10 +1400,9 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         SeekClientCore(partition, topicPartitionOffset);
 
-        partition.Position.Seek(offset);
+        partition.MoveTo(offset);
         _catchUp.OnSought(topicPartitionOffset);
-        _restartOffsets[topicPartition] = topicPartitionOffset;
-        ForgetHeldResultCore(topicPartition);
+        ForgetUnreadEndCore(topicPartition);
 
         // Even if the channel is ending already, for its processing not to be waited for longer than necessary
         if (_channelsManager.GetChannel(topicPartition) is { } channel)
@@ -1888,11 +1857,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     private bool IsNotRevoked(TopicPartition topicPartition) => !_partitions.GetOrAdd(topicPartition).IsRevoked;
 
     // Must be called while holding the assignment lock
-    private void ForgetHeldResultCore(TopicPartition topicPartition)
-    {
-        _heldResults.Remove(topicPartition);
+    private void ForgetUnreadEndCore(TopicPartition topicPartition) =>
         _channelsManager.GetChannel(topicPartition)?.UnreadEnds.TryRemove(topicPartition, out _);
-    }
 
     // Must be called while holding the assignment lock, once the channel is dead. The client reports the end of a partition again only if
     // the partition is paused or sought, which isn't possible while its position isn't known.
@@ -1902,8 +1868,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         foreach ((TopicPartition topicPartition, ConsumeResult<byte[]?, byte[]?> endOfPartition) in channel.UnreadEnds)
         {
-            if (_partitions.GetOrAdd(topicPartition).Position.IsUnknown)
-                _heldResults.TryAdd(topicPartition, endOfPartition);
+            if (_partitions.GetOrAdd(topicPartition) is { Position.IsUnknown: true, HeldResult: null } partition)
+                partition.Hold(endOfPartition, _pollNumber);
         }
 
         if (Client.Status != ClientStatus.Initialized)

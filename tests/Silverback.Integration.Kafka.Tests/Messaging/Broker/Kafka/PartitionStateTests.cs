@@ -13,6 +13,8 @@ public class PartitionStateTests
 {
     private static readonly TopicPartition Partition = new("topic", 0);
 
+    private static readonly ConsumeResult<byte[]?, byte[]?> EndOfPartition = new() { IsPartitionEOF = true };
+
     private readonly PartitionState _partition = new(Partition);
 
     [Theory]
@@ -123,6 +125,7 @@ public class PartitionStateTests
         _partition.Position.Tracker.ShouldNotBeNull().RestartOffset.ShouldBe(new Offset(5));
         _partition.Position.SoughtOffset.ShouldBeNull();
         _partition.Position.Replacement.ShouldNotBeNull();
+        _partition.RestartOffset.ShouldBe(new Offset(5));
     }
 
     [Fact]
@@ -136,6 +139,103 @@ public class PartitionStateTests
         _partition.Position.ShouldNotBeSameAs(previousPosition);
         _partition.Position.Tracker.ShouldNotBeNull().StartOffset.ShouldBe(new Offset(3));
         _partition.Position.Replacement.ShouldNotBeNull();
+    }
+
+    [Fact]
+    public void MoveTo_ShouldReplaceEverythingButTracker()
+    {
+        _partition.Assign(10);
+        _partition.Position.Track(10);
+        _partition.Hold(EndOfPartition, 1);
+
+        _partition.MoveTo(Offset.Beginning);
+
+        _partition.Position.SoughtOffset.ShouldBe(Offset.Beginning);
+        _partition.Position.Tracker.ShouldNotBeNull().Prefix.ShouldBe(new Offset(10));
+        _partition.RestartOffset.ShouldBe(Offset.Beginning);
+        _partition.HeldResult.ShouldBeNull();
+    }
+
+    [Fact]
+    public void StartFromSoughtOffset_ShouldKeepRestartOffsetAndHeldResult_WhenClientIsLookingUpOffset()
+    {
+        _partition.Assign(10);
+        _partition.MoveTo(Offset.End);
+        _partition.ForgetRestartOffset();
+        _partition.Hold(EndOfPartition, 1);
+
+        _partition.StartFromSoughtOffset();
+
+        _partition.Position.SoughtOffset.ShouldBeNull();
+        _partition.Position.IsUnknown.ShouldBeTrue();
+        _partition.RestartOffset.ShouldBeNull();
+        _partition.HeldResult.ShouldBe(EndOfPartition);
+    }
+
+    [Fact]
+    public void Restart_ShouldKeepPosition()
+    {
+        PartitionPosition position = AssignAndSeek();
+        position.ForgetSoughtOffset();
+        position.SetStoredPrefix(20);
+        _partition.Hold(EndOfPartition, 1);
+
+        _partition.Restart(10);
+
+        _partition.Position.ShouldBeSameAs(position);
+        position.Tracker.ShouldNotBeNull().RestartOffset.ShouldBe(new Offset(10));
+        position.IsStored(19).ShouldBeTrue();
+        _partition.RestartOffset.ShouldBe(new Offset(10));
+        _partition.HeldResult.ShouldBeNull();
+    }
+
+    [Fact]
+    public void Hold_ShouldReplaceHeldResult()
+    {
+        ConsumeResult<byte[]?, byte[]?> newerEndOfPartition = new() { IsPartitionEOF = true };
+        _partition.Hold(EndOfPartition, 1);
+
+        _partition.Hold(newerEndOfPartition, 2);
+
+        _partition.HeldResult.ShouldBe(newerEndOfPartition);
+        _partition.HeldAtPoll.ShouldBe(2);
+
+        _partition.ForgetHeldResult();
+
+        _partition.HeldResult.ShouldBeNull();
+    }
+
+    // The restart offset tells that the result of the current poll can precede the seek
+    [Theory]
+    [InlineData("assign", true)]
+    [InlineData("begin revocation", true)]
+    [InlineData("end revocation", false)]
+    [InlineData("lose", false)]
+    public void Transition_ShouldForgetHeldResult(string transition, bool keepsRestartOffset)
+    {
+        _partition.Assign(10);
+        _partition.MoveTo(5);
+        _partition.Hold(EndOfPartition, 1);
+
+        switch (transition)
+        {
+            case "assign":
+                _partition.Assign(20);
+                break;
+            case "begin revocation":
+                _partition.BeginRevocation();
+                break;
+            case "end revocation":
+                _partition.BeginRevocation();
+                _partition.EndRevocation();
+                break;
+            default:
+                _partition.Lose();
+                break;
+        }
+
+        (_partition.RestartOffset != null).ShouldBe(keepsRestartOffset);
+        _partition.HeldResult.ShouldBeNull();
     }
 
     private PartitionPosition AssignAndSeek()

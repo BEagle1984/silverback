@@ -60,6 +60,25 @@ internal sealed class PartitionState
     public PartitionPosition Position { get; private set; } = PartitionPosition.None();
 
     /// <summary>
+    ///     Gets the offset sought since the current Consume was called, either by the channel started in the meantime or to move the position.
+    ///     It's kept while the consumer is stopping.
+    /// </summary>
+    public Offset? RestartOffset { get; private set; }
+
+    /// <summary>
+    ///     Gets the end of partition returned while the position isn't known, because the client is looking it up in the background, until a
+    ///     channel can take it. It isn't reported again like the others, since both pausing and seeking the partition would start the lookup
+    ///     over, and skip the records produced in the meantime. Also the end that the client doesn't report, because the partition was paused
+    ///     when a later record was polled.
+    /// </summary>
+    public ConsumeResult<byte[]?, byte[]?>? HeldResult { get; private set; }
+
+    /// <summary>
+    ///     Gets the number of the poll that the <see cref="HeldResult" /> was held at.
+    /// </summary>
+    public long HeldAtPoll { get; private set; }
+
+    /// <summary>
     ///     Assigns the partition.
     /// </summary>
     /// <param name="offset">
@@ -68,6 +87,7 @@ internal sealed class PartitionState
     public void Assign(Offset offset)
     {
         _ownership = Ownership.Assigned;
+        HeldResult = null;
         Position = PartitionPosition.Assigned(offset);
     }
 
@@ -98,10 +118,14 @@ internal sealed class PartitionState
     public void BeginRevocation()
     {
         _ownership = Ownership.Revoked;
-        Position.ForgetSoughtOffset();
+        Release();
     }
 
-    public void EndRevocation() => Position = PartitionPosition.None();
+    public void EndRevocation()
+    {
+        Position = PartitionPosition.None();
+        RestartOffset = null;
+    }
 
     /// <summary>
     ///     Releases the partition, which another consumer might be processing already. The position is kept until the next assignment.
@@ -109,13 +133,50 @@ internal sealed class PartitionState
     public void Lose()
     {
         Unassign();
-        Position.ForgetSoughtOffset();
+        Release();
+        RestartOffset = null;
     }
 
     /// <summary>
-    ///     Replaces the position, since a new channel starts from the sought offset.
+    ///     Moves the position once the client is sought. What's left of the current channel can still be committed, until the next one starts
+    ///     from the offset.
     /// </summary>
-    public void StartFromSoughtOffset() => Position = PartitionPosition.Moved(Position.SoughtOffset!.Value);
+    /// <param name="offset">
+    ///     The sought offset, which can be a special one.
+    /// </param>
+    public void MoveTo(Offset offset)
+    {
+        Position.Seek(offset);
+        RestartOffset = offset;
+        HeldResult = null;
+    }
+
+    /// <summary>
+    ///     Replaces the position, since a new channel starts from the sought offset. If the client is still looking it up, neither what it
+    ///     returns in the meantime nor a held end changes.
+    /// </summary>
+    public void StartFromSoughtOffset()
+    {
+        Offset offset = Position.SoughtOffset!.Value;
+
+        if (offset.Value >= 0)
+            RestartOffset = offset;
+
+        Position = PartitionPosition.Moved(offset);
+    }
+
+    /// <summary>
+    ///     Goes back to the offset that the client was sought to, since a new channel consumes the discarded records again.
+    /// </summary>
+    /// <param name="offset">
+    ///     The offset.
+    /// </param>
+    public void Restart(Offset offset)
+    {
+        Position.Restart(offset);
+        RestartOffset = offset;
+        HeldResult = null;
+    }
 
     /// <summary>
     ///     Replaces the position, since the first record precedes the offset that the partition was assigned with.
@@ -124,4 +185,29 @@ internal sealed class PartitionState
     ///     The offset of the record.
     /// </param>
     public void StartOver(Offset offset) => Position = PartitionPosition.Moved(offset);
+
+    public void ForgetRestartOffset() => RestartOffset = null;
+
+    /// <summary>
+    ///     Holds an end of partition until a channel can take it.
+    /// </summary>
+    /// <param name="endOfPartition">
+    ///     The end of partition.
+    /// </param>
+    /// <param name="pollNumber">
+    ///     The number of the current poll.
+    /// </param>
+    public void Hold(ConsumeResult<byte[]?, byte[]?> endOfPartition, long pollNumber)
+    {
+        HeldResult = endOfPartition;
+        HeldAtPoll = pollNumber;
+    }
+
+    public void ForgetHeldResult() => HeldResult = null;
+
+    private void Release()
+    {
+        Position.ForgetSoughtOffset();
+        HeldResult = null;
+    }
 }
