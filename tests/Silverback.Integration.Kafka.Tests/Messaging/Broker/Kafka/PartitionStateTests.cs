@@ -203,6 +203,7 @@ public class PartitionStateTests
     [InlineData("polled", null, 10L)]
     [InlineData("polled and resolved", null, null)]
     [InlineData("rolled back", null, 10L)]
+    [InlineData("restarted", null, 10L)]
     [InlineData("sought", null, 5L)]
     [InlineData("sought and rolled back", null, 5L)]
     [InlineData("sought to special offset", null, null)]
@@ -222,6 +223,9 @@ public class PartitionStateTests
             _partition.Position.Tracker!.Resolve(10);
         else if (state.EndsWith("rolled back", StringComparison.Ordinal))
             _partition.Position.Tracker!.TrackRollback(10);
+
+        if (state == "restarted")
+            _partition.OnChannelStarting(10);
 
         if (state.StartsWith("sought", StringComparison.Ordinal))
             _partition.MoveTo(state.Contains("special", StringComparison.Ordinal) ? Offset.Beginning : 5);
@@ -547,6 +551,7 @@ public class PartitionStateTests
     [InlineData("sought", false, false)]
     [InlineData("sought to special offset", false, true)]
     [InlineData("sought to special offset", true, false)]
+    [InlineData("sought to special offset and unassigned", false, false)]
     public void NeedsClientPosition_ShouldReturnTrue_ForRecordDuringLookup(string state, bool isEnd, bool expected)
     {
         if (state != "not assigned")
@@ -554,6 +559,9 @@ public class PartitionStateTests
 
         if (state.StartsWith("sought", StringComparison.Ordinal))
             _partition.MoveTo(state == "sought" ? 5 : Offset.End);
+
+        if (state.EndsWith("unassigned", StringComparison.Ordinal))
+            _partition.Unassign();
 
         _partition.NeedsClientPosition(isEnd ? CreateEnd(10) : CreateRecord(10)).ShouldBe(expected);
     }
@@ -705,14 +713,27 @@ public class PartitionStateTests
         _partition.HeldResult.ShouldBeNull();
     }
 
-    // The next start seeks the partition, which makes the client report the end again
-    [Fact]
-    public void OnPolled_ShouldDropEnd_WhenStoppingAndSoughtBeforeLastPoll()
+    // The next start seeks the partition, which makes the client report the end again, unless the client is looking up the offset
+    [Theory]
+    [InlineData(5, true, "Pause", false)]
+    [InlineData(5, false, "None", false)]
+    [InlineData(-1, true, "None", true)]
+    [InlineData(-1, false, "Track", true)]
+    public void OnPolled_ShouldHoldEndOnlyDuringLookup_WhenSoughtBeforeLastPoll(
+        long soughtOffset,
+        bool isStarted,
+        string expectedActions,
+        bool isHeld)
     {
+        ConsumeResult<byte[]?, byte[]?> endOfPartition = CreateEnd(20);
         _partition.Assign(10);
-        _partition.Position.Seek(5);
+        _partition.MoveTo(soughtOffset);
+        _partition.ForgetRestartOffset();
 
-        _partition.OnPolled(CreateEnd(20), new PollContext(1, true, false, true)).ShouldBe(PolledResultActions.None);
+        _partition.OnPolled(endOfPartition, new PollContext(1, true, isStarted, false)).ToString().ShouldBe(expectedActions);
+
+        _partition.HeldResult.ShouldBe(isHeld ? endOfPartition : null);
+        _partition.Position.SoughtOffset.ShouldBe(new Offset(soughtOffset));
     }
 
     [Theory]
