@@ -118,11 +118,11 @@ public class PartitionStateTests
     }
 
     [Fact]
-    public void StartFromSoughtOffset_ShouldReplacePosition()
+    public void OnChannelStarting_ShouldReplacePosition_WhenSought()
     {
         PartitionPosition previousPosition = AssignAndSeek();
 
-        _partition.StartFromSoughtOffset();
+        _partition.OnChannelStarting(_partition.ChannelStartOffset);
 
         _partition.Position.ShouldNotBeSameAs(previousPosition);
         _partition.Position.Tracker.ShouldNotBeNull().RestartOffset.ShouldBe(new Offset(5));
@@ -160,14 +160,14 @@ public class PartitionStateTests
     }
 
     [Fact]
-    public void StartFromSoughtOffset_ShouldKeepRestartOffsetAndHeldResult_WhenClientIsLookingUpOffset()
+    public void OnChannelStarting_ShouldKeepRestartOffsetAndHeldResult_WhenClientIsLookingUpOffset()
     {
         _partition.Assign(10);
         _partition.MoveTo(Offset.End);
         _partition.ForgetRestartOffset();
         _partition.Hold(EndOfPartition, 1);
 
-        _partition.StartFromSoughtOffset();
+        _partition.OnChannelStarting(_partition.ChannelStartOffset);
 
         _partition.Position.SoughtOffset.ShouldBeNull();
         _partition.Position.IsUnknown.ShouldBeTrue();
@@ -176,20 +176,100 @@ public class PartitionStateTests
     }
 
     [Fact]
-    public void Restart_ShouldKeepPosition()
+    public void OnChannelStarting_ShouldKeepPosition_WhenRecordsAreConsumedAgain()
     {
         PartitionPosition position = AssignAndSeek();
         position.ForgetSoughtOffset();
         position.SetStoredPrefix(20);
+        position.Tracker!.TrackRollback(10);
         _partition.Hold(EndOfPartition, 1);
 
-        _partition.Restart(10);
+        _partition.OnChannelStarting(_partition.ChannelStartOffset);
 
         _partition.Position.ShouldBeSameAs(position);
         position.Tracker.ShouldNotBeNull().RestartOffset.ShouldBe(new Offset(10));
         position.IsStored(19).ShouldBeTrue();
         _partition.RestartOffset.ShouldBe(new Offset(10));
         _partition.HeldResult.ShouldBeNull();
+    }
+
+    [Fact]
+    public void OnChannelStarting_ShouldChangeNothing_WhenThereIsNothingToConsumeAgain()
+    {
+        _partition.Assign(10);
+        PartitionPosition position = _partition.Position;
+        ResolvedPrefixTracker? tracker = position.Tracker;
+        _partition.Hold(EndOfPartition, 1);
+
+        _partition.OnChannelStarting(_partition.ChannelStartOffset);
+
+        _partition.Position.ShouldBeSameAs(position);
+        position.Tracker.ShouldNotBeNull().ShouldBeSameAs(tracker);
+        _partition.RestartOffset.ShouldBeNull();
+        _partition.HeldResult.ShouldBe(EndOfPartition);
+    }
+
+    [Theory]
+    [InlineData("assigned", 10L, null)]
+    [InlineData("assigned statically", null, null)]
+    [InlineData("assigned to special offset", null, null)]
+    [InlineData("polled", null, 10L)]
+    [InlineData("polled and resolved", null, null)]
+    [InlineData("rolled back", null, 10L)]
+    [InlineData("sought", null, 5L)]
+    [InlineData("sought and rolled back", null, 5L)]
+    [InlineData("sought to special offset", null, null)]
+    [InlineData("sought to special offset and rolled back", null, null)]
+    [InlineData("not assigned", null, null)]
+    public void StartOffsets_ShouldDependOnPosition(string state, long? expectedUnreadStartOffset, long? expectedChannelStartOffset)
+    {
+        if (state == "assigned statically")
+            _partition.AssignStatically(10);
+        else if (state != "not assigned")
+            _partition.Assign(state == "assigned to special offset" ? Offset.Stored : 10);
+
+        if (state.StartsWith("polled", StringComparison.Ordinal) || state.EndsWith("rolled back", StringComparison.Ordinal))
+            _partition.Position.Track(10);
+
+        if (state == "polled and resolved")
+            _partition.Position.Tracker!.Resolve(10);
+        else if (state.EndsWith("rolled back", StringComparison.Ordinal))
+            _partition.Position.Tracker!.TrackRollback(10);
+
+        if (state.StartsWith("sought", StringComparison.Ordinal))
+            _partition.MoveTo(state.Contains("special", StringComparison.Ordinal) ? Offset.Beginning : 5);
+
+        (_partition.UnreadStartOffset?.Value).ShouldBe(expectedUnreadStartOffset);
+        (_partition.ChannelStartOffset?.Value).ShouldBe(expectedChannelStartOffset);
+    }
+
+    // The offsets -1 and -2 are the end and the beginning of the partition
+    [Theory]
+    [InlineData(5, "None", "pending", "Restart")]
+    [InlineData(5, "User, End", "pending", "User, Restart, End")]
+    [InlineData(-1, "User, Restart, End", "pending", "User, End")]
+    [InlineData(-2, "User, Restart, End", "pending", "User")]
+    [InlineData(-2, "User, Restart, End", "caught up", "User, End")]
+    [InlineData(-2, "User, Restart, End", "replayed", "User")]
+    [InlineData(-2, "User, Restart, End", "none", "User, End")]
+    public void GetReasonsOnceSought_ShouldDependOnOffsetAndCatchUp(long offset, string reasons, string catchUp, string expectedReasons)
+    {
+        StartCatchUp(catchUp);
+        _partition.PauseReasons = Enum.Parse<PauseReasons>(reasons);
+
+        _partition.GetReasonsOnceSought(offset).ShouldBe(Enum.Parse<PauseReasons>(expectedReasons));
+    }
+
+    [Theory]
+    [InlineData("none", "Restart")]
+    [InlineData("pending", "Restart, End")]
+    [InlineData("caught up", "Restart")]
+    [InlineData("replayed", "Restart, End")]
+    public void ReasonsLiftedByStart_ShouldIncludeEnd_WhenPartitionMustBeConsumed(string catchUp, string expectedReasons)
+    {
+        StartCatchUp(catchUp);
+
+        _partition.ReasonsLiftedByStart.ShouldBe(Enum.Parse<PauseReasons>(expectedReasons));
     }
 
     [Fact]
@@ -276,7 +356,7 @@ public class PartitionStateTests
                 _partition.MoveTo(Offset.Beginning);
                 break;
             default:
-                _partition.Restart(Offset.Unset);
+                _partition.OnChannelStarting(Offset.Unset);
                 break;
         }
 
@@ -431,6 +511,20 @@ public class PartitionStateTests
 
         (_partition.RestartOffset != null).ShouldBe(keepsRestartOffset);
         _partition.HeldResult.ShouldBeNull();
+    }
+
+    private void StartCatchUp(string catchUp)
+    {
+        if (catchUp == "none")
+            return;
+
+        _partition.StartCatchUp();
+
+        if (catchUp != "pending")
+            _partition.CatchUp!.MarkCaughtUp();
+
+        if (catchUp == "replayed")
+            _partition.CatchUp!.TryStopAtEnd();
     }
 
     private void PollUntilEnd(params string[] records)

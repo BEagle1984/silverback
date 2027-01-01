@@ -89,6 +89,34 @@ internal sealed class PartitionState
     public long HeldAtPoll { get; private set; }
 
     /// <summary>
+    ///     Gets the offset to be sought again when the consumer starts, because the end of the partition might have been discarded by the stop:
+    ///     it's reported again only after a seek. It's <c>null</c> if any record was polled, if the seek is left to the start of the channel, or
+    ///     if the client would have to look up the offset again, skipping the records produced in the meantime.
+    /// </summary>
+    public Offset? UnreadStartOffset =>
+        Position is { SoughtOffset: null, Tracker: { IsPolled: false, StartOffset.IsSpecial: false, RestartOffset: null } tracker }
+            ? tracker.StartOffset
+            : null;
+
+    /// <summary>
+    ///     Gets the offset that the client must be sought to before the next channel starts, or <c>null</c> if there's nothing to be consumed
+    ///     again, or the client is still looking up the sought offset. The sought offset wins over the ones that were rolled back.
+    /// </summary>
+    public Offset? ChannelStartOffset => Position.SoughtOffset switch
+    {
+        null => Position.Tracker?.RestartOffset,
+        { Value: >= 0 } soughtOffset => soughtOffset,
+        _ => null
+    };
+
+    /// <summary>
+    ///     Gets the reasons that don't keep the partition paused once its next channel starts. The partition paused at its end stays paused if
+    ///     it's caught up, since its records don't have to be consumed.
+    /// </summary>
+    public PauseReasons ReasonsLiftedByStart =>
+        CatchUp is { MustBeConsumed: true } ? PauseReasons.Restart | PauseReasons.End : PauseReasons.Restart;
+
+    /// <summary>
     ///     Assigns the partition.
     /// </summary>
     /// <param name="offset">
@@ -148,6 +176,26 @@ internal sealed class PartitionState
     }
 
     /// <summary>
+    ///     Gets the reasons why the partition must be paused once it's sought. It's paused until a channel is started from the new position,
+    ///     except for the offsets that the client looks up in the background: until then, pausing or resuming the partition would start the
+    ///     lookup over and skip the records produced in the meantime. In that case the first polled record pauses it, if no channel can take
+    ///     it. Neither does it stay paused at its end, if it has to be read again.
+    /// </summary>
+    /// <param name="offset">
+    ///     The offset to be sought, which can be a special one.
+    /// </param>
+    /// <returns>
+    ///     The reasons.
+    /// </returns>
+    public PauseReasons GetReasonsOnceSought(Offset offset)
+    {
+        if (offset.Value >= 0)
+            return PauseReasons | PauseReasons.Restart;
+
+        return PauseReasons & ~(offset == Offset.End ? PauseReasons.Restart : ReasonsLiftedByStart);
+    }
+
+    /// <summary>
     ///     Moves the position once the client is sought. What's left of the current channel can still be committed, until the next one starts
     ///     from the offset.
     /// </summary>
@@ -163,29 +211,24 @@ internal sealed class PartitionState
     }
 
     /// <summary>
-    ///     Replaces the position, since a new channel starts from the sought offset. If the client is still looking it up, neither what it
-    ///     returns in the meantime nor a held end changes.
+    ///     Prepares the position for a new channel, once the client is sought. A sought offset replaces the position, since the records before the
+    ///     previous one can be committed again. If the client is still looking it up, neither what it returns in the meantime nor a held end
+    ///     changes.
     /// </summary>
-    public void StartFromSoughtOffset()
-    {
-        Offset offset = Position.SoughtOffset!.Value;
-
-        if (offset.Value >= 0)
-            RestartOffset = offset;
-
-        Position = PartitionPosition.Moved(offset);
-    }
-
-    /// <summary>
-    ///     Goes back to the offset that the client was sought to, since a new channel consumes the discarded records again.
-    /// </summary>
-    /// <param name="offset">
-    ///     The offset.
+    /// <param name="startOffset">
+    ///     The <see cref="ChannelStartOffset" /> that the client was sought to, if any.
     /// </param>
-    public void Restart(Offset offset)
+    public void OnChannelStarting(Offset? startOffset)
     {
-        Position.Restart(offset);
-        RestartOffset = offset;
+        if (Position.SoughtOffset is { } soughtOffset)
+            Position = PartitionPosition.Moved(soughtOffset);
+        else if (startOffset != null)
+            Position.Restart(startOffset.Value);
+
+        if (startOffset == null)
+            return;
+
+        RestartOffset = startOffset;
         ForgetEnds();
     }
 

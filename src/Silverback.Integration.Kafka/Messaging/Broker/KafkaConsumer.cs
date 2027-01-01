@@ -1278,17 +1278,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         foreach (PartitionState partition in assignedPartitions)
         {
-            // The end of the partition might have been discarded by the stop: it's reported again only after a seek. The special offsets
-            // aren't sought, since they would be looked up again, skipping the records produced in the meantime. The offsets that the
-            // partition was sought to are left to the start of the channel.
-            if (partition.Position is
-                {
-                    SoughtOffset: null,
-                    Tracker: { IsPolled: false, StartOffset.IsSpecial: false, RestartOffset: null } tracker
-                })
-            {
-                SeekCore(new TopicPartitionOffset(partition.TopicPartition, tracker.StartOffset));
-            }
+            if (partition.UnreadStartOffset is { } startOffset)
+                SeekCore(new TopicPartitionOffset(partition.TopicPartition, startOffset));
         }
 
         StartMissingChannelsCore(assignedPartitions);
@@ -1314,18 +1305,18 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         foreach (PartitionState partition in partitions)
         {
-            if (partition.Position.SoughtOffset is { } soughtOffset)
-            {
-                StartFromSoughtOffsetCore(partition, soughtOffset);
-                continue;
-            }
+            Offset? startOffset = partition.ChannelStartOffset;
 
-            // Null if there's nothing to be consumed again
-            if (partition.Position.Tracker?.RestartOffset is not { } firstOffset)
-                continue;
+            // Resumed first, since only the seek makes an idle client fetch the records at once
+            if (startOffset != null && partition.Position.SoughtOffset != null)
+                ResumePausedPartitionsCore([partition]);
 
-            SeekCore(new TopicPartitionOffset(partition.TopicPartition, firstOffset));
-            partition.Restart(firstOffset);
+            // Also if it was sought already, since the poll in progress may have moved the position in the meantime
+            if (startOffset != null)
+                SeekCore(new TopicPartitionOffset(partition.TopicPartition, startOffset.Value));
+
+            // Not if the client failed: the next start seeks the partition again
+            partition.OnChannelStarting(startOffset);
         }
 
         ResumePausedPartitionsCore(partitions);
@@ -1334,34 +1325,15 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         return true;
     }
 
-    // Must be called while holding the assignment lock. The sought offset wins over the ones that were rolled back and over the stored ones.
-    // It's sought again, since the poll in progress may have moved the position in the meantime, unless the client is still looking it up.
-    private void StartFromSoughtOffsetCore(PartitionState partition, Offset soughtOffset)
-    {
-        if (soughtOffset.Value >= 0)
-        {
-            // Resumed first, since only the seek makes an idle client fetch the records at once
-            ResumePausedPartitionsCore([partition]);
-            SeekCore(new TopicPartitionOffset(partition.TopicPartition, soughtOffset));
-        }
-
-        // Not if the client failed: the next start seeks the partition again
-        partition.StartFromSoughtOffset();
-    }
-
     // Must be called while holding the assignment lock. Seeks the partition, whose channel is replaced by one that starts from the offset. Until
     // then what's left of the channel can still be committed.
     private void MovePositionCore(PartitionState partition, Offset offset)
     {
-        TopicPartition topicPartition = partition.TopicPartition;
-        TopicPartitionOffset topicPartitionOffset = new(topicPartition, offset);
-
-        SeekClientCore(partition, topicPartitionOffset);
-
+        SeekClientCore(partition, offset);
         partition.MoveTo(offset);
 
         // Even if the channel is ending already, for its processing not to be waited for longer than necessary
-        if (_channelsManager.GetChannel(topicPartition) is { } channel)
+        if (_channelsManager.GetChannel(partition.TopicPartition) is { } channel)
         {
             channel.Incarnation!.NotifyRepositioned();
             EndChannelCore(channel);
@@ -1389,31 +1361,17 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
     // Must be called while holding the assignment lock. Seeks the client, leaving everything as it was if it fails.
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "The caller gets the exception of the seek")]
-    private void SeekClientCore(PartitionState partition, TopicPartitionOffset topicPartitionOffset)
+    private void SeekClientCore(PartitionState partition, Offset offset)
     {
         PauseReasons previousReasons = partition.PauseReasons;
-
-        // Paused until a channel is started from the new position, except for the offsets that the client looks up in the background: until
-        // then, pausing or resuming the partition would start the lookup over and skip the records produced in the meantime. In that case the
-        // first polled record pauses it, if no channel can take it.
-        PauseReasons reasons = topicPartitionOffset.Offset.Value >= 0
-            ? previousReasons | PauseReasons.Restart
-            : previousReasons & ~PauseReasons.Restart;
-
-        // Neither if the partition was paused at its end and has to be read again
-        if (topicPartitionOffset.Offset.Value < 0 &&
-            topicPartitionOffset.Offset != Offset.End &&
-            partition.CatchUp is { MustBeConsumed: true })
-        {
-            reasons &= ~PauseReasons.End;
-        }
+        PauseReasons reasons = partition.GetReasonsOnceSought(offset);
 
         // Before seeking, because pausing the partition afterwards could undo the seek (see PartitionPauses)
         _pauses.Change(partition, reasons);
 
         try
         {
-            Client.Seek(topicPartitionOffset);
+            Client.Seek(new TopicPartitionOffset(partition.TopicPartition, offset));
         }
         catch (Exception) when (reasons != previousReasons)
         {
@@ -1477,7 +1435,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     }
 
     // Must be called while holding the assignment lock. Not to fetch the records that no channel can take. The partitions whose position is
-    // still being looked up are paused once a record is polled instead (see SeekClientCore).
+    // still being looked up are paused once a record is polled instead (see PartitionState.GetReasonsOnceSought).
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "The channel must end anyway")]
     private void PauseForRestartCore(PartitionChannel channel)
     {
@@ -1562,17 +1520,12 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         }
     }
 
-    // Must be called while holding the assignment lock. The partitions paused by the user stay paused, and so do the ones paused at their end
-    // while catching up that are caught up, since their records don't have to be consumed.
+    // Must be called while holding the assignment lock
     private void ResumePausedPartitionsCore(IEnumerable<PartitionState> partitions)
     {
         Dictionary<PartitionState, PauseReasons> liftedReasons = partitions
             .Where(partition => partition.PauseReasons != PauseReasons.None)
-            .ToDictionary(
-                partition => partition,
-                partition => partition.CatchUp is { MustBeConsumed: true }
-                    ? PauseReasons.Restart | PauseReasons.End
-                    : PauseReasons.Restart);
+            .ToDictionary(partition => partition, partition => partition.ReasonsLiftedByStart);
 
         IReadOnlyCollection<PartitionState> resumedPartitions = _pauses.Resume(liftedReasons);
 
