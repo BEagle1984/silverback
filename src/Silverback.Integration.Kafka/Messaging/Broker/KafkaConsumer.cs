@@ -1141,9 +1141,13 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         }
         catch (Exception) when (reasons != previousReasons)
         {
+            PauseReasons addedReasons = reasons & ~previousReasons;
+            PauseReasons removedReasons = previousReasons & ~reasons;
+
             try
             {
-                _pauses.Change(partition, previousReasons);
+                // Not simply the previous ones: the user can have paused the partition meanwhile (e.g. from a log callback)
+                _pauses.Change(partition, (partition.PauseReasons & ~addedReasons) | removedReasons);
             }
             catch (Exception)
             {
