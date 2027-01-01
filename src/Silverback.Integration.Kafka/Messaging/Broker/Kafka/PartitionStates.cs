@@ -4,6 +4,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using Confluent.Kafka;
+using Silverback.Messaging.Configuration.Kafka;
 
 namespace Silverback.Messaging.Broker.Kafka;
 
@@ -17,11 +18,11 @@ internal sealed class PartitionStates
 {
     private readonly Dictionary<TopicPartition, PartitionState> _states = [];
 
-    private readonly bool _processPartitionsIndependently;
+    private readonly KafkaConsumerConfiguration _configuration;
 
-    public PartitionStates(bool processPartitionsIndependently)
+    public PartitionStates(KafkaConsumerConfiguration configuration)
     {
-        _processPartitionsIndependently = processPartitionsIndependently;
+        _configuration = configuration;
     }
 
     public IReadOnlyCollection<PartitionState> All => _states.Values;
@@ -39,10 +40,10 @@ internal sealed class PartitionStates
     /// </returns>
     public PartitionState GetOrAdd(TopicPartition topicPartition)
     {
-        if (!_states.TryGetValue(topicPartition, out PartitionState? partition))
-            _states[topicPartition] = partition = new PartitionState(topicPartition);
+        if (_states.TryGetValue(topicPartition, out PartitionState? partition))
+            return partition;
 
-        return partition;
+        return _states[topicPartition] = new PartitionState(topicPartition, _configuration.AutoOffsetReset == AutoOffsetReset.Earliest);
     }
 
     /// <summary>
@@ -56,7 +57,7 @@ internal sealed class PartitionStates
     /// </returns>
     public IReadOnlyCollection<PartitionState> GetAssigned(TopicPartition topicPartition)
     {
-        if (!_processPartitionsIndependently)
+        if (!_configuration.ProcessPartitionsIndependently)
             return Assigned;
 
         return GetOrAdd(topicPartition) is { IsAssigned: true } partition ? [partition] : [];

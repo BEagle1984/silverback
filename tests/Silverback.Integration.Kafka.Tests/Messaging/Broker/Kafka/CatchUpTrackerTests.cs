@@ -17,7 +17,7 @@ public class CatchUpTrackerTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
-    private readonly PartitionStates _partitions = new(true);
+    private readonly PartitionStates _partitions = new(new KafkaConsumerConfiguration());
 
     private readonly DeliveryLedger _ledger = new();
 
