@@ -561,6 +561,29 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldBeEmpty();
     }
 
+    [Fact]
+    public async Task DispatchPolledResult_ShouldCatchUpWithNewEnd_WhenOffsetWentBack()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        Gate processing = HoldFirstDelivery(harness, 0, 2);
+        await harness.StartAsync([ToOffset(0, 1)]);
+        await harness.DeliverAsync((0, 1), (0, 2));
+        await harness.DeliverEndOfPartitionAsync(0, 3);
+        await processing.Started.Task.WaitAsync(Timeout);
+
+        await harness.DeliverAsync((0, 0));
+        processing.Release.TrySetResult(true);
+        await harness.WaitUntilRestartedAsync();
+        await harness.DeliverAsync((0, 0), (0, 1), (0, 2), (0, 3));
+        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Any(offset => offset.Offset == 3));
+
+        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+
+        await harness.DeliverEndOfPartitionAsync(0, 4);
+        await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
+        harness.Errors.ShouldBeEmpty();
+    }
+
     // The messages consumed again after seeking back must be committed, also if the seek had to be repeated by the next start
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]

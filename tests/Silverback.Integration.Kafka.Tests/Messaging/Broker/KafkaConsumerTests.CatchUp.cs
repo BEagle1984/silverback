@@ -71,7 +71,7 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldBeEmpty();
     }
 
-    // The client can wait for a log callback, which can wait for the consumer to be disconnected
+    // The client can wait for a log callback, which can wait for the disconnection to begin
     [Fact]
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]

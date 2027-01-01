@@ -1329,7 +1329,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             // Already logged by the invoker: the consumer is caught up anyway
         }
 
-        // A reconnect started a new catch-up meanwhile. Checked without the assignment lock, for the same reason as in WaitUntilCaughtUpAsync.
+        // A reconnect started a new catch-up meanwhile. Checked without the assignment lock, for the same reason as in
+        // WaitUntilCaughtUpAsync.
         if (_catchUp.Mode != CatchUpMode.Disconnect || !_catchUp.IsCurrent(notification.Generation))
             return;
 

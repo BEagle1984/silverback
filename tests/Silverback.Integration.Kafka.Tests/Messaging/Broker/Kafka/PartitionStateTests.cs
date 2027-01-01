@@ -117,10 +117,13 @@ public class PartitionStateTests
         position.SoughtOffset.ShouldBeNull();
     }
 
-    [Fact]
-    public void OnChannelStarting_ShouldReplacePosition_WhenSought()
+    [Theory]
+    [InlineData("None")]
+    [InlineData("User")]
+    public void OnChannelStarting_ShouldReplacePosition_WhenSought(string pauseReasons)
     {
         PartitionPosition previousPosition = AssignAndSeek();
+        _partition.PauseReasons = Enum.Parse<PauseReasons>(pauseReasons);
 
         _partition.OnChannelStarting(_partition.ChannelStartOffset);
 
@@ -392,14 +395,20 @@ public class PartitionStateTests
     }
 
     [Theory]
-    [InlineData(5, true)]
-    [InlineData(10, false)]
-    public void MoveTo_ShouldRequirePartitionToStopAtEndAgain_WhenSoughtBack(long offset, bool expected)
+    [InlineData(5, false, true)]
+    [InlineData(5, true, true)]
+    [InlineData(10, false, false)]
+    [InlineData(10, true, false)]
+    public void MoveTo_ShouldRequirePartitionToStopAtEndAgain_WhenSoughtBack(long offset, bool isCaughtUp, bool expected)
     {
         _partition.Assign(0);
         _partition.StartCatchUp();
         _partition.CatchUp!.SetEnd(10);
         _partition.CatchUp.TryStopAtEnd();
+
+        if (isCaughtUp)
+            _partition.CatchUp.MarkCaughtUp();
+
         _partition.CatchUp.OnResumed();
 
         _partition.MoveTo(offset);
@@ -547,6 +556,15 @@ public class PartitionStateTests
 
         _partition.OnPolled(CreateRecord(7), new PollContext(1, true, true, true));
         _partition.CatchUp.LastPolledOffset.ShouldBe(7);
+
+        _partition.Position.Track(7);
+        _partition.OnPolled(CreateRecord(8), new PollContext(1, true, true, true));
+        _partition.CatchUp.LastPolledOffset.ShouldBe(8);
+
+        // Dropped, since the partition was sought in the meantime
+        _partition.MoveTo(0);
+        _partition.OnPolled(CreateRecord(9), new PollContext(1, true, true, true)).ShouldBe(PolledResultActions.None);
+        _partition.CatchUp.LastPolledOffset.ShouldBe(9);
     }
 
     [Theory]
@@ -624,13 +642,17 @@ public class PartitionStateTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    public void OnPolled_ShouldHoldEndFollowingLookup_UntilChannelCanTakeIt(bool isStarted, bool isChannelLive)
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    public void OnPolled_ShouldHoldEndFollowingLookup_UntilChannelCanTakeIt(bool isStarted, bool isChannelLive, bool isCatchingUp)
     {
         ConsumeResult<byte[]?, byte[]?> endOfPartition = CreateEnd(10);
         _partition.Assign(0);
+        StartCatchUp(isCatchingUp ? "pending" : "none");
         _partition.MoveTo(Offset.End);
 
         _partition.OnPolled(endOfPartition, new PollContext(3, true, isStarted, isChannelLive)).ShouldBe(PolledResultActions.None);
@@ -663,26 +685,38 @@ public class PartitionStateTests
     }
 
     [Theory]
-    [InlineData(0, true, 0, "Pause")]
-    [InlineData(0, false, 0, "None")]
-    [InlineData(5, true, 5, "Pause")]
-    [InlineData(-1, true, 20, "Pause")]
-    [InlineData(-1, false, 20, "None")]
+    [InlineData(0, true, true, false, 0, "Pause")]
+    [InlineData(0, false, true, false, 0, "None")]
+    [InlineData(5, true, true, false, 5, "Pause")]
+    [InlineData(-1, true, true, false, 20, "Pause")]
+    [InlineData(-1, true, true, true, 20, "Pause")]
+    [InlineData(-1, true, false, false, 20, "Pause")]
+    [InlineData(-1, true, false, true, 20, "Pause")]
+    [InlineData(-1, false, true, false, 20, "None")]
     public void OnPolled_ShouldLeaveRecordToNextChannel_WhenSought(
         long soughtOffset,
         bool isStarted,
+        bool isChannelLive,
+        bool isReadToEndBefore,
         long expectedSoughtOffset,
         string expectedActions)
     {
         _partition.Assign(10);
         _partition.StartCatchUp();
         _partition.CatchUp!.SetEnd(30);
+
+        if (isReadToEndBefore)
+        {
+            _partition.Position.Track(29);
+            _partition.CatchUp.MarkCaughtUp();
+        }
+
         _partition.CatchUp.OnSought(Offset.End);
         _partition.CatchUp.OnResumed();
         _partition.Position.Seek(soughtOffset);
 
-        _partition.OnPolled(CreateRecord(20), new PollContext(1, true, isStarted, true)).ToString().ShouldBe(expectedActions);
-        _partition.OnPolled(CreateRecord(21), new PollContext(2, true, isStarted, true)).ToString().ShouldBe(expectedActions);
+        _partition.OnPolled(CreateRecord(20), new PollContext(1, true, isStarted, isChannelLive)).ToString().ShouldBe(expectedActions);
+        _partition.OnPolled(CreateRecord(21), new PollContext(2, true, isStarted, isChannelLive)).ToString().ShouldBe(expectedActions);
 
         _partition.Position.SoughtOffset.ShouldBe(new Offset(expectedSoughtOffset));
         _partition.CatchUp.TryStopAtEnd().ShouldBe(soughtOffset == -1); // The record precedes the end
@@ -731,18 +765,25 @@ public class PartitionStateTests
 
     // The next start seeks the partition, which makes the client report the end again, unless the client is looking up the offset
     [Theory]
-    [InlineData(0, false, "None", false)]
-    [InlineData(5, true, "Pause", false)]
-    [InlineData(-1, true, "None", true)]
-    [InlineData(-1, false, "Track", true)]
+    [InlineData(0, false, false, "None", false)]
+    [InlineData(5, true, false, "Pause", false)]
+    [InlineData(-1, true, false, "None", true)]
+    [InlineData(-1, true, true, "None", true)]
+    [InlineData(-1, false, false, "Track", true)]
+    [InlineData(-1, false, true, "Track", true)]
     public void OnPolled_ShouldHoldEndOnlyDuringLookup_WhenSoughtBeforeLastPoll(
         long soughtOffset,
         bool isStarted,
+        bool isRecordPolledBefore,
         string expectedActions,
         bool isHeld)
     {
         ConsumeResult<byte[]?, byte[]?> endOfPartition = CreateEnd(20);
         _partition.Assign(10);
+
+        if (isRecordPolledBefore)
+            _partition.Position.Track(10);
+
         _partition.MoveTo(soughtOffset);
         _partition.ForgetRestartOffset();
 
@@ -812,13 +853,19 @@ public class PartitionStateTests
         _partition.HoldNumber.ShouldBe(isHeld ? 6 : 0);
     }
 
-    [Fact]
-    public void TrackRecord_ShouldTellCatchUpWhereLookupEnded()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TrackRecord_ShouldTellCatchUpWhereLookupEnded(bool isCaughtUp)
     {
         _partition.Assign(Offset.End);
         _partition.StartCatchUp();
         _partition.CatchUp!.SetEnd(10);
         _partition.CatchUp.TryStopAtEnd();
+
+        if (isCaughtUp)
+            _partition.CatchUp.MarkCaughtUp();
+
         _partition.CatchUp.OnResumed();
 
         _partition.TrackRecord(5, true).ShouldBe(PolledRecordOutcome.Tracked);

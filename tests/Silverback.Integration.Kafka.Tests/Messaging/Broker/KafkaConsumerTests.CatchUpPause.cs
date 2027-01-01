@@ -356,6 +356,42 @@ public partial class KafkaConsumerTests
         harness.IsPartitionCaughtUp(0).ShouldBeTrue();
     }
 
+    // The pause is lifted for the client to look up the offset, which turns out to be past the end. Only the user lets the partition be
+    // consumed past its end.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Seek_ShouldPausePartitionAgain_UnlessResumed_WhenLookedUpOffsetIsPastEnd(bool isResumed, bool isEndPolled)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.Disconnect });
+        TopicPartition partition = LifecycleHarness.ToTopicPartition(0);
+        Gate processing = HoldFirstDelivery(harness, 0, 0);
+        await harness.StartAsync(0, 1);
+        await harness.DeliverAsync((0, 0));
+        await harness.DeliverEndOfPartitionAsync(0, 1);
+        await processing.Started.Task.WaitAsync(Timeout);
+
+        harness.Seek(ToOffset(0, -2001));
+        harness.Paused.ShouldBeEmpty();
+
+        if (isResumed)
+            harness.Consumer.Resume([partition]);
+
+        processing.Release.TrySetResult(true);
+        await harness.WaitUntilRestartedAsync();
+
+        if (isEndPolled)
+            await harness.DeliverEndOfPartitionAsync(0, 3);
+        else
+            await harness.DeliverAsync((0, 3));
+
+        await LifecycleHarness.WaitUntilAsync(() => harness.IsPartitionCaughtUp(0));
+
+        harness.Paused.ShouldBe(isResumed ? [] : [partition]);
+    }
+
     // Otherwise it wouldn't be retried if it failed, since the partition is caught up and paused
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
@@ -401,6 +437,45 @@ public partial class KafkaConsumerTests
 
         harness.Paused.ShouldBeEmpty();
         handledOffsets.ShouldBe([0, 3]);
+    }
+
+    // The last offset before the end is the one of a control record, so the partition isn't paused at the last message
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
+    public async Task EndOfPartition_ShouldNotCatchUp_WhenMessagePastEndIsLeftWhileLastOneIsProcessed()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.Disconnect });
+        TopicPartition partition = LifecycleHarness.ToTopicPartition(0);
+        Gate processing = new();
+        harness.OnMessage = async (offset, _) =>
+        {
+            processing.Started.TrySetResult(true);
+            await processing.Release.Task.WaitAsync(Timeout, CancellationToken.None);
+            await harness.Consumer.CommitAsync(offset);
+        };
+        await harness.StartAsync(0, 1);
+        harness.Seek(ToOffset(0, Offset.End));
+        await harness.WaitUntilRestartedAsync();
+        await harness.PollAsync(() => null);
+        await harness.DeliverEndOfPartitionAsync(0, 2);
+        harness.Seek(ToOffset(0, 0));
+        harness.Consumer.Resume([partition]);
+        await harness.WaitUntilRestartedAsync();
+        await harness.PollAsync(() => null);
+        await harness.DeliverAsync((0, 0));
+        await processing.Started.Task.WaitAsync(Timeout);
+        harness.Paused.ShouldBeEmpty();
+
+        await harness.DeliverAsync((0, 2));
+        await harness.PollAsync(() => null);
+
+        harness.Paused.ShouldBe([partition]);
+        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+
+        processing.Release.TrySetResult(true);
+        await LifecycleHarness.WaitUntilAsync(() => harness.IsPartitionCaughtUp(0));
+
+        harness.Stored.ShouldBe([ToOffset(0, 1)]);
     }
 
     // The message is processed anyway
