@@ -66,8 +66,8 @@ public class PartitionStatesTests
     private static PartitionStates CreateWithAssignedPartitions(bool processPartitionsIndependently)
     {
         PartitionStates partitions = new(processPartitionsIndependently);
-        partitions.GetOrAdd(Partition0).Assign();
-        partitions.GetOrAdd(Partition1).Assign();
+        partitions.GetOrAdd(Partition0).Assign(0);
+        partitions.GetOrAdd(Partition1).Assign(0);
         partitions.GetOrAdd(Partition2);
 
         return partitions;

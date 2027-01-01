@@ -48,7 +48,7 @@ through a lowest common denominator. Kafka and MQTT, which differ a lot, are the
   until all its processing has completed. Only then can the next channel seek and read the same partition, so the two never overlap.
   Each channel incarnation records the outcome of its messages in a `DeliveryLedger`, which reports the resolved ones to the
   `ResolvedPrefixTracker` of the partition. The resolved prefix is the only source of the offsets that are committed, stored client-side or
-  sent to a transaction, and of the position that a partition restarts from, unless it was sought (`PartitionPositions` holds both). A
+  sent to a transaction, and of the position that a partition restarts from, unless it was sought (`PartitionPosition` holds both). A
   tracker is replaced and never reset when the partition is assigned, sought or restarted, so a late outcome can't move the new position.
   The offsets are sent to the broker by the `OffsetsCommitter` of the consumer, in the background except for the final commit of a
   revocation or a disconnection. Since the parameterless commit of librdkafka never lowers a committed offset, every commit specifies the
