@@ -239,7 +239,10 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
                 "(e.g. via NotifyWhenCaughtUp or DisconnectWhenCaughtUp).");
         }
 
-        return _catchUp.WaitUntilCaughtUpAsync(cancellationToken);
+        lock (_assignmentLock)
+        {
+            return _catchUp.WaitUntilCaughtUpAsync(cancellationToken);
+        }
     }
 
     // Adds the partitions to the ones to catch up with, before the callbacks of the user are invoked and also if they are read only after the
@@ -700,7 +703,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // caught up, its end completes the pending batches, which otherwise wouldn't complete until full or until their max wait time elapses.
     internal async ValueTask OnRecordReadAsync(PartitionChannel channel, TopicPartition topicPartition, Offset? offset)
     {
-        if (!_catchUp.IsTracking)
+        if (!_catchUp.IsEnabled)
             return;
 
         lock (_assignmentLock)
@@ -1604,7 +1607,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         }
 
         // A reconnect started a new catch-up meanwhile
-        if (_catchUp.Mode != CatchUpMode.Disconnect || !_catchUp.IsCurrent(notification.Generation))
+        if (_catchUp.Mode != CatchUpMode.Disconnect || !IsCurrentCatchUp(notification.Generation))
             return;
 
         try
@@ -1614,6 +1617,14 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         catch (Exception ex)
         {
             _logger.LogCaughtUpConsumerDisconnectError(this, ex);
+        }
+    }
+
+    private bool IsCurrentCatchUp(int generation)
+    {
+        lock (_assignmentLock)
+        {
+            return _catchUp.IsCurrent(generation);
         }
     }
 

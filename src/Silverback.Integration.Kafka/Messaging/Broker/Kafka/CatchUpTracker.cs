@@ -17,13 +17,15 @@ namespace Silverback.Messaging.Broker.Kafka;
 /// </summary>
 /// <remarks>
 ///     A partition is caught up for good when its end was reached and every record before it is resolved. If any of them is waiting for other
-///     ones, it's caught up only as long as it's waiting, and for good once its channel is dead. Both are checked by the
-///     <see cref="KafkaConsumer" />. The end is set once per assignment: it's reported again when the records are consumed again (e.g. after a
+///     ones, it's caught up only as long as it's waiting, and for good once its channel is dead, which is checked by
+///     the <see cref="KafkaConsumer" />. The end is set once per assignment: it's reported again when the records are consumed again (e.g. after a
 ///     rollback), possibly at a higher offset. The consumer is caught up as soon as all the partitions assigned to it until then are, which
 ///     happens once per connection. The partitions assigned afterward are ignored. With a dynamic assignment, at least one partition must be
 ///     assigned: a member joining a group may receive an empty assignment first and its partitions in a later rebalance (e.g. with the
 ///     cooperative sticky assignor). If the consumer must be disconnected once it's caught up, its partitions are tracked until then: they
-///     must still be paused at their end, and can still be replayed (e.g. by a callback that delays the disconnection).
+///     must still be paused at their end, and can still be replayed (e.g. by a callback that delays the disconnection). Like the states of the
+///     partitions, it isn't thread-safe: it must be used while holding the assignment lock of the consumer, except for the
+///     <see cref="Mode" />.
 /// </remarks>
 internal sealed class CatchUpTracker
 {
@@ -32,10 +34,6 @@ internal sealed class CatchUpTracker
     private readonly PartitionStates _partitions;
 
     private readonly Func<TopicPartition, DeliveryLedger?> _getLedger;
-
-    // Guards the fields below, which are changed only while holding the assignment lock but can be read without it. Nothing is called while
-    // holding it.
-    private readonly System.Threading.Lock _lock = new();
 
     private TaskCompletionSource _caughtUpTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -79,43 +77,24 @@ internal sealed class CatchUpTracker
     /// <summary>
     ///     Gets a value indicating whether the partitions have to be consumed up to their end, also if they are replayed.
     /// </summary>
-    public bool IsTracking
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return IsEnabled && (Mode == CatchUpMode.Disconnect || !_isCaughtUp);
-            }
-        }
-    }
+    public bool IsTracking => IsEnabled && (Mode == CatchUpMode.Disconnect || !_isCaughtUp);
 
     /// <summary>
     ///     Starts a new catch-up, when a new native consumer is connected.
     /// </summary>
     public void Reset()
     {
-        lock (_lock)
-        {
-            _isReading = false;
-            _generation++;
+        _isReading = false;
+        _generation++;
 
-            // The pending waiters keep waiting for the new catch-up
-            if (_isCaughtUp)
-            {
-                _isCaughtUp = false;
-                _caughtUpTaskCompletionSource = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            }
-        }
+        if (!_isCaughtUp)
+            return; // The pending waiters keep waiting for the new catch-up
+
+        _isCaughtUp = false;
+        _caughtUpTaskCompletionSource = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    public bool IsCurrent(int generation)
-    {
-        lock (_lock)
-        {
-            return _generation == generation;
-        }
-    }
+    public bool IsCurrent(int generation) => _generation == generation;
 
     /// <summary>
     ///     Adds the assignment that the consumer starts reading to the partitions to catch up with.
@@ -123,11 +102,7 @@ internal sealed class CatchUpTracker
     public void StartReading()
     {
         AddPartitions(_partitions.Assigned);
-
-        lock (_lock)
-        {
-            _isReading = IsEnabled;
-        }
+        _isReading = IsEnabled;
     }
 
     /// <summary>
@@ -156,10 +131,7 @@ internal sealed class CatchUpTracker
         if (!_isCaughtUp)
             _partitions.All.Where(partition => !partition.IsAssigned).ForEach(partition => partition.StopCatchUp());
 
-        lock (_lock)
-        {
-            _isReading &= isReading;
-        }
+        _isReading &= isReading;
     }
 
     /// <summary>
@@ -184,24 +156,15 @@ internal sealed class CatchUpTracker
             return null;
 
         _partitions.All.ForEach(StopCatchUp);
+        _isCaughtUp = true;
 
-        lock (_lock)
-        {
-            _isCaughtUp = true;
-
-            return new CaughtUpNotification(_generation, _caughtUpTaskCompletionSource);
-        }
+        return new CaughtUpNotification(_generation, _caughtUpTaskCompletionSource);
     }
 
     public CatchUpProgress GetProgress(PartitionState partition) => partition.GetCatchUpProgress(_getLedger.Invoke(partition.TopicPartition));
 
-    public Task WaitUntilCaughtUpAsync(CancellationToken cancellationToken)
-    {
-        lock (_lock)
-        {
-            return _caughtUpTaskCompletionSource.Task.WaitAsync(cancellationToken);
-        }
-    }
+    public Task WaitUntilCaughtUpAsync(CancellationToken cancellationToken) =>
+        _caughtUpTaskCompletionSource.Task.WaitAsync(cancellationToken);
 
     // The records that are waiting for other ones can start being processed at any time, or be rolled back
     private bool IsEveryPartitionCaughtUp()
