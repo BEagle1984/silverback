@@ -40,13 +40,13 @@ public class PartitionStatesTests
     {
         PartitionStates partitions = CreateWithAssignedPartitions(true);
 
-        foreach (PartitionState partition in partitions.Assigned)
+        foreach (PartitionState partition in partitions.GetAssigned())
         {
             partition.Unassign();
             partitions.GetOrAdd(new TopicPartition("other", partition.TopicPartition.Partition));
         }
 
-        partitions.Assigned.ShouldBeEmpty();
+        partitions.GetAssigned().ShouldBeEmpty();
         partitions.All.Count.ShouldBe(5);
     }
 

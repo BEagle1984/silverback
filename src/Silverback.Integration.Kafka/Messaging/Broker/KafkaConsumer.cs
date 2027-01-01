@@ -756,7 +756,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         lock (_assignmentLock)
         {
-            if (_partitions.Assigned.Count > 0 && !_mustReconnect)
+            if (_partitions.GetAssigned().Count > 0 && !_mustReconnect)
                 SetConnectedStatus();
         }
 
@@ -1001,7 +1001,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     private HashSet<PartitionState> GetReleasedPartitionsCore(IReadOnlyCollection<TopicPartitionOffset> releasedOffsets) =>
     [
         .. releasedOffsets.Select(offset => _partitions.GetOrAdd(offset.TopicPartition)),
-        .. IsCooperative ? [] : _partitions.Assigned
+        .. IsCooperative ? [] : _partitions.GetAssigned()
     ];
 
     // Must be called while holding the assignment lock. Ends the channels of the revoked or lost partitions, and returns them together with
@@ -1034,7 +1034,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // Must be called while holding the assignment lock
     private void StartReadingAssignmentCore()
     {
-        IReadOnlyCollection<PartitionState> assignedPartitions = _partitions.Assigned;
+        IReadOnlyCollection<PartitionState> assignedPartitions = _partitions.GetAssigned();
 
         _catchUp.StartReading();
         CheckCaughtUpCore([]);
@@ -1420,7 +1420,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         // The specified messages might not be the only ones that were resolved (e.g. if their sequence doesn't track them all)
         if (_catchUp.IsTracking)
-            CheckCaughtUpCore(Configuration.ProcessPartitionsIndependently ? partitions : _partitions.Assigned);
+            CheckCaughtUpCore(Configuration.ProcessPartitionsIndependently ? partitions : _partitions.GetAssigned());
 
         // The offsets of the partitions being revoked are committed before the callback returns
         if (partitions.Any(partition => !partition.IsRevoked))

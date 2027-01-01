@@ -102,7 +102,7 @@ internal sealed class CatchUpTracker
     /// </summary>
     public void StartReading()
     {
-        AddPartitions(_partitions.Assigned);
+        AddPartitions(_partitions.GetAssigned());
         _isReading = IsEnabled;
     }
 
