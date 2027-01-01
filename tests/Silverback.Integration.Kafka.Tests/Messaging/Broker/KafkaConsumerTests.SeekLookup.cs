@@ -104,6 +104,87 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldBeEmpty();
     }
 
+    [Theory]
+    [InlineData(End, false)]
+    [InlineData(End, true)]
+    public async Task Seek_ShouldStartFromRecordReturnedByRunningPoll_WhenOffsetIsLookedUpByClient(long offset, bool isStopped)
+    {
+        await using LifecycleHarness harness = new();
+        Gate processing = HoldFirstDelivery(harness, 0, 0);
+        await harness.StartAsync(0);
+        await harness.DeliverAsync((0, 0));
+        await processing.Started.Task.WaitAsync(Timeout);
+
+        await harness.PollAsync(() =>
+        {
+            harness.Seek(ToOffset(0, offset));
+
+            return CreatePolledResult(0, 20);
+        });
+        await harness.PollAsync(() => null);
+
+        if (isStopped)
+        {
+            await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
+            await StartAndPollAsync(harness);
+        }
+
+        harness.Handled.Count.ShouldBe(1);
+
+        processing.Release.TrySetResult(true);
+        await harness.WaitUntilRestartedAsync();
+
+        // The lookup isn't started over
+        harness.Seeks.ShouldBe([ToOffset(0, offset), ToOffset(0, 20)]);
+        harness.Paused.ShouldBeEmpty();
+
+        await harness.DeliverAsync((0, 20), (0, 21));
+        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 2);
+
+        harness.Handled.Select(handledOffset => handledOffset.Offset.Value).ShouldBe([0L, 20L, 21L]);
+        harness.Errors.ShouldBeEmpty();
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
+    public async Task Seek_ShouldNotCatchUpBeforeProcessingFirstRecord_WhenEndOfPartitionIsPolledWhileStopping()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        Func<int> getCallbacksCount = CountEndOfPartitionCallbacks(harness);
+        Gate processing = HoldFirstDelivery(harness, 0, 0);
+        await harness.StartAsync(0);
+        Task caughtUpTask = harness.Consumer.WaitUntilCaughtUpAsync();
+        await harness.DeliverAsync((0, 0));
+        await processing.Started.Task.WaitAsync(Timeout);
+
+        await harness.PollAsync(() =>
+        {
+            harness.Seek(ToOffset(0, End));
+
+            return CreatePolledResult(0, 20);
+        });
+        await harness.PollAsync(() =>
+        {
+            harness.Consumer.StopAsync(false).AsTask().Wait(Timeout).ShouldBeTrue();
+
+            return CreatePolledResult(0, 21, true);
+        });
+        processing.Release.TrySetResult(true);
+        await harness.StartAgainAsync();
+        await harness.DeliverAsync((0, 20));
+        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
+
+        caughtUpTask.IsCompleted.ShouldBeFalse();
+        getCallbacksCount.Invoke().ShouldBe(0);
+
+        await harness.DeliverEndOfPartitionAsync(0, 21);
+        await caughtUpTask.WaitAsync(Timeout);
+        await LifecycleHarness.WaitUntilAsync(() => getCallbacksCount.Invoke() == 1);
+
+        harness.Handled.Select(handledOffset => handledOffset.Offset.Value).ShouldBe([0L, 20L]);
+        harness.Errors.ShouldBeEmpty();
+    }
+
     // The end of the partition can be returned at the offset of the record that the channel was started from
     [Theory]
     [InlineData(21, false)]
@@ -582,6 +663,35 @@ public partial class KafkaConsumerTests
         await harness.PollAsync(() => null);
 
         await LifecycleHarness.WaitUntilAsync(() => callbacksCount == 2);
+        harness.Errors.ShouldBeEmpty();
+    }
+
+    // Nothing else makes the client report it again
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
+    public async Task EndOfPartition_ShouldBeReadAfterNextStart_WhenItIsPolledWhileStopping()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        Func<int> getCallbacksCount = CountEndOfPartitionCallbacks(harness);
+        await harness.StartAsync([ToOffset(0, Unset)]);
+        PartitionChannel channel = harness.GetChannel(0);
+
+        await harness.PollAsync(() =>
+        {
+            harness.Consumer.StopAsync(false).AsTask().Wait(Timeout).ShouldBeTrue();
+            channel.IsEnding.ShouldBeTrue();
+
+            return CreatePolledResult(0, 5, true);
+        });
+        await harness.StartAgainAsync();
+        await harness.PollAsync(() => null);
+
+        await LifecycleHarness.WaitUntilAsync(() => getCallbacksCount.Invoke() == 1);
+        await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
+        await ProcessRecordAsync(harness, 0, 6);
+
+        getCallbacksCount.Invoke().ShouldBe(1);
+        GetNativeCalls(harness).ShouldBeEmpty();
         harness.Errors.ShouldBeEmpty();
     }
 
