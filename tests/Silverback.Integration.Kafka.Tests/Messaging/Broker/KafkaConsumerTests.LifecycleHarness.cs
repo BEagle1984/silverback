@@ -423,16 +423,12 @@ public partial class KafkaConsumerTests
         public PartitionChannel GetChannel(int partition) => Channels.GetChannel(ToTopicPartition(partition)).ShouldNotBeNull();
 
         // Tracked right before the record is written to the channel
-        public long? GetLastPolledOffset(int partition) => GetState(partition).Position.Tracker?.ExpectedOffset?.Value - 1;
+        public long? GetLastPolledOffset(int partition) =>
+            GetFromState(Consumer, partition, state => state.Position.Tracker?.ExpectedOffset?.Value - 1);
 
-        public PartitionState GetState(int partition) => typeof(KafkaConsumer)
-            .GetField("_partitions", BindingFlags.Instance | BindingFlags.NonPublic)
-            .ShouldNotBeNull()
-            .GetValue(Consumer)
-            .ShouldBeOfType<PartitionStates>()
-            .GetOrAdd(ToTopicPartition(partition));
+        public PauseReasons GetPauseReasons(int partition) => GetFromState(Consumer, partition, state => state.PauseReasons);
 
-        public bool IsPartitionCaughtUp(int partition) => GetCatchUpTracker(Consumer).IsPartitionCaughtUp(ToTopicPartition(partition));
+        public bool IsPartitionCaughtUp(int partition) => KafkaConsumerTests.IsPartitionCaughtUp(Consumer, partition);
 
         public void DisposeConsumer(bool disposing = true)
         {

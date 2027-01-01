@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using Shouldly;
+using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
 using Xunit;
@@ -14,11 +15,21 @@ namespace Silverback.Tests.Integration.Kafka.Messaging.Broker.Kafka;
 
 public class CatchUpTrackerTests
 {
-    private static readonly TopicPartition Partition0 = new("topic", 0);
-
-    private static readonly TopicPartition Partition1 = new("topic", 1);
-
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+    private readonly PartitionStates _partitions = new(true);
+
+    private readonly DeliveryLedger _ledger = new();
+
+    private readonly PartitionState _partition0;
+
+    private readonly PartitionState _partition1;
+
+    public CatchUpTrackerTests()
+    {
+        _partition0 = _partitions.GetOrAdd(new TopicPartition("topic", 0));
+        _partition1 = _partitions.GetOrAdd(new TopicPartition("topic", 1));
+    }
 
     [Theory]
     [InlineData(CatchUpMode.None, false)]
@@ -26,437 +37,190 @@ public class CatchUpTrackerTests
     [InlineData(CatchUpMode.Disconnect, true)]
     public void IsEnabled_ShouldReflectMode(CatchUpMode mode, bool expected)
     {
-        CatchUpTracker tracker = new(mode, false);
+        CatchUpTracker tracker = CreateTracker(mode);
 
         tracker.Mode.ShouldBe(mode);
         tracker.IsEnabled.ShouldBe(expected);
     }
 
     [Fact]
-    public void Methods_ShouldReturnNeutralResults_WhenDisabled()
+    public void Methods_ShouldHaveNoEffect_WhenDisabled()
     {
-        CatchUpTracker tracker = new(CatchUpMode.None, true);
+        CatchUpTracker tracker = CreateTracker(CatchUpMode.None, true);
+        _partition0.Assign(0);
 
-        tracker.Reset();
-        tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 1));
+        tracker.StartReading();
+        tracker.AddPartitions([_partition0]);
 
-        tracker.IsCurrent(0).ShouldBeTrue();
         tracker.IsTracking.ShouldBeFalse();
-        tracker.StartReading([Partition0]);
-        tracker.AddPartitions([Partition0]);
-        tracker.RetainPartitions([]);
-        tracker.GetRemainingEnds().ShouldBeNull();
-        tracker.GetLastPolledOffset(Partition0).ShouldBeNull();
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 2));
-        tracker.GetEnd(Partition0).ShouldBeNull();
-        tracker.GetRemainingEnd(Partition0).ShouldBeNull();
-        tracker.ForgetEnd(Partition0);
-        tracker.MarkCaughtUp(Partition0);
-        tracker.OnSought(new TopicPartitionOffset(Partition0, 0));
-        tracker.OnResumed(Partition0);
-        tracker.MustPauseAtEnd(Partition0).ShouldBeFalse();
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeTrue();
+        tracker.Check([_partition0]).ShouldBeNull();
+        _partition0.CatchUp.ShouldBeNull();
         tracker.WaitUntilCaughtUpAsync(CancellationToken.None).IsCompleted.ShouldBeFalse();
     }
 
     [Fact]
-    public void StartReading_ShouldIgnorePartitions_WhenAlreadyCaughtUp()
+    public void StartReading_ShouldAddAssignedPartitions()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true);
-        tracker.StartReading([]);
-        tracker.Complete();
+        CatchUpTracker tracker = CreateTracker(CatchUpMode.KeepConsuming);
+        _partition0.Assign(0);
 
-        tracker.StartReading([Partition0]);
+        tracker.StartReading();
 
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeTrue();
-        tracker.GetRemainingEnds().ShouldBeNull();
+        _partition0.CatchUp.ShouldNotBeNull();
+        _partition1.CatchUp.ShouldBeNull();
     }
 
     [Fact]
-    public void StartReading_ShouldKeepPartitionState_WhenPartitionAddedAgain()
+    public void StartReading_ShouldKeepCatchUp_WhenPartitionIsAddedAgain()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false);
-        tracker.StartReading([Partition0, Partition1]);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 4));
+        CatchUpTracker tracker = StartReading(CatchUpMode.KeepConsuming, _partition0, _partition1);
+        PartitionCatchUp? catchUp = _partition0.CatchUp;
 
-        tracker.StartReading([Partition0]);
+        tracker.StartReading();
 
-        tracker.GetEnd(Partition0).ShouldBe(new Offset(4));
+        _partition0.CatchUp.ShouldNotBeNull().ShouldBeSameAs(catchUp);
+    }
+
+    [Fact]
+    public void StartReadingAndAddPartitions_ShouldIgnorePartitions_WhenConsumerIsCaughtUp()
+    {
+        CatchUpTracker tracker = CreateTracker(CatchUpMode.KeepConsuming, true);
+        tracker.StartReading();
+        tracker.Check([]).ShouldNotBeNull();
+        _partition0.Assign(0);
+
+        tracker.StartReading();
+        tracker.AddPartitions([_partition0]);
+
+        _partition0.CatchUp.ShouldBeNull();
+        tracker.Check([_partition0]).ShouldBeNull();
     }
 
     [Fact]
     public void AddPartitions_ShouldRequireNewPartitionToBeCaughtUp()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false);
-        tracker.StartReading([Partition0]);
-        tracker.MarkCaughtUp(Partition0);
+        CatchUpTracker tracker = StartReading(CatchUpMode.KeepConsuming, _partition0);
+        ReachEnd(_partition0);
 
-        tracker.AddPartitions([Partition1]);
+        tracker.AddPartitions([_partition1]);
 
-        tracker.GetRemainingEnds().ShouldBeNull();
-        tracker.IsPartitionCaughtUp(Partition1).ShouldBeFalse();
+        tracker.Check([_partition0]).ShouldBeNull();
+        _partition0.CatchUp!.IsCaughtUp.ShouldBeTrue();
+        _partition1.CatchUp!.IsCaughtUp.ShouldBeFalse();
     }
 
     [Fact]
-    public void AddPartitions_ShouldIgnorePartitions_WhenAlreadyCaughtUp()
+    public void OnPartitionsReleased_ShouldRemovePartitionsNotAssignedAnymore()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true);
-        tracker.StartReading([]);
-        tracker.Complete();
+        CatchUpTracker tracker = StartReading(CatchUpMode.KeepConsuming, _partition0, _partition1);
+        ReachEnd(_partition0);
+        _partition1.Lose();
 
-        tracker.AddPartitions([Partition0]);
+        tracker.OnPartitionsReleased(true);
 
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeTrue();
+        _partition0.CatchUp.ShouldNotBeNull();
+        _partition1.CatchUp.ShouldBeNull();
+        tracker.Check([]).ShouldNotBeNull();
     }
 
     [Fact]
-    public void Suspend_ShouldPreventConsumerFromCatchingUpUntilNextStart()
+    public void OnPartitionsReleased_ShouldPreventConsumerFromCatchingUpUntilNextStart_WhenConsumerIsNotReading()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false);
-        tracker.StartReading([Partition0, Partition1]);
+        CatchUpTracker tracker = StartReading(CatchUpMode.KeepConsuming, _partition0, _partition1);
+        ReachEnd(_partition0);
+        _partition1.Lose();
 
-        tracker.Suspend();
-        tracker.RetainPartitions([Partition0]);
+        tracker.OnPartitionsReleased(false);
         tracker.AddPartitions([]);
-        tracker.MarkCaughtUp(Partition0);
+        tracker.OnPartitionsReleased(true);
 
-        tracker.GetRemainingEnds().ShouldBeNull();
+        tracker.Check([_partition0]).ShouldBeNull();
 
-        tracker.StartReading([Partition0]);
+        tracker.StartReading();
 
-        tracker.GetRemainingEnds().ShouldNotBeNull().ShouldBeEmpty();
-    }
-
-    [Fact]
-    public void RetainPartitions_ShouldIgnoreReleasedPartitions()
-    {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false);
-        tracker.StartReading([Partition0, Partition1]);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 5));
-
-        tracker.RetainPartitions([Partition0]);
-
-        tracker.GetRemainingEnds().ShouldBe([new TopicPartitionOffset(Partition0, 5)]);
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeFalse();
-        tracker.IsPartitionCaughtUp(Partition1).ShouldBeTrue();
+        tracker.Check([]).ShouldNotBeNull();
     }
 
     // A partition being replayed might be assigned again before the disconnection
     [Fact]
-    public void RetainPartitions_ShouldKeepReleasedPartitions_WhenConsumerIsCaughtUpAndMustBeDisconnected()
+    public void OnPartitionsReleased_ShouldKeepPartitions_WhenConsumerIsCaughtUpAndMustBeDisconnected()
     {
-        CatchUpTracker tracker = new(CatchUpMode.Disconnect, false);
-        tracker.StartReading([Partition0, Partition1]);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 4));
-        tracker.SetEnd(new TopicPartitionOffset(Partition1, 4));
-        tracker.Complete();
-        tracker.MustPauseAtEnd(Partition0).ShouldBeTrue();
+        CatchUpTracker tracker = StartReading(CatchUpMode.Disconnect, _partition0);
+        ReachEnd(_partition0);
+        tracker.Check([_partition0]).ShouldNotBeNull();
+        _partition0.CatchUp!.TryStopAtEnd().ShouldBeTrue();
+        _partition0.Lose();
 
-        tracker.RetainPartitions([Partition1]);
-        tracker.AddPartitions([Partition0]);
+        tracker.OnPartitionsReleased(true);
 
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeFalse();
-        tracker.GetRemainingEnd(Partition0).ShouldBe(new Offset(4));
-        tracker.IsPartitionCaughtUp(Partition1).ShouldBeTrue();
-        tracker.GetRemainingEnds().ShouldBeNull();
+        _partition0.CatchUp.ShouldNotBeNull().MustBeConsumed.ShouldBeTrue();
     }
 
     [Fact]
-    public void GetLastPolledOffset_ShouldReturnHighestOffset()
+    public void Check_ShouldReturnNotificationOnce_WhenEveryPartitionIsCaughtUp()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false);
-        tracker.StartReading([Partition0]);
+        CatchUpTracker tracker = StartReading(CatchUpMode.KeepConsuming, _partition0, _partition1);
 
-        tracker.GetLastPolledOffset(Partition0).ShouldBeNull();
+        tracker.Check([_partition0, _partition1]).ShouldBeNull();
 
-        tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 3));
-        tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 7));
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 8));
-        tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 5));
+        ReachEnd(_partition0);
 
-        tracker.GetLastPolledOffset(Partition0).ShouldBe(7);
+        tracker.Check([_partition0, _partition1]).ShouldBeNull();
+        _partition0.CatchUp!.IsCaughtUp.ShouldBeTrue();
+
+        ReachEnd(_partition1);
+
+        tracker.Check([_partition1]).ShouldNotBeNull();
+        tracker.Check([_partition0, _partition1]).ShouldBeNull();
     }
 
-    [Fact]
-    public void GetEnd_ShouldReturnFirstEnd()
-    {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false);
-        tracker.StartReading([Partition0]);
-
-        tracker.GetEnd(Partition0).ShouldBeNull();
-
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 4));
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 6));
-
-        tracker.GetEnd(Partition0).ShouldBe(new Offset(4));
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeFalse();
-    }
-
+    // It's enough for the consumer, but the record can still be processed or rolled back
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Partition_ShouldBeIgnored_WhenNotTrackedOrConsumerIsCaughtUp(bool isConsumerCaughtUp)
+    [InlineData(CatchUpMode.KeepConsuming)]
+    [InlineData(CatchUpMode.Disconnect)]
+    public void Check_ShouldNotMarkPartitionWithWaitingRecord_UntilConsumerIsCaughtUp(CatchUpMode mode)
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false);
-        tracker.StartReading(isConsumerCaughtUp ? [Partition0] : [Partition1]);
+        CatchUpTracker tracker = StartReading(mode, _partition0, _partition1);
+        PollWaitingRecord(_partition0);
 
-        if (isConsumerCaughtUp)
-            tracker.Complete();
+        tracker.Check([_partition0]).ShouldBeNull();
+        _partition0.CatchUp!.IsCaughtUp.ShouldBeFalse();
 
-        tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 4));
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 5));
-        tracker.OnSought(new TopicPartitionOffset(Partition0, 0));
-        tracker.OnResumed(Partition0);
+        ReachEnd(_partition1);
 
-        tracker.MustPauseAtEnd(Partition0).ShouldBeFalse();
-        tracker.GetLastPolledOffset(Partition0).ShouldBeNull();
-        tracker.GetEnd(Partition0).ShouldBeNull();
-        tracker.GetRemainingEnd(Partition0).ShouldBeNull();
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeTrue();
+        tracker.Check([_partition0, _partition1]).ShouldNotBeNull();
+        (_partition0.CatchUp?.IsCaughtUp).ShouldBe(mode == CatchUpMode.Disconnect ? true : null);
     }
 
+    // Partition 0 ends with a record that is waiting for other ones, while partition 1 is being consumed again
     [Fact]
-    public void Partition_ShouldStillBeTracked_WhenConsumerIsCaughtUpAndMustBeDisconnected()
+    public void Check_ShouldMarkPartitionsAsCaughtUp_UnlessTheyAreReplayed()
     {
-        CatchUpTracker tracker = new(CatchUpMode.Disconnect, false);
-        tracker.StartReading([Partition0]);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 4));
-        tracker.Complete();
+        CatchUpTracker tracker = StartReading(CatchUpMode.Disconnect, _partition0, _partition1);
+        PollWaitingRecord(_partition0);
+        ReachEnd(_partition1);
+        _partition1.CatchUp!.MarkCaughtUp();
+        _partition0.CatchUp!.TryStopAtEnd().ShouldBeTrue();
+        _partition1.CatchUp.TryStopAtEnd().ShouldBeTrue();
 
-        tracker.GetEnd(Partition0).ShouldBe(new Offset(4));
-        tracker.MustPauseAtEnd(Partition1).ShouldBeFalse();
-        tracker.GetRemainingEnd(Partition0).ShouldBeNull();
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeTrue();
+        tracker.Check([]).ShouldNotBeNull();
 
-        // Consumed again, up to its end
-        tracker.MustPauseAtEnd(Partition0).ShouldBeTrue();
-
-        tracker.GetRemainingEnd(Partition0).ShouldBe(new Offset(4));
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeFalse();
-        tracker.GetRemainingEnds().ShouldBeNull();
-
-        tracker.MarkCaughtUp(Partition0);
-
-        tracker.GetRemainingEnd(Partition0).ShouldBeNull();
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeTrue();
-
-        tracker.OnResumed(Partition0);
-
-        tracker.MustPauseAtEnd(Partition0).ShouldBeFalse();
-
-        tracker.OnSought(new TopicPartitionOffset(Partition0, 0));
-
-        tracker.MustPauseAtEnd(Partition0).ShouldBeTrue();
-    }
-
-    // Partition 0 ends with records that are waiting for other ones, while partition 1 is being consumed again
-    [Fact]
-    public void Complete_ShouldMarkPartitionsAsCaughtUp_UnlessTheyAreReplayed()
-    {
-        CatchUpTracker tracker = new(CatchUpMode.Disconnect, false);
-        tracker.StartReading([Partition0, Partition1]);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 4));
-        tracker.SetEnd(new TopicPartitionOffset(Partition1, 4));
-        tracker.MarkCaughtUp(Partition1);
-        tracker.MustPauseAtEnd(Partition0).ShouldBeTrue();
-        tracker.MustPauseAtEnd(Partition1).ShouldBeTrue();
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeFalse();
-
-        tracker.Complete();
-
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeTrue();
-        tracker.IsPartitionCaughtUp(Partition1).ShouldBeFalse();
-    }
-
-    // It can be replayed, or its offsets can start over
-    [Fact]
-    public void MarkCaughtUp_ShouldKeepTrackingPartition()
-    {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false);
-        tracker.StartReading([Partition0]);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 4));
-
-        tracker.GetRemainingEnd(Partition0).ShouldBe(new Offset(4));
-
-        tracker.MarkCaughtUp(Partition0);
-        tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 4));
-
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeTrue();
-        tracker.GetRemainingEnd(Partition0).ShouldBeNull();
-        tracker.GetEnd(Partition0).ShouldBe(new Offset(4));
-        tracker.GetLastPolledOffset(Partition0).ShouldBe(4);
-
-        tracker.ForgetEnd(Partition0);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 1));
-
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeTrue();
-        tracker.GetEnd(Partition0).ShouldBe(new Offset(1));
-    }
-
-    [Fact]
-    public void MustPauseAtEnd_ShouldRequirePartitionToBeCaughtUpAgain_ButNotForConsumer()
-    {
-        CatchUpTracker tracker = new(CatchUpMode.Disconnect, false);
-        tracker.StartReading([Partition0]);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 4));
-        tracker.MarkCaughtUp(Partition0);
-
-        tracker.MustPauseAtEnd(Partition0).ShouldBeTrue();
-
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeFalse();
-        tracker.GetRemainingEnd(Partition0).ShouldBe(new Offset(4));
-        tracker.GetRemainingEnds().ShouldNotBeNull().ShouldBeEmpty();
-
-        tracker.MarkCaughtUp(Partition0);
-
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeTrue();
-        tracker.GetRemainingEnd(Partition0).ShouldBeNull();
-    }
-
-    // The pause might have been lifted, but not by the user
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void MustPauseAtEnd_ShouldReturnTrue_UntilResumedAtEnd(bool isEndReachedAgain)
-    {
-        CatchUpTracker tracker = new(CatchUpMode.Disconnect, false);
-        tracker.StartReading([Partition0]);
-        tracker.OnResumed(Partition0);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 4));
-        tracker.OnResumed(Partition0);
-        tracker.MustPauseAtEnd(Partition0).ShouldBeTrue();
-
-        if (isEndReachedAgain)
-            tracker.MustPauseAtEnd(Partition0).ShouldBeTrue();
-
-        tracker.OnResumed(Partition0);
-
-        tracker.MustPauseAtEnd(Partition0).ShouldBeFalse();
-    }
-
-    [Theory]
-    [InlineData(3, true)]
-    [InlineData(4, false)]
-    [InlineData(5, false)]
-    [InlineData(-1, false)] // End
-    [InlineData(-2, false)] // Beginning
-    [InlineData(-2001, false)]
-    public void MustPauseAtEnd_ShouldReturnTrueAgain_WhenResumedPartitionIsSoughtBack(long offset, bool expected)
-    {
-        CatchUpTracker tracker = new(CatchUpMode.Disconnect, false);
-        tracker.StartReading([Partition0]);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 4));
-        tracker.MustPauseAtEnd(Partition0);
-        tracker.OnResumed(Partition0);
-
-        tracker.OnSought(new TopicPartitionOffset(Partition0, offset));
-
-        tracker.MustPauseAtEnd(Partition0).ShouldBe(expected);
-    }
-
-    // Resuming the partition while it's read up to its end doesn't let it be consumed past it. While the client looks up the offset, nothing
-    // tells yet whether it precedes the end.
-    [Theory]
-    [InlineData(3, true)]
-    [InlineData(4, false)]
-    [InlineData(-1, false)] // End
-    [InlineData(-2, false)] // Beginning
-    public void OnResumed_ShouldLetPartitionBeConsumedPastEnd_UnlessSoughtBack(long offset, bool expected)
-    {
-        CatchUpTracker tracker = new(CatchUpMode.Disconnect, false);
-        tracker.StartReading([Partition0]);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 4));
-        tracker.OnSought(new TopicPartitionOffset(Partition0, 0));
-        tracker.OnSought(new TopicPartitionOffset(Partition0, offset));
-
-        tracker.OnResumed(Partition0);
-
-        tracker.MustPauseAtEnd(Partition0).ShouldBe(expected);
-    }
-
-    [Fact]
-    public void MustPauseAtEnd_ShouldReturnTrue_WhenPartitionIsSoughtAndResumedBeforeEndIsKnown()
-    {
-        CatchUpTracker tracker = new(CatchUpMode.Disconnect, false);
-        tracker.StartReading([Partition0]);
-        tracker.OnSought(new TopicPartitionOffset(Partition0, Offset.End));
-        tracker.OnResumed(Partition0);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 4));
-
-        tracker.MustPauseAtEnd(Partition0).ShouldBeTrue();
-    }
-
-    [Fact]
-    public void ForgetEnd_ShouldRequireResumedPartitionToBePausedAtNewEnd()
-    {
-        CatchUpTracker tracker = new(CatchUpMode.Disconnect, false);
-        tracker.StartReading([Partition0]);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 4));
-        tracker.MustPauseAtEnd(Partition0);
-        tracker.OnResumed(Partition0);
-
-        tracker.ForgetEnd(Partition0);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 1));
-
-        tracker.MustPauseAtEnd(Partition0).ShouldBeTrue();
-    }
-
-    [Fact]
-    public void ForgetEnd_ShouldLetNewEndBeSet()
-    {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false);
-        tracker.StartReading([Partition0]);
-        tracker.OnRecordPolled(new TopicPartitionOffset(Partition0, 9));
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 10));
-
-        tracker.ForgetEnd(Partition0);
-
-        tracker.GetEnd(Partition0).ShouldBeNull();
-        tracker.GetLastPolledOffset(Partition0).ShouldBeNull();
-
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 2));
-
-        tracker.GetEnd(Partition0).ShouldBe(new Offset(2));
-    }
-
-    [Fact]
-    public void GetRemainingEnds_ShouldReturnPartitionsNotCaughtUp_OnceAllEndsAreReached()
-    {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false);
-        tracker.StartReading([Partition0, Partition1]);
-        tracker.SetEnd(new TopicPartitionOffset(Partition0, 5));
-
-        tracker.GetRemainingEnds().ShouldBeNull();
-
-        tracker.SetEnd(new TopicPartitionOffset(Partition1, 3));
-
-        tracker.GetRemainingEnds().ShouldBe([new TopicPartitionOffset(Partition0, 5), new TopicPartitionOffset(Partition1, 3)]);
-
-        tracker.MarkCaughtUp(Partition0);
-
-        tracker.GetRemainingEnds().ShouldBe([new TopicPartitionOffset(Partition1, 3)]);
-
-        tracker.MarkCaughtUp(Partition1);
-
-        tracker.GetRemainingEnds().ShouldNotBeNull().ShouldBeEmpty();
-
-        tracker.Complete();
-
-        tracker.GetRemainingEnds().ShouldBeNull();
+        _partition0.CatchUp.MustBeConsumed.ShouldBeFalse();
+        _partition1.CatchUp.MustBeConsumed.ShouldBeTrue();
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void GetRemainingEnds_ShouldReturnNull_WhenDynamicAssignmentIsEmpty(bool isStaticAssignment)
+    public void Check_ShouldReturnNotification_WhenAssignmentIsEmptyOnlyIfStatic(bool isStaticAssignment)
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, isStaticAssignment);
+        CatchUpTracker tracker = CreateTracker(CatchUpMode.KeepConsuming, isStaticAssignment);
 
-        tracker.GetRemainingEnds().ShouldBeNull();
+        tracker.Check([]).ShouldBeNull();
 
-        tracker.StartReading([]);
+        tracker.StartReading();
 
-        tracker.GetRemainingEnds().ShouldBe(isStaticAssignment ? [] : null);
+        (tracker.Check([]) != null).ShouldBe(isStaticAssignment);
     }
 
     [Theory]
@@ -464,68 +228,69 @@ public class CatchUpTrackerTests
     [InlineData(CatchUpMode.Disconnect, true)]
     public void IsTracking_ShouldReturnTrue_UntilPartitionsAreNotNeededAnymore(CatchUpMode mode, bool expectedOnceCaughtUp)
     {
-        CatchUpTracker tracker = new(mode, false);
-        tracker.IsTracking.ShouldBeFalse();
-        tracker.StartReading([Partition0]);
-        tracker.MarkCaughtUp(Partition0);
-
+        CatchUpTracker tracker = StartReading(mode, _partition0);
         tracker.IsTracking.ShouldBeTrue();
+        ReachEnd(_partition0);
 
-        tracker.Complete();
+        tracker.Check([_partition0]).ShouldNotBeNull();
 
         tracker.IsTracking.ShouldBe(expectedOnceCaughtUp);
 
         tracker.Reset();
 
-        tracker.IsTracking.ShouldBeFalse();
+        tracker.IsTracking.ShouldBeTrue();
     }
 
     [Fact]
-    public void IsPartitionCaughtUp_ShouldReturnTrue_WhenPartitionNotTracked()
+    public void GetProgress_ShouldUseLedgerOfPartition()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false);
-        tracker.StartReading([Partition0]);
+        TopicPartition? requestedPartition = null;
+        CatchUpTracker tracker = new(
+            CatchUpMode.KeepConsuming,
+            false,
+            _partitions,
+            topicPartition =>
+            {
+                requestedPartition = topicPartition;
+                return _ledger;
+            });
+        _partition1.Assign(0);
+        tracker.StartReading();
+        PollWaitingRecord(_partition1);
 
-        tracker.IsPartitionCaughtUp(Partition1).ShouldBeTrue();
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeFalse();
+        tracker.GetProgress(_partition1).ShouldBe(CatchUpProgress.Waiting);
+
+        requestedPartition.ShouldBe(_partition1.TopicPartition);
     }
 
     [Fact]
-    public void Reset_ShouldIncrementGeneration()
+    public void Reset_ShouldIncrementGenerationAndRequireNextStart()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true);
+        CatchUpTracker tracker = CreateTracker(CatchUpMode.KeepConsuming, true);
+        tracker.StartReading();
         tracker.IsCurrent(0).ShouldBeTrue();
 
         tracker.Reset();
 
         tracker.IsCurrent(0).ShouldBeFalse();
         tracker.IsCurrent(1).ShouldBeTrue();
-        tracker.StartReading([]);
-        tracker.Complete().Generation.ShouldBe(1);
-    }
+        tracker.Check([]).ShouldBeNull();
 
-    [Fact]
-    public void Reset_ShouldClearPartitionsAndAssignment()
-    {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, true);
-        tracker.StartReading([Partition0]);
+        tracker.StartReading();
 
-        tracker.Reset();
-
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeTrue();
-        tracker.GetRemainingEnds().ShouldBeNull();
+        tracker.Check([]).ShouldNotBeNull().Generation.ShouldBe(1);
     }
 
     [Fact]
     public async Task Reset_ShouldKeepPendingWaiters_WhenNotCaughtUp()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false);
-        tracker.StartReading([Partition0]);
+        CatchUpTracker tracker = CreateTracker(CatchUpMode.KeepConsuming, true);
+        tracker.StartReading();
         Task waitTask = tracker.WaitUntilCaughtUpAsync(CancellationToken.None);
 
         tracker.Reset();
-        tracker.StartReading([Partition0]);
-        CatchUpTracker.CaughtUpNotification notification = tracker.Complete();
+        tracker.StartReading();
+        CatchUpTracker.CaughtUpNotification notification = tracker.Check([]).ShouldNotBeNull();
 
         waitTask.IsCompleted.ShouldBeFalse();
         notification.TaskCompletionSource.SetResult();
@@ -536,9 +301,9 @@ public class CatchUpTrackerTests
     [Fact]
     public async Task Reset_ShouldStartNewCatchUp_WhenCaughtUp()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false);
-        tracker.StartReading([Partition0]);
-        CatchUpTracker.CaughtUpNotification firstNotification = tracker.Complete();
+        CatchUpTracker tracker = CreateTracker(CatchUpMode.KeepConsuming, true);
+        tracker.StartReading();
+        CatchUpTracker.CaughtUpNotification firstNotification = tracker.Check([]).ShouldNotBeNull();
         firstNotification.TaskCompletionSource.SetResult();
         await tracker.WaitUntilCaughtUpAsync(CancellationToken.None).WaitAsync(Timeout);
 
@@ -547,13 +312,9 @@ public class CatchUpTrackerTests
         Task waitTask = tracker.WaitUntilCaughtUpAsync(CancellationToken.None);
 
         waitTask.IsCompleted.ShouldBeFalse();
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeTrue();
 
-        tracker.StartReading([Partition0]);
-
-        tracker.IsPartitionCaughtUp(Partition0).ShouldBeFalse();
-
-        CatchUpTracker.CaughtUpNotification secondNotification = tracker.Complete();
+        tracker.StartReading();
+        CatchUpTracker.CaughtUpNotification secondNotification = tracker.Check([]).ShouldNotBeNull();
 
         secondNotification.Generation.ShouldBe(1);
         secondNotification.TaskCompletionSource.ShouldNotBeSameAs(firstNotification.TaskCompletionSource);
@@ -565,12 +326,47 @@ public class CatchUpTrackerTests
     [Fact]
     public async Task WaitUntilCaughtUpAsync_ShouldBeCanceled_WhenTokenCanceled()
     {
-        CatchUpTracker tracker = new(CatchUpMode.KeepConsuming, false);
+        CatchUpTracker tracker = CreateTracker(CatchUpMode.KeepConsuming);
         using CancellationTokenSource cancellationTokenSource = new();
         Task waitTask = tracker.WaitUntilCaughtUpAsync(cancellationTokenSource.Token);
 
         await cancellationTokenSource.CancelAsync();
 
         await Should.ThrowAsync<OperationCanceledException>(() => waitTask.WaitAsync(Timeout));
+    }
+
+    private static void ReachEnd(PartitionState partition)
+    {
+        partition.Position.TrackEnd();
+        partition.CatchUp!.SetEnd(0);
+    }
+
+    private CatchUpTracker CreateTracker(CatchUpMode mode, bool isStaticAssignment = false) =>
+        new(mode, isStaticAssignment, _partitions, _ => _ledger);
+
+    private CatchUpTracker StartReading(CatchUpMode mode, params PartitionState[] partitions)
+    {
+        CatchUpTracker tracker = CreateTracker(mode);
+
+        foreach (PartitionState partition in partitions)
+        {
+            partition.Assign(0);
+        }
+
+        tracker.StartReading();
+
+        return tracker;
+    }
+
+    private void PollWaitingRecord(PartitionState partition)
+    {
+        KafkaOffset offset = new(partition.TopicPartition, 0);
+        DeliveryTransaction transaction = new();
+        _ledger.Add(new BrokerMessage(offset));
+        _ledger.Join(offset, transaction);
+        _ledger.ExpectInput(transaction);
+        partition.Position.Track(0);
+        partition.Position.TrackEnd();
+        partition.CatchUp!.SetEnd(1);
     }
 }

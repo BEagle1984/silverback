@@ -4,6 +4,7 @@
 using System;
 using Confluent.Kafka;
 using Shouldly;
+using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Kafka;
 using Xunit;
 
@@ -14,6 +15,8 @@ public class PartitionStateTests
     private static readonly TopicPartition Partition = new("topic", 0);
 
     private static readonly ConsumeResult<byte[]?, byte[]?> EndOfPartition = new() { IsPartitionEOF = true };
+
+    private readonly DeliveryLedger _ledger = new();
 
     private readonly PartitionState _partition = new(Partition);
 
@@ -283,6 +286,120 @@ public class PartitionStateTests
         _partition.HeldResult.ShouldBeNull();
     }
 
+    [Fact]
+    public void StartCatchUp_ShouldKeepCurrentOne()
+    {
+        _partition.StartCatchUp();
+        PartitionCatchUp? catchUp = _partition.CatchUp;
+        _partition.StartCatchUp();
+
+        _partition.CatchUp.ShouldNotBeNull().ShouldBeSameAs(catchUp);
+
+        _partition.StopCatchUp();
+
+        _partition.CatchUp.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(5, true)]
+    [InlineData(10, false)]
+    public void MoveTo_ShouldRequirePartitionToStopAtEndAgain_WhenSoughtBack(long offset, bool expected)
+    {
+        _partition.Assign(0);
+        _partition.StartCatchUp();
+        _partition.CatchUp!.SetEnd(10);
+        _partition.CatchUp.TryStopAtEnd();
+        _partition.CatchUp.OnResumed();
+
+        _partition.MoveTo(offset);
+
+        _partition.CatchUp.TryStopAtEnd().ShouldBe(expected);
+    }
+
+    [Fact]
+    public void GetCatchUpProgress_ShouldReturnPending_UntilEndIsReached()
+    {
+        _partition.Assign(10);
+        _partition.GetCatchUpProgress(_ledger).ShouldBe(CatchUpProgress.Pending);
+
+        _partition.StartCatchUp();
+        _partition.Position.Track(10);
+        _partition.Position.Tracker!.Resolve(10);
+
+        _partition.GetCatchUpProgress(_ledger).ShouldBe(CatchUpProgress.Pending);
+
+        _partition.CatchUp!.SetEnd(11);
+
+        _partition.GetCatchUpProgress(_ledger).ShouldBe(CatchUpProgress.Completed);
+    }
+
+    [Theory]
+    [InlineData("processing", "Pending")]
+    [InlineData("processing,waiting", "Pending")]
+    [InlineData("waiting", "Waiting")]
+    [InlineData("waiting,resolved", "Waiting")]
+    [InlineData("left out", "Waiting")]
+    [InlineData("left out,processing", "Pending")]
+    [InlineData("resolved,resolved", "Completed")]
+    [InlineData("rolled back", "Pending")]
+    public void GetCatchUpProgress_ShouldDependOnRecordsBeforeEnd(string records, string expectedProgress)
+    {
+        _partition.Assign(0);
+        _partition.StartCatchUp();
+        PollUntilEnd(records.Split(','));
+
+        _partition.GetCatchUpProgress(_ledger).ToString().ShouldBe(expectedProgress);
+    }
+
+    // E.g. released while it was being replayed
+    [Fact]
+    public void GetCatchUpProgress_ShouldReturnPending_WhenThereIsNoPosition()
+    {
+        _partition.Assign(0);
+        _partition.StartCatchUp();
+        PollUntilEnd("resolved");
+        _partition.BeginRevocation();
+        _partition.EndRevocation();
+
+        _partition.GetCatchUpProgress(_ledger).ShouldBe(CatchUpProgress.Pending);
+    }
+
+    [Fact]
+    public void GetCatchUpProgress_ShouldReturnPending_WhenRecordIsUnresolvedAndThereIsNoChannel()
+    {
+        _partition.Assign(0);
+        _partition.StartCatchUp();
+        PollUntilEnd("waiting");
+
+        _partition.GetCatchUpProgress(null).ShouldBe(CatchUpProgress.Pending);
+    }
+
+    // The skipped records can still be being processed, also the ones of other partitions read by the same channel
+    [Theory]
+    [InlineData(0, "", "Pending")]
+    [InlineData(1, "", "Completed")]
+    [InlineData(2, "", "Completed")]
+    [InlineData(-1, "", "Completed")] // End
+    [InlineData(-2, "", "Pending")] // Beginning
+    [InlineData(-1, "processing", "Pending")]
+    [InlineData(-1, "waiting", "Waiting")]
+    [InlineData(1, "waiting", "Waiting")]
+    [InlineData(0, "waiting", "Pending")]
+    public void GetCatchUpProgress_ShouldDependOnSoughtOffsetAndSkippedRecords(long offset, string record, string expectedProgress)
+    {
+        _partition.Assign(0);
+        _partition.StartCatchUp();
+        _partition.CatchUp!.SetEnd(1);
+
+        if (record.Length > 0)
+            AddToLedger(new KafkaOffset(new TopicPartition("topic", 1), 7), record == "waiting");
+
+        _partition.MoveTo(offset);
+
+        _partition.GetCatchUpProgress(_ledger).ToString().ShouldBe(expectedProgress);
+        _partition.GetCatchUpProgress(null).ShouldBe(offset is 0 or -2 ? CatchUpProgress.Pending : CatchUpProgress.Completed);
+    }
+
     // The restart offset tells that the result of the current poll can precede the seek
     [Theory]
     [InlineData("assign", true)]
@@ -314,6 +431,48 @@ public class PartitionStateTests
 
         (_partition.RestartOffset != null).ShouldBe(keepsRestartOffset);
         _partition.HeldResult.ShouldBeNull();
+    }
+
+    private void PollUntilEnd(params string[] records)
+    {
+        for (int i = 0; i < records.Length; i++)
+        {
+            _partition.Position.Track(i);
+
+            switch (records[i])
+            {
+                case "processing":
+                    AddToLedger(new KafkaOffset(Partition, i), false);
+                    break;
+                case "waiting":
+                    AddToLedger(new KafkaOffset(Partition, i), true);
+                    break;
+                case "left out":
+                    _partition.Position.Tracker!.LeaveOut([i]);
+                    break;
+                case "rolled back":
+                    _partition.Position.Tracker!.TrackRollback(i);
+                    break;
+                default:
+                    _partition.Position.Tracker!.Resolve(i);
+                    break;
+            }
+        }
+
+        _partition.Position.TrackEnd();
+        _partition.CatchUp!.SetEnd(records.Length);
+    }
+
+    private void AddToLedger(KafkaOffset offset, bool isWaiting)
+    {
+        _ledger.Add(new BrokerMessage(offset));
+
+        if (!isWaiting)
+            return;
+
+        DeliveryTransaction transaction = new();
+        _ledger.Join(offset, transaction);
+        _ledger.ExpectInput(transaction);
     }
 
     private PartitionPosition AssignAndSeek()
