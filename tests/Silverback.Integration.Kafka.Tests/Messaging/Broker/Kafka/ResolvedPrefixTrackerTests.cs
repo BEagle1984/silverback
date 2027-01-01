@@ -212,6 +212,142 @@ public class ResolvedPrefixTrackerTests
         tracker.GetPrefixIfResolved([]).Value.ShouldBe(5);
     }
 
+    [Fact]
+    public void GetUnresolvedUntil_ShouldReturnNull_UntilRecordsBeforeEndArePolled()
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(0, 0, 1);
+
+        tracker.GetUnresolvedUntil(2).ShouldBe([0, 1]);
+        tracker.GetUnresolvedUntil(3).ShouldBeNull();
+
+        tracker.TrackEnd();
+
+        tracker.GetUnresolvedUntil(3).ShouldBe([0, 1]);
+    }
+
+    [Fact]
+    public void GetUnresolvedUntil_ShouldReturnUnresolvedOffsetsBeforeEnd()
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(10, 10, 11, 12, 13);
+        tracker.Resolve(11);
+
+        tracker.GetUnresolvedUntil(13).ShouldBe([10L, 12L]);
+    }
+
+    [Fact]
+    public void GetUnresolvedUntil_ShouldReturnEmptyCollection_WhenAllAreResolved()
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(10, 10, 11);
+        ResolveAll(tracker, 10, 11);
+
+        tracker.GetUnresolvedUntil(12).ShouldBe([]);
+    }
+
+    [Fact]
+    public void GetUnresolvedUntil_ShouldReturnNull_WhenRecordsBeforeEndAreNotPolledYet()
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(10, 10);
+        tracker.Resolve(10);
+
+        tracker.GetUnresolvedUntil(12).ShouldBeNull();
+    }
+
+    [Fact]
+    public void LeaveOut_ShouldPreventRollbackFromHidingUnresolvedRecords()
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(10, 10, 11, 12);
+        tracker.Resolve(10);
+
+        tracker.LeaveOut([11]);
+        tracker.TrackRollback(11);
+
+        tracker.IsLeftOut(11).ShouldBeTrue();
+        tracker.IsLeftOut(12).ShouldBeFalse();
+        tracker.GetUnresolvedUntil(13).ShouldBe([11L, 12L]);
+        tracker.Prefix.Value.ShouldBe(11);
+        tracker.RestartOffset.ShouldBe(new Offset(11));
+
+        tracker.TrackRollback(12);
+        tracker.GetUnresolvedUntil(12).ShouldBe([11L]);
+        tracker.GetUnresolvedUntil(13).ShouldBeNull();
+
+        tracker.Resolve(11);
+        tracker.Resolve(12);
+        tracker.Prefix.Value.ShouldBe(11);
+    }
+
+    // E.g. the first message of a sequence that was filtered out: it's rolled back with the other ones, which tell whether the sequence must be
+    // consumed again
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LeaveOut_ShouldPreventRollbackOfResolvedRecordFromHidingUnresolvedRecords(bool isOtherRecordWaiting)
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(10, 10, 11);
+        tracker.Resolve(10);
+
+        tracker.LeaveOut(isOtherRecordWaiting ? [11] : []);
+        tracker.TrackRollback(10);
+
+        tracker.GetUnresolvedUntil(12).ShouldBe([11L]);
+        tracker.Prefix.Value.ShouldBe(10);
+        tracker.RestartOffset.ShouldBe(new Offset(10));
+
+        tracker.TrackRollback(11);
+        (tracker.GetUnresolvedUntil(12) == null).ShouldBe(!isOtherRecordWaiting);
+    }
+
+    [Fact]
+    public void LeaveOut_ShouldNotIgnorePreviousRollback()
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(10, 10);
+        tracker.TrackRollback(10);
+
+        tracker.LeaveOut([10]);
+
+        tracker.GetUnresolvedUntil(11).ShouldBeNull();
+    }
+
+    // The offsets right before the end can be the ones of control, compacted or deleted records
+    [Fact]
+    public void GetUnresolvedUntil_ShouldReturnUnresolvedOffsets_WhenEndIsPolledAfterOffsetGap()
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(10, 10);
+
+        tracker.TrackEnd();
+
+        tracker.GetUnresolvedUntil(12).ShouldBe([10L]);
+    }
+
+    [Theory]
+    [InlineData(12, true)]
+    [InlineData(13, true)]
+    [InlineData(11, false)]
+    [InlineData(-1, true)] // End
+    [InlineData(-2, false)] // Beginning
+    [InlineData(-1001, false)] // Unset
+    [InlineData(-2002, false)] // Tail(2)
+    public void GetUnresolvedUntil_ShouldReturnEmptyCollectionOnlyFromEnd_WhenNothingIsPolled(long startOffset, bool isAtEnd)
+    {
+        ResolvedPrefixTracker tracker = new(startOffset);
+
+        (tracker.GetUnresolvedUntil(12)?.Count == 0).ShouldBe(isAtEnd);
+    }
+
+    [Theory]
+    [InlineData(10, true)]
+    [InlineData(11, true)]
+    [InlineData(12, false)]
+    public void GetUnresolvedUntil_ShouldReturnNull_WhenRecordBeforeEndIsRolledBack(long rolledBackOffset, bool isRolledBack)
+    {
+        ResolvedPrefixTracker tracker = CreateTracker(10, 10, 11, 12);
+        ResolveAll(tracker, 10, 11, 12);
+
+        tracker.TrackRollback(rolledBackOffset);
+
+        (tracker.GetUnresolvedUntil(12) == null).ShouldBe(isRolledBack);
+    }
+
     // The consume loop tracks the records while the processing resolves the previous ones
     [Fact]
     public async Task TrackAndResolve_ShouldKeepUnresolvedOffsets_WhenCalledConcurrently()

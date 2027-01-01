@@ -1308,7 +1308,7 @@ public class RebalanceTests : KafkaTests
         await consumer2.Client.DisconnectAsync().AsTask().WaitAsync(timeout);
 
         // The first message or the end of the partition is polled while the retry delay is still pending
-        string firstResult = $"{DefaultTopicName}[{assignedPartition.Value}]@{(hasMessage ? 0 : -1)} | ConsumerName: consumer1";
+        string firstResult = $"{DefaultTopicName}[{assignedPartition.Value}]@0 | ConsumerName: consumer1";
         await AsyncTestingUtil.WaitAsync(
             () => logEventsCollector.Contains(KafkaLogEvents.ConsumingMessage.EventId, firstResult),
             timeout);

@@ -50,6 +50,9 @@ public class BatchSequence : Sequence
     // The message refused because the batch was aborted after being found pending is added to the next batch, if the abort commits it
     private protected override bool IsMessageRefusedByAbortAddedToNextSequence => true;
 
+    // The batch is processed also if it isn't full
+    private protected override bool NeedsAllMessages => false;
+
     // The max wait time runs from the first message, so that a steady flow of messages can't hold the batch back until it's full
     private protected override SequenceTimeoutMode TimeoutMode => SequenceTimeoutMode.Absolute;
 

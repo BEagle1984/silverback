@@ -17,7 +17,7 @@ public interface IKafkaConsumerCaughtUpCallback : IBrokerClientCallback
 {
     /// <summary>
     ///     Called when the consumer is caught up, meaning that every partition assigned to it reached its end and all its messages are
-    ///     processed.
+    ///     processed (see <see cref="CatchUpMode" />).
     /// </summary>
     /// <remarks>
     ///     The callback is invoked once per connection: a reconnect starts a new catch-up. In <see cref="CatchUpMode.Disconnect" />

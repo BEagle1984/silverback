@@ -588,14 +588,14 @@ public class MockedConfluentConsumerTests
         record1.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 0));
         endOfPartition1.ShouldNotBeNull();
         endOfPartition1.IsPartitionEOF.ShouldBeTrue();
-        endOfPartition1.TopicPartition.ShouldBe(Partition0);
+        endOfPartition1.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 1));
         noResult.ShouldBeNull();
         record2.ShouldNotBeNull();
         record2.IsPartitionEOF.ShouldBeFalse();
         record2.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 1));
         endOfPartition2.ShouldNotBeNull();
         endOfPartition2.IsPartitionEOF.ShouldBeTrue();
-        endOfPartition2.TopicPartition.ShouldBe(Partition0);
+        endOfPartition2.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 2));
     }
 
     [Theory]
@@ -633,6 +633,78 @@ public class MockedConfluentConsumerTests
         endOfPartition.ShouldNotBeNull().IsPartitionEOF.ShouldBeTrue();
         (endOfPartitionAgain?.IsPartitionEOF ?? false).ShouldBe(isReportedAgain);
         noResult.ShouldBeNull();
+    }
+
+    [Fact]
+    public void Consume_ShouldReturnEndOfPartitionAtStartingOffset_WhenPartitionIsEmpty()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
+        using MockedConfluentConsumer consumer = GetConsumer(
+            new FakeInternalMockedConsumerGroup(),
+            topics: topics,
+            configure: config => config.EnablePartitionEof = true);
+        consumer.Assign(new TopicPartitionOffset(Partition0, 0));
+
+        ConsumeResult<byte[]?, byte[]?>? endOfPartition = consumer.Consume(TimeSpan.FromSeconds(5));
+
+        endOfPartition.ShouldNotBeNull().IsPartitionEOF.ShouldBeTrue();
+        endOfPartition.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 0));
+    }
+
+    [Fact]
+    public void Consume_ShouldReturnEndOfPartitionAfterAbortedMessages()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
+        PushMessages(topics, Partition0, 1);
+        IInMemoryTopic topic = topics.Get(Partition0.Topic, MockBootstrapServers);
+        Guid transactionalUniqueId = Guid.NewGuid();
+        topic.Push(Partition0.Partition, new Message<byte[]?, byte[]?>(), transactionalUniqueId);
+        topic.AbortTransaction(transactionalUniqueId);
+        using MockedConfluentConsumer consumer = GetConsumer(
+            new FakeInternalMockedConsumerGroup(),
+            topics: topics,
+            configure: config => config.EnablePartitionEof = true);
+        consumer.Assign(new TopicPartitionOffset(Partition0, 0));
+
+        ConsumeResult<byte[]?, byte[]?>? record = consumer.Consume(TimeSpan.FromSeconds(5));
+        ConsumeResult<byte[]?, byte[]?>? endOfPartition = consumer.Consume(TimeSpan.FromSeconds(5));
+
+        record.ShouldNotBeNull().TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 0));
+        endOfPartition.ShouldNotBeNull().IsPartitionEOF.ShouldBeTrue();
+        endOfPartition.TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 2));
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "The setup applies from that point on")]
+    public void Consume_ShouldNotReturnEndOfPartitionPastNextMessage_WhenMessageIsProducedWhileConsuming()
+    {
+        InMemoryTopicCollection topics = new(new MockedKafkaOptions(), TimeProvider.System);
+        PushMessages(topics, Partition0, 1);
+        IInMemoryTopic topic = topics.Get(Partition0.Topic, MockBootstrapServers);
+        bool isConsuming = false;
+        int accessCount = 0;
+        IInMemoryTopic interceptedTopic = Substitute.For<IInMemoryTopic>();
+        interceptedTopic.Partitions.Returns(_ =>
+        {
+            // Between reading the end offset and pulling the message
+            if (isConsuming && ++accessCount == 2)
+                PushMessages(topics, Partition0, 1);
+
+            return topic.Partitions;
+        });
+        IInMemoryTopicCollection interceptedTopics = Substitute.For<IInMemoryTopicCollection>();
+        interceptedTopics.Get(Arg.Any<string>(), Arg.Any<ClientConfig>()).Returns(interceptedTopic);
+        using MockedConfluentConsumer consumer = GetConsumer(
+            new FakeInternalMockedConsumerGroup(),
+            topics: interceptedTopics,
+            configure: config => config.EnablePartitionEof = true);
+        consumer.Assign(new TopicPartitionOffset(Partition0, 1));
+        isConsuming = true;
+
+        ConsumeResult<byte[]?, byte[]?>? result = consumer.Consume(TimeSpan.FromSeconds(5));
+
+        accessCount.ShouldBeGreaterThanOrEqualTo(2);
+        result.ShouldNotBeNull().TopicPartitionOffset.ShouldBe(new TopicPartitionOffset(Partition0, 1));
     }
 
     [Fact]

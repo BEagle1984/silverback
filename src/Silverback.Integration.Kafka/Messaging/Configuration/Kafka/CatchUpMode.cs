@@ -11,7 +11,8 @@ namespace Silverback.Messaging.Configuration.Kafka;
 ///     once it's caught up.
 /// </summary>
 /// <remarks>
-///     The consumer is caught up when every partition assigned to it reached its end and all its messages are processed.
+///     The consumer is caught up when every partition assigned to it reached its end and all the messages before the end are processed,
+///     except for the ones of an incomplete chunked message or of a custom sequence that is still open.
 ///     <see cref="IKafkaConsumer.WaitUntilCaughtUpAsync" /> then completes and the <see cref="IKafkaConsumerCaughtUpCallback" /> is
 ///     invoked.
 /// </remarks>

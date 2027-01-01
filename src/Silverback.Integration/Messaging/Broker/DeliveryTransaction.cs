@@ -29,6 +29,18 @@ internal sealed class DeliveryTransaction
     public bool IsRefused { get; set; }
 
     /// <summary>
+    ///     Gets or sets a value indicating whether other messages are expected to join the transaction (e.g. the missing chunks of a
+    ///     message), before its messages can be processed to the end.
+    /// </summary>
+    public bool IsWaitingForInput { get; set; }
+
+    /// <summary>
+    ///     Gets or sets a value indicating whether <see cref="IsWaitingForInput" /> can't be set anymore, because the last message was
+    ///     received or no other one is accepted.
+    /// </summary>
+    public bool IsInputClosed { get; set; }
+
+    /// <summary>
     ///     Gets the deliveries that joined the transaction, possibly including some that were resolved on their own.
     /// </summary>
     public List<Delivery> Deliveries { get; } = [];

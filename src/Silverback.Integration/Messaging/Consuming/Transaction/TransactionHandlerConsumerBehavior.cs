@@ -109,6 +109,7 @@ public class TransactionHandlerConsumerBehavior : IConsumerBehavior
             context.Incarnation.ChunkedMessages.Add(chunk.Message);
 
         chunk.Message.Add(chunk, context.Envelope.BrokerMessageIdentifier);
+        chunk.Message.Context.ExpectInput();
     }
 
     // The transaction of the message that doesn't belong to a sequence and is discarded before being published (e.g., a duplicated chunk or

@@ -410,6 +410,13 @@ public partial class KafkaConsumerTests
             await PollAsync(() => null);
         }
 
+        // The reader starts reading the next record only once the catch-up checks of the end of the partition are completed
+        public Task WaitUntilEndOfPartitionIsReadAsync(int partition, long offset) =>
+            WaitUntilAsync(() => Logs
+                .SkipWhile(log => !log.StartsWith($"Partition EOF reached: topic[{partition}]@{offset}", StringComparison.Ordinal))
+                .Skip(1)
+                .Any(log => log.StartsWith("Reading channel", StringComparison.Ordinal)));
+
         public ConsumerPipelineContext GetContext(int partition, long offset) =>
             Contexts.Last(context => context.Envelope.BrokerMessageIdentifier.Equals(new KafkaOffset("topic", partition, offset)));
 

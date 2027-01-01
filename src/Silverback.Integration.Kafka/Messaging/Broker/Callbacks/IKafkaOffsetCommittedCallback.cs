@@ -18,10 +18,11 @@ public interface IKafkaOffsetCommittedCallback : IBrokerClientCallback
     ///     the previous one is running, are merged into it: the offsets of each partition are the last committed one and, if it failed since
     ///     then, the last failed one. Only the partitions that were part of the commits are included, and the callback isn't invoked if there
     ///     was nothing to commit.<br /><br />
-    ///     The callback isn't part of the processing: a stop of the consumer that it requests waits for the messages in progress. The client
-    ///     waits for the callback before completing the disconnection, so it must not wait for the client to connect, disconnect or reconnect,
-    ///     nor for the consumer to start. The client might not be assigned the partitions anymore. An exception is logged and has no
-    ///     other effect, except that the callbacks registered after this one aren't invoked for the same commit.<br /><br />
+    ///     The callback isn't part of the processing: a stop of the consumer that it requests waits for the messages in progress. The
+    ///     client waits for the callback before completing the disconnection, so it must not wait for the client to connect, disconnect
+    ///     or reconnect, nor for the consumer to start or to be caught up. The client might not be assigned the partitions anymore. An
+    ///     exception is logged and has no other effect, except that the callbacks registered after this one aren't invoked for the same
+    ///     commit.<br /><br />
     ///     When the application stops, the producers are disconnected at the same time as the consumers: a message produced by the callback
     ///     can fail then, and it's lost, since the offset is already committed and the callback isn't invoked again for it.<br /><br />
     ///     Possible error conditions:

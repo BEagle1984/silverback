@@ -69,13 +69,10 @@ public interface ISequenceStore : IReadOnlyCollection<ISequence>, IAsyncDisposab
     ValueTask RemoveAsync(ISequence sequence);
 
     /// <summary>
-    ///     Returns the pending sequences currently in the store.
+    ///     Returns the pending sequences currently in the store, except for the <see cref="UnboundedSequence" /> instances.
     /// </summary>
-    /// <param name="includeUnbounded">
-    ///     A value indicating whether the <see cref="UnboundedSequence" /> instances have to be returned as well.
-    /// </param>
     /// <returns>
     ///     The collection of sequences.
     /// </returns>
-    IReadOnlyCollection<ISequence> GetPendingSequences(bool includeUnbounded = false);
+    IReadOnlyCollection<ISequence> GetPendingSequences();
 }

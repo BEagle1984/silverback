@@ -56,6 +56,9 @@ internal sealed class UnboundedSequence : Sequence
     // let each pipeline roll back its own message when the consumer stops (rolling it back here as well would fail its later commit)
     private protected override bool CompletesTransactionOnAbort => false;
 
+    // Each message is processed on its own
+    private protected override bool NeedsAllMessages => false;
+
     // A sequence aborted by an error stays in the store until the error is handled, so that the messages consumed in the meantime fail
     // with that error instead of starting a new stream. The PublisherConsumerBehavior removes it.
     private protected override bool IsRemovedFromStoreOnAbort => AbortReason != SequenceAbortReason.Error;

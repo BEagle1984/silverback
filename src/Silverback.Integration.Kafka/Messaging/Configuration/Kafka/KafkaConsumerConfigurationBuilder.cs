@@ -346,8 +346,8 @@ public partial class KafkaConsumerConfigurationBuilder
 
     /// <summary>
     ///     Specifies that the consumer has to catch up with its assigned partitions and invoke the
-    ///     <see cref="IKafkaConsumerCaughtUpCallback" /> once every partition reached its end and all its messages are processed. The
-    ///     consumer keeps consuming afterward.
+    ///     <see cref="IKafkaConsumerCaughtUpCallback" /> once every partition reached its end and all its messages are processed (see
+    ///     <see cref="CatchUpMode" />). The consumer keeps consuming afterward.
     /// </summary>
     /// <remarks>
     ///     The partitions assigned once the consumer is caught up are ignored. With a consumer group, the consumer is caught up only once
@@ -364,8 +364,8 @@ public partial class KafkaConsumerConfigurationBuilder
 
     /// <summary>
     ///     Specifies that the consumer has to catch up with its assigned partitions, invoke the
-    ///     <see cref="IKafkaConsumerCaughtUpCallback" /> once every partition reached its end and all its messages are processed, and then
-    ///     disconnect. Each partition is paused as soon as it reaches its end.
+    ///     <see cref="IKafkaConsumerCaughtUpCallback" /> once every partition reached its end and all its messages are processed (see
+    ///     <see cref="CatchUpMode" />), and then disconnect. Each partition is paused as soon as it reaches its end.
     /// </summary>
     /// <remarks>
     ///     A reconnect (e.g. via <see cref="IBrokerClient.ConnectAsync" />) starts a new catch-up from the committed offsets or, with a

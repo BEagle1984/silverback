@@ -887,9 +887,12 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
 
         foreach (TopicPartitionOffset topicPartitionOffset in topicPartitionsOffsets)
         {
-            IInMemoryPartition inMemoryPartition = _topics.Get(topicPartitionOffset.Topic, Config).Partitions[topicPartitionOffset.Partition];
+            IInMemoryTopic topic = _topics.Get(topicPartitionOffset.Topic, Config);
 
-            bool pulled = inMemoryPartition.TryPull(topicPartitionOffset.Offset, out result);
+            // Read first, not to include the messages produced after trying to pull one
+            Offset? endOffset = Config.EnablePartitionEof == true ? GetEndOffset(topic, topicPartitionOffset.Partition) : null;
+
+            bool pulled = topic.Partitions[topicPartitionOffset.Partition].TryPull(topicPartitionOffset.Offset, out result);
 
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -906,7 +909,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
                     return true;
                 }
 
-                if (Config.EnablePartitionEof == true && GetEofMessageIfNeeded(topicPartitionOffset, out result))
+                if (endOffset != null && GetEofMessageIfNeeded(topicPartitionOffset, endOffset.Value, out result))
                     return true;
             }
         }
@@ -1214,6 +1217,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
     // Must be called holding the assignment state lock
     private bool GetEofMessageIfNeeded(
         TopicPartitionOffset topicPartitionOffset,
+        Offset endOffset,
         [NotNullWhen(true)] out ConsumeResult<byte[]?, byte[]?>? result)
     {
         _lastEofOffsets.TryAdd(topicPartitionOffset.TopicPartition, -1);
@@ -1227,7 +1231,7 @@ internal sealed class MockedConfluentConsumer : IMockedConfluentConsumer
             result = new ConsumeResult<byte[]?, byte[]?>
             {
                 IsPartitionEOF = true,
-                Offset = topicPartitionOffset.Offset - 1,
+                Offset = Math.Max(topicPartitionOffset.Offset, endOffset), // Past the aborted messages, which aren't returned
                 Topic = topicPartitionOffset.Topic,
                 Partition = topicPartitionOffset.Partition
             };

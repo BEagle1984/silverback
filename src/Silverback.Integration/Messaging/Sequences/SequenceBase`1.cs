@@ -219,6 +219,12 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
     private protected virtual bool CompletesTransactionOnAbort => true;
 
     /// <summary>
+    ///     Gets a value indicating whether the sequence can be processed to the end only once all its messages were received. While they are
+    ///     missing, the received ones don't prevent the consumer from being caught up (see <see cref="DeliveryLedger" />).
+    /// </summary>
+    private protected virtual bool NeedsAllMessages => true;
+
+    /// <summary>
     ///     Gets a value indicating whether the abort removes the sequence from the <see cref="ConsumerPipelineContext.SequenceStore" />.
     ///     Otherwise, the sequence has to be removed by the caller.
     /// </summary>
@@ -589,6 +595,10 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
                 _completeSemaphoreSlim.Release();
             }
         }
+        else if (NeedsAllMessages)
+        {
+            Context.ExpectInput();
+        }
 
         return AddToSequenceResult.Success(pushedStreamsCount);
     }
@@ -819,6 +829,8 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
 
         _isCompleting = true;
 
+        Context.CloseInput();
+
         try
         {
             // Left pending, to be aborted with its incarnation: its messages must not be committed
@@ -960,6 +972,8 @@ public abstract class SequenceBase<TEnvelope> : ISequenceImplementation
         // reported before switching the state, since the next message doesn't wait for a sequence that isn't pending anymore.
         if (reason == SequenceAbortReason.IncompleteSequence && Context.Consumer is ICumulativeCommitConsumer)
             Context.ReportOutcome(DeliveryOutcome.Skipped);
+
+        Context.CloseInput();
 
         // Set the completion source, the reason and the exception before switching the state, for the readers checking IsAborted
         // without the complete semaphore

@@ -221,8 +221,15 @@ public abstract class SequencerConsumerBehaviorBase : IConsumerBehavior
     }
 
     // The messages join the transaction on their own, except for the ones of a custom sequence that doesn't derive from SequenceBase
-    private static ValueTask JoinSequenceTransactionAsync(ISequence sequence, IBrokerMessageIdentifier identifier) =>
-        sequence.Context.JoinTransaction(identifier) ? sequence.Context.CommitSkippedAsync([identifier]) : ValueTask.CompletedTask;
+    private static ValueTask JoinSequenceTransactionAsync(ISequence sequence, IBrokerMessageIdentifier identifier)
+    {
+        bool isResolved = sequence.Context.JoinTransaction(identifier);
+
+        if (sequence.IsPending && !sequence.IsCompleting)
+            sequence.Context.ExpectInput();
+
+        return isResolved ? sequence.Context.CommitSkippedAsync([identifier]) : ValueTask.CompletedTask;
+    }
 
     // Ignored by the sequence (e.g. filtered or unhandled): not covered by its commit
     private static ValueTask SkipIgnoredMessageAsync(ConsumerPipelineContext context, IBrokerMessageIdentifier identifier)

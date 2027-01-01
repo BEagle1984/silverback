@@ -1382,9 +1382,118 @@ public class SequenceBaseTests
 
         context.Incarnation.Ledger.GetUnresolved(new DeliveryTransaction(), envelope.BrokerMessageIdentifier).Count.ShouldBe(isJoined ? 0 : 1);
 
+        // Both the completed sequence and the unbounded one
+        context.DeliveryTransaction.IsWaitingForInput.ShouldBeFalse();
+
         if (isUnbounded)
             await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).WaitAsync(Timeout);
 
+        await Should.NotThrowAsync(async () => await Task.WhenAny(nextTask).WaitAsync(Timeout));
+    }
+
+    [Fact]
+    public async Task AddAsync_ShouldWaitForInput_UntilLastMessageIsAdded()
+    {
+        IBrokerMessageIdentifiersTracker tracker = Substitute.For<IBrokerMessageIdentifiersTracker>();
+        IBrokerMessageIdentifiersTrackerFactory trackerFactory = Substitute.For<IBrokerMessageIdentifiersTrackerFactory>();
+        trackerFactory.GetTracker(Arg.Any<EndpointConfiguration>(), Arg.Any<IServiceProvider>()).Returns(tracker);
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            serviceProvider: ServiceProviderHelper.GetScopedServiceProvider(services =>
+            {
+                services.AddFakeLogger().AddSilverback().WithConnectionToMessageBroker();
+                services.AddSingleton(trackerFactory);
+            }));
+        InboundEnvelope firstEnvelope = CreateEnvelope();
+        InboundEnvelope lastEnvelope = CreateEnvelope();
+        DeliveryLedger ledger = context.Incarnation.Ledger;
+        ledger.Add(new BrokerMessage(firstEnvelope.BrokerMessageIdentifier));
+        ledger.Add(new BrokerMessage(lastEnvelope.BrokerMessageIdentifier));
+        bool? isWaitingWhenLastIsJoined = null;
+        tracker.When(substitute => substitute.TrackIdentifier(lastEnvelope.BrokerMessageIdentifier))
+            .Do(_ => isWaitingWhenLastIsJoined = ledger.AreWaitingForInput([lastEnvelope.BrokerMessageIdentifier]));
+        using TrackingTestSequence sequence = new(context, 2);
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
+        await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
+
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(firstEnvelope, true);
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+        bool isWaitingWhileProcessed = ledger.AreWaitingForInput([firstEnvelope.BrokerMessageIdentifier]);
+        Task<bool> nextTask = enumerator.MoveNextAsync().AsTask();
+        await addTask.WaitAsync(Timeout);
+        bool isWaitingForLast = ledger.AreWaitingForInput([firstEnvelope.BrokerMessageIdentifier]);
+
+        addTask = sequence.AddAsync(lastEnvelope, true);
+        (await nextTask.WaitAsync(Timeout)).ShouldBeTrue();
+        bool isWaitingWhileLastIsProcessed = ledger.AreWaitingForInput([lastEnvelope.BrokerMessageIdentifier]);
+        nextTask = enumerator.MoveNextAsync().AsTask();
+        await addTask.WaitAsync(Timeout);
+        (await nextTask.WaitAsync(Timeout)).ShouldBeFalse();
+
+        isWaitingWhileProcessed.ShouldBeFalse();
+        isWaitingForLast.ShouldBeTrue();
+        isWaitingWhileLastIsProcessed.ShouldBeFalse();
+        isWaitingWhenLastIsJoined.ShouldBe(false);
+        ledger.AreWaitingForInput([firstEnvelope.BrokerMessageIdentifier]).ShouldBeFalse();
+        context.DeliveryTransaction.IsInputClosed.ShouldBeTrue();
+    }
+
+    // E.g. none of the subscribers handles it
+    [Fact]
+    public async Task AddAsync_ShouldKeepWaitingForInput_WhenMessageIsIgnored()
+    {
+        ConsumerPipelineContext context = CreateContext(new HookLogger());
+        using TrackingTestSequence sequence = new(context, 2);
+        IMessageStreamEnumerable<IInboundEnvelope<TestEventOne>> stream = sequence.CreateStream<IInboundEnvelope<TestEventOne>>();
+        await using IAsyncEnumerator<IInboundEnvelope<TestEventOne>> enumerator = stream.GetAsyncEnumerator();
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(CreateInboundEnvelope(), false);
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+        Task<bool> nextTask = enumerator.MoveNextAsync().AsTask();
+        await addTask.WaitAsync(Timeout);
+
+        AddToSequenceResult result = await sequence.AddAsync(CreateEnvelope(), false).WaitAsync(Timeout);
+
+        result.IsIgnored.ShouldBeTrue();
+        context.DeliveryTransaction.IsWaitingForInput.ShouldBeTrue();
+
+        await sequence.AbortAsync(SequenceAbortReason.EnumerationAborted).WaitAsync(Timeout);
+        await Should.NotThrowAsync(async () => await Task.WhenAny(nextTask).WaitAsync(Timeout));
+    }
+
+    // The messages are either processed or consumed again, instead of waiting for the missing ones
+    [Theory]
+    [InlineData(null)]
+    [InlineData(SequenceAbortReason.EnumerationAborted)]
+    [InlineData(SequenceAbortReason.IncompleteSequence)]
+    [InlineData(SequenceAbortReason.ConsumerAborted)]
+    [InlineData(SequenceAbortReason.Disposing)]
+    public async Task CompleteOrAbortAsync_ShouldStopWaitingForInput(SequenceAbortReason? abortReason)
+    {
+        HookLogger logger = new();
+        ConsumerPipelineContext context = CreateContext(logger);
+        using AbortTestSequence sequence = new(context);
+        InboundEnvelope envelope = CreateEnvelope();
+        context.Incarnation.Ledger.Add(new BrokerMessage(envelope.BrokerMessageIdentifier));
+        IMessageStreamEnumerable<IInboundEnvelope> stream = sequence.CreateStream<IInboundEnvelope>();
+        await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
+        Task<AddToSequenceResult> addTask = sequence.AddAsync(envelope, true);
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+        Task<bool> nextTask = enumerator.MoveNextAsync().AsTask();
+        await addTask.WaitAsync(Timeout);
+        bool isWaitingBefore = context.DeliveryTransaction.IsWaitingForInput;
+        bool? isWaitingWhenAborting = null;
+        logger.OnLog(
+            "Aborting {SequenceType} '{SequenceId}' ({AbortReason})...",
+            () => isWaitingWhenAborting = context.DeliveryTransaction.IsWaitingForInput);
+
+        if (abortReason == null)
+            await sequence.CompleteFromTestAsync().WaitAsync(Timeout);
+        else
+            await sequence.AbortAsync(abortReason.Value).WaitAsync(Timeout);
+
+        isWaitingBefore.ShouldBeTrue();
+        isWaitingWhenAborting.ShouldBe(abortReason == null ? null : false);
+        context.DeliveryTransaction.IsWaitingForInput.ShouldBeFalse();
+        context.DeliveryTransaction.IsInputClosed.ShouldBeTrue();
         await Should.NotThrowAsync(async () => await Task.WhenAny(nextTask).WaitAsync(Timeout));
     }
 

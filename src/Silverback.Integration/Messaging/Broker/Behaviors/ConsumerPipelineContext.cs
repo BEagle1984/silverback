@@ -359,6 +359,16 @@ public sealed class ConsumerPipelineContext : IDisposable
         Incarnation.Ledger.Join(brokerMessageIdentifier, DeliveryTransaction);
 
     /// <summary>
+    ///     Reports that the message, or its sequence, needs other messages to be completed (see <see cref="DeliveryLedger" />).
+    /// </summary>
+    internal void ExpectInput() => Incarnation.Ledger.ExpectInput(DeliveryTransaction);
+
+    /// <summary>
+    ///     Reports that the message, or its sequence, isn't waiting for other messages, for good.
+    /// </summary>
+    internal void CloseInput() => Incarnation.Ledger.CloseInput(DeliveryTransaction);
+
+    /// <summary>
     ///     Gets the identifiers of the message, its chunks and its sequence. Not all of them if the sequence keeps only the first and the last
     ///     one of each source.
     /// </summary>

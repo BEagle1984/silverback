@@ -55,7 +55,7 @@ public partial class RawSequencerConsumerBehaviorTests
         // Unlike the SequencerConsumerBehavior, the pending sequences aren't aborted (the deserialized message may still belong to one)
         nextContext.ShouldBeSameAs(context);
         await sequenceReader.DidNotReceive().CanHandleAsync(Arg.Any<ConsumerPipelineContext>());
-        sequenceStore.DidNotReceive().GetPendingSequences(Arg.Any<bool>());
+        sequenceStore.DidNotReceive().GetPendingSequences();
     }
 
     [Fact]
