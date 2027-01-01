@@ -205,6 +205,84 @@ public class PartitionStateTests
         _partition.HeldResult.ShouldBeNull();
     }
 
+    [Fact]
+    public void HoldUnreadEnd_ShouldHoldLastEndHandedOver()
+    {
+        ConsumeResult<byte[]?, byte[]?> previousEndOfPartition = new() { IsPartitionEOF = true };
+        _partition.Assign(Offset.Unset);
+        _partition.HandOverEnd(previousEndOfPartition);
+        _partition.HandOverEnd(EndOfPartition);
+
+        _partition.HoldUnreadEnd(previousEndOfPartition, 3);
+
+        _partition.HeldResult.ShouldBeNull();
+
+        _partition.HoldUnreadEnd(EndOfPartition, 3);
+
+        _partition.HeldResult.ShouldBe(EndOfPartition);
+        _partition.HeldAtPoll.ShouldBe(3);
+    }
+
+    [Fact]
+    public void HoldUnreadEnd_ShouldNotHold_WhenPositionIsKnown()
+    {
+        _partition.Assign(10);
+        _partition.HandOverEnd(EndOfPartition);
+
+        _partition.HoldUnreadEnd(EndOfPartition, 1);
+
+        _partition.HeldResult.ShouldBeNull();
+    }
+
+    [Fact]
+    public void HoldUnreadEnd_ShouldNotHold_WhenLaterEndIsHeld()
+    {
+        ConsumeResult<byte[]?, byte[]?> laterEndOfPartition = new() { IsPartitionEOF = true };
+        _partition.Assign(Offset.Unset);
+        _partition.HandOverEnd(EndOfPartition);
+        _partition.Hold(laterEndOfPartition, 2);
+
+        _partition.HoldUnreadEnd(EndOfPartition, 3);
+
+        _partition.HeldResult.ShouldBe(laterEndOfPartition);
+    }
+
+    [Theory]
+    [InlineData("assign")]
+    [InlineData("revoke")]
+    [InlineData("lose")]
+    [InlineData("move")]
+    [InlineData("restart")]
+    public void HoldUnreadEnd_ShouldNotHold_WhenPositionWasChanged(string change)
+    {
+        _partition.Assign(Offset.Unset);
+        _partition.HandOverEnd(EndOfPartition);
+
+        switch (change)
+        {
+            case "assign":
+                _partition.Assign(Offset.Unset);
+                break;
+            case "revoke":
+                _partition.BeginRevocation();
+                break;
+            case "lose":
+                _partition.Lose();
+                break;
+            case "move":
+                _partition.MoveTo(Offset.Beginning);
+                break;
+            default:
+                _partition.Restart(Offset.Unset);
+                break;
+        }
+
+        _partition.Position.IsUnknown.ShouldBeTrue();
+        _partition.HoldUnreadEnd(EndOfPartition, 1);
+
+        _partition.HeldResult.ShouldBeNull();
+    }
+
     // The restart offset tells that the result of the current poll can precede the seek
     [Theory]
     [InlineData("assign", true)]

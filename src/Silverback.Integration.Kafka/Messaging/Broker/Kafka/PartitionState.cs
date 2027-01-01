@@ -17,6 +17,9 @@ internal sealed class PartitionState
 {
     private Ownership _ownership;
 
+    // The last end of partition handed over to a channel, unless the position was changed since
+    private ConsumeResult<byte[]?, byte[]?>? _handedOverEnd;
+
     public PartitionState(TopicPartition topicPartition)
     {
         TopicPartition = topicPartition;
@@ -87,7 +90,7 @@ internal sealed class PartitionState
     public void Assign(Offset offset)
     {
         _ownership = Ownership.Assigned;
-        HeldResult = null;
+        ForgetEnds();
         Position = PartitionPosition.Assigned(offset);
     }
 
@@ -148,7 +151,7 @@ internal sealed class PartitionState
     {
         Position.Seek(offset);
         RestartOffset = offset;
-        HeldResult = null;
+        ForgetEnds();
     }
 
     /// <summary>
@@ -175,7 +178,7 @@ internal sealed class PartitionState
     {
         Position.Restart(offset);
         RestartOffset = offset;
-        HeldResult = null;
+        ForgetEnds();
     }
 
     /// <summary>
@@ -205,9 +208,39 @@ internal sealed class PartitionState
 
     public void ForgetHeldResult() => HeldResult = null;
 
+    /// <summary>
+    ///     Remembers the end of partition handed over to a channel, to recognize it if the channel dies before reading it.
+    /// </summary>
+    /// <param name="endOfPartition">
+    ///     The end of partition.
+    /// </param>
+    public void HandOverEnd(ConsumeResult<byte[]?, byte[]?> endOfPartition) => _handedOverEnd = endOfPartition;
+
+    /// <summary>
+    ///     Holds the end of partition that a channel didn't read before being dead, unless it's outdated. The client reports it again only if
+    ///     the partition is paused or sought, which isn't possible while its position isn't known.
+    /// </summary>
+    /// <param name="endOfPartition">
+    ///     The end of partition.
+    /// </param>
+    /// <param name="pollNumber">
+    ///     The number of the last poll.
+    /// </param>
+    public void HoldUnreadEnd(ConsumeResult<byte[]?, byte[]?> endOfPartition, long pollNumber)
+    {
+        if (endOfPartition == _handedOverEnd && Position.IsUnknown && HeldResult == null)
+            Hold(endOfPartition, pollNumber);
+    }
+
     private void Release()
     {
         Position.ForgetSoughtOffset();
+        ForgetEnds();
+    }
+
+    private void ForgetEnds()
+    {
         HeldResult = null;
+        _handedOverEnd = null;
     }
 }
