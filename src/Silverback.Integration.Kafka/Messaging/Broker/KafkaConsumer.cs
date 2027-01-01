@@ -1560,9 +1560,11 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         // connection, if the partition must be paused at its end, or consumed again without having to be waited for. Not if the partition
         // wasn't read up to its end: the records of the other partitions that were still in the channel might be the ones they are waiting
         // for.
-        foreach (PartitionState partition in partitions.Where(partition => channel.PartitionsReadToEnd.Contains(partition.TopicPartition)))
+        foreach (PartitionState partition in partitions)
         {
-            if (partition.MustBeConsumedToEnd && _catchUp.GetProgress(partition) == CatchUpProgress.Waiting)
+            if (partition.MustBeConsumedToEnd &&
+                channel.PartitionsReadToEnd.Contains(partition.TopicPartition) &&
+                _catchUp.GetProgress(partition) == CatchUpProgress.Waiting)
             {
                 PauseAtEndCore(partition);
                 partition.CatchUp!.MarkCaughtUp();
