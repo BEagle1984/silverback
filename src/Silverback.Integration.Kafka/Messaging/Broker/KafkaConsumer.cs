@@ -962,7 +962,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // Must be called while holding the assignment lock. Not if the partition was paused at its end already and the user resumed it.
     private void PauseAtEndCore(PartitionState partition)
     {
-        if (CanPauseAtEnd() && partition.CatchUp?.TryStopAtEnd() == true)
+        if (CanPauseAtEnd() && partition.TryStopAtEnd())
             _pauses.Pause([partition], PauseReasons.End);
     }
 
@@ -1562,10 +1562,10 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         // for.
         foreach (PartitionState partition in partitions.Where(partition => channel.PartitionsReadToEnd.Contains(partition.TopicPartition)))
         {
-            if (partition.CatchUp is { MustBeConsumed: true } catchUp && _catchUp.GetProgress(partition) == CatchUpProgress.Waiting)
+            if (partition.MustBeConsumedToEnd && _catchUp.GetProgress(partition) == CatchUpProgress.Waiting)
             {
                 PauseAtEndCore(partition);
-                catchUp.MarkCaughtUp();
+                partition.CatchUp!.MarkCaughtUp();
             }
         }
 

@@ -257,6 +257,21 @@ public class PartitionStateTests
         StartCatchUp(catchUp);
 
         _partition.ReasonsLiftedByStart.ShouldBe(Enum.Parse<PauseReasons>(expectedReasons));
+        _partition.MustBeConsumedToEnd.ShouldBe(expectedReasons != "Restart");
+    }
+
+    [Fact]
+    public void TryStopAtEnd_ShouldReturnTrue_OnlyWhileCatchingUpAndNotResumed()
+    {
+        _partition.TryStopAtEnd().ShouldBeFalse();
+
+        _partition.StartCatchUp();
+
+        _partition.TryStopAtEnd().ShouldBeTrue();
+
+        _partition.CatchUp!.OnResumed();
+
+        _partition.TryStopAtEnd().ShouldBeFalse();
     }
 
     [Fact]
@@ -549,6 +564,7 @@ public class PartitionStateTests
     [InlineData(-1, false, 20, 21L, true, "Track, Take")]
     [InlineData(-1, false, 20, -1001L, true, "None")]
     [InlineData(-1, false, 20, 10L, true, "None")]
+    [InlineData(-1, false, 20, null, true, "None")]
     [InlineData(-1, true, 10, null, true, "Track, Take")]
     [InlineData(-1, true, 10, null, false, "None")] // It was waiting for the channel to make room
     [InlineData(-1001, true, 10, null, true, "Track, Take")] // Unset, which isn't the beginning

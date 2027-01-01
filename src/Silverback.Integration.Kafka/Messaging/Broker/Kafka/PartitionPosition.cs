@@ -171,7 +171,7 @@ internal sealed class PartitionPosition
     ///     <c>true</c> if the prefix must be stored, otherwise <c>false</c>.
     /// </returns>
     public bool MustStorePrefix(Offset prefix, Offset startOffset) =>
-        prefix > startOffset && (_storedPrefix == null || prefix > _storedPrefix);
+        prefix > startOffset && (_storedPrefix is not { } storedPrefix || prefix > storedPrefix);
 
     public bool IsStored(Offset offset) => offset < _storedPrefix;
 
