@@ -169,6 +169,7 @@ public partial class KafkaConsumerTests
 
             return CreatePolledResult(0, 21, true);
         });
+        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
         processing.Release.TrySetResult(true);
         await harness.StartAgainAsync();
         await harness.DeliverAsync((0, 20));
@@ -252,6 +253,39 @@ public partial class KafkaConsumerTests
         await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
 
         harness.Handled.Select(handledOffset => handledOffset.Offset.Value).ShouldBe([0L]);
+        harness.Errors.ShouldBeEmpty();
+    }
+
+    // The end reported by the running poll is probably the one that was reached before the replay
+    [Theory]
+    [InlineData(Beginning, AutoOffsetReset.Latest, false)]
+    [InlineData(Beginning, AutoOffsetReset.Latest, true)]
+    [InlineData(Unset, AutoOffsetReset.Earliest, false)]
+    public async Task Seek_ShouldAskForEndOfPartitionAgain_WhenItIsReturnedByRunningPollAndPartitionIsSoughtToBeginning(
+        long offset,
+        AutoOffsetReset autoOffsetReset,
+        bool isStopped)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            AutoOffsetReset = autoOffsetReset,
+            CatchUpMode = CatchUpMode.KeepConsuming
+        });
+        await harness.StartAsync(0);
+
+        await PollWhileSeekingAsync(harness, offset, CreatePolledResult(0, 5, true), isStopped);
+
+        harness.Seeks.ShouldBe([ToOffset(0, offset), ToOffset(0, offset)]);
+        harness.Pauses.ShouldBeEmpty();
+        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+
+        await harness.DeliverAsync((0, 0));
+        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
+
+        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+
+        await harness.DeliverEndOfPartitionAsync(0, 1);
+        await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
         harness.Errors.ShouldBeEmpty();
     }
 
@@ -341,6 +375,7 @@ public partial class KafkaConsumerTests
 
             return CreatePolledResult(secondPartition, 5, true);
         });
+        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
         await harness.StartAgainAsync();
         await harness.PollAsync(() => null);
         await LifecycleHarness.WaitUntilAsync(() => GetReadEnds(harness).Length == 2);
@@ -683,6 +718,7 @@ public partial class KafkaConsumerTests
 
             return CreatePolledResult(0, 5, true);
         });
+        await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
         await harness.StartAgainAsync();
         await harness.PollAsync(() => null);
 
