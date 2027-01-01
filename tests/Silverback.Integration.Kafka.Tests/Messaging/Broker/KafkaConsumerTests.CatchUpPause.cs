@@ -492,6 +492,47 @@ public partial class KafkaConsumerTests
         await LifecycleHarness.WaitUntilAsync(() => harness.IsPartitionCaughtUp(0));
     }
 
+    // The user wants the messages that follow the end, also after the ones before it are consumed again
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handler runs before the harness is disposed")]
+    public async Task Rollback_ShouldNotPausePartitionAgain_WhenItWasResumedAtEnd(bool isResumedBeforeRollback)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.Disconnect });
+        TopicPartition partition = LifecycleHarness.ToTopicPartition(0);
+        Gate processing = new();
+        TaskCompletionSource<bool> rolledBack = NewSignal();
+        harness.OnMessage = async (offset, _) =>
+        {
+            harness.OnMessage = null;
+            await processing.Release.Task.WaitAsync(Timeout, CancellationToken.None);
+            await harness.Consumer.RollbackAsync(offset);
+            rolledBack.TrySetResult(true);
+        };
+        await harness.StartAsync(0, 1);
+        await harness.DeliverAsync((0, 0));
+        await harness.DeliverEndOfPartitionAsync(0, 1);
+        harness.Paused.ShouldBe([partition]);
+
+        if (isResumedBeforeRollback)
+            harness.Consumer.Resume([partition]);
+
+        processing.Release.TrySetResult(true);
+        await rolledBack.Task.WaitAsync(Timeout);
+        await harness.WaitUntilRestartedAsync();
+        harness.Paused.ShouldBeEmpty();
+
+        if (!isResumedBeforeRollback)
+            harness.Consumer.Resume([partition]);
+
+        await harness.DeliverAsync((0, 0), (0, 1));
+        await harness.DeliverEndOfPartitionAsync(0, 2);
+        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 2);
+
+        harness.Paused.ShouldBeEmpty();
+    }
+
     // The client looks up the offset only if the partition isn't paused
     [Theory]
     [InlineData(-2, true)] // Beginning
