@@ -236,10 +236,9 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
                 "(e.g. via NotifyWhenCaughtUp or DisconnectWhenCaughtUp).");
         }
 
-        lock (_assignmentLock)
-        {
-            return _catchUp.WaitUntilCaughtUpAsync(cancellationToken);
-        }
+        // Not holding the assignment lock: the thread that holds it can be waiting for the client, and the client for the caller (e.g. a log
+        // callback) to return
+        return _catchUp.WaitUntilCaughtUpAsync(cancellationToken);
     }
 
     // Adds the partitions to the ones to catch up with, before the callbacks of the user are invoked and also if they are read only after the
@@ -700,7 +699,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // caught up, its end completes the pending batches, which otherwise wouldn't complete until full or until their max wait time elapses.
     internal async ValueTask OnRecordReadAsync(PartitionChannel channel, TopicPartition topicPartition, Offset? offset)
     {
-        if (!_catchUp.IsEnabled)
+        // Checked before taking the assignment lock for each record: a new catch-up begins before the channels of its connection are started
+        if (!_catchUp.IsTracking)
             return;
 
         lock (_assignmentLock)
