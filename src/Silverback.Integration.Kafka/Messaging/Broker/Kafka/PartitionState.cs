@@ -299,13 +299,7 @@ internal sealed class PartitionState
             return lookupActions;
 
         if (HeldResult == result)
-        {
-            if (!context.IsStarted || !context.IsChannelLive)
-                return PolledResultActions.None;
-
-            HeldResult = null;
-            return PolledResultActions.Track | PolledResultActions.Take;
-        }
+            return OnHeldResultPolled(context);
 
         // Reported again after the later record
         HeldResult = null;
@@ -502,6 +496,16 @@ internal sealed class PartitionState
             return isAnyLeftOut ? CatchUpProgress.Waiting : CatchUpProgress.Completed;
 
         return ledger?.AreWaitingForInput(unresolvedRecords) == true ? CatchUpProgress.Waiting : CatchUpProgress.Pending;
+    }
+
+    private PolledResultActions OnHeldResultPolled(PollContext context)
+    {
+        if (!context.IsStarted || !context.IsChannelLive)
+            return PolledResultActions.None;
+
+        HeldResult = null;
+
+        return PolledResultActions.Track | PolledResultActions.Take;
     }
 
     // Returns null if the result belongs to the offset that the client looked up, or might at least: nothing tells it for the end of the
