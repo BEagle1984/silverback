@@ -5,6 +5,7 @@ using System;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -15,6 +16,7 @@ using MQTTnet.Diagnostics.Logger;
 using MQTTnet.Diagnostics.PacketInspection;
 using MQTTnet.Formatter;
 using MQTTnet.Protocol;
+using Shouldly;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Mqtt;
@@ -218,10 +220,13 @@ public sealed class MqttTestHarness : BrokerTestHarness
             return Task.CompletedTask;
         };
 
-        MqttClientConnectResult result = await client.ConnectAsync(CreateOptionsBuilder(clientId)
-            .WithCleanStart(false)
-            .WithSessionExpiryInterval(0)
-            .Build()).WaitAsync(Timeout);
+        MqttClientConnectResult result = await ConnectWhenNotBusyAsync(
+            client,
+            CreateOptionsBuilder(clientId)
+                .WithCleanStart(false)
+                .WithSessionExpiryInterval(0)
+                .Build(),
+            Timeout);
 
         try
         {
@@ -270,6 +275,29 @@ public sealed class MqttTestHarness : BrokerTestHarness
         }
     }
 
+    // Connects with the client id of a client that just disconnected. The broker refuses it as busy until it has cleaned up the previous
+    // connection, and MQTTnet returns the refusal instead of throwing, which would look like a missing session.
+    private static async Task<MqttClientConnectResult> ConnectWhenNotBusyAsync(
+        IMqttClient client,
+        MqttClientOptions options,
+        TimeSpan timeout)
+    {
+        Stopwatch stopwatch = Stopwatch.StartNew();
+        MqttClientConnectResult result = await client.ConnectAsync(options).WaitAsync(timeout);
+
+        while (result.ResultCode == MqttClientConnectResultCode.ServerBusy && stopwatch.Elapsed < timeout)
+        {
+            await Task.Delay(100);
+            result = await client.ConnectAsync(options).WaitAsync(timeout);
+        }
+
+        result.ResultCode.ShouldBe(
+            MqttClientConnectResultCode.Success,
+            $"The broker refused the connection of {options.ClientId}: {result.ReasonString}");
+
+        return result;
+    }
+
     private MqttClientOptionsBuilder CreateOptionsBuilder(string clientId) =>
         new MqttClientOptionsBuilder()
             .WithTcpServer(MqttFixture.BrokerHost, _broker.Port)
@@ -283,12 +311,13 @@ public sealed class MqttTestHarness : BrokerTestHarness
         try
         {
             using IMqttClient client = new MqttClientFactory().CreateMqttClient();
-            await client.ConnectAsync(new MqttClientOptionsBuilder()
-                .WithTcpServer(MqttFixture.BrokerHost, _broker.Port)
-                .WithClientId(clientId)
-                .WithCleanSession()
-                .WithSessionExpiryInterval(0)
-                .Build()).WaitAsync(SessionCleanupTimeout);
+            await ConnectWhenNotBusyAsync(
+                client,
+                CreateOptionsBuilder(clientId)
+                    .WithCleanSession()
+                    .WithSessionExpiryInterval(0)
+                    .Build(),
+                SessionCleanupTimeout);
             await client.DisconnectAsync().WaitAsync(SessionCleanupTimeout);
         }
         catch (Exception exception)
