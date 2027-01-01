@@ -242,6 +242,7 @@ public partial class KafkaConsumerTests
     [Theory]
     [InlineData(1, 2)]
     [InlineData(2, 1)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
     public async Task EndOfPartition_ShouldBeReadInOrderOfPoll_WhenSeveralAreHeldDuringSamePoll(int firstPartition, int secondPartition)
     {
         await using LifecycleHarness harness = new(configuration => configuration with { ProcessPartitionsIndependently = false });

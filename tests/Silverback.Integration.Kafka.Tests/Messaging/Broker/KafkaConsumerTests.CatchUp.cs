@@ -49,6 +49,7 @@ public partial class KafkaConsumerTests
     [Theory]
     [InlineData("wait")]
     [InlineData("read")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
     public async Task CaughtUpConsumer_ShouldNotWaitForClient_WhenPartitionIsBeingSought(string call)
     {
         await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
