@@ -920,8 +920,7 @@ public partial class KafkaConsumerTests
             await harness.DeliverAsync((0, offset));
         }
 
-        await PollHarness.WaitUntilAsync(() => harness.StoredOffset(0) == 4);
-        harness.Client.Commit();
+        await harness.CommitAsync(0, 4);
 
         storedBeforeStop.ShouldBe(1);
         replayFrom.ShouldBe(1);
@@ -2216,6 +2215,8 @@ public partial class KafkaConsumerTests
 
         private readonly ConcurrentDictionary<TopicPartition, byte> _paused = new();
 
+        private readonly bool _autoCommit;
+
         private readonly bool _cooperative;
 
         private readonly ServiceProvider? _serviceProvider;
@@ -2230,6 +2231,7 @@ public partial class KafkaConsumerTests
             bool batchPipeline = false,
             TimeSpan? batchMaxWaitTime = null)
         {
+            _autoCommit = autoCommit;
             _cooperative = cooperative;
 
             Client = Substitute.For<IConfluentConsumerWrapper>();
@@ -2606,6 +2608,18 @@ public partial class KafkaConsumerTests
         public long StoredOffset(int partition) => _stored.GetValueOrDefault(partition);
 
         public long CommittedOffset(int partition) => _committed.GetValueOrDefault(partition);
+
+        // Without the auto-commit the consumer commits by itself in the background, and a commit in progress would overwrite the one made
+        // here with its older offset
+        public async Task CommitAsync(int partition, long offset)
+        {
+            await WaitUntilAsync(() => StoredOffset(partition) == offset);
+
+            if (_autoCommit)
+                Client.Commit();
+            else
+                await WaitForCommitAsync(partition, offset);
+        }
 
         public async Task WaitForCommitAsync(int partition, long offset)
         {

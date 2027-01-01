@@ -77,8 +77,7 @@ public partial class KafkaConsumerTests
         harness.Logs.ShouldContain(log => log.StartsWith("Dropping message (topic[0]@5)", StringComparison.Ordinal));
 
         await harness.DeliverAsync([.. Enumerable.Range(0, 6).Select(offset => (0, (long)offset))]);
-        await PollHarness.WaitUntilAsync(() => harness.StoredOffset(0) == 6);
-        harness.Client.Commit();
+        await harness.CommitAsync(0, 6);
 
         _output.WriteLine($"Completed offsets after rollback: {string.Join(", ", harness.Completed.Select(delivery => delivery.Offset))}");
 
@@ -174,8 +173,8 @@ public partial class KafkaConsumerTests
         }
 
         await harness.DeliverAsync((0, 0), (0, 1), (1, 1));
-        await PollHarness.WaitUntilAsync(() => harness.StoredOffset(0) == 2 && harness.StoredOffset(1) == 2);
-        harness.Client.Commit();
+        await harness.CommitAsync(0, 2);
+        await harness.CommitAsync(1, 2);
 
         harness.Completed.Select(delivery => (delivery.Partition, delivery.Offset)).ShouldBe([(1, 0L), (0, 0L), (0, 1L), (1, 1L)]);
         harness.Paused.ShouldBeEmpty();

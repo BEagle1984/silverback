@@ -24,8 +24,7 @@ public partial class KafkaConsumerTests
         await using PollHarness harness = new(false, true, backpressure: 2, parallelism: 1, autoCommit: autoCommit);
         await harness.StartAsync(0, 1);
         await harness.DeliverAsync((1, 0));
-        await PollHarness.WaitUntilAsync(() => harness.StoredOffset(1) == 1);
-        harness.Client.Commit();
+        await harness.CommitAsync(1, 1);
 
         PartitionChannel original = harness.GetChannel(1)!;
         ProcessingGate active = harness.Block(1, 1);
@@ -69,8 +68,7 @@ public partial class KafkaConsumerTests
         ((KafkaOffset)replay.Context!.Envelope.BrokerMessageIdentifier).BelongsToChannel(replacement.InstanceId).ShouldBeTrue();
 
         replay.Release.TrySetResult(true);
-        await PollHarness.WaitUntilAsync(() => harness.StoredOffset(1) == 4);
-        harness.Client.Commit();
+        await harness.CommitAsync(1, 4);
 
         harness.Completed.Select(delivery => delivery.Offset).ShouldBe([0L, 1L, 2L, 3L]);
         harness.Completed.ShouldAllBe(delivery => delivery.Partition == 1 && delivery.Epoch == 1);
@@ -88,8 +86,7 @@ public partial class KafkaConsumerTests
         await using PollHarness harness = new(false, true, backpressure: 2, parallelism: 1, autoCommit: autoCommit, batchPipeline: true);
         await harness.StartAsync(0, 1);
         await harness.DeliverAsync([.. Enumerable.Range(0, 10).Select(offset => (1, (long)offset))]);
-        await PollHarness.WaitUntilAsync(() => harness.StoredOffset(1) == 10);
-        harness.Client.Commit();
+        await harness.CommitAsync(1, 10);
 
         PartitionChannel original = harness.GetChannel(1)!;
         await harness.DeliverAsync([.. Enumerable.Range(10, 5).Select(offset => (1, (long)offset))]);
@@ -111,8 +108,7 @@ public partial class KafkaConsumerTests
         harness.Completed.Select(delivery => delivery.Offset).ShouldBe(Enumerable.Range(0, 15).Select(offset => (long)offset));
 
         await harness.DeliverAsync([.. Enumerable.Range(10, 10).Select(offset => (1, (long)offset))]);
-        await PollHarness.WaitUntilAsync(() => harness.StoredOffset(1) == 20);
-        harness.Client.Commit();
+        await harness.CommitAsync(1, 20);
 
         harness.Completed.Select(delivery => delivery.Offset).ShouldBe(Enumerable.Range(0, 15).Concat(Enumerable.Range(10, 10)).Select(offset => (long)offset));
         harness.Completed.Select(delivery => delivery.Offset).Distinct().ShouldBe(Enumerable.Range(0, 20).Select(offset => (long)offset));
