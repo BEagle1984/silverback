@@ -205,20 +205,20 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         Check.NotNull(topicPartitionOffset);
 
-        TopicPartition topicPartition = topicPartitionOffset.TopicPartition;
-
         lock (_assignmentLock)
         {
             ThrowIfNotConnected();
 
+            PartitionState partition = _partitions.GetOrAdd(topicPartitionOffset.TopicPartition);
+
             // Not assigned yet, or being revoked: there's no channel to be restarted
-            if (!_partitions.GetOrAdd(topicPartition).IsAssigned)
+            if (!partition.IsAssigned)
             {
                 Client.Seek(topicPartitionOffset);
                 return;
             }
 
-            MovePositionCore(_partitions.GetOrAdd(topicPartition), topicPartitionOffset.Offset);
+            MovePositionCore(partition, topicPartitionOffset.Offset);
         }
     }
 
@@ -957,7 +957,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         partition.Hold(new ConsumeResult<byte[]?, byte[]?> { IsPartitionEOF = true, TopicPartitionOffset = record }, ++_lastHoldNumber);
     }
 
-    // Must be called while holding the assignment lock. Not if the partition was paused at its end already and the user resumed it.
+    // Must be called while holding the assignment lock. Has no effect if the partition was paused at its end already and the user resumed it.
     private void PauseAtEndCore(PartitionState partition)
     {
         if (CanPauseAtEnd() && partition.TryStopAtEnd())
