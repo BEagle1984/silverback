@@ -104,9 +104,9 @@ internal sealed class PartitionState
     public ConsumeResult<byte[]?, byte[]?>? HeldResult { get; private set; }
 
     /// <summary>
-    ///     Gets the number of the poll that the <see cref="HeldResult" /> was held at.
+    ///     Gets the number that tells the order in which the <see cref="HeldResult" /> of each partition was held.
     /// </summary>
-    public long HeldAtPoll { get; private set; }
+    public long HoldNumber { get; private set; }
 
     /// <summary>
     ///     Gets the offset to be sought again when the consumer starts, because the end of the partition might have been discarded by the stop:
@@ -388,13 +388,13 @@ internal sealed class PartitionState
     /// <param name="endOfPartition">
     ///     The end of partition.
     /// </param>
-    /// <param name="pollNumber">
-    ///     The number of the current poll.
+    /// <param name="holdNumber">
+    ///     The <see cref="HoldNumber" />.
     /// </param>
-    public void Hold(ConsumeResult<byte[]?, byte[]?> endOfPartition, long pollNumber)
+    public void Hold(ConsumeResult<byte[]?, byte[]?> endOfPartition, long holdNumber)
     {
         HeldResult = endOfPartition;
-        HeldAtPoll = pollNumber;
+        HoldNumber = holdNumber;
     }
 
     /// <summary>
@@ -412,13 +412,13 @@ internal sealed class PartitionState
     /// <param name="endOfPartition">
     ///     The end of partition.
     /// </param>
-    /// <param name="pollNumber">
-    ///     The number of the last poll.
+    /// <param name="holdNumber">
+    ///     The <see cref="HoldNumber" />, if it's held.
     /// </param>
-    public void HoldUnreadEnd(ConsumeResult<byte[]?, byte[]?> endOfPartition, long pollNumber)
+    public void HoldUnreadEnd(ConsumeResult<byte[]?, byte[]?> endOfPartition, long holdNumber)
     {
         if (endOfPartition == _handedOverEnd && Position.IsUnknown && HeldResult == null)
-            Hold(endOfPartition, pollNumber);
+            Hold(endOfPartition, holdNumber);
     }
 
     public void StartCatchUp() => CatchUp ??= new PartitionCatchUp();
@@ -533,7 +533,7 @@ internal sealed class PartitionState
         RestartOffset = null;
 
         if (result.IsPartitionEOF)
-            Hold(result, context.PollNumber);
+            Hold(result, context.HoldNumber);
 
         return null;
     }
@@ -568,7 +568,7 @@ internal sealed class PartitionState
         bool mustBeHeld = Position.IsUnknown;
 
         if (mustBeHeld)
-            Hold(endOfPartition, context.PollNumber);
+            Hold(endOfPartition, context.HoldNumber);
 
         if (!context.IsStarted)
             return GetTrackAction(context);

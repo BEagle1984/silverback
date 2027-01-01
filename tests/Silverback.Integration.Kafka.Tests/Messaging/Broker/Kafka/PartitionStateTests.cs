@@ -287,7 +287,7 @@ public class PartitionStateTests
         _partition.Hold(newerEndOfPartition, 2);
 
         _partition.HeldResult.ShouldBe(newerEndOfPartition);
-        _partition.HeldAtPoll.ShouldBe(2);
+        _partition.HoldNumber.ShouldBe(2);
     }
 
     [Fact]
@@ -305,7 +305,7 @@ public class PartitionStateTests
         _partition.HoldUnreadEnd(EndOfPartition, 3);
 
         _partition.HeldResult.ShouldBe(EndOfPartition);
-        _partition.HeldAtPoll.ShouldBe(3);
+        _partition.HoldNumber.ShouldBe(3);
     }
 
     [Fact]
@@ -632,12 +632,12 @@ public class PartitionStateTests
         _partition.OnPolled(endOfPartition, new PollContext(3, true, isStarted, isChannelLive)).ShouldBe(PolledResultActions.None);
 
         _partition.HeldResult.ShouldBe(endOfPartition);
-        _partition.HeldAtPoll.ShouldBe(3);
+        _partition.HoldNumber.ShouldBe(3);
 
         _partition.OnPolled(endOfPartition, new PollContext(4, true, isStarted, isChannelLive)).ShouldBe(PolledResultActions.None);
 
         _partition.HeldResult.ShouldBe(endOfPartition);
-        _partition.HeldAtPoll.ShouldBe(3);
+        _partition.HoldNumber.ShouldBe(3);
 
         _partition.OnPolled(endOfPartition, new PollContext(5, true, true, true))
             .ShouldBe(PolledResultActions.Track | PolledResultActions.Take);
@@ -793,7 +793,7 @@ public class PartitionStateTests
 
         actions.ToString().ShouldBe(expectedActions);
         _partition.HeldResult.ShouldBe(isHeld ? endOfPartition : null);
-        _partition.HeldAtPoll.ShouldBe(isHeld ? 6 : 0);
+        _partition.HoldNumber.ShouldBe(isHeld ? 6 : 0);
     }
 
     [Fact]
