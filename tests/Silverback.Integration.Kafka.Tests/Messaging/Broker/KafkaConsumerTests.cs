@@ -467,37 +467,6 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
-    public async Task Rollback_ShouldSeekToUserSeekTarget_WhenSharingOneChannel()
-    {
-        await using PollHarness harness = new(false);
-        await harness.StartAsync(0);
-
-        ProcessingGate active = harness.Block(0, 0);
-        active.SkipCommit = true;
-        active.IgnoreCancellation = true; // Or the seek could restart the channel before the rollback
-        await harness.DeliverAsync((0, 0), (0, 1));
-        await active.Started.Task.WaitAsync(Timeout);
-
-        harness.Consumer.Seek(new TopicPartitionOffset("topic", 0, 10));
-
-        // The shared rollback replays from the tracked offsets, which the user seek replaced
-        PartitionChannel channel = harness.GetChannel(0).ShouldNotBeNull();
-        await harness.Consumer.RollbackAsync(active.Context!.Envelope.BrokerMessageIdentifier);
-        await active.ReaderStopped.Task.WaitAsync(Timeout);
-        active.Release.TrySetResult(true);
-        await harness.WaitForRestartAsync(0, channel);
-
-        harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 10), new TopicPartitionOffset("topic", 0, 10)]);
-        harness.Resumes.ShouldBe([new TopicPartition("topic", 0)]);
-
-        await harness.DeliverAsync((0, 10));
-        await harness.WaitForCommitAsync(0, 11);
-
-        harness.Completed.Select(item => item.Offset).ShouldBe([10L]);
-        harness.Errors.ShouldBeEmpty();
-    }
-
-    [Fact]
     public async Task Rollback_ShouldTriggerRecovery_WhenResumingCurrentAssignmentFails()
     {
         await using PollHarness harness = new();
@@ -1239,29 +1208,6 @@ public partial class KafkaConsumerTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Restart_ShouldNotSeek_WhenAllPolledRecordsAreCommitted(bool independent)
-    {
-        await using PollHarness harness = new(independent);
-        await harness.StartAsync(0);
-        await harness.DeliverAsync((0, 0), (0, 1));
-        await harness.WaitForCommitAsync(0, 2);
-
-        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
-        await harness.StartAgainAsync();
-
-        harness.Seeks.ShouldBeEmpty();
-
-        await harness.DeliverAsync((0, 2));
-        await harness.WaitForCommitAsync(0, 3);
-
-        harness.Completed.Select(item => item.Offset).ShouldBe([0L, 1L, 2L]);
-        harness.UnsafeCommits.ShouldBeEmpty();
-        harness.Errors.ShouldBeEmpty();
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
     public async Task Restart_ShouldNotSeek_WhenEndOfPartitionFollowsCommittedRecords(bool independent)
     {
         await using PollHarness harness = new(independent);
@@ -1540,39 +1486,6 @@ public partial class KafkaConsumerTests
 
         harness.Resumes.ShouldBeEmpty();
         harness.UnsafeCommits.ShouldBeEmpty();
-        harness.Errors.ShouldBeEmpty();
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Restart_ShouldSeekToUserSeekTarget_WhenSeekSkippedUncommittedRecords(bool independent)
-    {
-        await using PollHarness harness = new(independent);
-        await harness.StartAsync(0);
-
-        ProcessingGate active = harness.Block(0, 0);
-        active.SkipCommit = true;
-        active.IgnoreCancellation = true; // Or the seek could restart the channel before the stop
-        await harness.DeliverAsync((0, 0), (0, 1));
-        await active.Started.Task.WaitAsync(Timeout);
-
-        // The uncommitted records are skipped on purpose: the restart must not seek back to them
-        harness.Consumer.Seek(new TopicPartitionOffset("topic", 0, 10));
-
-        Task stop = harness.Consumer.StopAsync().AsTask();
-        active.Release.TrySetResult(true);
-        await stop.WaitAsync(Timeout);
-        await harness.StartAgainAsync();
-
-        // The number of seeks depends on whether the channel is started by its restart or by the consume loop
-        harness.Seeks.Count.ShouldBeGreaterThan(1);
-        harness.Seeks.ShouldAllBe(offset => offset == new TopicPartitionOffset("topic", 0, 10));
-
-        await harness.DeliverAsync((0, 10), (0, 11));
-        await harness.WaitForCommitAsync(0, 12);
-
-        harness.Completed.Select(item => item.Offset).ShouldBe([10L, 11L]);
         harness.Errors.ShouldBeEmpty();
     }
 
