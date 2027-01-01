@@ -191,6 +191,7 @@ public partial class KafkaConsumerTests
 
         await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
         GetNativeCalls(harness).ShouldBe(["Seek"]);
+        harness.HasLog(PolledMessageDroppedLog).ShouldBeFalse();
         harness.Errors.ShouldBeEmpty();
     }
 
@@ -789,7 +790,6 @@ public partial class KafkaConsumerTests
         }
     }
 
-    // Whatever was written to the channel before the record is read by then
     private static string[] GetReadEnds(LifecycleHarness harness)
     {
         const string prefix = "Partition EOF reached: ";
@@ -797,6 +797,7 @@ public partial class KafkaConsumerTests
         return [.. harness.Logs.Where(log => log.StartsWith(prefix, StringComparison.Ordinal)).Select(log => log[prefix.Length..].Split(' ')[0])];
     }
 
+    // Whatever was written to the channel before the record is read by then
     private static async Task ProcessRecordAsync(LifecycleHarness harness, int partition, long offset)
     {
         await harness.DeliverAsync((partition, offset));

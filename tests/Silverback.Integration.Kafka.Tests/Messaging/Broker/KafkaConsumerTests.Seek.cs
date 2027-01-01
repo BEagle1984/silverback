@@ -631,12 +631,13 @@ public partial class KafkaConsumerTests
 
     // The previous processing outlives the stop, and completes after the partition was sought and the consumer started again
     [Theory]
-    [InlineData("stop,seek,start")]
-    [InlineData("seek,stop,start")]
-    [InlineData("stop,start,seek")]
-    public async Task Seek_ShouldTakeEffectAtNextStart_WhenConsumerIsStopped(string steps)
+    [InlineData(true, "stop,seek,start")]
+    [InlineData(true, "seek,stop,start")]
+    [InlineData(true, "stop,start,seek")]
+    [InlineData(false, "stop,seek,start")]
+    public async Task Seek_ShouldTakeEffectAtNextStart_WhenConsumerIsStopped(bool isIndependent, string steps)
     {
-        await using LifecycleHarness harness = new();
+        await using LifecycleHarness harness = new(configuration => configuration with { ProcessPartitionsIndependently = isIndependent });
         Gate processing = HoldFirstDelivery(harness, 0, 2);
         await harness.StartAsync(0);
         await harness.DeliverAsync((0, 0), (0, 1), (0, 2), (0, 3));
@@ -793,9 +794,8 @@ public partial class KafkaConsumerTests
         harness.Seek(ToOffset(0, 10));
         harness.Seeks.Clear();
 
-        // A static assignment raises no callback
-        harness.Consumer.ResetAssignment(isStaticAssignment ? [ToOffset(0, Offset.Unset)] : []);
-        await harness.RaiseClientInitializedAsync();
+        harness.Consumer.ResetAssignment([]);
+        await harness.RaiseClientInitializedAsync(isStaticAssignment ? [ToOffset(0, Offset.Unset)] : []);
         await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
         await harness.PollAsync(() =>
         {
@@ -805,6 +805,8 @@ public partial class KafkaConsumerTests
             return null;
         });
         await harness.PollAsync(() => null);
+
+        harness.Channels.GetRegisteredChannels().Count.ShouldBe(1);
 
         // The partitions of the new native consumer aren't paused
         harness.Seeks.ShouldBeEmpty();
