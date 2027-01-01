@@ -205,6 +205,7 @@ public class PartitionStateTests
     [InlineData("rolled back", null, 10L)]
     [InlineData("restarted", null, 10L)]
     [InlineData("sought", null, 5L)]
+    [InlineData("sought to beginning", null, 0L)]
     [InlineData("sought and rolled back", null, 5L)]
     [InlineData("sought to special offset", null, null)]
     [InlineData("sought to special offset and rolled back", null, null)]
@@ -228,7 +229,14 @@ public class PartitionStateTests
             _partition.OnChannelStarting(10);
 
         if (state.StartsWith("sought", StringComparison.Ordinal))
-            _partition.MoveTo(state.Contains("special", StringComparison.Ordinal) ? Offset.Beginning : 5);
+        {
+            _partition.MoveTo(state switch
+            {
+                "sought to beginning" => 0,
+                "sought" or "sought and rolled back" => 5,
+                _ => Offset.Beginning
+            });
+        }
 
         (_partition.UnreadStartOffset?.Value).ShouldBe(expectedUnreadStartOffset);
         (_partition.ChannelStartOffset?.Value).ShouldBe(expectedChannelStartOffset);
@@ -236,6 +244,7 @@ public class PartitionStateTests
 
     // The offsets -1 and -2 are the end and the beginning of the partition
     [Theory]
+    [InlineData(0, "None", "pending", "Restart")]
     [InlineData(5, "None", "pending", "Restart")]
     [InlineData(5, "User, End", "pending", "User, Restart, End")]
     [InlineData(-1, "User, Restart, End", "pending", "User, End")]
@@ -485,8 +494,7 @@ public class PartitionStateTests
     // The restart offset tells that the result of the current poll can precede the seek
     [Theory]
     [InlineData("assign", true)]
-    [InlineData("begin revocation", true)]
-    [InlineData("end revocation", false)]
+    [InlineData("begin revocation", false)]
     [InlineData("lose", false)]
     public void Transition_ShouldForgetHeldResult(string transition, bool keepsRestartOffset)
     {
@@ -501,10 +509,6 @@ public class PartitionStateTests
                 break;
             case "begin revocation":
                 _partition.BeginRevocation();
-                break;
-            case "end revocation":
-                _partition.BeginRevocation();
-                _partition.EndRevocation();
                 break;
             default:
                 _partition.Lose();
@@ -558,7 +562,7 @@ public class PartitionStateTests
             _partition.Assign(10);
 
         if (state.StartsWith("sought", StringComparison.Ordinal))
-            _partition.MoveTo(state == "sought" ? 5 : Offset.End);
+            _partition.MoveTo(state == "sought" ? 0 : Offset.End);
 
         if (state.EndsWith("unassigned", StringComparison.Ordinal))
             _partition.Unassign();
@@ -659,8 +663,9 @@ public class PartitionStateTests
     }
 
     [Theory]
+    [InlineData(0, true, 0, "Pause")]
+    [InlineData(0, false, 0, "None")]
     [InlineData(5, true, 5, "Pause")]
-    [InlineData(5, false, 5, "None")]
     [InlineData(-1, true, 20, "Pause")]
     [InlineData(-1, false, 20, "None")]
     public void OnPolled_ShouldLeaveRecordToNextChannel_WhenSought(
@@ -699,7 +704,7 @@ public class PartitionStateTests
         string expectedActions)
     {
         _partition.Assign(10);
-        _partition.MoveTo(5);
+        _partition.MoveTo(0);
 
         if (isChannelStarted)
             _partition.OnChannelStarting(_partition.ChannelStartOffset);
@@ -709,14 +714,14 @@ public class PartitionStateTests
             new PollContext(1, true, isStarted, true));
 
         actions.ToString().ShouldBe(expectedActions);
-        _partition.RestartOffset.ShouldBe(new Offset(5));
+        _partition.RestartOffset.ShouldBe(new Offset(0));
         _partition.HeldResult.ShouldBeNull();
     }
 
     // The next start seeks the partition, which makes the client report the end again, unless the client is looking up the offset
     [Theory]
+    [InlineData(0, false, "None", false)]
     [InlineData(5, true, "Pause", false)]
-    [InlineData(5, false, "None", false)]
     [InlineData(-1, true, "None", true)]
     [InlineData(-1, false, "Track", true)]
     public void OnPolled_ShouldHoldEndOnlyDuringLookup_WhenSoughtBeforeLastPoll(

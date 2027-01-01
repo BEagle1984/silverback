@@ -180,11 +180,7 @@ internal sealed class PartitionState
         Release();
     }
 
-    public void EndRevocation()
-    {
-        Position = PartitionPosition.None();
-        RestartOffset = null;
-    }
+    public void EndRevocation() => Position = PartitionPosition.None();
 
     /// <summary>
     ///     Releases the partition, which another consumer might be processing already. The position is kept until the next assignment.
@@ -193,7 +189,6 @@ internal sealed class PartitionState
     {
         Unassign();
         Release();
-        RestartOffset = null;
     }
 
     /// <summary>
@@ -579,6 +574,7 @@ internal sealed class PartitionState
     private void Release()
     {
         Position.ForgetSoughtOffset();
+        RestartOffset = null;
         ForgetEnds();
     }
 

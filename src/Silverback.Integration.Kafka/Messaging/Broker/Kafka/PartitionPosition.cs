@@ -11,7 +11,8 @@ namespace Silverback.Messaging.Broker.Kafka;
 ///     <see cref="IKafkaConsumer.Seek" />, until a channel starts from it.
 /// </summary>
 /// <remarks>
-///     It's never cleared: the next assignment, release, or start from a sought offset replaces it as a whole.
+///     It's never cleared, but replaced as a whole by the next assignment, by the end of a revocation, by the start from a sought offset, or
+///     by a first record that precedes it. A lost partition keeps it.
 /// </remarks>
 internal sealed class PartitionPosition
 {
