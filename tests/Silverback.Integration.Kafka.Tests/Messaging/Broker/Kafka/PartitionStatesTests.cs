@@ -55,7 +55,10 @@ public class PartitionStatesTests
     [InlineData(true, 2, "")]
     [InlineData(false, 0, "0,1")]
     [InlineData(false, 2, "0,1")]
-    public void GetAssigned_ShouldReturnPartitionsReadBySameChannel(bool processPartitionsIndependently, int partition, string expectedPartitions)
+    public void GetAssigned_ShouldReturnPartitionsReadBySameChannel(
+        bool processPartitionsIndependently,
+        int partition,
+        string expectedPartitions)
     {
         PartitionStates partitions = CreateWithAssignedPartitions(processPartitionsIndependently);
 
