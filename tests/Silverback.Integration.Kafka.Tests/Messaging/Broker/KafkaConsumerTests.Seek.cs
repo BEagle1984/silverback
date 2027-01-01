@@ -226,6 +226,27 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldBeEmpty();
     }
 
+    // E.g. paused by a log callback that the client invokes on the same thread
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
+    public async Task Seek_ShouldKeepPartitionPaused_WhenPausedByUserWhileNativeSeekFails()
+    {
+        await using LifecycleHarness harness = new();
+        TopicPartition partition = LifecycleHarness.ToTopicPartition(0);
+        await harness.StartAsync(0);
+        harness.Client.When(client => client.Seek(Arg.Any<TopicPartitionOffset>())).Do(_ =>
+        {
+            harness.Consumer.Pause([partition]);
+
+            throw new KafkaException(ErrorCode.Local_State);
+        });
+
+        Should.Throw<KafkaException>(() => harness.Seek(ToOffset(0, 10)));
+
+        harness.Paused.ShouldBe([partition]);
+        harness.Errors.ShouldBeEmpty();
+    }
+
     [Theory]
     [InlineData(10)]
     [InlineData(End)]
