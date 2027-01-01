@@ -148,8 +148,8 @@ internal sealed class CatchUpTracker
     {
         foreach (PartitionState partition in partitions)
         {
-            if (partition.CatchUp is { MustBeConsumed: true } catchUp && GetProgress(partition) == CatchUpProgress.Completed)
-                catchUp.MarkCaughtUp();
+            if (partition.MustBeConsumedToEnd && GetProgress(partition) == CatchUpProgress.Completed)
+                partition.CatchUp!.MarkCaughtUp();
         }
 
         if (_isCaughtUp || !_isReading || !IsEveryPartitionCaughtUp())

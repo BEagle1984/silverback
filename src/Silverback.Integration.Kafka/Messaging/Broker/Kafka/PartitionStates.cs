@@ -60,7 +60,9 @@ internal sealed class PartitionStates
         if (!_configuration.ProcessPartitionsIndependently)
             return Assigned;
 
-        return GetOrAdd(topicPartition) is { IsAssigned: true } partition ? [partition] : [];
+        PartitionState partition = GetOrAdd(topicPartition);
+
+        return partition.IsAssigned ? [partition] : [];
     }
 
     /// <summary>
