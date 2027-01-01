@@ -48,14 +48,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
     private readonly System.Threading.Lock _assignmentLock = new(); // serializes partition state transitions and updates to the commit counter
 
-    // Not the opposite of the assigned ones: with the eager protocol, a failed rebalance callback empties the assignment, while the messages of
-    // the partitions that weren't revoked can still be committed and rolled back
-    private readonly HashSet<TopicPartition> _revokedPartitions = [];
-
-    // The partitions assigned to the native consumer, remembered from the rebalance callbacks (or from the connection, if static) also
-    // while the consumer isn't started. The native assignment isn't read instead, since it only changes after the callback returns: it
-    // misses the partitions being assigned and still lists the ones being revoked.
-    private readonly HashSet<TopicPartition> _assignedPartitions = [];
+    private readonly PartitionStates _partitions;
 
     // The offsets sought since the current Consume was called, either by the channels started in the meantime or to move the position (see
     // MovePositionCore). They're kept while the consumer is stopping (see PrepareToPoll).
@@ -133,6 +126,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         _callbacksInvoker = Check.NotNull(callbacksInvoker);
         _logger = Check.NotNull(logger);
 
+        _partitions = new PartitionStates(configuration.ProcessPartitionsIndependently);
         _pauses = new PartitionPauses(client);
         _catchUp = new CatchUpTracker(configuration.CatchUpMode, configuration.IsStaticAssignment);
         _committer = new OffsetsCommitter(this, callbacksInvoker, _assignmentLock, logger);
@@ -228,7 +222,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             ThrowIfNotConnected();
 
             // Not assigned yet, or being revoked: there's no channel to be restarted
-            if (!_assignedPartitions.Contains(topicPartition))
+            if (!_partitions.GetOrAdd(topicPartition).IsAssigned)
             {
                 Client.Seek(topicPartitionOffset);
                 return;
@@ -294,16 +288,15 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         {
             foreach (TopicPartitionOffset topicPartitionOffset in topicPartitionOffsets)
             {
-                _assignedPartitions.Add(topicPartitionOffset.TopicPartition);
-                _revokedPartitions.Remove(topicPartitionOffset.TopicPartition);
+                _partitions.GetOrAdd(topicPartitionOffset.TopicPartition).Assign();
                 ForgetHeldResultCore(topicPartitionOffset.TopicPartition);
                 _positions.Assign(topicPartitionOffset);
             }
 
-            TopicPartition[] partitions = [.. topicPartitionOffsets.Select(offset => offset.TopicPartition)];
+            PartitionState[] partitions = [.. topicPartitionOffsets.Select(offset => _partitions.GetOrAdd(offset.TopicPartition))];
 
             // Also without a current start: a channel that restarts can read them before the next start does
-            _catchUp.AddPartitions(partitions);
+            _catchUp.AddPartitions(partitions.Select(partition => partition.TopicPartition));
 
             // Accepted without being read: the next start reads the whole assignment
             if (!TryGetStartToken(out _))
@@ -326,17 +319,13 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
     internal void OnPartitionsRevoked(IReadOnlyList<TopicPartitionOffset> topicPartitionOffsets)
     {
-        HashSet<TopicPartition> revokedPartitions = [.. topicPartitionOffsets.Select(offset => offset.TopicPartition)];
+        IReadOnlyCollection<PartitionState> partitions;
         IReadOnlyCollection<PartitionChannel> channels;
 
         lock (_assignmentLock)
         {
-            // The eager protocol releases every partition, including the ones that a callback added to the assignment, which aren't listed
-            if (!IsCooperative)
-                revokedPartitions.UnionWith(_assignedPartitions);
-
-            _revokedPartitions.UnionWith(revokedPartitions);
-            channels = EndReleasedChannelsCore(revokedPartitions);
+            partitions = GetReleasedPartitionsCore(topicPartitionOffsets);
+            channels = ReleasePartitionsCore(partitions, partition => partition.Revoke());
         }
 
         RevertConnectedStatus();
@@ -348,18 +337,18 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         // committed. Never hold the assignment lock while waiting for the processing.
         Task.WhenAll(channels.Select(channel => channel.Incarnation!.Dead)).SafeWait();
 
-        _committer.CommitAndRelease(revokedPartitions);
+        _committer.CommitAndRelease([.. partitions.Select(partition => partition.TopicPartition)]);
 
         lock (_assignmentLock)
         {
-            foreach (TopicPartition partition in revokedPartitions)
+            foreach (PartitionState partition in partitions)
             {
-                _positions.Remove(partition);
-                _restartOffsets.Remove(partition);
+                _positions.Remove(partition.TopicPartition);
+                _restartOffsets.Remove(partition.TopicPartition);
             }
 
             // The others are left to their restart
-            foreach (PartitionChannel channel in channels.Where(channel => GetAssignedPartitionsCore(channel.TopicPartition).Count == 0))
+            foreach (PartitionChannel channel in channels.Where(channel => _partitions.GetAssigned(channel.TopicPartition).Count == 0))
             {
                 _channelsManager.Unregister(channel);
             }
@@ -376,24 +365,20 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     /// </param>
     internal void OnPartitionsLost(IReadOnlyList<TopicPartitionOffset> topicPartitionOffsets)
     {
-        HashSet<TopicPartition> lostPartitions = [.. topicPartitionOffsets.Select(offset => offset.TopicPartition)];
         IReadOnlyCollection<PartitionChannel> channels;
 
         lock (_assignmentLock)
         {
-            // The eager protocol loses every partition, including the ones that a callback added to the assignment, which aren't listed. The
-            // cooperative one can lose only some, e.g. when their topic is deleted.
-            if (!IsCooperative)
-                lostPartitions.UnionWith(_assignedPartitions);
+            IReadOnlyCollection<PartitionState> partitions = GetReleasedPartitionsCore(topicPartitionOffsets);
 
-            foreach (TopicPartition partition in lostPartitions)
+            foreach (TopicPartition topicPartition in partitions.Select(partition => partition.TopicPartition))
             {
-                _channelsManager.GetChannel(partition)?.LostPartitions.Add(partition);
-                _restartOffsets.Remove(partition);
+                _channelsManager.GetChannel(topicPartition)?.LostPartitions.Add(topicPartition);
+                _restartOffsets.Remove(topicPartition);
             }
 
-            channels = EndReleasedChannelsCore(lostPartitions);
-            _committer.ReleaseCore(lostPartitions);
+            channels = ReleasePartitionsCore(partitions, partition => partition.Unassign());
+            _committer.ReleaseCore(partitions.Select(partition => partition.TopicPartition));
         }
 
         RevertConnectedStatus();
@@ -441,8 +426,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         lock (_assignmentLock)
         {
-            _assignedPartitions.Clear();
-            _assignedPartitions.UnionWith(partitions.Select(offset => offset.TopicPartition));
+            _partitions.All.ForEach(partition => partition.Unassign());
+            partitions.ForEach(offset => _partitions.GetOrAdd(offset.TopicPartition).Assign());
             partitions.ForEach(_positions.AssignStatically);
             _committer.ResetCore();
             _mustReconnect = false;
@@ -475,7 +460,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
             if (!IsCooperative)
             {
-                _assignedPartitions.Clear();
+                _partitions.All.ForEach(partition => partition.Unassign());
                 _committer.ResetCore();
                 return false;
             }
@@ -789,7 +774,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         lock (_assignmentLock)
         {
-            if (_assignedPartitions.Count > 0 && !_mustReconnect)
+            if (_partitions.Assigned.Count > 0 && !_mustReconnect)
                 SetConnectedStatus();
         }
 
@@ -903,6 +888,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         lock (_assignmentLock)
         {
+            _partitions.Clear();
             _positions.Clear();
             _pauses.Clear();
             _heldResults.Clear();
@@ -916,16 +902,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
     private ValueTask OnClientConnectedAsync(BrokerClient client) => StartByConnectionAsync();
 
-    // Must be called while holding the assignment lock. Returns the assigned partitions read by the same channel as the specified one, itself
-    // included.
-    private HashSet<TopicPartition> GetAssignedPartitionsCore(TopicPartition topicPartition)
-    {
-        if (!Configuration.ProcessPartitionsIndependently)
-            return _assignedPartitions;
-
-        return _assignedPartitions.Contains(topicPartition) ? [topicPartition] : [];
-    }
-
     // Must be called while holding the assignment lock
     private PartitionChannel? GetLiveChannelCore(TopicPartition topicPartition) =>
         TryGetStartToken(out _) && _channelsManager.GetChannel(topicPartition) is { IsEnding: false } channel ? channel : null;
@@ -937,7 +913,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         TopicPartition topicPartition = consumeResult.TopicPartition;
 
-        if (!_assignedPartitions.Contains(topicPartition))
+        if (!_partitions.GetOrAdd(topicPartition).IsAssigned)
         {
             // The eager revocation doesn't list the partitions added to the assignment by a callback
             _heldResults.Remove(topicPartition);
@@ -1304,11 +1280,20 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         }
     }
 
+    // Must be called while holding the assignment lock. The eager protocol releases every partition, including the ones that a callback added to
+    // the assignment, which aren't listed. The cooperative one can lose only some, e.g. when their topic is deleted.
+    private HashSet<PartitionState> GetReleasedPartitionsCore(IReadOnlyCollection<TopicPartitionOffset> releasedOffsets) =>
+    [
+        .. releasedOffsets.Select(offset => _partitions.GetOrAdd(offset.TopicPartition)),
+        .. IsCooperative ? [] : _partitions.Assigned
+    ];
+
     // Must be called while holding the assignment lock. Ends the channels of the revoked or lost partitions, and returns them together with
     // the ones that were ending already.
-    private PartitionChannel[] EndReleasedChannelsCore(HashSet<TopicPartition> releasedPartitions)
+    private PartitionChannel[] ReleasePartitionsCore(IReadOnlyCollection<PartitionState> partitions, Action<PartitionState> release)
     {
-        PartitionChannel[] channels = [.. releasedPartitions.Select(_channelsManager.GetChannel).OfType<PartitionChannel>().Distinct()];
+        PartitionChannel[] channels =
+            [.. partitions.Select(partition => _channelsManager.GetChannel(partition.TopicPartition)).OfType<PartitionChannel>().Distinct()];
         PartitionChannel[] liveChannels = [.. channels.Where(channel => !channel.IsEnding)];
 
         channels.ForEach(channel => channel.Incarnation!.NotifyPartitionTakenAway());
@@ -1317,9 +1302,12 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         // a failure of the processing
         liveChannels.ForEach(CancelChannelCore);
 
-        ForgetReleasedPartitionsCore(releasedPartitions);
-        releasedPartitions.ForEach(_positions.ForgetSoughtOffset);
-        releasedPartitions.ForEach(ForgetHeldResultCore);
+        foreach (PartitionState partition in partitions)
+        {
+            release.Invoke(partition);
+            _positions.ForgetSoughtOffset(partition.TopicPartition);
+            ForgetHeldResultCore(partition.TopicPartition);
+        }
 
         // The partitions that aren't released but share the channel, whose records are consumed again
         liveChannels.ForEach(PauseForRestartCore);
@@ -1329,7 +1317,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         if (_mustReconnect || !TryGetStartToken(out _))
             _catchUp.Suspend();
 
-        _catchUp.RetainPartitions(_assignedPartitions);
+        _catchUp.RetainPartitions(_partitions.Assigned.Select(partition => partition.TopicPartition));
         CheckCaughtUpCore([]);
 
         return channels;
@@ -1338,13 +1326,15 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // Must be called while holding the assignment lock
     private void StartReadingAssignmentCore()
     {
-        _catchUp.StartReading(_assignedPartitions);
+        IReadOnlyCollection<PartitionState> assignedPartitions = _partitions.Assigned;
+
+        _catchUp.StartReading(assignedPartitions.Select(partition => partition.TopicPartition));
         CheckCaughtUpCore([]);
 
-        if (_assignedPartitions.Count > 0)
+        if (assignedPartitions.Count > 0)
             SetConnectedStatus();
 
-        foreach (TopicPartition partition in _assignedPartitions)
+        foreach (TopicPartition partition in assignedPartitions.Select(partition => partition.TopicPartition))
         {
             // The end of the partition might have been discarded by the stop: it's reported again only after a seek. The special offsets
             // aren't sought, since they would be looked up again, skipping the records produced in the meantime. The offsets that the
@@ -1356,28 +1346,28 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             }
         }
 
-        StartMissingChannelsCore(_assignedPartitions);
+        StartMissingChannelsCore(assignedPartitions);
     }
 
     // Must be called while holding the assignment lock. The channels that are ending are left to their restart.
-    private void StartMissingChannelsCore(IEnumerable<TopicPartition> topicPartitions)
+    private void StartMissingChannelsCore(IEnumerable<PartitionState> partitions)
     {
         // Checked one by one, since the partitions processed together share the channel started for the first one
-        foreach (TopicPartition topicPartition in topicPartitions.Where(partition => _channelsManager.GetChannel(partition) == null))
+        foreach (PartitionState partition in partitions.Where(partition => _channelsManager.GetChannel(partition.TopicPartition) == null))
         {
-            TryStartChannelCore(topicPartition);
+            TryStartChannelCore(partition.TopicPartition);
         }
     }
 
     // Must be called while holding the assignment lock, when no channel is registered for the partition
     private bool TryStartChannelCore(TopicPartition topicPartition)
     {
-        HashSet<TopicPartition> partitions = GetAssignedPartitionsCore(topicPartition);
+        IReadOnlyCollection<PartitionState> partitions = _partitions.GetAssigned(topicPartition);
 
         if (partitions.Count == 0 || !TryGetStartToken(out CancellationToken processingToken))
             return false;
 
-        foreach (TopicPartition partition in partitions)
+        foreach (TopicPartition partition in partitions.Select(partition => partition.TopicPartition))
         {
             if (_positions.GetSoughtOffset(partition) is { } soughtOffset)
             {
@@ -1412,7 +1402,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         if (soughtOffset.Offset.Value >= 0)
         {
             // Resumed first, since only the seek makes an idle client fetch the records at once
-            ResumePausedPartitionsCore([topicPartition]);
+            ResumePausedPartitionsCore([_partitions.GetOrAdd(topicPartition)]);
             SeekCore(soughtOffset);
             _restartOffsets[topicPartition] = soughtOffset;
         }
@@ -1548,7 +1538,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             .Cast<KafkaOffset>()
             .ToLookup(offset => offset.TopicPartition, offset => offset.Offset.Value);
 
-        foreach (TopicPartition topicPartition in GetAssignedPartitionsCore(channel.TopicPartition))
+        foreach (TopicPartition topicPartition in _partitions.GetAssigned(channel.TopicPartition).Select(partition => partition.TopicPartition))
         {
             channel.GetTracker(topicPartition)?.LeaveOut(waitingOffsets[topicPartition]);
         }
@@ -1566,7 +1556,10 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     private void PauseForRestartCore(PartitionChannel channel)
     {
         TopicPartition[] partitions =
-            [.. GetAssignedPartitionsCore(channel.TopicPartition).Where(partition => !IsPositionUnknownCore(partition))];
+        [
+            .. _partitions.GetAssigned(channel.TopicPartition).Select(partition => partition.TopicPartition)
+                .Where(partition => !IsPositionUnknownCore(partition))
+        ];
 
         if (partitions.Length == 0 || !TryGetStartToken(out _))
             return;
@@ -1643,15 +1636,16 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
             return TryGetStartToken(out processingToken) &&
                    _channelsManager.GetChannel(channel.TopicPartition) == null &&
-                   GetAssignedPartitionsCore(channel.TopicPartition).Count > 0;
+                   _partitions.GetAssigned(channel.TopicPartition).Count > 0;
         }
     }
 
     // Must be called while holding the assignment lock. The partitions paused by the user stay paused, and so do the ones paused at their end
     // while catching up that are caught up, since their records don't have to be consumed.
-    private void ResumePausedPartitionsCore(IEnumerable<TopicPartition> topicPartitions)
+    private void ResumePausedPartitionsCore(IEnumerable<PartitionState> partitions)
     {
-        Dictionary<TopicPartition, PauseReasons> liftedReasons = topicPartitions
+        Dictionary<TopicPartition, PauseReasons> liftedReasons = partitions
+            .Select(partition => partition.TopicPartition)
             .Where(partition => _pauses.GetReasons(partition) != PauseReasons.None)
             .ToDictionary(
                 partition => partition,
@@ -1776,7 +1770,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         // The specified messages might not be the only ones that were resolved (e.g. if their sequence doesn't track them all)
         if (_catchUp.IsTracking)
-            CheckCaughtUpCore(Configuration.ProcessPartitionsIndependently ? partitions : _assignedPartitions);
+            CheckCaughtUpCore(Configuration.ProcessPartitionsIndependently ? partitions : _partitions.Assigned.Select(partition => partition.TopicPartition));
 
         // The offsets of the partitions being revoked are committed before the callback returns
         if (partitions.Any(IsNotRevoked))
@@ -1888,7 +1882,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         _committer.RequestCommitCore();
     }
 
-    private bool IsNotRevoked(TopicPartition topicPartition) => !_revokedPartitions.Contains(topicPartition);
+    private bool IsNotRevoked(TopicPartition topicPartition) => !_partitions.GetOrAdd(topicPartition).IsRevoked;
 
     // Must be called while holding the assignment lock
     private void ForgetHeldResultCore(TopicPartition topicPartition)
@@ -1912,7 +1906,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         if (Client.Status != ClientStatus.Initialized)
             return;
 
-        HashSet<TopicPartition> partitions = GetAssignedPartitionsCore(channel.TopicPartition);
+        TopicPartition[] partitions = [.. _partitions.GetAssigned(channel.TopicPartition).Select(partition => partition.TopicPartition)];
 
         // Nothing is left to be consumed before the end, except for the records that were waiting for other ones. They are left to the next
         // connection, if the partition must be paused at its end, or consumed again without having to be waited for. Not if the partition
@@ -1937,15 +1931,4 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // client looks up in the background, and the lookup might not be completed yet.
     private bool IsPositionUnknownCore(TopicPartition topicPartition) =>
         _positions.GetPosition(topicPartition) is not { IsSpecial: false };
-
-    // Must be called while holding the assignment lock
-    private void ForgetReleasedPartitionsCore(HashSet<TopicPartition> releasedPartitions)
-    {
-        // With the eager protocol the native consumer unassigns every partition, including the ones that a callback added to the
-        // assignment, which aren't listed
-        if (IsCooperative)
-            _assignedPartitions.ExceptWith(releasedPartitions);
-        else
-            _assignedPartitions.Clear();
-    }
 }
