@@ -25,7 +25,7 @@ namespace Silverback.Messaging.Broker.Kafka;
 ///     cooperative sticky assignor). If the consumer must be disconnected once it's caught up, its partitions are tracked until then: they
 ///     must still be paused at their end, and can still be replayed (e.g. by a callback that delays the disconnection). Like the states of the
 ///     partitions, it isn't thread-safe: it must be used while holding the assignment lock of the consumer, except for the
-///     <see cref="Mode" />.
+///     <see cref="Mode" />, <see cref="IsTracking" /> and <see cref="WaitUntilCaughtUpAsync" />, which read a single field that changes.
 /// </remarks>
 internal sealed class CatchUpTracker
 {

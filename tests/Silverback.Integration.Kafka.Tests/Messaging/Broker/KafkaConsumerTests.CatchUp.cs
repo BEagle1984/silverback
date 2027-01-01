@@ -45,6 +45,31 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldBeEmpty();
     }
 
+    // The assignment lock is held while waiting for the client, which can itself be waiting for a callback (e.g. to log) to return
+    [Theory]
+    [InlineData("wait")]
+    [InlineData("read")]
+    public async Task CaughtUpConsumer_ShouldNotWaitForClient_WhenPartitionIsBeingSought(string call)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        await harness.StartAsync(0);
+        await harness.DeliverAsync((0, 0));
+        await harness.DeliverEndOfPartitionAsync(0, 1);
+        await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
+        PartitionChannel channel = harness.GetChannel(0);
+        bool isCompleted = false;
+        harness.Client.When(client => client.Seek(Arg.Any<TopicPartitionOffset>())).Do(_ =>
+            isCompleted = Task.Run(() => call == "wait"
+                    ? harness.Consumer.WaitUntilCaughtUpAsync()
+                    : harness.Consumer.OnRecordReadAsync(channel, channel.TopicPartition, 1).AsTask())
+                .Wait(Timeout));
+
+        harness.Seek(ToOffset(0, 0));
+
+        isCompleted.ShouldBeTrue();
+        harness.Errors.ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task OnRecordReadAsync_ShouldNotCatchUp_WhenStopIsRequestedWhileLastRecordIsRead()
     {
