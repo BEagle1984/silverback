@@ -154,6 +154,20 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
+    public async Task Resume_ShouldResumePartition_WhenItWasPausedViaClient()
+    {
+        await using LifecycleHarness harness = new();
+        TopicPartition partition = LifecycleHarness.ToTopicPartition(0);
+        await harness.StartAsync(0);
+        harness.Consumer.Client.Pause([partition]);
+
+        harness.Consumer.Resume([partition]);
+
+        harness.Resumes.ShouldBe([partition]);
+        harness.Paused.ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task PauseAndResume_ShouldThrow_WhenClientIsDisconnected()
     {
         await using LifecycleHarness harness = new();

@@ -438,12 +438,17 @@ public partial class KafkaConsumerTests
             _isConsumerDisposed |= disposing;
         }
 
-        public async ValueTask RaiseClientInitializedAsync()
+        // A static assignment raises no callback
+        public async ValueTask RaiseClientInitializedAsync(params TopicPartitionOffset[] staticOffsets)
         {
             await WaitForPendingRestartsAsync(Channels);
 
             BrokerClient client = Substitute.For<BrokerClient>("client", TimeProvider.System, Substitute.For<ISilverbackLogger>());
             await Client.Initializing.InvokeAsync(client);
+
+            if (staticOffsets.Length > 0)
+                Consumer.ResetAssignment(staticOffsets);
+
             await Client.Initialized.InvokeAsync(client);
         }
 

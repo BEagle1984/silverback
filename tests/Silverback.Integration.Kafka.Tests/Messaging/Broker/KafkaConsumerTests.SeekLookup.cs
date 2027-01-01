@@ -452,6 +452,49 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldBeEmpty();
     }
 
+    // The callback for an end of partition can seek another partition whose end is still held, which is then dropped
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(2, 1)]
+    public async Task EndOfPartition_ShouldBeReadInOrderOfPoll_WhenSeveralAreHeld(int firstPartition, int secondPartition)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { ProcessPartitionsIndependently = false });
+        Gate processing = HoldFirstDelivery(harness, 0, 0);
+        await harness.StartAsync([ToOffset(0, 0), ToOffset(1, Unset), ToOffset(2, Unset)]);
+        await harness.DeliverAsync((0, 0));
+        await processing.Started.Task.WaitAsync(Timeout);
+        harness.Seek(ToOffset(0, 1));
+
+        await harness.DeliverEndOfPartitionAsync(firstPartition, 5);
+        await harness.DeliverEndOfPartitionAsync(secondPartition, 5);
+        processing.Release.TrySetResult(true);
+        await LifecycleHarness.WaitUntilAsync(() => GetReadEnds(harness).Length == 2);
+
+        GetReadEnds(harness).ShouldBe([$"topic[{firstPartition}]@5", $"topic[{secondPartition}]@5"]);
+        harness.Errors.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task EndOfPartition_ShouldBeReadOnlyOnce_WhenLaterOneIsPolledWhileChannelIsEnding()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { ProcessPartitionsIndependently = false });
+        Gate processing = HoldFirstDelivery(harness, 0, 0);
+        await harness.StartAsync([ToOffset(0, 0), ToOffset(1, Unset)]);
+        await harness.DeliverAsync((0, 0));
+        await processing.Started.Task.WaitAsync(Timeout);
+
+        // The first one is in the channel, the second one is held
+        await harness.DeliverEndOfPartitionAsync(1, 5);
+        harness.Seek(ToOffset(0, 1));
+        await harness.DeliverEndOfPartitionAsync(1, 6);
+        processing.Release.TrySetResult(true);
+        await harness.WaitUntilRestartedAsync();
+        await LifecycleHarness.WaitUntilAsync(() => GetReadEnds(harness).Length > 0);
+
+        GetReadEnds(harness).ShouldBe(["topic[1]@6"]);
+        harness.Errors.ShouldBeEmpty();
+    }
+
     // The first end of partition is being notified, the second one is in the buffer and the third one waits for room when the channel ends
     [Fact]
     public async Task Seek_ShouldHoldEndOfPartitionAgain_WhenChannelEndsBeforeMakingRoomForIt()
@@ -737,9 +780,7 @@ public partial class KafkaConsumerTests
                 await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
                 processing.Release.TrySetResult(true);
 
-                // A static assignment raises no callback
-                harness.Consumer.ResetAssignment([ToOffset(0, Offset.Unset)]);
-                await harness.RaiseClientInitializedAsync();
+                await harness.RaiseClientInitializedAsync(ToOffset(0, Unset));
                 await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
                 break;
         }
@@ -967,7 +1008,7 @@ public partial class KafkaConsumerTests
                 break;
             default:
                 await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
-                await harness.RaiseClientInitializedAsync();
+                await harness.RaiseClientInitializedAsync(ToOffset(0, Unset), ToOffset(1, Unset));
                 await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
                 break;
         }
@@ -1331,6 +1372,13 @@ public partial class KafkaConsumerTests
     }
 
     // Whatever was written to the channel before the record is read by then
+    private static string[] GetReadEnds(LifecycleHarness harness)
+    {
+        const string prefix = "Partition EOF reached: ";
+
+        return [.. harness.Logs.Where(log => log.StartsWith(prefix, StringComparison.Ordinal)).Select(log => log[prefix.Length..].Split(' ')[0])];
+    }
+
     private static async Task ProcessRecordAsync(LifecycleHarness harness, int partition, long offset)
     {
         await harness.DeliverAsync((partition, offset));

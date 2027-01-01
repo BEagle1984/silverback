@@ -1032,8 +1032,7 @@ public partial class KafkaConsumerTests
             ])
         });
 
-        harness.Consumer.ResetAssignment([new TopicPartitionOffset("topic", 0, Offset.Unset)]);
-        await harness.RaiseClientInitializedAsync().AsTask().WaitAsync(Timeout);
+        await harness.RaiseClientInitializedAsync(ToOffset(0, Unset)).AsTask().WaitAsync(Timeout);
 
         harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
 
