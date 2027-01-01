@@ -232,9 +232,9 @@ internal sealed class PartitionState
     }
 
     /// <summary>
-    ///     Prepares the position for a new channel, once the client is sought. A sought offset replaces the position, since the records before the
-    ///     previous one can be committed again. If the client is still looking it up, neither what it returns in the meantime nor a held end
-    ///     changes.
+    ///     Prepares the position for a new channel, once the client is sought. A sought offset replaces the position, since the records
+    ///     before the previous one can be committed again. If the client is still looking it up, neither what it returns in the meantime nor
+    ///     a held end changes.
     /// </summary>
     /// <param name="startOffset">
     ///     The <see cref="ChannelStartOffset" /> that the client was sought to, if any.

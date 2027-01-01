@@ -18,8 +18,8 @@ namespace Silverback.Messaging.Broker.Kafka;
 /// <remarks>
 ///     A partition is caught up for good when its end was reached and every record before it is resolved. If any of them is waiting for other
 ///     ones, it's caught up only as long as it's waiting, and for good once its channel is dead, which is checked by
-///     the <see cref="KafkaConsumer" />. The end is set once per assignment: it's reported again when the records are consumed again (e.g. after a
-///     rollback), possibly at a higher offset. The consumer is caught up as soon as all the partitions assigned to it until then are, which
+///     the <see cref="KafkaConsumer" />. The end is set once per assignment: it's reported again when the records are consumed again (e.g.
+///     after a rollback), possibly at a higher offset. The consumer is caught up as soon as all the partitions assigned to it until then are, which
 ///     happens once per connection. The partitions assigned afterward are ignored. With a dynamic assignment, at least one partition must be
 ///     assigned: a member joining a group may receive an empty assignment first and its partitions in a later rebalance (e.g. with the
 ///     cooperative sticky assignor). If the consumer must be disconnected once it's caught up, its partitions are tracked until then: they
