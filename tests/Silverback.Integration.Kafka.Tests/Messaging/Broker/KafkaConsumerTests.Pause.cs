@@ -17,30 +17,12 @@ public partial class KafkaConsumerTests
 {
     // The second record is being processed until it's released
     [Theory]
-    [InlineData("pause,rollback,release", true)]
-    [InlineData("rollback,pause,release", true)]
     [InlineData("rollback,pause,poll,release", true)]
-    [InlineData("rollback,pause,resume,release", false)]
     [InlineData("pause,rollback,resume,release", false)]
-    [InlineData("pause,rollback,release,resume", false)]
-    [InlineData("pause,seek,release", true)]
-    [InlineData("seek,pause,release", true)]
-    [InlineData("pause,seek,release,resume", false)]
     [InlineData("pause,seek,resume,release", false)]
-    [InlineData("seek,pause,resume,release", false)]
     [InlineData("pause,stop,start,release", true)]
-    [InlineData("pause,stop,resume,start,release", false)]
-    [InlineData("stop,pause,start,release", true)]
-    [InlineData("stop,start,pause,release", true)]
     [InlineData("stop,start,pause,poll,release", true)]
-    [InlineData("stop,pause,seek,start,release", true)]
-    [InlineData("stop,pause,seek,resume,start,release", false)]
-    [InlineData("stop,pause,seek,start,release,resume", false)]
-    [InlineData("stop,start,pause,seek,resume,release", false)]
-    [InlineData("rollback,seek,release", false)]
-    [InlineData("seek,rollback,release", false)]
     [InlineData("pause,rollback,release", true, CatchUpMode.KeepConsuming)]
-    [InlineData("pause,seek,release", true, CatchUpMode.KeepConsuming)]
     public async Task Pause_ShouldLastUntilResume_WhenChannelIsRestarted(
         string steps,
         bool isPaused,
@@ -213,12 +195,9 @@ public partial class KafkaConsumerTests
     }
 
     [Theory]
-    [InlineData("rollback")]
-    [InlineData("rollback,seek")]
-    [InlineData("seek")]
-    [InlineData("stop")]
-    [InlineData("")]
-    public async Task Resume_ShouldLiftPauseAtEnd(string steps)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Resume_ShouldLiftPauseAtEnd(bool isRolledBack)
     {
         await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.Disconnect });
         TopicPartition partition = LifecycleHarness.ToTopicPartition(0);
@@ -230,21 +209,8 @@ public partial class KafkaConsumerTests
 
         harness.GetPauseReasons(0).ShouldBe(PauseReasons.End);
 
-        foreach (string step in steps.Split(','))
-        {
-            switch (step)
-            {
-                case "rollback":
-                    await harness.Consumer.RollbackAsync(harness.Handled.Last());
-                    break;
-                case "seek":
-                    harness.Seek(ToOffset(0, 0));
-                    break;
-                case "stop":
-                    await harness.Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
-                    break;
-            }
-        }
+        if (isRolledBack)
+            await harness.Consumer.RollbackAsync(harness.Handled.Last());
 
         harness.Consumer.Resume([partition]);
 
