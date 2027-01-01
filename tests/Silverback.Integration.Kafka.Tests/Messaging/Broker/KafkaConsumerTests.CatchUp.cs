@@ -323,7 +323,9 @@ public partial class KafkaConsumerTests
         harness.Pauses.Last().ShouldBe(PipelineHarness.Partition0);
         harness.CountPauses(PipelineHarness.Partition0).ShouldBe(2);
         harness.Subscribed.ShouldBe(interruption == "rollback" ? [(0, 0L), (0, 1L), (0, 1L)] : [(0, 0L), (0, 1L)]);
-        harness.StoredOffset(0).ShouldBe(2);
+
+        // The consumer catches up as soon as the record is processed, even if its offset is still being stored
+        await PollHarness.WaitUntilAsync(() => harness.StoredOffset(0) == 2);
         harness.Errors.ShouldBeEmpty();
     }
 
