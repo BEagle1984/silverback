@@ -60,7 +60,8 @@ internal sealed class DeliveryLedger
 
     /// <summary>
     ///     Lets the transaction decide the outcome of a delivery. If the delivery belongs to another transaction already (e.g. the one of a
-    ///     chunked message that is added to a batch), all the deliveries of that transaction are moved.
+    ///     chunked message that is added to a batch), all the deliveries of that transaction are moved. The transaction isn't waiting for
+    ///     other messages anymore, unless <see cref="ExpectInput" /> is called again, since the message could be the last one.
     /// </summary>
     /// <param name="identifier">
     ///     The identifier of the message.
@@ -77,6 +78,8 @@ internal sealed class DeliveryLedger
 
         lock (_gate)
         {
+            transaction.IsWaitingForInput = false;
+
             if (!_unresolved.TryGetValue(identifier, out Delivery? delivery))
                 return false;
 
@@ -87,6 +90,68 @@ internal sealed class DeliveryLedger
         NotifyResolved(resolvedMessages);
 
         return resolvedMessages.Count > 0;
+    }
+
+    /// <summary>
+    ///     Reports that a transaction needs other messages to be completed (e.g. the missing chunks of a message). It's ignored if its input
+    ///     was closed.
+    /// </summary>
+    /// <param name="transaction">
+    ///     The transaction.
+    /// </param>
+    public void ExpectInput(DeliveryTransaction transaction)
+    {
+        lock (_gate)
+        {
+            transaction.IsWaitingForInput = !transaction.IsInputClosed;
+        }
+    }
+
+    /// <summary>
+    ///     Reports that a transaction isn't waiting for other messages, for good.
+    /// </summary>
+    /// <param name="transaction">
+    ///     The transaction.
+    /// </param>
+    public void CloseInput(DeliveryTransaction transaction)
+    {
+        lock (_gate)
+        {
+            transaction.IsWaitingForInput = false;
+            transaction.IsInputClosed = true;
+        }
+    }
+
+    /// <summary>
+    ///     Checks whether the specified messages are all waiting for other ones to be received (e.g. the chunks of an incomplete message).
+    /// </summary>
+    /// <param name="identifiers">
+    ///     The identifiers of the messages.
+    /// </param>
+    /// <returns>
+    ///     <c>true</c> if the messages are all waiting, <c>false</c> if any of them is being processed, was rolled back or is resolved.
+    /// </returns>
+    public bool AreWaitingForInput(IEnumerable<IBrokerMessageIdentifier> identifiers)
+    {
+        lock (_gate)
+        {
+            return identifiers.All(identifier =>
+                _unresolved.TryGetValue(identifier, out Delivery? delivery) && IsWaitingForInputCore(delivery));
+        }
+    }
+
+    /// <summary>
+    ///     Gets the messages that are waiting for other ones to be received (see <see cref="AreWaitingForInput" />), in no particular order.
+    /// </summary>
+    /// <returns>
+    ///     The identifiers of the messages.
+    /// </returns>
+    public IReadOnlyCollection<IBrokerMessageIdentifier> GetWaitingForInput()
+    {
+        lock (_gate)
+        {
+            return [.. _unresolved.Where(entry => IsWaitingForInputCore(entry.Value)).Select(entry => entry.Key)];
+        }
     }
 
     /// <summary>
@@ -221,6 +286,22 @@ internal sealed class DeliveryLedger
             return identifiers;
         }
     }
+
+    /// <summary>
+    ///     Gets all the messages that aren't resolved yet, in no particular order.
+    /// </summary>
+    /// <returns>
+    ///     The identifiers of the messages.
+    /// </returns>
+    public IReadOnlyCollection<IBrokerMessageIdentifier> GetUnresolved()
+    {
+        lock (_gate)
+        {
+            return [.. _unresolved.Keys];
+        }
+    }
+
+    private static bool IsWaitingForInputCore(Delivery delivery) => delivery.Transaction is { IsWaitingForInput: true, Outcome: null };
 
     private static void JoinCore(Delivery delivery, DeliveryTransaction transaction)
     {

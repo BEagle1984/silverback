@@ -156,6 +156,16 @@ public class DeliveryLedgerTests
     }
 
     [Fact]
+    public void GetUnresolved_ShouldReturnAllUnresolvedMessages()
+    {
+        Add("1", "2", "3");
+        _ledger.Join(Id("1"), new DeliveryTransaction());
+        _ledger.Skip([Id("2")]);
+
+        _ledger.GetUnresolved().ShouldBe([Id("1"), Id("3")], true);
+    }
+
+    [Fact]
     public void TryDrop_ShouldResolveOnlyDeliveryWithoutTransaction()
     {
         Add("1", "2", "3");
@@ -451,6 +461,97 @@ public class DeliveryLedgerTests
             deliveries.Where(delivery => delivery.IsResolved).Select(delivery => delivery.Message.Identifier.ToLogString());
     }
 
+    [Fact]
+    public void AreWaitingForInput_ShouldReturnTrue_WhenTransactionsExpectInput()
+    {
+        Add("1", "2", "3");
+        JoinExpectingInput("1", new DeliveryTransaction());
+        JoinExpectingInput("2", new DeliveryTransaction());
+
+        _ledger.AreWaitingForInput([Id("1"), Id("2")]).ShouldBeTrue();
+        _ledger.AreWaitingForInput([Id("1"), Id("3")]).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void AreWaitingForInput_ShouldReturnFalse_WhenTransactionDoesNotExpectInput()
+    {
+        Add("1");
+        _ledger.Join(Id("1"), new DeliveryTransaction());
+
+        _ledger.AreWaitingForInput([Id("1")]).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void AreWaitingForInput_ShouldReturnFalse_WhenDeliveryIsUnknownOrResolved()
+    {
+        DeliveryTransaction transaction = new();
+        Add("1");
+        JoinExpectingInput("1", transaction);
+        _ledger.Skip([Id("1")]);
+
+        _ledger.AreWaitingForInput([Id("1")]).ShouldBeFalse();
+        _ledger.AreWaitingForInput([Id("2")]).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void GetWaitingForInput_ShouldReturnOnlyWaitingDeliveries()
+    {
+        DeliveryTransaction failedTransaction = new();
+        Add("1", "2", "3", "4", "5");
+        JoinExpectingInput("1", new DeliveryTransaction());
+        JoinExpectingInput("2", new DeliveryTransaction());
+        _ledger.Join(Id("3"), new DeliveryTransaction());
+        JoinExpectingInput("4", failedTransaction);
+        _ledger.Report(failedTransaction, Id("4"), DeliveryOutcome.RolledBack);
+
+        _ledger.GetWaitingForInput().ShouldBe([Id("1"), Id("2")], ignoreOrder: true);
+    }
+
+    [Fact]
+    public void CloseInput_ShouldStopWaitingForGood()
+    {
+        DeliveryTransaction transaction = new();
+        Add("1", "2");
+        JoinExpectingInput("1", transaction);
+
+        _ledger.CloseInput(transaction);
+        JoinExpectingInput("2", transaction);
+
+        _ledger.AreWaitingForInput([Id("1")]).ShouldBeFalse();
+        _ledger.AreWaitingForInput([Id("2")]).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void Join_ShouldStopWaiting_UntilInputIsExpectedAgain()
+    {
+        DeliveryTransaction transaction = new();
+        Add("chunk1", "chunk2", "next");
+        JoinExpectingInput("chunk1", transaction);
+
+        _ledger.Join(Id("chunk2"), transaction);
+
+        _ledger.AreWaitingForInput([Id("chunk1")]).ShouldBeFalse();
+
+        JoinExpectingInput("next", transaction);
+
+        _ledger.AreWaitingForInput([Id("chunk1"), Id("chunk2"), Id("next")]).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void Join_ShouldFollowInputOfNewTransaction_WhenMovedFromAnotherOne()
+    {
+        DeliveryTransaction messageTransaction = new();
+        DeliveryTransaction batchTransaction = new();
+        Add("chunk1", "chunk2");
+        JoinExpectingInput("chunk1", messageTransaction);
+        JoinExpectingInput("chunk2", messageTransaction);
+
+        _ledger.Join(Id("chunk1"), batchTransaction);
+
+        _ledger.AreWaitingForInput([Id("chunk1")]).ShouldBeFalse();
+        _ledger.AreWaitingForInput([Id("chunk2")]).ShouldBeFalse();
+    }
+
     [Theory]
     [InlineData(DeliveryOutcome.RolledBack)]
     [InlineData(DeliveryOutcome.Released)]
@@ -499,7 +600,28 @@ public class DeliveryLedgerTests
         _ledger.GetUnresolved(transaction, null).ShouldBe([Id("2"), Id("1")]);
     }
 
+    [Theory]
+    [InlineData(DeliveryOutcome.RolledBack)]
+    [InlineData(DeliveryOutcome.Stopped)]
+    [InlineData(DeliveryOutcome.Released)]
+    internal void AreWaitingForInput_ShouldReturnFalse_WhenTransactionHasOutcome(DeliveryOutcome outcome)
+    {
+        DeliveryTransaction transaction = new();
+        Add("1");
+        JoinExpectingInput("1", transaction);
+
+        _ledger.Report(transaction, Id("1"), outcome);
+
+        _ledger.AreWaitingForInput([Id("1")]).ShouldBeFalse();
+    }
+
     private static TestOffset Id(string value) => new("topic", value);
+
+    private void JoinExpectingInput(string value, DeliveryTransaction transaction)
+    {
+        _ledger.Join(Id(value), transaction);
+        _ledger.ExpectInput(transaction);
+    }
 
     private void Add(params string[] values)
     {

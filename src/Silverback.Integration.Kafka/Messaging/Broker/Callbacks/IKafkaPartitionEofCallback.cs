@@ -36,6 +36,14 @@ public interface IKafkaPartitionEofCallback : IBrokerClientCallback
     ///         It can be called again for the same end, for example after the partition is sought, or paused and resumed. If the partitions
     ///         are processed together, a retry or a seek of one of them can cause it for the others too.
     ///     </para>
+    ///     <para>
+    ///         In <see cref="CatchUpMode.Disconnect" /> mode it might not be called for every partition, since the consumer can be
+    ///         disconnected before (see <see cref="IKafkaConsumerCaughtUpCallback" />).
+    ///     </para>
+    ///     <para>
+    ///         The callback must not block until the consumer is caught up (see <see cref="IKafkaConsumer.WaitUntilCaughtUpAsync" />),
+    ///         because the consumer waits for the callback to return.
+    ///     </para>
     /// </remarks>
     void OnEndOfTopicPartitionReached(TopicPartition topicPartition, IKafkaConsumer consumer);
 }

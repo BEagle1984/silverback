@@ -266,7 +266,7 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldBeEmpty();
     }
 
-    // The mocked client reports the end of the partition at the offset of the last record
+    // The end of the partition can be returned at the offset of the record that the channel was started from
     [Theory]
     [InlineData(21, false)]
     [InlineData(21, true)]
@@ -535,6 +535,78 @@ public partial class KafkaConsumerTests
         await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Any(offset => offset.Offset == 7));
 
         harness.Handled.Select(offset => offset.AsTopicPartitionOffset()).ShouldBe([ToOffset(0, 0), ToOffset(0, 7)]);
+        harness.Errors.ShouldBeEmpty();
+    }
+
+    // The end returned by the running poll precedes the seek if any of the last records was polled already: they are returned again, followed
+    // by another end. Otherwise there might be nothing left to be read.
+    [Theory]
+    [InlineData(-2002, 2, false)]
+    [InlineData(-2001, 2, false)]
+    [InlineData(-2002, 1, false)]
+    [InlineData(-2001, 1, true)]
+    [InlineData(-2002, 0, true)]
+    [InlineData(-2000, 2, true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
+    public async Task Seek_ShouldDropEndOfPartitionReturnedByRunningPoll_WhenAnyOfLastRecordsWasPolled(
+        long offset,
+        int polledCount,
+        bool expectedCaughtUp)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        await harness.StartAsync(0);
+        await harness.DeliverAsync([.. Enumerable.Range(0, polledCount).Select(polledOffset => (0, (long)polledOffset))]);
+        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == polledCount);
+
+        await PollWhileSeekingAsync(harness, offset, CreatePolledResult(0, 2, true), false);
+
+        harness.IsPartitionCaughtUp(0).ShouldBe(expectedCaughtUp);
+
+        if (!expectedCaughtUp)
+        {
+            await harness.DeliverAsync((0, 0), (0, 1));
+            await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == polledCount + 2);
+
+            harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+
+            await harness.DeliverEndOfPartitionAsync(0, 2);
+        }
+
+        await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
+
+        // Seeking again would skip the records produced in the meantime
+        GetNativeCalls(harness).ShouldBe(["Seek"]);
+        harness.Errors.ShouldBeEmpty();
+    }
+
+    // Neither the record dropped because of a previous seek, nor the one whose offset precedes the assigned one, are ignored
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
+    public async Task Seek_ShouldDropEndOfPartitionReturnedByRunningPoll_WhenLastRecordWasPolledAtAnotherPosition(bool isDropped)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        await harness.StartAsync([ToOffset(0, isDropped ? 0 : 10)]);
+
+        if (isDropped)
+        {
+            await PollWhileSeekingAsync(harness, 0, CreatePolledResult(0, 1), false);
+            harness.Handled.ShouldBeEmpty();
+        }
+        else
+        {
+            await harness.DeliverAsync((0, 1));
+            await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
+        }
+
+        await PollWhileSeekingAsync(harness, -2001, CreatePolledResult(0, 2, true), false);
+
+        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+
+        await harness.DeliverAsync((0, 1));
+        await harness.DeliverEndOfPartitionAsync(0, 2);
+        await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
         harness.Errors.ShouldBeEmpty();
     }
 

@@ -32,6 +32,36 @@ public class BatchSequenceTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
+    // A batch that isn't full is completed at the end of the partition, instead of waiting for other messages
+    [Fact]
+    public async Task AddAsync_ShouldNotWaitForInput()
+    {
+        TestConsumerEndpointConfiguration endpointConfiguration = new("test") { Batch = new BatchSettings { Size = 10 } };
+        InboundEnvelope envelope = new(
+            "message",
+            Stream.Null,
+            null,
+            new TestConsumerEndpoint("test", endpointConfiguration),
+            Substitute.For<IConsumer>(),
+            new TestOffset());
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(envelope);
+        context.Incarnation.Ledger.Add(new BrokerMessage(envelope.BrokerMessageIdentifier));
+        using BatchSequence batch = new("batch-1", context);
+        IMessageStreamEnumerable<IInboundEnvelope> stream = batch.CreateStream<IInboundEnvelope>();
+        await using IAsyncEnumerator<IInboundEnvelope> enumerator = stream.GetAsyncEnumerator();
+
+        Task<AddToSequenceResult> addTask = batch.AddAsync(envelope, true);
+        (await enumerator.MoveNextAsync().AsTask().WaitAsync(Timeout)).ShouldBeTrue();
+        Task<bool> nextTask = enumerator.MoveNextAsync().AsTask();
+        await addTask.WaitAsync(Timeout);
+
+        context.DeliveryTransaction.Deliveries.Count.ShouldBe(1);
+        context.DeliveryTransaction.IsWaitingForInput.ShouldBeFalse();
+
+        await batch.AbortAsync(SequenceAbortReason.EnumerationAborted).WaitAsync(Timeout);
+        await Should.NotThrowAsync(async () => await Task.WhenAny(nextTask).WaitAsync(Timeout));
+    }
+
     [Theory]
     [InlineData(SequenceAbortReason.EnumerationAborted, true)]
     [InlineData(SequenceAbortReason.ConsumerAborted, false)]

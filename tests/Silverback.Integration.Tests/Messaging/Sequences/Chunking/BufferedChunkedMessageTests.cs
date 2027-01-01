@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,6 +16,7 @@ using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Consuming.Transaction;
 using Silverback.Messaging.Messages;
+using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Chunking;
 using Silverback.Tests.Integration.TestTypes;
 using Silverback.Tests.Logging;
@@ -70,6 +72,30 @@ public class BufferedChunkedMessageTests
         // The subscribers still see the headers of the first chunk
         _context.Envelope.Headers.GetValue<int>(DefaultMessageHeaders.ChunkIndex).ShouldBe(0);
         _context.Envelope.Headers.GetValue<int>(DefaultMessageHeaders.ChunksCount).ShouldBe(3);
+    }
+
+    [Fact]
+    public void Add_ShouldStopWaitingForInput()
+    {
+        BufferedChunkedMessage message = CreateMessage();
+        TestOffset[] offsets = [new("test", "10"), new("test", "11"), new("test", "12")];
+        offsets.ForEach(offset => _context.Incarnation.Ledger.Add(new BrokerMessage(offset)));
+
+        message.Add(new BufferedChunk(message, 0, [1]), offsets[0]);
+        message.Add(new BufferedChunk(message, 1, [2]), offsets[1]);
+        message.ShareOutcomeWith(offsets[2]); // Repeated chunk
+        _context.ExpectInput();
+
+        _context.Incarnation.Ledger.AreWaitingForInput(offsets).ShouldBeTrue();
+
+        message.Add(new BufferedChunk(message, 2, [3]), new TestOffset("test", "13"));
+
+        _context.Incarnation.Ledger.AreWaitingForInput([offsets[0]]).ShouldBeFalse();
+
+        // The assembled message can start a sequence, which shares its transaction
+        _context.ExpectInput();
+
+        _context.Incarnation.Ledger.AreWaitingForInput(offsets).ShouldBeTrue();
     }
 
     [Fact]
@@ -136,6 +162,36 @@ public class BufferedChunkedMessageTests
         message.Assemble();
         (await _context.Envelope.RawMessage.ReadAllAsync()).ShouldBe([1, 2]);
         _consumer.GroupedChunks.Single().Count.ShouldBe(3);
+    }
+
+    // The missing chunks can't be received in the meantime
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "The function must return the current value")]
+    public void ReduceRemainingTime_ShouldStartOverOnceElapsed_WhenInputIsPaused()
+    {
+        bool isInputPaused = true;
+        ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute(
+            consumer: _consumer,
+            identifier: new TestOffset("test", "10"),
+            sequenceStore: new SequenceStore(new SilverbackLoggerSubstitute<SequenceStore>())
+            {
+                Incarnation = new ChannelIncarnation(
+                    _consumer,
+                    CancellationToken.None,
+                    isInputPaused: identifier => isInputPaused && identifier.Equals(new TestOffset("test", "10")))
+            });
+        BufferedChunkedMessage message = new(new ChunkedMessageKey("test", "key"), 3, context, Substitute.For<ISilverbackLogger>());
+        TimeSpan timeout = message.RemainingTime;
+
+        message.ReduceRemainingTime(timeout / 2);
+        message.RemainingTime.ShouldBe(timeout / 2);
+
+        message.ReduceRemainingTime(timeout / 2);
+        message.RemainingTime.ShouldBe(timeout);
+
+        isInputPaused = false;
+        message.ReduceRemainingTime(timeout);
+        message.RemainingTime.ShouldBe(TimeSpan.Zero);
     }
 
     [Fact]

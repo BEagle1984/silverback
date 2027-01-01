@@ -126,11 +126,12 @@ public interface IKafkaConsumer : IConsumer
 
     /// <summary>
     ///     Waits until the consumer is caught up, meaning that every partition assigned to it reached its end and all its messages are
-    ///     processed (see <see cref="KafkaConsumerConfiguration.CatchUpMode" />).
+    ///     processed (see <see cref="CatchUpMode" />).
     /// </summary>
     /// <remarks>
     ///     The task completes before the <see cref="Callbacks.IKafkaConsumerCaughtUpCallback" /> is invoked. Once the consumer is caught
-    ///     up, the returned task completes right away until a reconnect starts a new catch-up.
+    ///     up, the returned task completes right away until a reconnect starts a new catch-up. A subscriber must not await it for its
+    ///     own consumer, which is still processing the message.
     /// </remarks>
     /// <param name="cancellationToken">
     ///     A <see cref="CancellationToken" /> used to cancel the wait.

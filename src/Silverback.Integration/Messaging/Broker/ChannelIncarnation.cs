@@ -28,6 +28,8 @@ internal sealed class ChannelIncarnation
 
     private readonly CancellationToken _processingToken;
 
+    private readonly Func<IBrokerMessageIdentifier, bool>? _isInputPaused;
+
     private readonly TaskCompletionSource _deadTaskCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     [SuppressMessage("Blocker Bug", "S2930:\"IDisposables\" should be disposed", Justification = "Can be canceled after the processing completed and holds no resources")]
@@ -55,15 +57,20 @@ internal sealed class ChannelIncarnation
     /// <param name="onResolved">
     ///     The function to be called with the messages that the ledger doesn't track anymore (see <see cref="DeliveryLedger" />).
     /// </param>
+    /// <param name="isInputPaused">
+    ///     The function checking whether the source of a message is paused (see <see cref="IsInputPaused" />), or <c>null</c> if it never is.
+    /// </param>
     public ChannelIncarnation(
         IConsumer consumer,
         CancellationToken processingToken,
         CancellationTokenSource? subscribersTokenSource = null,
-        Func<IReadOnlyCollection<BrokerMessage>, bool>? onResolved = null)
+        Func<IReadOnlyCollection<BrokerMessage>, bool>? onResolved = null,
+        Func<IBrokerMessageIdentifier, bool>? isInputPaused = null)
     {
         _consumer = Check.NotNull(consumer);
         _requestHandler = consumer as IConsumerRequestHandler;
         _processingToken = processingToken;
+        _isInputPaused = isInputPaused;
         SubscribersTokenSource = subscribersTokenSource;
         Ledger = new DeliveryLedger(onResolved);
     }
@@ -219,6 +226,19 @@ internal sealed class ChannelIncarnation
     ///     subscribers are canceled.
     /// </summary>
     public void NotifyRepositioned() => IsRepositioned = true;
+
+    /// <summary>
+    ///     Checks whether no other message can be received from the source of the specified one, until it's resumed or the client connects
+    ///     again. The timeout of a buffered chunked message that is still incomplete must not elapse in the meantime.
+    /// </summary>
+    /// <param name="brokerMessageIdentifier">
+    ///     The identifier of the message.
+    /// </param>
+    /// <returns>
+    ///     <c>true</c> if the source is paused, otherwise <c>false</c>.
+    /// </returns>
+    public bool IsInputPaused(IBrokerMessageIdentifier brokerMessageIdentifier) =>
+        _isInputPaused?.Invoke(brokerMessageIdentifier) == true;
 
     /// <summary>
     ///     Notifies the incarnation that a partition is revoked or lost: the messages that aren't processed yet are consumed again, possibly by

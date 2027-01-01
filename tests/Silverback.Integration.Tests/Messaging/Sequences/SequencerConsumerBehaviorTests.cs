@@ -329,6 +329,7 @@ public class SequencerConsumerBehaviorTests
         await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None).AsTask().WaitAsync(Timeout);
 
         sequenceContext.DeliveryTransaction.Deliveries.Select(delivery => delivery.Message.Identifier).ShouldBe([identifier]);
+        sequenceContext.DeliveryTransaction.IsWaitingForInput.ShouldBeTrue();
         await consumer.DidNotReceive().CommitSkippedAsync(Arg.Any<IReadOnlyCollection<IBrokerMessageIdentifier>>());
     }
 
@@ -452,6 +453,31 @@ public class SequencerConsumerBehaviorTests
 
         sequenceContext.DeliveryTransaction.Deliveries.ShouldHaveSingleItem()
             .Message.Identifier.ShouldBe(context.Envelope.BrokerMessageIdentifier);
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)] // The last message was added, but the subscriber is still processing it
+    [InlineData(false, false, false)]
+    public async Task HandleAsync_ShouldWaitForInput_WhenSequenceAcceptsMoreMessages(bool isPending, bool isCompleting, bool isWaiting)
+    {
+        using ConsumerPipelineContext context = ConsumerPipelineContextHelper.CreateSubstitute();
+        using ConsumerPipelineContext sequenceContext = ConsumerPipelineContextHelper.CreateSubstitute(
+            sequenceStore: new SequenceStore(Substitute.For<ISilverbackLogger>()) { Incarnation = context.Incarnation });
+        IBrokerMessageIdentifier identifier = context.Envelope.BrokerMessageIdentifier;
+        context.Incarnation.Ledger.Add(new BrokerMessage(identifier));
+        ISequence sequence = CreateSequence("custom", AddToSequenceResult.Success(1));
+        sequence.Context.Returns(sequenceContext);
+        sequence.IsPending.Returns(isPending);
+        sequence.IsCompleting.Returns(isCompleting);
+        sequenceContext.ExpectInput(); // For the previous messages
+        SequencerConsumerBehavior behavior = new(
+            [CreateSequenceReader(context, sequence)],
+            Substitute.For<ISilverbackLogger<SequencerConsumerBehavior>>());
+
+        await behavior.HandleAsync(context, (_, _) => ValueTask.CompletedTask, CancellationToken.None).AsTask().WaitAsync(Timeout);
+
+        context.Incarnation.Ledger.AreWaitingForInput([identifier]).ShouldBe(isWaiting);
     }
 
     [Fact]

@@ -153,7 +153,8 @@ public sealed partial record KafkaConsumerConfiguration : KafkaClientConfigurati
 
     /// <summary>
     ///     Gets a value specifying whether the consumer has to catch up with its assigned partitions, notifying once each of them reached
-    ///     its end and all its messages are processed, and what to do afterward. The default is <see cref="Kafka.CatchUpMode.None" />.
+    ///     its end and all its messages are processed (see <see cref="Kafka.CatchUpMode" />), and what to do afterward. The default is
+    ///     <see cref="Kafka.CatchUpMode.None" />.
     /// </summary>
     /// <remarks>
     ///     The catch-up relies on the end of partition events, which are enabled regardless of <c>EnablePartitionEof</c>. With a

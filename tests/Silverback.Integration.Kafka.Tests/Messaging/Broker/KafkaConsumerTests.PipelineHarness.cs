@@ -5,6 +5,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Text;
@@ -27,7 +28,6 @@ using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Consuming.KafkaOffsetStore;
 using Silverback.Messaging.Messages;
-using Silverback.Messaging.Sequences;
 using Silverback.Messaging.Sequences.Batch;
 using Silverback.Messaging.Serialization;
 using Silverback.Tests.Integration.Kafka.TestTypes;
@@ -69,8 +69,6 @@ public partial class KafkaConsumerTests
         private readonly ConcurrentDictionary<(int Partition, long Offset), TaskCompletionSource<bool>> _blocked = new();
 
         private readonly ConcurrentDictionary<(int Partition, long Offset), DeliveryOutcome> _uncommitted = new();
-
-        private readonly ConcurrentDictionary<(int Partition, long Offset), Action<KafkaOffset>> _endChecks = new();
 
         private readonly ConcurrentDictionary<(int Partition, long Offset), byte> _heldUntilStreamsAborted = new();
 
@@ -143,7 +141,7 @@ public partial class KafkaConsumerTests
             switch (subscriber)
             {
                 case PipelineHarnessSubscriber.Single:
-                    silverbackBuilder.AddDelegateSubscriber<IInboundEnvelope<string>>(HandleMessage);
+                    silverbackBuilder.AddDelegateSubscriber<IInboundEnvelope<string>>(HandleMessageAsync);
                     break;
                 case PipelineHarnessSubscriber.FailingBatch:
                     silverbackBuilder
@@ -234,6 +232,12 @@ public partial class KafkaConsumerTests
 
         public TaskCompletionSource<bool> BatchAddCompleted { get; } = NewSignal();
 
+        // Awaited by the subscriber of the single messages
+        public Func<Task>? OnSubscribed { get; set; }
+
+        // Invoked with the message by the thread logging it
+        public Action<string>? OnLog { get; set; }
+
         public int SortIndex => 0;
 
         public ILogger InnerLogger => this;
@@ -249,6 +253,16 @@ public partial class KafkaConsumerTests
                 Headers = []
             }
         };
+
+        public static ConsumeResult<byte[]?, byte[]?> Chunk(int partition, long offset, int index, int count)
+        {
+            ConsumeResult<byte[]?, byte[]?> record = Record(partition, offset, "chunked");
+            record.Message.Value = Encoding.UTF8.GetBytes((index == 0 ? "\"" : "") + "chunk" + (index == count - 1 ? "\"" : ""));
+            record.Message.Headers.Add("x-chunk-index", Encoding.UTF8.GetBytes(index.ToString(CultureInfo.InvariantCulture)));
+            record.Message.Headers.Add("x-chunk-count", Encoding.UTF8.GetBytes(count.ToString(CultureInfo.InvariantCulture)));
+
+            return record;
+        }
 
         public Task WaitUntilCaughtUpAsync() => Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
 
@@ -326,10 +340,6 @@ public partial class KafkaConsumerTests
         // The record leaves the pipeline once the streams of its batch are aborted (see FailingBatch)
         public void HoldUntilStreamsAborted(int partition, long offset) => _heldUntilStreamsAborted[(partition, offset)] = 0;
 
-        // Invoked once, on the reader thread, while the consumer determines the last committable offset of the partition after
-        // reading the specified record: between the check of the end of the partition and the update of the catch-up state
-        public void BeforeCatchUpUpdate(int partition, long offset, Action<KafkaOffset> action) => _endChecks[(partition, offset)] = action;
-
         // The reader starts reading the next record only once the catch-up checks of the end of the partition (and of the last record
         // before it) are completed
         public Task WaitUntilEndOfPartitionIsReadAsync(int partition, long offset) =>
@@ -349,9 +359,6 @@ public partial class KafkaConsumerTests
             KafkaOffset offset = (KafkaOffset)context.Envelope.BrokerMessageIdentifier;
             (int Partition, long Offset) key = (offset.TopicPartition.Partition.Value, offset.Offset.Value);
             Headers.Enqueue([.. context.Envelope.Headers]);
-
-            if (_endChecks.TryRemove(key, out Action<KafkaOffset>? endCheck))
-                await context.SequenceStore.AddAsync(CreateEndCheckObserver(context, () => endCheck(offset)));
 
             if (_blocked.TryRemove(key, out TaskCompletionSource<bool>? gate))
                 await gate.Task.WaitAsync(Timeout, cancellationToken);
@@ -408,33 +415,16 @@ public partial class KafkaConsumerTests
                 Errors.Enqueue($"{text} {exception}");
 
             Logs.Enqueue((logLevel, eventId.Id, text));
+            OnLog?.Invoke(text);
         }
 
-        // The observer is a pending sequence without identifiers: it doesn't affect the catch-up, but it's enumerated while the last
-        // committable offset is determined
-        private static ISequence CreateEndCheckObserver(ConsumerPipelineContext context, Action action)
-        {
-            int invoked = 0;
-            ISequence observer = Substitute.For<ISequence>();
-            observer.SequenceId.Returns("end-check-observer");
-            observer.IsPending.Returns(true);
-            observer.Context.Returns(context);
-            observer.GetCommitIdentifiers().Returns([]);
-            observer.GetRollbackIdentifiers().Returns(_ =>
-            {
-                if (Interlocked.Exchange(ref invoked, 1) == 0)
-                    action();
-
-                return [];
-            });
-
-            return observer;
-        }
-
-        private void HandleMessage(IInboundEnvelope<string> envelope)
+        private async Task HandleMessageAsync(IInboundEnvelope<string> envelope)
         {
             KafkaOffset offset = (KafkaOffset)envelope.BrokerMessageIdentifier;
             Subscribed.Enqueue((offset.TopicPartition.Partition.Value, offset.Offset.Value));
+
+            if (OnSubscribed != null)
+                await OnSubscribed.Invoke();
         }
 
         private async Task HandleFailingSequenceAsync(IAsyncEnumerable<IInboundEnvelope<string>> sequence)

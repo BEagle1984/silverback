@@ -3,7 +3,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,18 +16,18 @@ namespace Silverback.Messaging.Broker.Kafka;
 ///     Tracks whether the consumer caught up with the partitions assigned to it (see <see cref="CatchUpMode" />).
 /// </summary>
 /// <remarks>
-///     A partition is caught up when its end was polled and every record polled before it is committed (or skipped), which is
-///     determined comparing the last record polled before the end with the first uncommitted offset. The end of partition is tracked
-///     once per assignment: it can be reported again when the records are consumed again (e.g. after a rollback), possibly at a higher
-///     offset. The consumer is caught up when all the partitions assigned to it until then are, which happens once per connection. The
-///     partitions assigned afterward are ignored. With a dynamic assignment, at least one partition must be assigned: a member joining a
-///     group may receive an empty assignment first and its partitions in a later rebalance (e.g. with the cooperative sticky assignor).
+///     A partition is caught up for good when its end was reached and every record before it is resolved. If any of them is waiting for other
+///     ones, it's caught up only as long as it's waiting, and for good once its channel is dead. Both are checked by the
+///     <see cref="KafkaConsumer" />. The end is set once per assignment: it's reported again when the records are consumed again (e.g. after a
+///     rollback), possibly at a higher offset. The consumer is caught up as soon as all the partitions assigned to it until then are, which
+///     happens once per connection. The partitions assigned afterward are ignored. With a dynamic assignment, at least one partition must be
+///     assigned: a member joining a group may receive an empty assignment first and its partitions in a later rebalance (e.g. with the
+///     cooperative sticky assignor). If the consumer must be disconnected once it's caught up, its partitions are tracked until then: they
+///     must still be paused at their end, and can still be replayed (e.g. by a callback that delays the disconnection).
 /// </remarks>
 internal sealed class CatchUpTracker
 {
     private readonly bool _isStaticAssignment;
-
-    private readonly PartitionPositions _positions;
 
     private readonly System.Threading.Lock _lock = new();
 
@@ -42,16 +41,44 @@ internal sealed class CatchUpTracker
 
     private int _generation;
 
-    public CatchUpTracker(CatchUpMode mode, bool isStaticAssignment, PartitionPositions positions)
+    public CatchUpTracker(CatchUpMode mode, bool isStaticAssignment)
     {
         Mode = mode;
         _isStaticAssignment = isStaticAssignment;
-        _positions = Check.NotNull(positions);
+    }
+
+    private enum EndProgress
+    {
+        // Since the partition was assigned or sought back
+        NotReached,
+
+        // Whether the partition is still paused there or is being consumed again (e.g. because of a retry)
+        Reached,
+
+        // The user resumed the partition at its end
+        Passed
     }
 
     public CatchUpMode Mode { get; }
 
     public bool IsEnabled => Mode != CatchUpMode.None;
+
+    /// <summary>
+    ///     Gets a value indicating whether there are partitions that have to be consumed up to their end, also if they are replayed.
+    /// </summary>
+    public bool IsTracking
+    {
+        get
+        {
+            if (!IsEnabled)
+                return false;
+
+            lock (_lock)
+            {
+                return _partitions.Count > 0;
+            }
+        }
+    }
 
     /// <summary>
     ///     Starts a new catch-up, when a new native consumer is connected.
@@ -85,28 +112,23 @@ internal sealed class CatchUpTracker
     }
 
     /// <summary>
-    ///     Adds the assignment that the consumer starts reading to the partitions to catch up with, and checks whether it's caught up.
+    ///     Adds the assignment that the consumer starts reading to the partitions to catch up with.
     /// </summary>
     /// <param name="partitions">
     ///     The assigned partitions.
     /// </param>
-    /// <returns>
-    ///     The notification to be sent if the consumer just caught up, otherwise <c>null</c>.
-    /// </returns>
-    public CaughtUpNotification? StartReading(IEnumerable<TopicPartition> partitions)
+    public void StartReading(IEnumerable<TopicPartition> partitions)
     {
         if (!IsEnabled)
-            return null;
+            return;
 
         lock (_lock)
         {
             if (_isCaughtUp)
-                return null;
+                return;
 
             _isReading = true;
             AddPartitionsCore(partitions);
-
-            return CheckCaughtUpCore();
         }
     }
 
@@ -149,30 +171,26 @@ internal sealed class CatchUpTracker
     /// <param name="partitions">
     ///     The partitions that are still assigned.
     /// </param>
-    /// <returns>
-    ///     The notification to be sent if the consumer just caught up, otherwise <c>null</c>.
-    /// </returns>
-    public CaughtUpNotification? RetainPartitions(IEnumerable<TopicPartition> partitions)
+    public void RetainPartitions(IEnumerable<TopicPartition> partitions)
     {
         if (!IsEnabled)
-            return null;
+            return;
 
         lock (_lock)
         {
+            // A partition that is being replayed can be assigned again before the disconnection: it has to be read up to the same end
             if (_isCaughtUp)
-                return null;
+                return;
 
             foreach (TopicPartition partition in _partitions.Keys.Except(partitions))
             {
                 _partitions.Remove(partition);
             }
-
-            return CheckCaughtUpCore();
         }
     }
 
     /// <summary>
-    ///     Tracks the record polled from a partition that is catching up, until its end is polled.
+    ///     Tracks the record polled from a partition, also if it's then dropped (e.g. because the partition was sought).
     /// </summary>
     /// <param name="topicPartitionOffset">
     ///     The offset of the polled record.
@@ -184,113 +202,104 @@ internal sealed class CatchUpTracker
 
         lock (_lock)
         {
-            if (!TryGetCatchingUpPartitionCore(topicPartitionOffset.TopicPartition, out PartitionState? state) || state.IsEndReached)
-                return;
-
-            long offset = topicPartitionOffset.Offset.Value;
-
-            if (state.LastPolledOffset == null || offset > state.LastPolledOffset)
-                state.LastPolledOffset = offset;
+            if (_partitions.TryGetValue(topicPartitionOffset.TopicPartition, out PartitionState? state))
+                state.LastPolledOffset = Math.Max(topicPartitionOffset.Offset, state.LastPolledOffset ?? topicPartitionOffset.Offset);
         }
     }
 
     /// <summary>
-    ///     Tracks the end of the partition.
+    ///     Gets the highest offset polled since the partition was assigned.
     /// </summary>
     /// <param name="topicPartition">
     ///     The partition.
     /// </param>
     /// <returns>
-    ///     Whether it's the first time the end of the partition is reached while catching up, and the notification to be sent if the
-    ///     consumer just caught up.
+    ///     The offset, or <c>null</c> if no record was polled or the partition isn't one of the ones to catch up with.
     /// </returns>
-    public (bool IsEndReached, CaughtUpNotification? Notification) OnEndOfPartitionPolled(TopicPartition topicPartition)
+    public long? GetLastPolledOffset(TopicPartition topicPartition)
     {
-        if (!IsEnabled)
-            return (false, null);
-
         lock (_lock)
         {
-            if (!TryGetCatchingUpPartitionCore(topicPartition, out PartitionState? state) || state.IsEndReached)
-                return (false, null);
-
-            state.IsEndReached = true;
-
-            return (true, CheckCaughtUpCore());
+            return _partitions.TryGetValue(topicPartition, out PartitionState? state) ? state.LastPolledOffset : null;
         }
     }
 
     /// <summary>
-    ///     Checks whether the partition is caught up, after its offsets were committed or moved (e.g. sought).
+    ///     Sets the end that the partition has to be consumed up to, unless it's set already.
+    /// </summary>
+    /// <param name="endOffset">
+    ///     The offset after the last record.
+    /// </param>
+    public void SetEnd(TopicPartitionOffset endOffset)
+    {
+        lock (_lock)
+        {
+            if (_partitions.TryGetValue(endOffset.TopicPartition, out PartitionState? state))
+                state.EndOffset ??= endOffset.Offset;
+        }
+    }
+
+    /// <summary>
+    ///     Gets the end of the partition, also if it's caught up.
     /// </summary>
     /// <param name="topicPartition">
     ///     The partition.
     /// </param>
     /// <returns>
-    ///     The notification to be sent if the consumer just caught up, otherwise <c>null</c>.
+    ///     The offset after the last record, or <c>null</c> if the end wasn't reached yet or the partition isn't one of the ones to catch up
+    ///     with.
     /// </returns>
-    public CaughtUpNotification? CheckPartition(TopicPartition topicPartition)
+    public Offset? GetEnd(TopicPartition topicPartition)
     {
         if (!IsEnabled)
             return null;
 
         lock (_lock)
         {
-            if (!TryGetCatchingUpPartitionCore(topicPartition, out PartitionState? state) || !state.IsEndReached)
-                return null;
-
-            return CheckCaughtUpCore();
+            return _partitions.TryGetValue(topicPartition, out PartitionState? state) ? state.EndOffset : null;
         }
     }
 
     /// <summary>
-    ///     Tracks the record just read (or the end of the partition) and returns a value indicating whether it's the last one before
-    ///     the end of a partition that isn't caught up yet, whose pending sequences must therefore be completed.
+    ///     Gets the end that the partition has to be consumed up to.
     /// </summary>
-    /// <remarks>
-    ///     The end of the partition counts only if the same channel instance read the last record before it: the channel that replaced it can
-    ///     read the end again with nothing to complete, or ahead of the records to be consumed again (e.g. after a seek).
-    /// </remarks>
     /// <param name="topicPartition">
     ///     The partition.
     /// </param>
-    /// <param name="channelInstanceId">
-    ///     The instance identifier of the channel that read the record.
-    /// </param>
-    /// <param name="offset">
-    ///     The offset of the record just read, or <c>null</c> if the end of the partition was read.
-    /// </param>
     /// <returns>
-    ///     <c>true</c> if it's the last record before the end, otherwise <c>false</c>.
+    ///     The offset after the last record, or <c>null</c> if the end wasn't reached yet or the partition is caught up (see
+    ///     <see cref="IsPartitionCaughtUp" />).
     /// </returns>
-    public bool IsLastRecordBeforeEnd(TopicPartition topicPartition, Guid channelInstanceId, Offset? offset)
+    public Offset? GetRemainingEnd(TopicPartition topicPartition)
     {
-        if (!IsEnabled)
-            return false;
-
         lock (_lock)
         {
-            if (!TryGetCatchingUpPartitionCore(topicPartition, out PartitionState? state))
-                return false;
-
-            if (offset != null)
-            {
-                state.LastReadChannelInstanceId = channelInstanceId;
-                state.LastReadOffset = offset.Value.Value;
-            }
-
-            if (!state.IsEndReached)
-                return false;
-
-            return offset == null
-                ? state.LastReadChannelInstanceId == channelInstanceId && state.LastReadOffset >= state.LastPolledOffset
-                : offset.Value.Value == state.LastPolledOffset;
+            return _partitions.TryGetValue(topicPartition, out PartitionState? state) && state.MustBeConsumed ? state.EndOffset : null;
         }
     }
 
     /// <summary>
-    ///     Returns a value indicating whether the partition doesn't have to be consumed any further to catch up, because it's caught up
-    ///     or it isn't one of the partitions to catch up with.
+    ///     Forgets the polled offsets and the end of a partition, because its offsets start over (e.g. the topic was recreated).
+    /// </summary>
+    /// <param name="topicPartition">
+    ///     The partition.
+    /// </param>
+    public void ForgetEnd(TopicPartition topicPartition)
+    {
+        lock (_lock)
+        {
+            if (!_partitions.TryGetValue(topicPartition, out PartitionState? state))
+                return;
+
+            state.EndOffset = null;
+            state.EndProgress = EndProgress.NotReached;
+            state.LastPolledOffset = null;
+        }
+    }
+
+    /// <summary>
+    ///     Returns a value indicating whether the partition doesn't have to be consumed any further, because it's caught up and isn't being
+    ///     replayed (see <see cref="MustPauseAtEnd" />), or it isn't one of the partitions to catch up with.
     /// </summary>
     /// <param name="topicPartition">
     ///     The partition.
@@ -305,64 +314,139 @@ internal sealed class CatchUpTracker
 
         lock (_lock)
         {
-            return !TryGetCatchingUpPartitionCore(topicPartition, out _);
+            return !_partitions.TryGetValue(topicPartition, out PartitionState? state) || !state.MustBeConsumed;
         }
     }
 
     /// <summary>
-    ///     Moves the end of the partition before the specified offset, because the records from there on don't have to be processed to
-    ///     catch up: they belong to a sequence that doesn't complete at the end of the partition (e.g. an incomplete chunked message),
-    ///     or to no sequence at all (e.g. filtered out or unhandled at the end of a batch).
+    ///     Marks the partition as caught up, because every record before its end is resolved, or was waiting for other ones when its channel
+    ///     ended.
     /// </summary>
     /// <param name="topicPartition">
-    ///     The partition.
+    ///     The partition, whose end must be set.
     /// </param>
+    public void MarkCaughtUp(TopicPartition topicPartition)
+    {
+        lock (_lock)
+        {
+            if (_partitions.TryGetValue(topicPartition, out PartitionState? state))
+                state.MarkCaughtUp();
+        }
+    }
+
+    /// <summary>
+    ///     Tracks the offset that the user sought the partition to: if it precedes the end, the partition must be read up to it again.
+    /// </summary>
     /// <param name="offset">
-    ///     The first offset that doesn't have to be committed to catch up.
+    ///     The offset. If it's a special one, this method must be called again with the actual one, once the client looked it up.
     /// </param>
-    /// <returns>
-    ///     The notification to be sent if the consumer just caught up, otherwise <c>null</c>.
-    /// </returns>
-    public CaughtUpNotification? MoveEndBefore(TopicPartition topicPartition, long offset)
+    public void OnSought(TopicPartitionOffset offset)
     {
-        if (!IsEnabled)
-            return null;
-
         lock (_lock)
         {
-            if (!TryGetCatchingUpPartitionCore(topicPartition, out PartitionState? state) || !state.IsEndReached)
-                return null;
+            if (!_partitions.TryGetValue(offset.TopicPartition, out PartitionState? state) || state.EndOffset is not { } endOffset)
+                return;
 
-            if (offset - 1 < state.LastPolledOffset)
-                state.LastPolledOffset = offset - 1;
-
-            return CheckCaughtUpCore();
+            if (offset.Offset.Value >= 0 && offset.Offset.Value < endOffset.Value)
+                state.EndProgress = EndProgress.NotReached;
+            else if (state.EndProgress == EndProgress.NotReached)
+                state.EndProgress = EndProgress.Reached;
         }
     }
 
     /// <summary>
-    ///     Marks the partition as caught up regardless of its commits, since its pending stream doesn't complete at the end of the
-    ///     partition.
+    ///     Lets the partition be consumed past its end, because the user resumed it. Has no effect if the end wasn't reached yet.
+    /// </summary>
+    /// <param name="topicPartition">
+    ///     The partition.
+    /// </param>
+    public void OnResumed(TopicPartition topicPartition)
+    {
+        lock (_lock)
+        {
+            if (_partitions.TryGetValue(topicPartition, out PartitionState? state) && state.EndProgress == EndProgress.Reached)
+                state.EndProgress = EndProgress.Passed;
+        }
+    }
+
+    /// <summary>
+    ///     Tracks that the partition was read up to its end, and checks whether it must be paused there: always, unless the user resumed it at
+    ///     its end and didn't seek it back since. If so, it must be marked as caught up again before <see cref="IsPartitionCaughtUp" /> returns
+    ///     <c>true</c>, but the consumer can be caught up without it.
     /// </summary>
     /// <param name="topicPartition">
     ///     The partition.
     /// </param>
     /// <returns>
-    ///     The notification to be sent if the consumer just caught up, otherwise <c>null</c>.
+    ///     <c>true</c> if the partition must be paused, otherwise <c>false</c>.
     /// </returns>
-    public CaughtUpNotification? MarkCaughtUp(TopicPartition topicPartition)
+    public bool MustPauseAtEnd(TopicPartition topicPartition)
     {
-        if (!IsEnabled)
-            return null;
-
         lock (_lock)
         {
-            if (!TryGetCatchingUpPartitionCore(topicPartition, out PartitionState? state) || !state.IsEndReached)
+            if (!_partitions.TryGetValue(topicPartition, out PartitionState? state) || state.EndProgress == EndProgress.Passed)
+                return false;
+
+            state.EndProgress = EndProgress.Reached;
+            state.IsReplayed = true;
+
+            return true;
+        }
+    }
+
+    /// <summary>
+    ///     Gets the ends of the partitions that were never caught up, once the ends of all the partitions were reached.
+    /// </summary>
+    /// <returns>
+    ///     The partitions and their ends, or <c>null</c> if the consumer can't be caught up yet or is caught up already.
+    /// </returns>
+    public IReadOnlyCollection<TopicPartitionOffset>? GetRemainingEnds()
+    {
+        lock (_lock)
+        {
+            if (_isCaughtUp || !_isReading || _partitions.Count == 0 && !_isStaticAssignment)
                 return null;
 
-            state.IsCaughtUp = true;
+            List<TopicPartitionOffset> ends = [];
 
-            return CheckCaughtUpCore();
+            foreach ((TopicPartition topicPartition, PartitionState state) in _partitions)
+            {
+                if (state.IsCaughtUp)
+                    continue;
+
+                if (state.EndOffset is not { } endOffset)
+                    return null;
+
+                ends.Add(new TopicPartitionOffset(topicPartition, endOffset));
+            }
+
+            return ends;
+        }
+    }
+
+    /// <summary>
+    ///     Completes the catch-up, when all the partitions with a remaining end (see <see cref="GetRemainingEnds" />) are caught up as well.
+    /// </summary>
+    /// <returns>
+    ///     The notification to be sent.
+    /// </returns>
+    public CaughtUpNotification Complete()
+    {
+        lock (_lock)
+        {
+            _isCaughtUp = true;
+
+            if (Mode == CatchUpMode.Disconnect)
+            {
+                // The records that are waiting for other ones are left to the next connection
+                _partitions.Values.Where(state => !state.IsCaughtUp).ForEach(state => state.MarkCaughtUp());
+            }
+            else
+            {
+                _partitions.Clear();
+            }
+
+            return new CaughtUpNotification(_generation, _caughtUpTaskCompletionSource);
         }
     }
 
@@ -375,16 +459,6 @@ internal sealed class CatchUpTracker
     }
 
     // Must be called holding the lock
-    private bool TryGetCatchingUpPartitionCore(TopicPartition topicPartition, [NotNullWhen(true)] out PartitionState? state)
-    {
-        if (!_isCaughtUp && _partitions.TryGetValue(topicPartition, out state) && !state.IsCaughtUp)
-            return true;
-
-        state = null;
-        return false;
-    }
-
-    // Must be called holding the lock
     private void AddPartitionsCore(IEnumerable<TopicPartition> partitions)
     {
         foreach (TopicPartition partition in partitions)
@@ -393,57 +467,27 @@ internal sealed class CatchUpTracker
         }
     }
 
-    // Must be called holding the lock. Every partition is evaluated, so that a caught up partition isn't treated as still catching up
-    // (e.g. completing its batches early) while another one is lagging.
-    private CaughtUpNotification? CheckCaughtUpCore()
-    {
-        if (!_isReading || _partitions.Count == 0 && !_isStaticAssignment)
-            return null;
-
-        bool isCaughtUp = true;
-
-        foreach ((TopicPartition topicPartition, PartitionState state) in _partitions)
-        {
-            if (state.IsCaughtUp)
-                continue;
-
-            if (state.IsEndReached && IsCommittedUntilEnd(topicPartition, state))
-                state.IsCaughtUp = true;
-            else
-                isCaughtUp = false;
-        }
-
-        if (!isCaughtUp)
-            return null;
-
-        _isCaughtUp = true;
-
-        return new CaughtUpNotification(_generation, _caughtUpTaskCompletionSource);
-    }
-
-    private bool IsCommittedUntilEnd(TopicPartition topicPartition, PartitionState state)
-    {
-        if (state.LastPolledOffset == null)
-            return true;
-
-        Offset? position = _positions.GetPosition(topicPartition);
-
-        // Sought to the end (see IKafkaConsumer.Seek): the records before it are skipped on purpose
-        return position == Offset.End || position?.Value > state.LastPolledOffset;
-    }
-
     public sealed record CaughtUpNotification(int Generation, TaskCompletionSource TaskCompletionSource);
 
     private sealed class PartitionState
     {
-        public bool IsEndReached { get; set; }
+        // For good, since it's enough for the consumer to be caught up
+        public bool IsCaughtUp { get; private set; }
 
-        public bool IsCaughtUp { get; set; }
+        public bool IsReplayed { get; set; }
+
+        public EndProgress EndProgress { get; set; }
+
+        public bool MustBeConsumed => !IsCaughtUp || IsReplayed;
 
         public long? LastPolledOffset { get; set; }
 
-        public Guid? LastReadChannelInstanceId { get; set; }
+        public Offset? EndOffset { get; set; }
 
-        public long? LastReadOffset { get; set; }
+        public void MarkCaughtUp()
+        {
+            IsCaughtUp = true;
+            IsReplayed = false;
+        }
     }
 }

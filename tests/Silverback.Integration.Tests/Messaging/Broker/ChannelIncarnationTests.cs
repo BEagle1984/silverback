@@ -20,6 +20,22 @@ public class ChannelIncarnationTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
     [Fact]
+    public void IsInputPaused_ShouldInvokeFunction()
+    {
+        ChannelIncarnation incarnation = new(
+            Substitute.For<IConsumer>(),
+            CancellationToken.None,
+            isInputPaused: identifier => identifier.Equals(new TestOffset("a", "1")));
+
+        incarnation.IsInputPaused(new TestOffset("a", "1")).ShouldBeTrue();
+        incarnation.IsInputPaused(new TestOffset("b", "1")).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void IsInputPaused_ShouldReturnFalse_WhenFunctionIsNotSpecified() =>
+        new ChannelIncarnation(Substitute.For<IConsumer>()).IsInputPaused(new TestOffset("a", "1")).ShouldBeFalse();
+
+    [Fact]
     public async Task RunAsync_ShouldTrackTaskUntilCompleted()
     {
         ChannelIncarnation incarnation = new(Substitute.For<IConsumer>());

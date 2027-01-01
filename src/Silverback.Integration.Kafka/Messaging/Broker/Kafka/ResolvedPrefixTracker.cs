@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Confluent.Kafka;
 
 namespace Silverback.Messaging.Broker.Kafka;
@@ -30,6 +31,14 @@ internal sealed class ResolvedPrefixTracker
     private long? _lastOffset;
 
     private long? _rolledBackOffset;
+
+    private bool _isEndPolled;
+
+    // Without the ones left out, unlike the _rolledBackOffset
+    private long? _consumedAgainOffset;
+
+    // Null until the channel begins to end
+    private HashSet<long>? _leftOutOffsets;
 
     /// <summary>
     ///     Initializes a new instance of the <see cref="ResolvedPrefixTracker" /> class.
@@ -145,6 +154,18 @@ internal sealed class ResolvedPrefixTracker
     }
 
     /// <summary>
+    ///     Tracks that the end of the partition was polled, and therefore all the records before it. The offset of the last record doesn't
+    ///     tell it, because the ones right before the end can belong to control records, or to records that were deleted.
+    /// </summary>
+    public void TrackEnd()
+    {
+        lock (_lock)
+        {
+            _isEndPolled = true;
+        }
+    }
+
+    /// <summary>
     ///     Marks a record as resolved. An unknown offset is ignored.
     /// </summary>
     /// <param name="offset">
@@ -168,8 +189,17 @@ internal sealed class ResolvedPrefixTracker
     {
         lock (_lock)
         {
-            if (!offset.IsSpecial)
-                _rolledBackOffset = Math.Min(offset, _rolledBackOffset ?? offset);
+            if (offset.IsSpecial)
+                return;
+
+            _rolledBackOffset = Math.Min(offset, _rolledBackOffset ?? offset);
+
+            // Once the channel is ending, a resolved record is rolled back only because it's part of a sequence, whose other records tell
+            // whether it has to be consumed again (e.g. the first one was filtered out, and the others are left out)
+            bool isLeftOut = _leftOutOffsets != null && (_leftOutOffsets.Contains(offset) || !_unresolvedOffsets.Contains(offset));
+
+            if (!isLeftOut)
+                _consumedAgainOffset = Math.Min(offset, _consumedAgainOffset ?? offset);
         }
     }
 
@@ -188,6 +218,66 @@ internal sealed class ResolvedPrefixTracker
         {
             return GetPrefixCore(offsets);
         }
+    }
+
+    /// <summary>
+    ///     Leaves out the records that were waiting for other ones when their channel began to end: they don't have to be consumed again for
+    ///     the partition to be caught up, and neither do the ones that are resolved already. Must be called before they are rolled back with
+    ///     the channel, also if none is waiting. They still hold the <see cref="Prefix" /> back.
+    /// </summary>
+    /// <param name="offsets">
+    ///     The offsets of the records.
+    /// </param>
+    public void LeaveOut(IEnumerable<long> offsets)
+    {
+        lock (_lock)
+        {
+            _leftOutOffsets = [.. offsets];
+        }
+    }
+
+    /// <summary>
+    ///     Checks whether the record was left out (see <see cref="LeaveOut" />).
+    /// </summary>
+    /// <param name="offset">
+    ///     The offset of the record.
+    /// </param>
+    /// <returns>
+    ///     <c>true</c> if the record was left out, otherwise <c>false</c>.
+    /// </returns>
+    public bool IsLeftOut(Offset offset)
+    {
+        lock (_lock)
+        {
+            return _leftOutOffsets?.Contains(offset) == true;
+        }
+    }
+
+    /// <summary>
+    ///     Gets the unresolved records before the end of the partition.
+    /// </summary>
+    /// <param name="endOffset">
+    ///     The offset after the last record.
+    /// </param>
+    /// <returns>
+    ///     The offsets of the records, or <c>null</c> if the records before the end weren't all polled yet, or have to be consumed again.
+    /// </returns>
+    public IReadOnlyCollection<long>? GetUnresolvedUntil(Offset endOffset)
+    {
+        lock (_lock)
+        {
+            if (!IsReadUntilCore(endOffset) || _consumedAgainOffset < endOffset)
+                return null;
+
+            return [.. _unresolvedOffsets.Where(offset => offset < endOffset)];
+        }
+    }
+
+    private bool IsReadUntilCore(Offset endOffset)
+    {
+        long nextOffset = (_lastOffset + 1) ?? _startOffset;
+
+        return _isEndPolled || nextOffset == Offset.End || nextOffset >= endOffset;
     }
 
     private long GetPrefixCore(HashSet<long>? resolvedOffsets = null)

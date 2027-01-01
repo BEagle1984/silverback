@@ -99,7 +99,8 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
                 {
                     channel.ResolveRecords(messages);
                     return true;
-                }));
+                },
+                _consumer.IsPausedAtEnd));
     }
 
     public void Unregister(PartitionChannel channel) =>

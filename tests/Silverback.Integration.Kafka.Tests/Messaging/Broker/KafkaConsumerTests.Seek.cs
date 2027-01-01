@@ -560,6 +560,29 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
+    public async Task DispatchPolledResult_ShouldCatchUpWithNewEnd_WhenOffsetWentBack()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        Gate processing = HoldFirstDelivery(harness, 0, 2);
+        await harness.StartAsync([ToOffset(0, 1)]);
+        await harness.DeliverAsync((0, 1), (0, 2));
+        await harness.DeliverEndOfPartitionAsync(0, 3);
+        await processing.Started.Task.WaitAsync(Timeout);
+
+        await harness.DeliverAsync((0, 0));
+        processing.Release.TrySetResult(true);
+        await harness.WaitUntilRestartedAsync();
+        await harness.DeliverAsync((0, 0), (0, 1), (0, 2), (0, 3));
+        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Any(offset => offset.Offset == 3));
+
+        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+
+        await harness.DeliverEndOfPartitionAsync(0, 4);
+        await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
+        harness.Errors.ShouldBeEmpty();
+    }
+
+    [Fact]
     public async Task DispatchPolledResult_ShouldProcessRecordAtOnce_WhenFirstOffsetPrecedesAssignedOne()
     {
         await using LifecycleHarness harness = new();
@@ -637,10 +660,16 @@ public partial class KafkaConsumerTests
     }
 
     // Everything was read already: only the message being processed is missing, and it's skipped
-    [Fact]
-    public async Task Seek_ShouldCompleteCatchUp_WhenMissingMessagesAreSkipped()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Seek_ShouldCompleteCatchUp_WhenProcessingOfSkippedMessagesIsCompleted(bool isIndependent)
     {
-        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            CatchUpMode = CatchUpMode.KeepConsuming,
+            ProcessPartitionsIndependently = isIndependent
+        });
         Gate processing = HoldFirstDelivery(harness, 0, 1);
         await harness.StartAsync(0);
         await harness.DeliverAsync((0, 0), (0, 1));
@@ -649,9 +678,64 @@ public partial class KafkaConsumerTests
         harness.IsPartitionCaughtUp(0).ShouldBeFalse();
 
         harness.Seek(ToOffset(0, 2));
+        await harness.PollAsync(() => null);
 
-        await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
+        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+
         processing.Release.TrySetResult(true);
+        await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
+    }
+
+    // Nothing is being processed anymore
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Seek_ShouldCompleteCatchUpAtOnce_WhenMissingMessagesAreSkippedWhileStopped(bool isProcessingCanceled)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        TaskCompletionSource<bool> processing = NewSignal();
+        TaskCompletionSource<bool> release = NewSignal();
+        harness.OnMessage = async (_, cancellationToken) =>
+        {
+            processing.TrySetResult(true);
+            await release.Task.WaitAsync(Timeout, isProcessingCanceled ? cancellationToken : CancellationToken.None);
+        };
+        await harness.StartAsync(0);
+        await harness.DeliverAsync((0, 0));
+        await harness.DeliverEndOfPartitionAsync(0, 1);
+        await processing.Task.WaitAsync(Timeout);
+
+        if (!isProcessingCanceled)
+            release.TrySetResult(true);
+
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await LifecycleHarness.WaitUntilAsync(() => harness.Channels.GetRegisteredChannels().Count == 0);
+
+        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+
+        harness.Seek(ToOffset(0, 1));
+
+        harness.IsPartitionCaughtUp(0).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Seek_ShouldNotCompleteCatchUp_WhenClientDisconnectsBeforeProcessingIsCompleted()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.KeepConsuming });
+        Gate processing = HoldFirstDelivery(harness, 0, 0);
+        await harness.StartAsync(0);
+        await harness.DeliverAsync((0, 0));
+        await harness.DeliverEndOfPartitionAsync(0, 1);
+        await processing.Started.Task.WaitAsync(Timeout);
+        PartitionChannel channel = harness.GetChannel(0);
+        harness.Seek(ToOffset(0, 1));
+
+        harness.Status = ClientStatus.Disconnecting;
+        processing.Release.TrySetResult(true);
+        await LifecycleHarness.WaitUntilAsync(() => harness.Channels.GetChannel(channel.TopicPartition) != channel);
+        LifecycleHarness.WaitForAssignmentLock(harness.Consumer);
+
+        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
     }
 
     // Paused since the seek, but resumed by the start while Consume is running
@@ -894,6 +978,70 @@ public partial class KafkaConsumerTests
         harness.Seeks.ShouldBeEmpty();
         harness.Resumes.ShouldBeEmpty();
         harness.Errors.ShouldBeEmpty();
+    }
+
+    // The offset that the partition was sought to belongs to the previous connection: the record would be dropped without being tracked
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
+    public async Task StartAsync_ShouldSeekBackToFirstRecordOfNewConnection_WhenStoppedAfterSeekAndAgainRightAfterConnecting()
+    {
+        await using LifecycleHarness harness = new();
+        harness.Consumer.ResetAssignment([ToOffset(0, Offset.Unset)]);
+        await harness.StartAgainAsync();
+        await harness.DeliverAsync((0, 0));
+        await LifecycleHarness.WaitUntilAsync(() => harness.Handled.Count == 1);
+
+        // Sought during the last poll before the stop
+        Gate stop = HoldStop(harness);
+        Task stopTask = Task.CompletedTask;
+        await harness.PollAsync(() =>
+        {
+            harness.Consumer.Seek(ToOffset(0, 5));
+            stopTask = Task.Run(() => harness.Consumer.StopAsync().AsTask());
+            stop.Started.Task.Wait(Timeout).ShouldBeTrue();
+
+            return null;
+        });
+        stop.Release.TrySetResult(true);
+        await stopTask.WaitAsync(Timeout);
+
+        // Stopped again before the first poll of the new connection
+        harness.Consumer.ResetAssignment([]);
+        await harness.RaiseClientInitializedAsync();
+        harness.Consumer.ResetAssignment([ToOffset(0, Offset.Unset)]);
+        stop = new Gate();
+        bool isStopping = false;
+        harness.OnLog = log =>
+        {
+            if (log.StartsWith("Stopping consumer...", StringComparison.Ordinal))
+            {
+                stop.Started.TrySetResult(true);
+                stop.Release.Task.Wait(Timeout).ShouldBeTrue();
+            }
+            else if (log.StartsWith("Starting consume loop", StringComparison.Ordinal) && !isStopping)
+            {
+                isStopping = true;
+                stopTask = Task.Run(() => harness.Consumer.StopAsync().AsTask());
+                stop.Started.Task.Wait(Timeout).ShouldBeTrue();
+            }
+        };
+
+        try
+        {
+            await harness.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+            await harness.PollAsync(() => CreatePolledResult(0, 1));
+        }
+        finally
+        {
+            stop.Release.TrySetResult(true);
+            await stopTask.WaitAsync(Timeout);
+        }
+
+        harness.OnLog = null;
+        harness.Seeks.Clear();
+        await harness.StartAgainAsync();
+
+        harness.Seeks.ShouldBe([ToOffset(0, 1)]);
     }
 
     private static List<string> GetNativeCalls(LifecycleHarness harness) =>

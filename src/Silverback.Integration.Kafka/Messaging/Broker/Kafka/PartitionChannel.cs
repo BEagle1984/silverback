@@ -51,6 +51,11 @@ internal sealed class PartitionChannel : ConsumerChannel<ConsumeResult<byte[]?, 
     public ConcurrentDictionary<TopicPartition, ConsumeResult<byte[]?, byte[]?>> UnreadEnds { get; } = new();
 
     /// <summary>
+    ///     Gets the partitions that were read up to their end, i.e. whose end or last record before it was handled.
+    /// </summary>
+    public HashSet<TopicPartition> PartitionsReadToEnd { get; } = [];
+
+    /// <summary>
     ///     Gets the partitions that any record written to the channel belongs to.
     /// </summary>
     public IEnumerable<TopicPartition> TrackedPartitions => _trackers.Keys;

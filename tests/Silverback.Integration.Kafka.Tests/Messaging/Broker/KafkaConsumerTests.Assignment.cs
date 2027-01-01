@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using NSubstitute;
@@ -669,6 +670,7 @@ public partial class KafkaConsumerTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
     public async Task OnPartitionsRevoked_ShouldCatchUp_WhenPartitionLeftIsCaughtUp()
     {
         await using LifecycleHarness harness = new(configuration => configuration with
@@ -676,19 +678,39 @@ public partial class KafkaConsumerTests
             PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
             CatchUpMode = CatchUpMode.KeepConsuming
         });
+        Gate processing = new();
+        harness.OnMessage = async (_, _) =>
+        {
+            processing.Started.TrySetResult(true);
+            await processing.Release.Task.WaitAsync(Timeout, CancellationToken.None);
+        };
         await harness.StartAsync(0, 1);
         Task caughtUp = harness.Consumer.WaitUntilCaughtUpAsync();
         await harness.DeliverEndOfPartitionAsync(0, 0);
+        await harness.WaitUntilEndOfPartitionIsReadAsync(0, 0);
+        harness.IsPartitionCaughtUp(0).ShouldBeTrue();
+        await harness.DeliverAsync((1, 0));
+        await processing.Started.Task.WaitAsync(Timeout);
         caughtUp.IsCompleted.ShouldBeFalse();
 
-        await harness.PollAsync(() =>
+        Task revokeTask = harness.PollAsync(() =>
         {
             harness.Revoke(1);
 
             return null;
         });
 
-        await caughtUp.WaitAsync(Timeout);
+        try
+        {
+            // Without waiting for the message of the revoked partition
+            await caughtUp.WaitAsync(Timeout);
+        }
+        finally
+        {
+            processing.Release.TrySetResult(true);
+        }
+
+        await revokeTask.WaitAsync(Timeout);
     }
 
     // The partition whose assigned callback failed is read only after the reconnection, also if the consumer is started again before that
@@ -722,6 +744,43 @@ public partial class KafkaConsumerTests
 
         caughtUp.IsCompleted.ShouldBeFalse();
         CountDisconnects(harness).ShouldBe(0);
+    }
+
+    // Otherwise a catch-up check running meanwhile could complete without them
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The tasks are awaited before the harness is disposed")]
+    public async Task OnPartitionsAssigning_ShouldWaitForRunningCatchUpCheck_WhenRebalanceIsCooperative()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with
+        {
+            PartitionAssignmentStrategy = PartitionAssignmentStrategy.CooperativeSticky,
+            CatchUpMode = CatchUpMode.KeepConsuming
+        });
+        await harness.StartAsync(0);
+        TopicPartition addedPartition = LifecycleHarness.ToTopicPartition(1);
+        Gate pause = new();
+
+        // The client is paused in the same section as the checks
+        harness.Client.When(client => client.Pause(Arg.Any<IEnumerable<TopicPartition>>())).Do(_ =>
+        {
+            pause.Started.TrySetResult(true);
+            pause.Release.Task.Wait(Timeout).ShouldBeTrue();
+        });
+        Task pauseTask = Task.Run(() => harness.Consumer.Pause([LifecycleHarness.ToTopicPartition(0)]));
+        await pause.Started.Task.WaitAsync(Timeout);
+
+        // A thread of its own tells when it's blocked
+        Thread assignThread = new(() => harness.Consumer.OnPartitionsAssigning([addedPartition])) { IsBackground = true };
+        assignThread.Start();
+        await LifecycleHarness.WaitUntilAsync(() =>
+            !assignThread.IsAlive || assignThread.ThreadState.HasFlag(ThreadState.WaitSleepJoin));
+        bool isAddedMeanwhile = !assignThread.IsAlive;
+        pause.Release.TrySetResult(true);
+        await pauseTask.WaitAsync(Timeout);
+        assignThread.Join(Timeout).ShouldBeTrue();
+
+        isAddedMeanwhile.ShouldBeFalse();
+        harness.IsPartitionCaughtUp(1).ShouldBeFalse();
     }
 
     // The processing of the lost message ends, and the channel restarts, before the loop of the next start reads the assignment
@@ -807,7 +866,6 @@ public partial class KafkaConsumerTests
         await channel.Incarnation!.Dead.WaitAsync(Timeout);
         await LifecycleHarness.WaitUntilAsync(() => harness.HasLog(ConsumeLoopStoppedLog));
 
-        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
         caughtUp.IsCompleted.ShouldBeFalse();
         CountDisconnects(harness).ShouldBe(0);
     }
@@ -839,7 +897,7 @@ public partial class KafkaConsumerTests
         await caughtUp.WaitAsync(Timeout);
     }
 
-    // The revocation by the stopping consumer didn't check the partition left, whose end isn't polled again
+    // The stopping consumer doesn't notify that it's caught up with the partition left, whose end isn't polled again
     [Fact]
     public async Task Start_ShouldCatchUp_WhenOtherPartitionWasRevokedWhileStopping()
     {

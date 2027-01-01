@@ -136,7 +136,14 @@ internal sealed class BufferedChunkedMessage
         Context.JoinTransaction(brokerMessageIdentifier);
     }
 
-    public void ReduceRemainingTime(TimeSpan waitedTime) => RemainingTime -= waitedTime;
+    public void ReduceRemainingTime(TimeSpan waitedTime)
+    {
+        RemainingTime -= waitedTime;
+
+        // The missing chunks can't be received yet
+        if (RemainingTime <= TimeSpan.Zero && Context.Incarnation.IsInputPaused(Context.Envelope.BrokerMessageIdentifier))
+            RemainingTime = _timeout;
+    }
 
     /// <summary>
     ///     Replaces the payload of the first chunk with the one of the whole message, once the last chunk was added.
