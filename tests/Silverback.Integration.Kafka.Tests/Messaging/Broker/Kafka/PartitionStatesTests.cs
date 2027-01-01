@@ -66,7 +66,6 @@ public class PartitionStatesTests
             .ShouldBe(expectedPartitions);
     }
 
-    // The third one is known, but not assigned
     [Theory]
     [InlineData(AutoOffsetReset.Earliest, "Seek")]
     [InlineData(AutoOffsetReset.Latest, "Track, Take")]
@@ -96,7 +95,7 @@ public class PartitionStatesTests
             });
         partitions.GetOrAdd(Partition0).Assign(0);
         partitions.GetOrAdd(Partition1).Assign(0);
-        partitions.GetOrAdd(Partition2);
+        partitions.GetOrAdd(Partition2); // Known, but not assigned
 
         return partitions;
     }

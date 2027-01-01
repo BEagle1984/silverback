@@ -181,6 +181,7 @@ public partial class KafkaConsumerTests
     // The callback can be waiting for the messages to be processed again
     [Theory]
     [InlineData("rollback")]
+    [InlineData("stop")]
     [InlineData("revocation")]
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handler runs before the harness is disposed")]
@@ -226,6 +227,12 @@ public partial class KafkaConsumerTests
                 processing.Release.TrySetResult(true);
                 await LifecycleHarness.WaitUntilAsync(() => harness.Seeks.Count > seeksCount);
                 await harness.WaitUntilRestartedAsync();
+                break;
+            case "stop":
+                Task stopTask = harness.Consumer.StopAsync().AsTask();
+                processing.Release.TrySetResult(true);
+                await stopTask.WaitAsync(Timeout);
+                await harness.StartAgainAsync();
                 break;
             default:
                 PartitionChannel channel = harness.GetChannel(0);

@@ -92,6 +92,7 @@ public partial class KafkaConsumerTests
         OffsetReplacement replacement = GetReplacement(harness, 0, 3).ShouldNotBeNull();
         GetReplacement(harness, 0, 4).ShouldBeSameAs(replacement);
         GetReplacement(harness, 1, 10).ShouldBeNull();
+        harness.HasLog("Offset of partition topic[0] went back to 3, expected 10 or higher").ShouldBe(!isStaticAssignment);
     }
 
     // What's left of the previous channel must not lower the stored offset
