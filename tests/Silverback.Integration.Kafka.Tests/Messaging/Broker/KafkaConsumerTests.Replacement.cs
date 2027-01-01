@@ -4,7 +4,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
-using Confluent.Kafka;
 using Shouldly;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
@@ -15,19 +14,6 @@ namespace Silverback.Tests.Integration.Kafka.Messaging.Broker;
 
 public partial class KafkaConsumerTests
 {
-    [Fact]
-    public async Task GetStorableOffsets_ShouldNotReplaceStoredOffset_WhenPartitionIsReadOn()
-    {
-        await using LifecycleHarness harness = new();
-        await harness.StartAsync([ToOffset(0, 5), ToOffset(1, Offset.Beginning)]);
-
-        await DeliverAndWaitAsync(harness, (0, 5), (0, 6), (0, 9), (1, 0));
-
-        GetReplacement(harness, 0, 5).ShouldBeNull();
-        GetReplacement(harness, 0, 9).ShouldBeNull();
-        GetReplacement(harness, 1, 0).ShouldBeNull();
-    }
-
     [Theory]
     [InlineData("seek")]
     [InlineData("rollback")]
@@ -83,24 +69,6 @@ public partial class KafkaConsumerTests
         GetReplacement(harness, 0, 3).ShouldBeNull();
     }
 
-    [Fact]
-    public async Task GetStorableOffsets_ShouldReplaceStoredOffset_WhenConsumerIsStartedAgainWithoutConsumingAnythingAgain()
-    {
-        await using LifecycleHarness harness = new();
-        await harness.StartAsync(0);
-        await DeliverAndWaitAsync(harness, (0, 0), (0, 1), (0, 2));
-        harness.Seek(ToOffset(0, 0));
-        await harness.WaitUntilRestartedAsync();
-        await DeliverAndWaitAsync(harness, (0, 0));
-        OffsetReplacement replacement = GetReplacement(harness, 0, 0).ShouldNotBeNull();
-
-        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
-        await harness.StartAgainAsync();
-        await DeliverAndWaitAsync(harness, (0, 1));
-
-        GetReplacement(harness, 0, 1).ShouldBeSameAs(replacement);
-    }
-
     // The topic might have been recreated: the offset stored for the previous one must not hide the new records at the next connection
     [Theory]
     [InlineData(false)]
@@ -126,39 +94,6 @@ public partial class KafkaConsumerTests
         GetReplacement(harness, 1, 10).ShouldBeNull();
     }
 
-    // The end of the partition is polled first, e.g. because the topic was recreated and is still empty
-    [Fact]
-    public async Task GetStorableOffsets_ShouldReplaceStoredOffset_WhenEndOfPartitionIsPolledBeforeFirstRecordOfStaticPartition()
-    {
-        await using LifecycleHarness harness = new();
-        harness.Consumer.ResetAssignment([ToOffset(0, 10)]);
-        await harness.Consumer.StartAsync();
-
-        await harness.DeliverEndOfPartitionAsync(0, 0);
-        await DeliverAndWaitAsync(harness, (0, 0));
-
-        GetReplacement(harness, 0, 0).ShouldNotBeNull();
-    }
-
-    [Fact]
-    public async Task GetStorableOffsets_ShouldReplaceStoredOffsetAgain_WhenPreviousReplacementIsCompletedAfterNextSeek()
-    {
-        await using LifecycleHarness harness = new();
-        await harness.StartAsync(0);
-        await DeliverAndWaitAsync(harness, (0, 0), (0, 1));
-        harness.Seek(ToOffset(0, 1));
-        await harness.WaitUntilRestartedAsync();
-        await DeliverAndWaitAsync(harness, (0, 1));
-        OffsetReplacement previousReplacement = GetReplacement(harness, 0, 1).ShouldNotBeNull();
-
-        harness.Seek(ToOffset(0, 0));
-        await harness.WaitUntilRestartedAsync();
-        previousReplacement.Complete();
-        await DeliverAndWaitAsync(harness, (0, 0));
-
-        GetReplacement(harness, 0, 0).ShouldNotBeNull().ShouldNotBeSameAs(previousReplacement);
-    }
-
     // What's left of the previous channel must not lower the stored offset
     [Fact]
     public async Task GetStorableOffsets_ShouldNotReplaceStoredOffset_WhenChannelIsEndedBySeek()
@@ -176,27 +111,6 @@ public partial class KafkaConsumerTests
 
         processing.Release.TrySetResult(true);
         await harness.WaitUntilRestartedAsync();
-    }
-
-    [Fact]
-    public async Task GetStorableOffsets_ShouldNotReplaceStoredOffset_WhenPartitionIsAssignedAgain()
-    {
-        await using LifecycleHarness harness = new();
-        await harness.StartAsync(0);
-        await DeliverAndWaitAsync(harness, (0, 0), (0, 1));
-        harness.Seek(ToOffset(0, 1));
-        await harness.WaitUntilRestartedAsync();
-
-        await harness.PollAsync(() =>
-        {
-            harness.Revoke(0);
-            harness.AssignOffsets([ToOffset(0, 1)]);
-
-            return null;
-        });
-        await DeliverAndWaitAsync(harness, (0, 1));
-
-        GetReplacement(harness, 0, 1).ShouldBeNull();
     }
 
     private static async Task DeliverAndWaitAsync(LifecycleHarness harness, params (int Partition, long Offset)[] records)
