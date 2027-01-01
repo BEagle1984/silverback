@@ -78,6 +78,25 @@ public partial class KafkaConsumerTests
             headers.ShouldContain(new MessageHeader(KafkaMessageHeaders.MessageKey, key));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Restart_ShouldNotSeekPartitionNotAssigned_WhenUserSoughtIt(bool independent)
+    {
+        await using PollHarness harness = new(independent);
+        await harness.StartAsync(0);
+
+        // The position of a partition that isn't assigned isn't tracked, or the restart would try to seek it
+        harness.Consumer.Seek(new TopicPartitionOffset("topic", 1, 10));
+
+        await harness.Consumer.StopAsync().AsTask().WaitAsync(Timeout);
+        await harness.StartAgainAsync();
+
+        // The restart seeks the assigned partition back to its assigned offset, but not the other one
+        harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 1, 10), new TopicPartitionOffset("topic", 0, 0)]);
+        harness.Errors.ShouldBeEmpty();
+    }
+
     private static IConfluentConsumerWrapper CreateSubstituteClient()
     {
         IConfluentConsumerWrapper client = Substitute.For<IConfluentConsumerWrapper>();
