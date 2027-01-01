@@ -49,6 +49,12 @@ internal sealed class PartitionState
     public bool IsRevoked => _ownership == Ownership.Revoked;
 
     /// <summary>
+    ///     Gets or sets the reasons why the partition is paused. Changed only by <see cref="PartitionPauses" />, since it must match the native
+    ///     pause, which survives the revocation and the next assignment.
+    /// </summary>
+    public PauseReasons PauseReasons { get; set; }
+
+    /// <summary>
     ///     Gets the only source of the offsets to be committed, stored, sent to a transaction or sought by a restart.
     /// </summary>
     public PartitionPosition Position { get; private set; } = PartitionPosition.None();

@@ -14,11 +14,11 @@ namespace Silverback.Tests.Integration.Kafka.Messaging.Broker.Kafka;
 
 public class PartitionPausesTests
 {
-    private static readonly TopicPartition Partition1 = new("topic", 1);
+    private readonly PartitionState _partition1 = new(new TopicPartition("topic", 1));
 
-    private static readonly TopicPartition Partition2 = new("topic", 2);
+    private readonly PartitionState _partition2 = new(new TopicPartition("topic", 2));
 
-    private static readonly TopicPartition Partition3 = new("topic", 3);
+    private readonly PartitionState _partition3 = new(new TopicPartition("topic", 3));
 
     private readonly IConfluentConsumerWrapper _client = Substitute.For<IConfluentConsumerWrapper>();
 
@@ -41,54 +41,54 @@ public class PartitionPausesTests
     [Fact]
     public void Pause_ShouldPauseClientOnlyOnce_WhenPartitionIsPausedForManyReasons()
     {
-        _pauses.Pause([Partition1, Partition1], PauseReasons.Restart);
-        _pauses.Pause([Partition1, Partition2], PauseReasons.End);
-        _pauses.Pause([Partition1], PauseReasons.End);
+        _pauses.Pause([_partition1, _partition1], PauseReasons.Restart);
+        _pauses.Pause([_partition1, _partition2], PauseReasons.End);
+        _pauses.Pause([_partition1], PauseReasons.End);
 
         _calls.ShouldBe(["pause 1", "pause 2"]);
-        _pauses.GetReasons(Partition1).ShouldBe(PauseReasons.Restart | PauseReasons.End);
-        _pauses.GetReasons(Partition2).ShouldBe(PauseReasons.End);
-        _pauses.GetReasons(Partition3).ShouldBe(PauseReasons.None);
+        _partition1.PauseReasons.ShouldBe(PauseReasons.Restart | PauseReasons.End);
+        _partition2.PauseReasons.ShouldBe(PauseReasons.End);
+        _partition3.PauseReasons.ShouldBe(PauseReasons.None);
     }
 
     [Fact]
     public void Resume_ShouldResumeClient_WhenLastReasonIsRemoved()
     {
-        _pauses.Pause([Partition1, Partition2], PauseReasons.Restart);
-        _pauses.Pause([Partition1], PauseReasons.End);
+        _pauses.Pause([_partition1, _partition2], PauseReasons.Restart);
+        _pauses.Pause([_partition1], PauseReasons.End);
         _calls.Clear();
 
-        _pauses.Resume(ToDictionary(PauseReasons.Restart, Partition1)).ShouldBeEmpty();
+        _pauses.Resume(ToDictionary(PauseReasons.Restart, _partition1)).ShouldBeEmpty();
 
         _calls.ShouldBeEmpty();
-        _pauses.GetReasons(Partition1).ShouldBe(PauseReasons.End);
+        _partition1.PauseReasons.ShouldBe(PauseReasons.End);
 
-        _pauses.Resume(ToDictionary(PauseReasons.Restart | PauseReasons.End, Partition1, Partition2)).ShouldBe([Partition1, Partition2]);
+        _pauses.Resume(ToDictionary(PauseReasons.Restart | PauseReasons.End, _partition1, _partition2)).ShouldBe([_partition1, _partition2]);
 
         _calls.ShouldBe(["resume 1,2"]);
-        _pauses.GetReasons(Partition1).ShouldBe(PauseReasons.None);
-        _pauses.GetReasons(Partition2).ShouldBe(PauseReasons.None);
+        _partition1.PauseReasons.ShouldBe(PauseReasons.None);
+        _partition2.PauseReasons.ShouldBe(PauseReasons.None);
     }
 
     [Fact]
     public void PauseAndResume_ShouldNotCallClient_WhenNativePauseDoesNotChange()
     {
-        _pauses.Pause([Partition1], PauseReasons.Restart);
+        _pauses.Pause([_partition1], PauseReasons.Restart);
         _calls.Clear();
 
-        _pauses.Pause([Partition1], PauseReasons.User);
-        _pauses.Resume(ToDictionary(PauseReasons.User, Partition1)).ShouldBeEmpty();
+        _pauses.Pause([_partition1], PauseReasons.User);
+        _pauses.Resume(ToDictionary(PauseReasons.User, _partition1)).ShouldBeEmpty();
         _pauses.Pause([], PauseReasons.User);
         _pauses.Resume(ToDictionary(PauseReasons.User)).ShouldBeEmpty();
 
         _calls.ShouldBeEmpty();
-        _pauses.GetReasons(Partition1).ShouldBe(PauseReasons.Restart);
+        _partition1.PauseReasons.ShouldBe(PauseReasons.Restart);
     }
 
     [Fact]
     public void Resume_ShouldResumeClient_WhenPartitionIsNotPaused()
     {
-        _pauses.Resume(ToDictionary(PauseReasons.User, Partition1)).ShouldBe([Partition1]);
+        _pauses.Resume(ToDictionary(PauseReasons.User, _partition1)).ShouldBe([_partition1]);
 
         _calls.ShouldBe(["resume 1"]);
     }
@@ -96,57 +96,62 @@ public class PartitionPausesTests
     [Fact]
     public void PauseAndResume_ShouldNotChangeReasons_WhenClientFails()
     {
-        _pauses.Pause([Partition1], PauseReasons.Restart);
+        _pauses.Pause([_partition1], PauseReasons.Restart);
         _exception = new KafkaException(ErrorCode.Local_Fail);
 
-        Should.Throw<KafkaException>(() => _pauses.Pause([Partition1, Partition2], PauseReasons.End));
-        Should.Throw<KafkaException>(() => _pauses.Resume(ToDictionary(PauseReasons.Restart, Partition1)));
+        Should.Throw<KafkaException>(() => _pauses.Pause([_partition1, _partition2], PauseReasons.End));
+        Should.Throw<KafkaException>(() => _pauses.Resume(ToDictionary(PauseReasons.Restart, _partition1)));
 
-        _pauses.GetReasons(Partition1).ShouldBe(PauseReasons.Restart);
-        _pauses.GetReasons(Partition2).ShouldBe(PauseReasons.None);
+        _partition1.PauseReasons.ShouldBe(PauseReasons.Restart);
+        _partition2.PauseReasons.ShouldBe(PauseReasons.None);
     }
 
     [Fact]
     public void PauseAndResume_ShouldChangeReasonsOfOtherPartitions_WhenClientFailsForOnePartition()
     {
-        _pauses.Pause([Partition3], PauseReasons.Restart);
-        _exception = CreatePartitionException(Partition1, Partition2);
+        _pauses.Pause([_partition3], PauseReasons.Restart);
+        _exception = CreatePartitionException(_partition1, _partition2);
 
-        Should.Throw<TopicPartitionException>(() => _pauses.Pause([Partition1, Partition2, Partition3], PauseReasons.End));
+        Should.Throw<TopicPartitionException>(() => _pauses.Pause([_partition1, _partition2, _partition3], PauseReasons.End));
 
-        _pauses.GetReasons(Partition1).ShouldBe(PauseReasons.End);
-        _pauses.GetReasons(Partition2).ShouldBe(PauseReasons.None);
-        _pauses.GetReasons(Partition3).ShouldBe(PauseReasons.Restart | PauseReasons.End);
+        _partition1.PauseReasons.ShouldBe(PauseReasons.End);
+        _partition2.PauseReasons.ShouldBe(PauseReasons.None);
+        _partition3.PauseReasons.ShouldBe(PauseReasons.Restart | PauseReasons.End);
 
-        _exception = CreatePartitionException(Partition1, Partition3);
+        _exception = CreatePartitionException(_partition1, _partition3);
 
         Should.Throw<TopicPartitionException>(() =>
-            _pauses.Resume(ToDictionary(PauseReasons.Restart | PauseReasons.End, Partition1, Partition3)));
+            _pauses.Resume(ToDictionary(PauseReasons.Restart | PauseReasons.End, _partition1, _partition3)));
 
-        _pauses.GetReasons(Partition1).ShouldBe(PauseReasons.None);
-        _pauses.GetReasons(Partition3).ShouldBe(PauseReasons.Restart | PauseReasons.End);
+        _partition1.PauseReasons.ShouldBe(PauseReasons.None);
+        _partition3.PauseReasons.ShouldBe(PauseReasons.Restart | PauseReasons.End);
     }
 
-    [Fact]
-    public void Clear_ShouldForgetReasonsWithoutResuming()
+    [Theory]
+    [InlineData("None", "Restart", "pause 1")]
+    [InlineData("User", "User, Restart", "")]
+    [InlineData("User", "User", "")]
+    [InlineData("None", "None", "")]
+    [InlineData("User, Restart, End", "User", "")]
+    [InlineData("Restart, End", "None", "resume 1")]
+    public void Change_ShouldReplaceReasons(string reasons, string newReasons, string expectedCall)
     {
-        _pauses.Pause([Partition1], PauseReasons.User);
-        _calls.Clear();
+        _partition1.PauseReasons = Enum.Parse<PauseReasons>(reasons);
 
-        _pauses.Clear();
+        _pauses.Change(_partition1, Enum.Parse<PauseReasons>(newReasons));
 
-        _pauses.GetReasons(Partition1).ShouldBe(PauseReasons.None);
-        _calls.ShouldBeEmpty();
+        string.Join(';', _calls).ShouldBe(expectedCall);
+        _partition1.PauseReasons.ShouldBe(Enum.Parse<PauseReasons>(newReasons));
     }
 
-    private static Dictionary<TopicPartition, PauseReasons> ToDictionary(PauseReasons reasons, params TopicPartition[] partitions) =>
+    private static Dictionary<PartitionState, PauseReasons> ToDictionary(PauseReasons reasons, params PartitionState[] partitions) =>
         partitions.ToDictionary(partition => partition, _ => reasons);
 
-    private static TopicPartitionException CreatePartitionException(TopicPartition partition, TopicPartition failedPartition) =>
+    private static TopicPartitionException CreatePartitionException(PartitionState partition, PartitionState failedPartition) =>
         new(
         [
-            new TopicPartitionError(partition, new Error(ErrorCode.NoError)),
-            new TopicPartitionError(failedPartition, new Error(ErrorCode.Local_UnknownPartition))
+            new TopicPartitionError(partition.TopicPartition, new Error(ErrorCode.NoError)),
+            new TopicPartitionError(failedPartition.TopicPartition, new Error(ErrorCode.Local_UnknownPartition))
         ]);
 
     private void OnCall(string name, IEnumerable<TopicPartition> partitions)

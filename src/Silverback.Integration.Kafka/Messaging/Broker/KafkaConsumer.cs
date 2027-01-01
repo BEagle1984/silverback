@@ -184,7 +184,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         lock (_assignmentLock)
         {
             ThrowIfNotConnected();
-            _pauses.Pause(partitions, PauseReasons.User);
+            _pauses.Pause(partitions.Select(_partitions.GetOrAdd), PauseReasons.User);
         }
     }
 
@@ -197,10 +197,10 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         {
             ThrowIfNotConnected();
 
-            TopicPartition[] resumedPartitions = [.. partitions.Distinct()];
+            PartitionState[] resumedPartitions = [.. partitions.Distinct().Select(_partitions.GetOrAdd)];
 
             // Before resuming them, because the client can fail for some of the partitions only
-            resumedPartitions.ForEach(_catchUp.OnResumed);
+            resumedPartitions.ForEach(partition => _catchUp.OnResumed(partition.TopicPartition));
 
             // A partition whose channel is being restarted is resumed by the next channel
             _pauses.Resume(resumedPartitions.ToDictionary(partition => partition, _ => PauseReasons.User | PauseReasons.End));
@@ -691,7 +691,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         lock (_assignmentLock)
         {
-            return _pauses.GetReasons(((KafkaOffset)brokerMessageIdentifier).TopicPartition).HasFlag(PauseReasons.End);
+            return _partitions.GetOrAdd(((KafkaOffset)brokerMessageIdentifier).TopicPartition).PauseReasons.HasFlag(PauseReasons.End);
         }
     }
 
@@ -888,7 +888,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         lock (_assignmentLock)
         {
             _partitions.Clear();
-            _pauses.Clear();
             _heldResults.Clear();
             _restartOffsets.Clear();
             _channelsManager.GetRegisteredChannels().ForEach(channel => channel.UnreadEnds.Clear());
@@ -989,7 +988,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         }
 
         if (TryGetStartToken(out _))
-            PauseCore([consumeResult.TopicPartition]);
+            PauseCore([partition]);
     }
 
     // Must be called while holding the assignment lock. The consumer is stopping, but its channels might still be live: no record is dispatched
@@ -1045,7 +1044,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         if (!consumeResult.IsPartitionEOF && isFirstAttempt)
             TryTrackPolledResultCore(partition, consumeResult);
 
-        PauseCore([topicPartition]);
+        PauseCore([partition]);
 
         return null;
     }
@@ -1152,7 +1151,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // turned out to be past the end. It's then returned again once the partition is resumed.
     private bool TryLeaveRecordPastEndCore(PartitionState partition, TopicPartitionOffset record)
     {
-        if (!(record.Offset >= _catchUp.GetEnd(record.TopicPartition)) || !TryPauseAtEndCore(record.TopicPartition))
+        if (!(record.Offset >= _catchUp.GetEnd(record.TopicPartition)) || !TryPauseAtEndCore(partition))
             return false;
 
         if (partition.Position.IsUnknown)
@@ -1192,22 +1191,22 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         position.TrackEnd();
         _catchUp.SetEnd(new TopicPartitionOffset(partition.TopicPartition, endOffset));
 
-        TryPauseAtEndCore(partition.TopicPartition);
+        TryPauseAtEndCore(partition);
         CheckCaughtUpCore([partition]);
     }
 
     // Must be called while holding the assignment lock. The partition doesn't need to be consumed any further before disconnecting. Not if it
     // was paused at its end already and the user resumed it.
-    private bool TryPauseAtEndCore(TopicPartition topicPartition)
+    private bool TryPauseAtEndCore(PartitionState partition)
     {
         if (_catchUp.Mode != CatchUpMode.Disconnect ||
             Client.Status != ClientStatus.Initialized ||
-            !_catchUp.MustPauseAtEnd(topicPartition))
+            !_catchUp.MustPauseAtEnd(partition.TopicPartition))
         {
             return false;
         }
 
-        _pauses.Pause([topicPartition], PauseReasons.End);
+        _pauses.Pause([partition], PauseReasons.End);
 
         return true;
     }
@@ -1429,7 +1428,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         TopicPartition topicPartition = partition.TopicPartition;
         TopicPartitionOffset topicPartitionOffset = new(topicPartition, offset);
 
-        SeekClientCore(topicPartitionOffset);
+        SeekClientCore(partition, topicPartitionOffset);
 
         partition.Position.Seek(offset);
         _catchUp.OnSought(topicPartitionOffset);
@@ -1465,10 +1464,9 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
     // Must be called while holding the assignment lock. Seeks the client, leaving everything as it was if it fails.
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "The caller gets the exception of the seek")]
-    private void SeekClientCore(TopicPartitionOffset topicPartitionOffset)
+    private void SeekClientCore(PartitionState partition, TopicPartitionOffset topicPartitionOffset)
     {
-        TopicPartition topicPartition = topicPartitionOffset.TopicPartition;
-        PauseReasons previousReasons = _pauses.GetReasons(topicPartition);
+        PauseReasons previousReasons = partition.PauseReasons;
 
         // Paused until a channel is started from the new position, except for the offsets that the client looks up in the background: until
         // then, pausing or resuming the partition would start the lookup over and skip the records produced in the meantime. In that case the
@@ -1480,13 +1478,13 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         // Neither if the partition was paused at its end and has to be read again
         if (topicPartitionOffset.Offset.Value < 0 &&
             topicPartitionOffset.Offset != Offset.End &&
-            !_catchUp.IsPartitionCaughtUp(topicPartition))
+            !_catchUp.IsPartitionCaughtUp(partition.TopicPartition))
         {
             reasons &= ~PauseReasons.End;
         }
 
         // Before seeking, because pausing the partition afterwards could undo the seek (see PartitionPauses)
-        ChangePauseReasonsCore(topicPartition, previousReasons, reasons);
+        _pauses.Change(partition, reasons);
 
         try
         {
@@ -1496,7 +1494,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         {
             try
             {
-                ChangePauseReasonsCore(topicPartition, reasons, previousReasons);
+                _pauses.Change(partition, previousReasons);
             }
             catch (Exception)
             {
@@ -1505,15 +1503,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
             throw;
         }
-    }
-
-    // Must be called while holding the assignment lock. The reasons are either added or removed.
-    private void ChangePauseReasonsCore(TopicPartition topicPartition, PauseReasons fromReasons, PauseReasons toReasons)
-    {
-        if ((toReasons & ~fromReasons) is var addedReasons and not PauseReasons.None)
-            _pauses.Pause([topicPartition], addedReasons);
-        else if ((fromReasons & ~toReasons) is var removedReasons and not PauseReasons.None)
-            _pauses.Resume(new Dictionary<TopicPartition, PauseReasons> { [topicPartition] = removedReasons });
     }
 
     // As the client does, but also when it has nothing to pause or resume
@@ -1567,11 +1556,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "The channel must end anyway")]
     private void PauseForRestartCore(PartitionChannel channel)
     {
-        TopicPartition[] partitions =
-        [
-            .. _partitions.GetAssigned(channel.TopicPartition).Where(partition => !partition.Position.IsUnknown)
-                .Select(partition => partition.TopicPartition)
-        ];
+        PartitionState[] partitions = [.. _partitions.GetAssigned(channel.TopicPartition).Where(partition => !partition.Position.IsUnknown)];
 
         if (partitions.Length == 0 || !TryGetStartToken(out _))
             return;
@@ -1588,11 +1573,11 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     }
 
     // Must be called while holding the assignment lock. The start of the next channel resumes the partitions.
-    private void PauseCore(IReadOnlyCollection<TopicPartition> topicPartitions)
+    private void PauseCore(IReadOnlyCollection<PartitionState> partitions)
     {
         try
         {
-            _pauses.Pause(topicPartitions, PauseReasons.Restart);
+            _pauses.Pause(partitions, PauseReasons.Restart);
         }
         catch (TopicPartitionException)
         {
@@ -1656,18 +1641,19 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // while catching up that are caught up, since their records don't have to be consumed.
     private void ResumePausedPartitionsCore(IEnumerable<PartitionState> partitions)
     {
-        Dictionary<TopicPartition, PauseReasons> liftedReasons = partitions
-            .Select(partition => partition.TopicPartition)
-            .Where(partition => _pauses.GetReasons(partition) != PauseReasons.None)
+        Dictionary<PartitionState, PauseReasons> liftedReasons = partitions
+            .Where(partition => partition.PauseReasons != PauseReasons.None)
             .ToDictionary(
                 partition => partition,
-                partition => _catchUp.IsPartitionCaughtUp(partition) ? PauseReasons.Restart : PauseReasons.Restart | PauseReasons.End);
+                partition => _catchUp.IsPartitionCaughtUp(partition.TopicPartition)
+                    ? PauseReasons.Restart
+                    : PauseReasons.Restart | PauseReasons.End);
 
-        IReadOnlyCollection<TopicPartition> resumedPartitions = _pauses.Resume(liftedReasons);
+        IReadOnlyCollection<PartitionState> resumedPartitions = _pauses.Resume(liftedReasons);
 
-        foreach (TopicPartition partition in resumedPartitions)
+        foreach (PartitionState partition in resumedPartitions)
         {
-            _logger.LogPartitionResumed(partition, this);
+            _logger.LogPartitionResumed(partition.TopicPartition, this);
         }
     }
 
@@ -1935,7 +1921,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
                 IsCaughtUpCore(partition, endOffset, out bool isAnyRecordWaiting) &&
                 isAnyRecordWaiting)
             {
-                TryPauseAtEndCore(partition.TopicPartition);
+                TryPauseAtEndCore(partition);
                 _catchUp.MarkCaughtUp(partition.TopicPartition);
             }
         }

@@ -3,7 +3,6 @@
 
 using System;
 using System.Linq;
-using System.Reflection;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using Shouldly;
@@ -182,7 +181,7 @@ public partial class KafkaConsumerTests
         Should.Throw<InvalidOperationException>(() => harness.Consumer.Resume([partition]));
         Should.Throw<InvalidOperationException>(() => harness.Consumer.Resume([]));
 
-        GetPauses(harness.Consumer).GetReasons(partition).ShouldBe(PauseReasons.User);
+        harness.GetState(0).PauseReasons.ShouldBe(PauseReasons.User);
     }
 
     [Fact]
@@ -228,9 +227,8 @@ public partial class KafkaConsumerTests
         await harness.DeliverAsync((0, 0), (0, 1));
         await harness.DeliverEndOfPartitionAsync(0, 2);
         await processing.Started.Task.WaitAsync(Timeout);
-        PartitionPauses pauses = GetPauses(harness.Consumer);
 
-        pauses.GetReasons(partition).ShouldBe(PauseReasons.End);
+        harness.GetState(0).PauseReasons.ShouldBe(PauseReasons.End);
 
         foreach (string step in steps.Split(','))
         {
@@ -250,7 +248,7 @@ public partial class KafkaConsumerTests
 
         harness.Consumer.Resume([partition]);
 
-        pauses.GetReasons(partition).HasFlag(PauseReasons.End).ShouldBeFalse();
+        harness.GetState(0).PauseReasons.HasFlag(PauseReasons.End).ShouldBeFalse();
 
         processing.Release.TrySetResult(true);
     }
@@ -281,10 +279,4 @@ public partial class KafkaConsumerTests
         harness.Paused.ShouldBeEmpty();
         harness.Errors.ShouldBeEmpty();
     }
-
-    private static PartitionPauses GetPauses(KafkaConsumer consumer) => typeof(KafkaConsumer)
-        .GetField("_pauses", BindingFlags.Instance | BindingFlags.NonPublic)
-        .ShouldNotBeNull()
-        .GetValue(consumer)
-        .ShouldBeOfType<PartitionPauses>();
 }
