@@ -26,8 +26,7 @@ public partial class KafkaConsumerTests
         await using PollHarness harness = new(independent, backpressure: 2, autoCommit: autoCommit, batchPipeline: true);
         await harness.StartAsync(0);
         await harness.DeliverAsync([.. Enumerable.Range(0, 10).Select(offset => (0, (long)offset))]);
-        await PollHarness.WaitUntilAsync(() => harness.StoredOffset(0) == 10);
-        harness.Client.Commit();
+        await harness.CommitAsync(0, 10);
 
         harness.CompletedBatchSizes.ShouldBe([10]);
 
@@ -85,8 +84,7 @@ public partial class KafkaConsumerTests
             await harness.DeliverAsync((0, offset));
         }
 
-        await PollHarness.WaitUntilAsync(() => harness.StoredOffset(0) == 20);
-        harness.Client.Commit();
+        await harness.CommitAsync(0, 20);
 
         long[] processed = [.. harness.Completed.Select(delivery => delivery.Offset)];
         _output.WriteLine($"Subscriber order: {string.Join(", ", processed)}; replay starts at {replayFrom}");
@@ -121,8 +119,7 @@ public partial class KafkaConsumerTests
         harness.Seeks.ShouldBe([new TopicPartitionOffset("topic", 0, 0)]);
 
         await harness.DeliverAsync([.. Enumerable.Range(0, 10).Select(offset => (0, (long)offset))]);
-        await PollHarness.WaitUntilAsync(() => harness.StoredOffset(0) == 10);
-        harness.Client.Commit();
+        await harness.CommitAsync(0, 10);
 
         harness.CompletedBatchSizes.ShouldBe([10]);
         harness.Completed.Select(delivery => delivery.Offset)
