@@ -14,11 +14,11 @@ namespace Silverback.Tests.Integration.Kafka.Messaging.Broker.Kafka;
 
 public class PartitionPausesTests
 {
-    private readonly PartitionState _partition1 = new(new TopicPartition("topic", 1));
+    private readonly PartitionState _partition1 = new(new TopicPartition("topic", 1), false);
 
-    private readonly PartitionState _partition2 = new(new TopicPartition("topic", 2));
+    private readonly PartitionState _partition2 = new(new TopicPartition("topic", 2), false);
 
-    private readonly PartitionState _partition3 = new(new TopicPartition("topic", 3));
+    private readonly PartitionState _partition3 = new(new TopicPartition("topic", 3), false);
 
     private readonly IConfluentConsumerWrapper _client = Substitute.For<IConfluentConsumerWrapper>();
 

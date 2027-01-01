@@ -26,9 +26,6 @@ namespace Silverback.Messaging.Broker;
 /// <inheritdoc cref="Consumer{TIdentifier}" />
 public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeCommitConsumer, IChunkAssemblingConsumer
 {
-    // Like in librdkafka, -2000 is the end of the partition and -2005 the fifth last offset
-    private const long EndRelativeOffsetsBase = -2000;
-
     private readonly IKafkaOffsetStoreFactory _offsetStoreFactory;
 
     private readonly IBrokerClientCallbacksInvoker _callbacksInvoker;
@@ -115,7 +112,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         _callbacksInvoker = Check.NotNull(callbacksInvoker);
         _logger = Check.NotNull(logger);
 
-        _partitions = new PartitionStates(configuration.ProcessPartitionsIndependently);
+        _partitions = new PartitionStates(configuration);
         _pauses = new PartitionPauses(client);
         _committer = new OffsetsCommitter(this, callbacksInvoker, _assignmentLock, logger);
         _channelsManager = new ConsumerChannelsManager(this, callbacksInvoker, logger);
@@ -882,23 +879,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         }
     }
 
-    // Must be called while holding the assignment lock, with an end of partition returned while the client was looking up the sought offset.
-    // Returns whether it precedes the seek, because any of the last records that the partition was sought back to was polled already: it's
-    // returned again, followed by another end of partition. Otherwise there might be nothing left to be read, and no other end would follow.
-    private static bool IsEndBeforeTail(PartitionState partition, Offset endOfPartition, Offset soughtOffset) =>
-        soughtOffset.Value < EndRelativeOffsetsBase &&
-        partition.CatchUp?.LastPolledOffset >= endOfPartition - (EndRelativeOffsetsBase - soughtOffset.Value);
-
-    // Must be called while holding the assignment lock
-    private static void TrackRecordCore(PartitionState partition, TopicPartitionOffset record)
-    {
-        // The client looked up the offset that the partition was sought to
-        if (partition.Position.IsUnknown)
-            partition.CatchUp?.OnSought(record.Offset);
-
-        partition.Position.Track(record.Offset);
-    }
-
     // The native consumer is about to be (re)created: nothing tracked before can be consumed again from it, the new consumer resumes from the
     // committed offsets and none of its partitions is paused. Not once it's connected, since another thread could have started consuming
     // already.
@@ -919,287 +899,75 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     private PartitionChannel? GetLiveChannelCore(TopicPartition topicPartition) =>
         TryGetStartToken(out _) && _channelsManager.GetChannel(topicPartition) is { IsEnding: false } channel ? channel : null;
 
-    // Must be called while holding the assignment lock. Finds the channel that can take the polled result, or returns null if it must be
-    // dropped or is held. Unless the consumer is stopping, the partition of a dropped result is then paused or sought: only one of them makes
-    // the client report the end of a partition again.
+    // Must be called while holding the assignment lock. Returns the channel that can take the polled result, or null if it's dropped or held.
     private PartitionChannel? GetReadingChannelCore(
         PartitionState partition,
         ConsumeResult<byte[]?, byte[]?> consumeResult,
         bool isFirstAttempt)
     {
         TopicPartition topicPartition = partition.TopicPartition;
+        Offset? clientPosition = partition.NeedsClientPosition(consumeResult) ? Client.GetPosition(topicPartition) : null;
+        PartitionChannel? channel = _channelsManager.GetChannel(topicPartition);
+        PollContext context = new(_pollNumber, isFirstAttempt, TryGetStartToken(out _), channel is { IsEnding: false }, clientPosition);
 
-        if (!partition.IsAssigned)
-        {
-            // The eager revocation doesn't list the partitions added to the assignment by a callback
-            partition.ForgetHeldResult();
-            return null;
-        }
+        PolledResultActions actions = partition.OnPolled(consumeResult, context);
 
-        // Before anything can drop the record
-        if (isFirstAttempt && !consumeResult.IsPartitionEOF)
-            partition.CatchUp?.OnRecordPolled(consumeResult.Offset);
+        if (actions.HasFlag(PolledResultActions.Seek))
+            Client.Seek(new TopicPartitionOffset(topicPartition, partition.RestartOffset!.Value));
 
-        if (IsWaitingForLookupCore(partition, consumeResult, isFirstAttempt))
-            return null;
+        bool mustBeReturnedAgain = actions.HasFlag(PolledResultActions.Track) && !TryTrackPolledResultCore(partition, consumeResult);
 
-        if (partition.HeldResult == consumeResult)
-            return GetChannelForHeldResultCore(partition, consumeResult);
-
-        // Reported again after the later record
-        partition.ForgetHeldResult();
-
-        if (!consumeResult.IsPartitionEOF && partition.RestartOffset == null &&
-            partition.Position.SoughtOffset is { } soughtOffset)
-        {
-            LeaveRecordToNextChannelCore(partition, consumeResult, soughtOffset);
-            return null;
-        }
-
-        if (!TryGetStartToken(out _))
-            return GetChannelWhileStoppingCore(partition, consumeResult, isFirstAttempt);
-
-        // The partition was sought since Consume was called: nothing tells whether the result was fetched before or after the seek, and a later
-        // record must not be processed before the sought one. Tracking it isn't needed, since it's fetched again. If no channel was started
-        // from the sought offset yet, the partition is still paused.
-        if (partition.RestartOffset is { } restartOffset)
-        {
-            if (partition.Position.SoughtOffset == null)
-                Client.Seek(new TopicPartitionOffset(topicPartition, restartOffset));
-
-            return null;
-        }
-
-        return GetLiveChannelOrPauseCore(partition, consumeResult, isFirstAttempt);
-    }
-
-    // Must be called while holding the assignment lock, with the result held for the partition, which stays held until a channel can take it
-    private PartitionChannel? GetChannelForHeldResultCore(PartitionState partition, ConsumeResult<byte[]?, byte[]?> heldResult)
-    {
-        PartitionChannel? channel = GetLiveChannelCore(heldResult.TopicPartition);
-
-        if (channel != null)
-        {
-            partition.ForgetHeldResult();
-            TrackEndOfPartitionCore(partition, heldResult.Offset);
-        }
-
-        return channel;
-    }
-
-    // Must be called while holding the assignment lock, with a record of the position that was sought to, which no channel started from yet. The
-    // next channel seeks to it, or to the preceding one that was left to it already.
-    private void LeaveRecordToNextChannelCore(
-        PartitionState partition,
-        ConsumeResult<byte[]?, byte[]?> consumeResult,
-        Offset soughtOffset)
-    {
-        if (soughtOffset.Value < 0)
-        {
-            partition.Position.Seek(consumeResult.Offset);
-            partition.CatchUp?.OnSought(consumeResult.Offset);
-        }
-
-        if (TryGetStartToken(out _))
+        if (actions.HasFlag(PolledResultActions.Pause))
             PauseCore([partition]);
+
+        return actions.HasFlag(PolledResultActions.Take) && !mustBeReturnedAgain ? channel : null;
     }
 
-    // Must be called while holding the assignment lock. The consumer is stopping, but its channels might still be live: no record is dispatched
-    // anymore, since nothing would process it. The next start seeks back to the first unresolved record. The end of the partition is still
-    // handed over to the channel, since it isn't reported again if there's nothing to seek back to. Not if the partition was sought since
-    // Consume was called, or no channel started from the sought offset yet: the next start seeks it again. The result can then belong to the
-    // position preceding the seek and isn't even tracked.
-    private PartitionChannel? GetChannelWhileStoppingCore(
-        PartitionState partition,
-        ConsumeResult<byte[]?, byte[]?> consumeResult,
-        bool isFirstAttempt)
-    {
-        TopicPartition topicPartition = consumeResult.TopicPartition;
-        bool isSought = partition.RestartOffset != null || partition.Position.SoughtOffset?.Value >= 0;
-
-        if (isFirstAttempt && !isSought)
-            TryTrackPolledResultCore(partition, consumeResult);
-
-        if (!consumeResult.IsPartitionEOF || isSought)
-            return null;
-
-        if (_channelsManager.GetChannel(topicPartition) is { IsEnding: false } channel)
-            return channel;
-
-        if (partition.Position.IsUnknown)
-            partition.Hold(consumeResult, _pollNumber);
-
-        return null;
-    }
-
-    // Must be called while holding the assignment lock, with a result of the current position of the partition. If no channel can take it, it's
-    // fetched again once the next channel is started, or held if that isn't possible.
-    private PartitionChannel? GetLiveChannelOrPauseCore(
-        PartitionState partition,
-        ConsumeResult<byte[]?, byte[]?> consumeResult,
-        bool isFirstAttempt)
-    {
-        TopicPartition topicPartition = consumeResult.TopicPartition;
-
-        if (_channelsManager.GetChannel(topicPartition) is { IsEnding: false } channel)
-        {
-            return !isFirstAttempt || TryTrackPolledResultCore(partition, consumeResult) ? channel : null;
-        }
-
-        // The partition can be neither paused nor sought, for its end to be reported again
-        if (consumeResult.IsPartitionEOF && partition.Position.IsUnknown)
-        {
-            partition.Hold(consumeResult, _pollNumber);
-            return null;
-        }
-
-        // The next channel seeks back to the record. A dropped end of partition is reported again instead.
-        if (!consumeResult.IsPartitionEOF && isFirstAttempt)
-            TryTrackPolledResultCore(partition, consumeResult);
-
-        PauseCore([partition]);
-
-        return null;
-    }
-
-    // Must be called while holding the assignment lock. Returns whether the result must be dropped because the partition was sought to an offset
-    // that the client looks up in the background, and the result doesn't belong to the new position or can't be told from an older one.
-    // Otherwise the wait ends, and an end of partition is held until a channel can take it.
-    private bool IsWaitingForLookupCore(PartitionState partition, ConsumeResult<byte[]?, byte[]?> consumeResult, bool isFirstAttempt)
-    {
-        if (partition.RestartOffset is not { Value: < 0 } restartOffset)
-            return false;
-
-        if (!IsReturnedAfterLookupCore(partition, consumeResult, restartOffset, isFirstAttempt))
-            return true;
-
-        partition.ForgetRestartOffset();
-
-        if (consumeResult.IsPartitionEOF)
-            partition.Hold(consumeResult, _pollNumber);
-
-        return false;
-    }
-
-    // Must be called while holding the assignment lock, with the result of the Consume that was running while the partition was sought to an
-    // offset that the client looks up in the background. Returns whether the result belongs to the new position, or might at least: nothing
-    // tells it for the end of the partition. Until the lookup is completed, pausing or seeking the partition again starts it over, which skips
-    // the records produced in the meantime unless the partition was sought to its beginning.
-    private bool IsReturnedAfterLookupCore(
-        PartitionState partition,
-        ConsumeResult<byte[]?, byte[]?> consumeResult,
-        Offset soughtOffset,
-        bool isFirstAttempt)
-    {
-        bool isBeginning = soughtOffset == Offset.Beginning ||
-                           soughtOffset == Offset.Unset && Configuration.AutoOffsetReset == AutoOffsetReset.Earliest;
-
-        // The end of the partition was waiting for the channel to make room when the partition was sought. The seek also unset the position, and
-        // only returning a record sets it again.
-        if (consumeResult.IsPartitionEOF
-                ? !isFirstAttempt
-                : Client.GetPosition(partition.TopicPartition) != consumeResult.Offset + 1)
-        {
-            return false;
-        }
-
-        if (!isBeginning)
-            return !consumeResult.IsPartitionEOF || !IsEndBeforeTail(partition, consumeResult.Offset, soughtOffset);
-
-        // An old end of partition, if taken for the new one, would complete the catch-up before the replay, and an old record can have set the
-        // position too, if the partition was sought while the client was returning it. Seeking to the beginning again leads to the same
-        // record or end of partition, whether the lookup was completed or not.
-        Client.Seek(new TopicPartitionOffset(partition.TopicPartition, soughtOffset));
-
-        return false;
-    }
-
-    // Must be called while holding the assignment lock, before a channel can take the result. Returns false if it's a record whose offset went
-    // back: the position was moved to it and the client returns it again.
+    // Must be called while holding the assignment lock. Returns false if the client was sought for it to return the record again.
     private bool TryTrackPolledResultCore(PartitionState partition, ConsumeResult<byte[]?, byte[]?> consumeResult)
     {
         if (consumeResult.IsPartitionEOF)
         {
-            TrackEndOfPartitionCore(partition, consumeResult.Offset);
+            partition.TrackEnd(consumeResult.Offset);
+            PauseAtEndCore(partition);
+            CheckCaughtUpCore([partition]);
+
             return true;
         }
 
-        if (partition.Position.Tracker is { } tracker && consumeResult.Offset < tracker.ExpectedOffset)
-        {
-            _logger.LogOffsetWentBack(consumeResult.TopicPartitionOffset, tracker.ExpectedOffset.Value, this);
+        Offset? expectedOffset = partition.Position.Tracker?.ExpectedOffset;
+        PolledRecordOutcome outcome = partition.TrackRecord(consumeResult.Offset, CanPauseAtEnd());
 
-            // The partition has to be read up to its new end, which is reported after the records that follow
-            partition.CatchUp?.ForgetEnd();
+        if (outcome is PolledRecordOutcome.WentBack or PolledRecordOutcome.StartedOver)
+            _logger.LogOffsetWentBack(consumeResult.TopicPartitionOffset, expectedOffset!.Value, this);
 
-            if (tracker.IsPolled)
-            {
-                MovePositionCore(partition, consumeResult.Offset);
-                return false;
-            }
+        if (outcome == PolledRecordOutcome.WentBack)
+            MovePositionCore(partition, consumeResult.Offset);
+        else if (outcome == PolledRecordOutcome.PastEnd)
+            LeaveRecordPastEndCore(partition, consumeResult.TopicPartitionOffset);
 
-            // No previous record is being processed
-            partition.StartOver(consumeResult.Offset);
-            partition.CatchUp?.OnRecordPolled(consumeResult.Offset);
-        }
-
-        if (TryLeaveRecordPastEndCore(partition, consumeResult.TopicPartitionOffset))
-            return false;
-
-        TrackRecordCore(partition, consumeResult.TopicPartitionOffset);
-
-        return true;
+        return outcome is PolledRecordOutcome.Tracked or PolledRecordOutcome.StartedOver;
     }
 
-    // Must be called while holding the assignment lock, before tracking the record. Only the user lets a partition be consumed past the end it's
-    // paused at, but the record can be returned if the partition was resumed to be read again or for the client to look up an offset, which
-    // turned out to be past the end. It's then returned again once the partition is resumed.
-    private bool TryLeaveRecordPastEndCore(PartitionState partition, TopicPartitionOffset record)
+    // Must be called while holding the assignment lock. The record is returned again once the partition is resumed.
+    private void LeaveRecordPastEndCore(PartitionState partition, TopicPartitionOffset record)
     {
-        if (!(record.Offset >= partition.CatchUp?.End) || !TryPauseAtEndCore(partition))
-            return false;
-
-        if (partition.Position.IsUnknown)
-            partition.Position.Restart(record.Offset);
-
+        _pauses.Pause([partition], PauseReasons.End);
         SeekCore(record);
 
         // The client doesn't report the end of a paused partition: it's dispatched before the next poll
         partition.Hold(new ConsumeResult<byte[]?, byte[]?> { IsPartitionEOF = true, TopicPartitionOffset = record }, _pollNumber);
-
-        return true;
     }
 
-    // Must be called while holding the assignment lock. The end of partition is a position, not a record to be consumed again after a restart.
-    private void TrackEndOfPartitionCore(PartitionState partition, Offset offset)
+    // Must be called while holding the assignment lock. Not if the partition was paused at its end already and the user resumed it.
+    private void PauseAtEndCore(PartitionState partition)
     {
-        PartitionPosition position = partition.Position;
-        ResolvedPrefixTracker? tracker = position.SoughtOffset == null ? position.Tracker : null;
-
-        // Right after the last record, for it to be recognized also if other offsets (e.g. the ones of control records) precede the end
-        Offset endOffset = tracker?.IsPolled == true ? tracker.ExpectedOffset!.Value : offset;
-
-        position.TrackEnd();
-        partition.CatchUp?.SetEnd(endOffset);
-
-        TryPauseAtEndCore(partition);
-        CheckCaughtUpCore([partition]);
+        if (CanPauseAtEnd() && partition.CatchUp?.TryStopAtEnd() == true)
+            _pauses.Pause([partition], PauseReasons.End);
     }
 
-    // Must be called while holding the assignment lock. The partition doesn't need to be consumed any further before disconnecting. Not if it
-    // was paused at its end already and the user resumed it.
-    private bool TryPauseAtEndCore(PartitionState partition)
-    {
-        if (_catchUp.Mode != CatchUpMode.Disconnect ||
-            Client.Status != ClientStatus.Initialized ||
-            partition.CatchUp?.TryStopAtEnd() != true)
-        {
-            return false;
-        }
-
-        _pauses.Pause([partition], PauseReasons.End);
-
-        return true;
-    }
+    // The partitions don't need to be consumed past their end before disconnecting
+    private bool CanPauseAtEnd() => _catchUp.Mode == CatchUpMode.Disconnect && Client.Status == ClientStatus.Initialized;
 
     // Must be called while holding the assignment lock, whenever a record is read or resolved, the end of the partition is reached or its
     // position is moved
@@ -1796,7 +1564,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         {
             if (partition.CatchUp is { MustBeConsumed: true } catchUp && _catchUp.GetProgress(partition) == CatchUpProgress.Waiting)
             {
-                TryPauseAtEndCore(partition);
+                PauseAtEndCore(partition);
                 catchUp.MarkCaughtUp();
             }
         }

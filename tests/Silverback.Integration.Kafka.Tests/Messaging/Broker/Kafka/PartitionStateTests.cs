@@ -18,7 +18,7 @@ public class PartitionStateTests
 
     private readonly DeliveryLedger _ledger = new();
 
-    private readonly PartitionState _partition = new(Partition);
+    private readonly PartitionState _partition = new(Partition, false);
 
     [Theory]
     [InlineData("", false, false)]
@@ -129,19 +129,6 @@ public class PartitionStateTests
         _partition.Position.SoughtOffset.ShouldBeNull();
         _partition.Position.Replacement.ShouldNotBeNull();
         _partition.RestartOffset.ShouldBe(new Offset(5));
-    }
-
-    [Fact]
-    public void StartOver_ShouldReplacePosition()
-    {
-        _partition.Assign(10);
-        PartitionPosition previousPosition = _partition.Position;
-
-        _partition.StartOver(3);
-
-        _partition.Position.ShouldNotBeSameAs(previousPosition);
-        _partition.Position.Tracker.ShouldNotBeNull().StartOffset.ShouldBe(new Offset(3));
-        _partition.Position.Replacement.ShouldNotBeNull();
     }
 
     [Fact]
@@ -282,10 +269,6 @@ public class PartitionStateTests
 
         _partition.HeldResult.ShouldBe(newerEndOfPartition);
         _partition.HeldAtPoll.ShouldBe(2);
-
-        _partition.ForgetHeldResult();
-
-        _partition.HeldResult.ShouldBeNull();
     }
 
     [Fact]
@@ -512,6 +495,428 @@ public class PartitionStateTests
         (_partition.RestartOffset != null).ShouldBe(keepsRestartOffset);
         _partition.HeldResult.ShouldBeNull();
     }
+
+    // The eager revocation doesn't list the partitions added to the assignment by a callback
+    [Fact]
+    public void OnPolled_ShouldDropResultAndHeldOne_WhenPartitionIsNotAssigned()
+    {
+        _partition.StartCatchUp();
+        _partition.Hold(EndOfPartition, 1);
+
+        PolledResultActions actions = _partition.OnPolled(CreateRecord(5), new PollContext(2, true, true, true));
+
+        actions.ShouldBe(PolledResultActions.None);
+        _partition.HeldResult.ShouldBeNull();
+        _partition.CatchUp!.LastPolledOffset.ShouldBeNull();
+    }
+
+    [Fact]
+    public void OnPolled_ShouldRememberHighestOffset_OnlyForRecordsJustPolled()
+    {
+        _partition.Assign(0);
+        _partition.StartCatchUp();
+
+        _partition.OnPolled(CreateEnd(7), new PollContext(1, true, true, true));
+        _partition.CatchUp!.LastPolledOffset.ShouldBeNull();
+
+        _partition.OnPolled(CreateRecord(7), new PollContext(1, false, true, true));
+        _partition.CatchUp.LastPolledOffset.ShouldBeNull();
+
+        _partition.OnPolled(CreateRecord(7), new PollContext(1, true, true, true));
+        _partition.CatchUp.LastPolledOffset.ShouldBe(7);
+    }
+
+    [Theory]
+    [InlineData("not assigned", false, false)]
+    [InlineData("assigned", false, false)]
+    [InlineData("sought", false, false)]
+    [InlineData("sought to special offset", false, true)]
+    [InlineData("sought to special offset", true, false)]
+    public void NeedsClientPosition_ShouldReturnTrue_ForRecordDuringLookup(string state, bool isEnd, bool expected)
+    {
+        if (state != "not assigned")
+            _partition.Assign(10);
+
+        if (state.StartsWith("sought", StringComparison.Ordinal))
+            _partition.MoveTo(state == "sought" ? 5 : Offset.End);
+
+        _partition.NeedsClientPosition(isEnd ? CreateEnd(10) : CreateRecord(10)).ShouldBe(expected);
+    }
+
+    // The offsets -1 and -2 are the end and the beginning of the partition, -2003 the third last one. The last record polled before the seek
+    // has the offset 9.
+    [Theory]
+    [InlineData(-1, false, 20, 21L, true, "Track, Take")]
+    [InlineData(-1, false, 20, -1001L, true, "None")]
+    [InlineData(-1, false, 20, 10L, true, "None")]
+    [InlineData(-1, true, 10, null, true, "Track, Take")]
+    [InlineData(-1, true, 10, null, false, "None")] // It was waiting for the channel to make room
+    [InlineData(-1001, true, 10, null, true, "Track, Take")] // Unset, which isn't the beginning
+    [InlineData(-2, false, 0, 1L, true, "Seek")]
+    [InlineData(-2, false, 20, 10L, true, "None")]
+    [InlineData(-2, true, 10, null, true, "Seek")]
+    [InlineData(-2, true, 10, null, false, "None")]
+    [InlineData(-2003, true, 10, null, true, "None")] // One of the last three records was polled already
+    [InlineData(-2003, true, 12, null, true, "None")]
+    [InlineData(-2003, true, 13, null, true, "Track, Take")]
+    [InlineData(-2003, false, 10, 11L, true, "Track, Take")]
+    public void OnPolled_ShouldDropResultsPrecedingLookup(
+        long soughtOffset,
+        bool isEnd,
+        long offset,
+        long? clientPosition,
+        bool isFirstAttempt,
+        string expectedActions)
+    {
+        _partition.Assign(0);
+        _partition.StartCatchUp();
+        _partition.CatchUp!.OnRecordPolled(9);
+        _partition.MoveTo(soughtOffset);
+        _partition.OnChannelStarting(null);
+
+        PolledResultActions actions = _partition.OnPolled(
+            isEnd ? CreateEnd(offset) : CreateRecord(offset),
+            new PollContext(1, isFirstAttempt, true, true, clientPosition));
+
+        actions.ToString().ShouldBe(expectedActions);
+        (_partition.RestartOffset == null).ShouldBe(expectedActions == "Track, Take");
+        _partition.HeldResult.ShouldBeNull();
+    }
+
+    [Fact]
+    public void OnPolled_ShouldTakeEndAfterSeekToTail_WhenHighestOffsetIsNotTracked()
+    {
+        _partition.Assign(0);
+        _partition.MoveTo(-2003);
+        _partition.OnChannelStarting(null);
+
+        PolledResultActions actions = _partition.OnPolled(CreateEnd(10), new PollContext(1, true, true, true));
+
+        actions.ShouldBe(PolledResultActions.Track | PolledResultActions.Take);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void OnPolled_ShouldHoldEndFollowingLookup_UntilChannelCanTakeIt(bool isStarted, bool isChannelLive)
+    {
+        ConsumeResult<byte[]?, byte[]?> endOfPartition = CreateEnd(10);
+        _partition.Assign(0);
+        _partition.MoveTo(Offset.End);
+
+        _partition.OnPolled(endOfPartition, new PollContext(3, true, isStarted, isChannelLive)).ShouldBe(PolledResultActions.None);
+
+        _partition.HeldResult.ShouldBe(endOfPartition);
+        _partition.HeldAtPoll.ShouldBe(3);
+
+        _partition.OnPolled(endOfPartition, new PollContext(4, true, isStarted, isChannelLive)).ShouldBe(PolledResultActions.None);
+
+        _partition.HeldResult.ShouldBe(endOfPartition);
+        _partition.HeldAtPoll.ShouldBe(3);
+
+        _partition.OnPolled(endOfPartition, new PollContext(5, true, true, true))
+            .ShouldBe(PolledResultActions.Track | PolledResultActions.Take);
+
+        _partition.HeldResult.ShouldBeNull();
+    }
+
+    // It's reported again after the later record
+    [Fact]
+    public void OnPolled_ShouldForgetHeldResult_WhenAnotherResultIsPolled()
+    {
+        _partition.Assign(Offset.Unset);
+        _partition.Hold(EndOfPartition, 1);
+
+        PolledResultActions actions = _partition.OnPolled(CreateRecord(5), new PollContext(2, true, true, true));
+
+        actions.ShouldBe(PolledResultActions.Track | PolledResultActions.Take);
+        _partition.HeldResult.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(5, true, 5, "Pause")]
+    [InlineData(5, false, 5, "None")]
+    [InlineData(-1, true, 20, "Pause")]
+    [InlineData(-1, false, 20, "None")]
+    public void OnPolled_ShouldLeaveRecordToNextChannel_WhenSought(
+        long soughtOffset,
+        bool isStarted,
+        long expectedSoughtOffset,
+        string expectedActions)
+    {
+        _partition.Assign(10);
+        _partition.StartCatchUp();
+        _partition.CatchUp!.SetEnd(30);
+        _partition.CatchUp.OnSought(Offset.End);
+        _partition.CatchUp.OnResumed();
+        _partition.Position.Seek(soughtOffset);
+
+        _partition.OnPolled(CreateRecord(20), new PollContext(1, true, isStarted, true)).ToString().ShouldBe(expectedActions);
+        _partition.OnPolled(CreateRecord(21), new PollContext(2, true, isStarted, true)).ToString().ShouldBe(expectedActions);
+
+        _partition.Position.SoughtOffset.ShouldBe(new Offset(expectedSoughtOffset));
+        _partition.CatchUp.TryStopAtEnd().ShouldBe(soughtOffset == -1); // The record precedes the end
+    }
+
+    // The result might have been fetched before the seek
+    [Theory]
+    [InlineData(false, true, true, "Seek")]
+    [InlineData(true, true, true, "Seek")]
+    [InlineData(false, false, true, "None")]
+    [InlineData(true, false, true, "None")]
+    [InlineData(false, true, false, "None")]
+    [InlineData(true, true, false, "None")]
+    [InlineData(true, false, false, "None")]
+    public void OnPolled_ShouldDropResult_WhenSoughtSinceLastPoll(
+        bool isEnd,
+        bool isStarted,
+        bool isChannelStarted,
+        string expectedActions)
+    {
+        _partition.Assign(10);
+        _partition.MoveTo(5);
+
+        if (isChannelStarted)
+            _partition.OnChannelStarting(_partition.ChannelStartOffset);
+
+        PolledResultActions actions = _partition.OnPolled(
+            isEnd ? CreateEnd(20) : CreateRecord(20),
+            new PollContext(1, true, isStarted, true));
+
+        actions.ToString().ShouldBe(expectedActions);
+        _partition.RestartOffset.ShouldBe(new Offset(5));
+        _partition.HeldResult.ShouldBeNull();
+    }
+
+    // The next start seeks the partition, which makes the client report the end again
+    [Fact]
+    public void OnPolled_ShouldDropEnd_WhenStoppingAndSoughtBeforeLastPoll()
+    {
+        _partition.Assign(10);
+        _partition.Position.Seek(5);
+
+        _partition.OnPolled(CreateEnd(20), new PollContext(1, true, false, true)).ShouldBe(PolledResultActions.None);
+    }
+
+    [Theory]
+    [InlineData(true, true, true, "Track, Take")]
+    [InlineData(false, true, true, "Take")]
+    [InlineData(true, true, false, "Track, Pause")]
+    [InlineData(false, true, false, "Pause")]
+    [InlineData(true, false, true, "Track")]
+    [InlineData(false, false, true, "None")]
+    [InlineData(true, false, false, "Track")]
+    [InlineData(false, false, false, "None")]
+    public void OnPolled_ShouldTakeRecord_WhenStartedAndChannelIsLive(
+        bool isFirstAttempt,
+        bool isStarted,
+        bool isChannelLive,
+        string expectedActions)
+    {
+        _partition.Assign(10);
+
+        PolledResultActions actions = _partition.OnPolled(
+            CreateRecord(10),
+            new PollContext(1, isFirstAttempt, isStarted, isChannelLive));
+
+        actions.ToString().ShouldBe(expectedActions);
+    }
+
+    // Held if the position isn't known, since the partition can be neither paused nor sought for the client to report the end again
+    [Theory]
+    [InlineData(10, true, true, true, "Track, Take", false)]
+    [InlineData(10, false, true, true, "Take", false)]
+    [InlineData(10, true, false, true, "Track, Take", false)]
+    [InlineData(10, false, false, true, "Take", false)]
+    [InlineData(10, true, true, false, "Pause", false)]
+    [InlineData(10, false, true, false, "Pause", false)]
+    [InlineData(10, true, false, false, "Track", false)]
+    [InlineData(10, false, false, false, "None", false)]
+    [InlineData(-1, true, true, true, "Track, Take", false)]
+    [InlineData(-1, true, true, false, "None", true)]
+    [InlineData(-1, false, true, false, "None", true)]
+    [InlineData(-1, true, false, false, "Track", true)]
+    [InlineData(-1, false, false, false, "None", true)]
+    [InlineData(-1, true, false, true, "Track, Take", false)]
+    public void OnPolled_ShouldTakeEnd_WhenChannelIsLive(
+        long position,
+        bool isFirstAttempt,
+        bool isStarted,
+        bool isChannelLive,
+        string expectedActions,
+        bool isHeld)
+    {
+        ConsumeResult<byte[]?, byte[]?> endOfPartition = CreateEnd(10);
+        _partition.Assign(position);
+
+        PolledResultActions actions = _partition.OnPolled(
+            endOfPartition,
+            new PollContext(6, isFirstAttempt, isStarted, isChannelLive));
+
+        actions.ToString().ShouldBe(expectedActions);
+        _partition.HeldResult.ShouldBe(isHeld ? endOfPartition : null);
+        _partition.HeldAtPoll.ShouldBe(isHeld ? 6 : 0);
+    }
+
+    [Fact]
+    public void TrackRecord_ShouldTellCatchUpWhereLookupEnded()
+    {
+        _partition.Assign(Offset.End);
+        _partition.StartCatchUp();
+        _partition.CatchUp!.SetEnd(10);
+        _partition.CatchUp.TryStopAtEnd();
+        _partition.CatchUp.OnResumed();
+
+        _partition.TrackRecord(5, true).ShouldBe(PolledRecordOutcome.Tracked);
+
+        _partition.Position.Tracker!.ExpectedOffset.ShouldBe(new Offset(6));
+        _partition.CatchUp.TryStopAtEnd().ShouldBeTrue();
+    }
+
+    [Fact]
+    public void TrackRecord_ShouldNotTellCatchUp_WhenPositionIsKnown()
+    {
+        _partition.Assign(0);
+        _partition.StartCatchUp();
+        _partition.CatchUp!.SetEnd(10);
+        _partition.CatchUp.TryStopAtEnd();
+        _partition.CatchUp.OnResumed();
+
+        _partition.TrackRecord(5, true).ShouldBe(PolledRecordOutcome.Tracked);
+
+        _partition.CatchUp.TryStopAtEnd().ShouldBeFalse();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TrackRecord_ShouldNotTrack_WhenOffsetWentBackAfterPoll(bool isCatchingUp)
+    {
+        _partition.Assign(0);
+        _partition.TrackRecord(10, false);
+
+        if (isCatchingUp)
+        {
+            _partition.StartCatchUp();
+            _partition.CatchUp!.OnRecordPolled(10);
+            _partition.CatchUp.SetEnd(11);
+        }
+
+        PartitionPosition position = _partition.Position;
+
+        _partition.TrackRecord(3, true).ShouldBe(PolledRecordOutcome.WentBack);
+
+        _partition.Position.ShouldBeSameAs(position);
+        position.Tracker!.ExpectedOffset.ShouldBe(new Offset(11));
+        (_partition.CatchUp?.End).ShouldBeNull();
+        (_partition.CatchUp?.LastPolledOffset).ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TrackRecord_ShouldReplacePosition_WhenOffsetWentBackBeforeAnyPoll(bool isCatchingUp)
+    {
+        _partition.Assign(10);
+
+        if (isCatchingUp)
+        {
+            _partition.StartCatchUp();
+            _partition.CatchUp!.OnRecordPolled(15);
+            _partition.CatchUp.SetEnd(1);
+        }
+
+        PartitionPosition previousPosition = _partition.Position;
+
+        _partition.TrackRecord(3, true).ShouldBe(PolledRecordOutcome.StartedOver);
+
+        _partition.Position.ShouldNotBeSameAs(previousPosition);
+        _partition.Position.Tracker.ShouldNotBeNull().StartOffset.ShouldBe(new Offset(3));
+        _partition.Position.Tracker.ExpectedOffset.ShouldBe(new Offset(4));
+        _partition.Position.Replacement.ShouldNotBeNull();
+        (_partition.CatchUp?.End).ShouldBeNull();
+        (_partition.CatchUp?.LastPolledOffset).ShouldBe(isCatchingUp ? 3 : null);
+    }
+
+    [Theory]
+    [InlineData(10, 11, true, "PastEnd")]
+    [InlineData(10, 10, true, "PastEnd")]
+    [InlineData(-1, 11, true, "PastEnd")]
+    [InlineData(5, 9, true, "Tracked")]
+    [InlineData(10, 10, false, "Tracked")]
+    public void TrackRecord_ShouldStopAtEnd(long position, long offset, bool canPauseAtEnd, string expectedOutcome)
+    {
+        _partition.Assign(position);
+        _partition.StartCatchUp();
+        _partition.CatchUp!.SetEnd(10);
+        _partition.CatchUp.MarkCaughtUp();
+
+        _partition.TrackRecord(offset, canPauseAtEnd).ToString().ShouldBe(expectedOutcome);
+
+        ResolvedPrefixTracker tracker = _partition.Position.Tracker.ShouldNotBeNull();
+        tracker.IsPolled.ShouldBe(expectedOutcome == "Tracked");
+        _partition.Position.IsUnknown.ShouldBeFalse();
+        _partition.CatchUp.MustBeConsumed.ShouldBe(expectedOutcome == "PastEnd");
+
+        if (position == -1)
+            tracker.RestartOffset.ShouldBe(new Offset(11));
+    }
+
+    [Fact]
+    public void TrackRecord_ShouldTrackRecordPastEnd_WhenPartitionWasResumedThere()
+    {
+        _partition.Assign(10);
+        _partition.StartCatchUp();
+        _partition.CatchUp!.SetEnd(10);
+        _partition.CatchUp.TryStopAtEnd();
+        _partition.CatchUp.OnResumed();
+
+        _partition.TrackRecord(10, true).ShouldBe(PolledRecordOutcome.Tracked);
+    }
+
+    // The end can be preceded by other offsets (e.g. the ones of control records)
+    [Theory]
+    [InlineData("polled", 11)]
+    [InlineData("not polled", 15)]
+    [InlineData("sought", 15)]
+    [InlineData("assigned statically", 15)]
+    public void TrackEnd_ShouldSetEndRightAfterLastRecord(string state, long expectedEnd)
+    {
+        if (state == "assigned statically")
+            _partition.AssignStatically(Offset.Unset);
+        else
+            _partition.Assign(10);
+
+        if (state is "polled" or "sought")
+            _partition.TrackRecord(10, false);
+
+        if (state == "sought")
+            _partition.MoveTo(Offset.End);
+
+        _partition.StartCatchUp();
+
+        _partition.TrackEnd(15);
+
+        _partition.CatchUp!.End.ShouldBe(new Offset(expectedEnd));
+    }
+
+    [Fact]
+    public void TrackEnd_ShouldSetPosition_WhenItIsNotKnown()
+    {
+        _partition.Assign(Offset.Unset);
+
+        _partition.TrackEnd(15);
+
+        _partition.Position.Tracker.ShouldNotBeNull().StartOffset.ShouldBe(Offset.End);
+        _partition.Position.IsUnknown.ShouldBeTrue();
+    }
+
+    private static ConsumeResult<byte[]?, byte[]?> CreateRecord(long offset) =>
+        new() { TopicPartitionOffset = new TopicPartitionOffset(Partition, offset) };
+
+    private static ConsumeResult<byte[]?, byte[]?> CreateEnd(long offset) =>
+        new() { TopicPartitionOffset = new TopicPartitionOffset(Partition, offset), IsPartitionEOF = true };
 
     private void StartCatchUp(string catchUp)
     {

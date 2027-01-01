@@ -5,6 +5,7 @@ using System.Linq;
 using Confluent.Kafka;
 using Shouldly;
 using Silverback.Messaging.Broker.Kafka;
+using Silverback.Messaging.Configuration.Kafka;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Broker.Kafka;
@@ -20,7 +21,7 @@ public class PartitionStatesTests
     [Fact]
     public void GetOrAdd_ShouldReturnSameState_UntilCleared()
     {
-        PartitionStates partitions = new(true);
+        PartitionStates partitions = new(new KafkaConsumerConfiguration());
         PartitionState partition = partitions.GetOrAdd(Partition0);
 
         partition.TopicPartition.ShouldBe(Partition0);
@@ -63,9 +64,33 @@ public class PartitionStatesTests
     }
 
     // The third one is known, but not assigned
+    [Theory]
+    [InlineData(AutoOffsetReset.Earliest, "Seek")]
+    [InlineData(AutoOffsetReset.Latest, "Track, Take")]
+    [InlineData(AutoOffsetReset.Error, "Track, Take")]
+    [InlineData(null, "Track, Take")]
+    public void GetOrAdd_ShouldCreateStateThatKnowsWhereUnsetOffsetIs(AutoOffsetReset? autoOffsetReset, string expectedActions)
+    {
+        PartitionStates partitions = new(new KafkaConsumerConfiguration { AutoOffsetReset = autoOffsetReset });
+        PartitionState partition = partitions.GetOrAdd(new TopicPartition("topic", 0));
+        partition.Assign(10);
+        partition.MoveTo(Offset.Unset);
+        partition.OnChannelStarting(null);
+
+        PolledResultActions actions = partition.OnPolled(
+            new ConsumeResult<byte[]?, byte[]?> { IsPartitionEOF = true },
+            new PollContext(1, true, true, true));
+
+        actions.ToString().ShouldBe(expectedActions);
+    }
+
     private static PartitionStates CreateWithAssignedPartitions(bool processPartitionsIndependently)
     {
-        PartitionStates partitions = new(processPartitionsIndependently);
+        PartitionStates partitions = new(
+            new KafkaConsumerConfiguration
+            {
+                ProcessPartitionsIndependently = processPartitionsIndependently
+            });
         partitions.GetOrAdd(Partition0).Assign(0);
         partitions.GetOrAdd(Partition1).Assign(0);
         partitions.GetOrAdd(Partition2);
