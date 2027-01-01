@@ -27,8 +27,6 @@ internal sealed class PartitionStates
 
     public IReadOnlyCollection<PartitionState> All => _states.Values;
 
-    public IReadOnlyCollection<PartitionState> Assigned => [.. _states.Values.Where(partition => partition.IsAssigned)];
-
     /// <summary>
     ///     Gets the state of the specified partition, which is created the first time.
     /// </summary>
@@ -46,6 +44,8 @@ internal sealed class PartitionStates
         return _states[topicPartition] = new PartitionState(topicPartition, _configuration.AutoOffsetReset == AutoOffsetReset.Earliest);
     }
 
+    public IReadOnlyCollection<PartitionState> GetAssigned() => [.. _states.Values.Where(partition => partition.IsAssigned)];
+
     /// <summary>
     ///     Gets the assigned partitions read by the same channel as the specified one.
     /// </summary>
@@ -58,7 +58,7 @@ internal sealed class PartitionStates
     public IReadOnlyCollection<PartitionState> GetAssigned(TopicPartition topicPartition)
     {
         if (!_configuration.ProcessPartitionsIndependently)
-            return Assigned;
+            return GetAssigned();
 
         PartitionState partition = GetOrAdd(topicPartition);
 
