@@ -9,8 +9,8 @@ using Confluent.Kafka;
 namespace Silverback.Messaging.Broker.Kafka;
 
 /// <summary>
-///     Pauses and resumes the partitions of a consumer, keeping track of the reasons why each one is paused: the native client is paused
-///     by the first reason and resumed when the last one is removed.
+///     Pauses and resumes the partitions of a consumer, according to the reasons why each one is paused: the native client is paused by the
+///     first reason and resumed when the last one is removed.
 /// </summary>
 /// <remarks>
 ///     <para>
@@ -25,8 +25,6 @@ internal sealed class PartitionPauses
 {
     private readonly IConfluentConsumerWrapper _client;
 
-    private readonly Dictionary<TopicPartition, PauseReasons> _reasons = [];
-
     /// <summary>
     ///     Initializes a new instance of the <see cref="PartitionPauses" /> class.
     /// </summary>
@@ -37,17 +35,6 @@ internal sealed class PartitionPauses
     {
         _client = client;
     }
-
-    /// <summary>
-    ///     Gets the reasons why the specified partition is paused.
-    /// </summary>
-    /// <param name="partition">
-    ///     The partition.
-    /// </param>
-    /// <returns>
-    ///     The reasons, or <see cref="PauseReasons.None" /> if the partition isn't paused.
-    /// </returns>
-    public PauseReasons GetReasons(TopicPartition partition) => _reasons.GetValueOrDefault(partition);
 
     /// <summary>
     ///     Adds the reason to the specified partitions, pausing the ones that aren't paused yet.
@@ -61,18 +48,15 @@ internal sealed class PartitionPauses
     /// <exception cref="TopicPartitionException">
     ///     Some partitions couldn't be paused. The reason is added only to the other ones.
     /// </exception>
-    public void Pause(IEnumerable<TopicPartition> partitions, PauseReasons reason)
+    public void Pause(IEnumerable<PartitionState> partitions, PauseReasons reason)
     {
-        Dictionary<TopicPartition, PauseReasons> newReasons = [];
-
-        foreach (TopicPartition partition in partitions)
-        {
-            newReasons[partition] = GetReasons(partition) | reason;
-        }
+        Dictionary<PartitionState, PauseReasons> newReasons = partitions.Distinct().ToDictionary(
+            partition => partition,
+            partition => partition.PauseReasons | reason);
 
         Update(
             newReasons,
-            [.. newReasons.Keys.Where(partition => !_reasons.ContainsKey(partition))],
+            [.. newReasons.Keys.Where(partition => partition.PauseReasons == PauseReasons.None)],
             _client.Pause);
     }
 
@@ -88,12 +72,12 @@ internal sealed class PartitionPauses
     /// <exception cref="TopicPartitionException">
     ///     Some partitions couldn't be resumed. The reasons are removed only from the other ones.
     /// </exception>
-    public IReadOnlyCollection<TopicPartition> Resume(IReadOnlyDictionary<TopicPartition, PauseReasons> partitions)
+    public IReadOnlyCollection<PartitionState> Resume(IReadOnlyDictionary<PartitionState, PauseReasons> partitions)
     {
-        Dictionary<TopicPartition, PauseReasons> newReasons = partitions.ToDictionary(
+        Dictionary<PartitionState, PauseReasons> newReasons = partitions.ToDictionary(
             entry => entry.Key,
-            entry => GetReasons(entry.Key) & ~entry.Value);
-        TopicPartition[] resumedPartitions =
+            entry => entry.Key.PauseReasons & ~entry.Value);
+        PartitionState[] resumedPartitions =
             [.. newReasons.Where(entry => entry.Value == PauseReasons.None).Select(entry => entry.Key)];
 
         Update(newReasons, resumedPartitions, _client.Resume);
@@ -102,29 +86,40 @@ internal sealed class PartitionPauses
     }
 
     /// <summary>
-    ///     Forgets every partition, without resuming it. Used when a new native consumer is connected, since none of its partitions is
-    ///     paused.
+    ///     Replaces the reasons of a partition, pausing or resuming it if necessary.
     /// </summary>
-    public void Clear() => _reasons.Clear();
+    /// <param name="partition">
+    ///     The partition.
+    /// </param>
+    /// <param name="newReasons">
+    ///     The new reasons, which either add to the current ones or remove some of them.
+    /// </param>
+    public void Change(PartitionState partition, PauseReasons newReasons)
+    {
+        PauseReasons removedReasons = partition.PauseReasons & ~newReasons;
 
-    private void Update(
-        Dictionary<TopicPartition, PauseReasons> newReasons,
-        TopicPartition[] changedPartitions,
+        if (removedReasons != PauseReasons.None)
+            Resume(new Dictionary<PartitionState, PauseReasons> { [partition] = removedReasons });
+        else if (newReasons != partition.PauseReasons)
+            Pause([partition], newReasons);
+    }
+
+    private static void Update(
+        Dictionary<PartitionState, PauseReasons> newReasons,
+        PartitionState[] changedPartitions,
         Action<IEnumerable<TopicPartition>> changePartitions)
     {
         try
         {
             if (changedPartitions.Length > 0)
-                changePartitions.Invoke(changedPartitions);
+                changePartitions.Invoke([.. changedPartitions.Select(partition => partition.TopicPartition)]);
         }
         catch (TopicPartitionException ex)
         {
-            foreach (TopicPartitionError result in ex.Results.Where(result => result.Error.IsError))
-            {
-                newReasons.Remove(result.TopicPartition);
-            }
+            HashSet<TopicPartition> failedPartitions =
+                [.. ex.Results.Where(result => result.Error.IsError).Select(result => result.TopicPartition)];
 
-            SetReasons(newReasons);
+            SetReasons(newReasons.Where(entry => !failedPartitions.Contains(entry.Key.TopicPartition)));
 
             throw;
         }
@@ -132,14 +127,11 @@ internal sealed class PartitionPauses
         SetReasons(newReasons);
     }
 
-    private void SetReasons(Dictionary<TopicPartition, PauseReasons> newReasons)
+    private static void SetReasons(IEnumerable<KeyValuePair<PartitionState, PauseReasons>> newReasons)
     {
-        foreach ((TopicPartition partition, PauseReasons reasons) in newReasons)
+        foreach ((PartitionState partition, PauseReasons reasons) in newReasons)
         {
-            if (reasons == PauseReasons.None)
-                _reasons.Remove(partition);
-            else
-                _reasons[partition] = reasons;
+            partition.PauseReasons = reasons;
         }
     }
 }
