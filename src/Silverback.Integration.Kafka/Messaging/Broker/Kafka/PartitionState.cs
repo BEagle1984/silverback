@@ -48,7 +48,34 @@ internal sealed class PartitionState
     /// </summary>
     public bool IsRevoked => _ownership == Ownership.Revoked;
 
-    public void Assign() => _ownership = Ownership.Assigned;
+    /// <summary>
+    ///     Gets the only source of the offsets to be committed, stored, sent to a transaction or sought by a restart.
+    /// </summary>
+    public PartitionPosition Position { get; private set; } = PartitionPosition.None();
+
+    /// <summary>
+    ///     Assigns the partition.
+    /// </summary>
+    /// <param name="offset">
+    ///     The offset that the partition is consumed from, which can be a special one.
+    /// </param>
+    public void Assign(Offset offset)
+    {
+        _ownership = Ownership.Assigned;
+        Position = PartitionPosition.Assigned(offset);
+    }
+
+    /// <summary>
+    ///     Assigns the partition statically, without a rebalance. Its position is set by the first record.
+    /// </summary>
+    /// <param name="offset">
+    ///     The offset that the partition is assigned with, which can be a special one.
+    /// </param>
+    public void AssignStatically(Offset offset)
+    {
+        _ownership = Ownership.Assigned;
+        Position = PartitionPosition.AssignedStatically(offset);
+    }
 
     /// <summary>
     ///     Forgets the assignment, if any, without revoking the partition.
@@ -59,5 +86,36 @@ internal sealed class PartitionState
             _ownership = Ownership.None;
     }
 
-    public void Revoke() => _ownership = Ownership.Revoked;
+    /// <summary>
+    ///     Begins the revocation. What's left of the channel can still be committed until <see cref="EndRevocation" />.
+    /// </summary>
+    public void BeginRevocation()
+    {
+        _ownership = Ownership.Revoked;
+        Position.ForgetSoughtOffset();
+    }
+
+    public void EndRevocation() => Position = PartitionPosition.None();
+
+    /// <summary>
+    ///     Releases the partition, which another consumer might be processing already. The position is kept until the next assignment.
+    /// </summary>
+    public void Lose()
+    {
+        Unassign();
+        Position.ForgetSoughtOffset();
+    }
+
+    /// <summary>
+    ///     Replaces the position, since a new channel starts from the sought offset.
+    /// </summary>
+    public void StartFromSoughtOffset() => Position = PartitionPosition.Moved(Position.SoughtOffset!.Value);
+
+    /// <summary>
+    ///     Replaces the position, since the first record precedes the offset that the partition was assigned with.
+    /// </summary>
+    /// <param name="offset">
+    ///     The offset of the record.
+    /// </param>
+    public void StartOver(Offset offset) => Position = PartitionPosition.Moved(offset);
 }
