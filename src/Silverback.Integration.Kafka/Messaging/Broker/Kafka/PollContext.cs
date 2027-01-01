@@ -8,8 +8,8 @@ namespace Silverback.Messaging.Broker.Kafka;
 /// <summary>
 ///     What a <see cref="PartitionState" /> must know about the consumer to handle a polled result.
 /// </summary>
-/// <param name="PollNumber">
-///     The number of the current poll.
+/// <param name="HoldNumber">
+///     The <see cref="PartitionState.HoldNumber" />, if the result is held.
 /// </param>
 /// <param name="IsFirstAttempt">
 ///     Whether the result was just polled, instead of being refused by a channel that began to end.
@@ -24,7 +24,7 @@ namespace Silverback.Messaging.Broker.Kafka;
 ///     The position of the client, if needed (see <see cref="PartitionState.NeedsClientPosition" />).
 /// </param>
 internal readonly record struct PollContext(
-    long PollNumber,
+    long HoldNumber,
     bool IsFirstAttempt,
     bool IsStarted,
     bool IsChannelLive,

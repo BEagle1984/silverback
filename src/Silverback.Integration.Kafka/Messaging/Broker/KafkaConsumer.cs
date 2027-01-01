@@ -56,7 +56,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
     private int _messagesSinceCommit;
 
-    private long _pollNumber;
+    private long _lastHoldNumber;
 
     private bool _isDisposed;
 
@@ -530,8 +530,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     {
         lock (_assignmentLock)
         {
-            _pollNumber++;
-
             // Kept while stopping: a result dropped because of the seek isn't tracked, and neither can be the ones that follow it
             if (TryGetStartToken(out _))
                 _partitions.All.ForEach(partition => partition.ForgetRestartOffset());
@@ -539,7 +537,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             // In the order they were held, since the callback for the end of a partition can seek another one
             return _partitions.All
                 .Where(partition => partition.HeldResult != null && GetLiveChannelCore(partition.TopicPartition) != null)
-                .MinBy(partition => partition.HeldAtPoll)?.HeldResult;
+                .MinBy(partition => partition.HoldNumber)?.HeldResult;
         }
     }
 
@@ -908,7 +906,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         TopicPartition topicPartition = partition.TopicPartition;
         Offset? clientPosition = partition.NeedsClientPosition(consumeResult) ? Client.GetPosition(topicPartition) : null;
         PartitionChannel? channel = _channelsManager.GetChannel(topicPartition);
-        PollContext context = new(_pollNumber, isFirstAttempt, TryGetStartToken(out _), channel is { IsEnding: false }, clientPosition);
+        PollContext context = new(++_lastHoldNumber, isFirstAttempt, TryGetStartToken(out _), channel is { IsEnding: false }, clientPosition);
 
         PolledResultActions actions = partition.OnPolled(consumeResult, context);
 
@@ -956,7 +954,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         SeekCore(record);
 
         // The client doesn't report the end of a paused partition: it's dispatched before the next poll
-        partition.Hold(new ConsumeResult<byte[]?, byte[]?> { IsPartitionEOF = true, TopicPartitionOffset = record }, _pollNumber);
+        partition.Hold(new ConsumeResult<byte[]?, byte[]?> { IsPartitionEOF = true, TopicPartitionOffset = record }, ++_lastHoldNumber);
     }
 
     // Must be called while holding the assignment lock. Not if the partition was paused at its end already and the user resumed it.
@@ -1548,7 +1546,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         foreach ((TopicPartition topicPartition, ConsumeResult<byte[]?, byte[]?> endOfPartition) in channel.UnreadEnds)
         {
-            _partitions.GetOrAdd(topicPartition).HoldUnreadEnd(endOfPartition, _pollNumber);
+            _partitions.GetOrAdd(topicPartition).HoldUnreadEnd(endOfPartition, ++_lastHoldNumber);
         }
 
         if (Client.Status != ClientStatus.Initialized)

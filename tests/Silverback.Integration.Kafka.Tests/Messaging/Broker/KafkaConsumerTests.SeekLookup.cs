@@ -237,6 +237,35 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldBeEmpty();
     }
 
+    // The channel ends before reading the first one, while the poll that returns the second one is running
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(2, 1)]
+    public async Task EndOfPartition_ShouldBeReadInOrderOfPoll_WhenSeveralAreHeldDuringSamePoll(int firstPartition, int secondPartition)
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { ProcessPartitionsIndependently = false });
+        Gate processing = HoldFirstDelivery(harness, 0, 0);
+        await harness.StartAsync([ToOffset(0, 0), ToOffset(1, Unset), ToOffset(2, Unset)]);
+        await harness.DeliverAsync((0, 0));
+        await processing.Started.Task.WaitAsync(Timeout);
+        await harness.DeliverEndOfPartitionAsync(firstPartition, 5);
+
+        await harness.PollAsync(() =>
+        {
+            harness.Consumer.StopAsync(false).AsTask().Wait(Timeout).ShouldBeTrue();
+            processing.Release.TrySetResult(true);
+            LifecycleHarness.WaitUntilAsync(() => harness.Channels.GetRegisteredChannels().Count == 0).Wait(Timeout).ShouldBeTrue();
+
+            return CreatePolledResult(secondPartition, 5, true);
+        });
+        await harness.StartAgainAsync();
+        await harness.PollAsync(() => null);
+        await LifecycleHarness.WaitUntilAsync(() => GetReadEnds(harness).Length == 2);
+
+        GetReadEnds(harness).ShouldBe([$"topic[{firstPartition}]@5", $"topic[{secondPartition}]@5"]);
+        harness.Errors.ShouldBeEmpty();
+    }
+
     // The first end of partition is being notified, the second one is in the buffer and the third one waits for room when the channel ends
     [Fact]
     public async Task Seek_ShouldHoldEndOfPartitionAgain_WhenChannelEndsBeforeMakingRoomForIt()
