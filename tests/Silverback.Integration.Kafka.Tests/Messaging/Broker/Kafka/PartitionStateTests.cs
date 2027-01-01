@@ -688,6 +688,17 @@ public class PartitionStateTests
         _partition.CatchUp.TryStopAtEnd().ShouldBe(soughtOffset == -1); // The record precedes the end
     }
 
+    [Fact]
+    public void OnPolled_ShouldLeaveRecordToNextChannel_WhenNotCatchingUp()
+    {
+        _partition.Assign(10);
+        _partition.Position.Seek(Offset.End);
+
+        _partition.OnPolled(CreateRecord(20), new PollContext(1, true, true, false)).ShouldBe(PolledResultActions.Pause);
+
+        _partition.Position.SoughtOffset.ShouldBe(new Offset(20));
+    }
+
     // The result might have been fetched before the seek
     [Theory]
     [InlineData(false, true, true, "Seek")]
@@ -814,6 +825,17 @@ public class PartitionStateTests
 
         _partition.Position.Tracker!.ExpectedOffset.ShouldBe(new Offset(6));
         _partition.CatchUp.TryStopAtEnd().ShouldBeTrue();
+    }
+
+    [Fact]
+    public void TrackRecord_ShouldTrackFirstRecord_WhenAssignedStatically()
+    {
+        _partition.AssignStatically(3);
+
+        _partition.TrackRecord(5, true).ShouldBe(PolledRecordOutcome.Tracked);
+
+        _partition.Position.Tracker!.StartOffset.ShouldBe(new Offset(5));
+        _partition.Position.Tracker.ExpectedOffset.ShouldBe(new Offset(6));
     }
 
     [Fact]
