@@ -938,6 +938,28 @@ public partial class KafkaConsumerTests
         await harness.WaitUntilCaughtUpAsync();
     }
 
+    [Fact]
+    public async Task Seek_ShouldKeepPartitionCaughtUp_WhenItWasReadUpToItsEndBeforeMessageWasCompleted()
+    {
+        await using PipelineHarness harness = new(CatchUpMode.KeepConsuming);
+        await harness.StartAsync(0, 1);
+        await harness.PollAsync(() => PipelineHarness.Chunk(0, 0, 0, 2));
+        await harness.DeliverEndOfPartitionAsync(0, 1);
+        await harness.WaitUntilEndOfPartitionIsReadAsync(0, 1);
+        await harness.PollAsync(() => PipelineHarness.Chunk(0, 1, 1, 2));
+        await PollHarness.WaitUntilAsync(() => harness.IsPartitionCaughtUp(0));
+
+        harness.Consumer.Seek(new TopicPartitionOffset(PipelineHarness.Partition0, 0));
+        await PollHarness.WaitUntilAsync(() => harness.Resumes.Contains(PipelineHarness.Partition0));
+
+        harness.IsPartitionCaughtUp(0).ShouldBeTrue();
+        harness.Consumer.WaitUntilCaughtUpAsync().IsCompleted.ShouldBeFalse();
+
+        await harness.DeliverEndOfPartitionAsync(1, 0);
+
+        await harness.WaitUntilCaughtUpAsync();
+    }
+
     // The messages produced after the end delay the next one that the client reports
     [Fact]
     public async Task OnRecordReadAsync_ShouldCompleteBatch_WhenLastRecordBeforeEndIsReadAgain()
