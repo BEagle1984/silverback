@@ -296,7 +296,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             {
                 _assignedPartitions.Add(topicPartitionOffset.TopicPartition);
                 _revokedPartitions.Remove(topicPartitionOffset.TopicPartition);
-                ForgetCommitsCore(topicPartitionOffset.TopicPartition);
+                ForgetHeldResultCore(topicPartitionOffset.TopicPartition);
                 _positions.Assign(topicPartitionOffset);
             }
 
@@ -1318,7 +1318,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         liveChannels.ForEach(CancelChannelCore);
 
         ForgetReleasedPartitionsCore(releasedPartitions);
-        releasedPartitions.ForEach(ForgetCommitsCore);
+        releasedPartitions.ForEach(_positions.ForgetSoughtOffset);
+        releasedPartitions.ForEach(ForgetHeldResultCore);
 
         // The partitions that aren't released but share the channel, whose records are consumed again
         liveChannels.ForEach(PauseForRestartCore);
@@ -1337,8 +1338,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     // Must be called while holding the assignment lock
     private void StartReadingAssignmentCore()
     {
-        _revokedPartitions.ExceptWith(_assignedPartitions);
-
         _catchUp.StartReading(_assignedPartitions);
         CheckCaughtUpCore([]);
 
@@ -1769,8 +1768,11 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         partitions.ForEach(StorePrefixCore);
 
         // Counted only once its offset is stored: a previous message can hold it back, and the commit wouldn't include it
-        _positions.AddCompleted(committableOffsets.FirstOrDefault(offset => !_positions.IsStored(offset)) ?? committableOffsets[0]);
-        _messagesSinceCommit += partitions.Sum(_positions.TakeStoredCount);
+        if (Configuration.CommitOffsetEach != null)
+        {
+            _positions.AddCompleted(committableOffsets.FirstOrDefault(offset => !_positions.IsStored(offset)) ?? committableOffsets[0]);
+            _messagesSinceCommit += partitions.Sum(_positions.TakeStoredCount);
+        }
 
         // The specified messages might not be the only ones that were resolved (e.g. if their sequence doesn't track them all)
         if (_catchUp.IsTracking)
@@ -1887,13 +1889,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
     }
 
     private bool IsNotRevoked(TopicPartition topicPartition) => !_revokedPartitions.Contains(topicPartition);
-
-    // Must be called while holding the assignment lock
-    private void ForgetCommitsCore(TopicPartition topicPartition)
-    {
-        _positions.ForgetSoughtOffset(topicPartition);
-        ForgetHeldResultCore(topicPartition);
-    }
 
     // Must be called while holding the assignment lock
     private void ForgetHeldResultCore(TopicPartition topicPartition)
