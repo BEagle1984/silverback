@@ -149,6 +149,37 @@ public partial class KafkaConsumerTests
         harness.Paused.ShouldBeEmpty();
     }
 
+    // The channel of the second partition is restarted only after the one of the first, and its old message is committed in the meantime
+    [Fact]
+    public async Task Seek_ShouldWinOverLateCommit_WhenChannelOfAnotherSoughtPartitionIsRestartedFirst()
+    {
+        await using LifecycleHarness harness = new();
+        Gate[] gates = [new(), new()];
+        harness.OnMessage = async (offset, _) =>
+        {
+            Gate gate = gates[offset.TopicPartition.Partition.Value];
+
+            if (gate.Started.TrySetResult(true))
+                await gate.Release.Task.WaitAsync(Timeout, CancellationToken.None);
+        };
+        await harness.StartAsync([ToOffset(0, 5), ToOffset(1, 5)]);
+        await harness.DeliverAsync((0, 5), (1, 5));
+        await Task.WhenAll(gates.Select(gate => gate.Started.Task)).WaitAsync(Timeout);
+
+        harness.Seek(ToOffset(0, 1));
+        harness.Seek(ToOffset(1, 2));
+        gates[0].Release.TrySetResult(true);
+        await LifecycleHarness.WaitUntilAsync(() => harness.Resumes.Contains(LifecycleHarness.ToTopicPartition(0)));
+
+        await harness.Consumer.CommitAsync(harness.Handled.Single(offset => offset.TopicPartition.Partition == 1));
+        gates[1].Release.TrySetResult(true);
+        await harness.WaitUntilRestartedAsync();
+
+        harness.Seeks.Where(offset => offset.Partition == 1).ShouldBe([ToOffset(1, 2), ToOffset(1, 2)]);
+        harness.Paused.ShouldBeEmpty();
+        harness.Errors.ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task Seek_ShouldOnlySeekClient_WhenPartitionIsNotAssigned()
     {
@@ -648,6 +679,37 @@ public partial class KafkaConsumerTests
         LifecycleHarness.WaitForAssignmentLock(harness.Consumer);
 
         harness.IsPartitionCaughtUp(0).ShouldBeFalse();
+    }
+
+    // Paused since the seek, but resumed by the start while Consume is running
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
+    public async Task Seek_ShouldSeekAgain_WhenRecordIsReturnedByPollRunningAtRestart()
+    {
+        await using LifecycleHarness harness = new();
+        Gate processing = HoldFirstDelivery(harness, 0, 0);
+        await harness.StartAsync(0);
+        await harness.DeliverAsync((0, 0));
+        await processing.Started.Task.WaitAsync(Timeout);
+        harness.Seek(ToOffset(0, 10));
+        await harness.PollAsync(() => null);
+
+        await harness.PollAsync(() =>
+        {
+            processing.Release.TrySetResult(true);
+            SpinWait.SpinUntil(() => !harness.Resumes.IsEmpty, Timeout).ShouldBeTrue();
+
+            return CreatePolledResult(0, 10);
+        });
+        await harness.PollAsync(() => null);
+
+        harness.Seeks.ShouldBe(Enumerable.Repeat(ToOffset(0, 10), 3));
+
+        await harness.DeliverAsync((0, 10));
+        await LifecycleHarness.WaitUntilAsync(() => harness.HandlerCommits.Count == 1);
+
+        harness.Handled.Select(offset => offset.Offset.Value).ShouldBe([0L, 10L]);
+        harness.Errors.ShouldBeEmpty();
     }
 
     // The previous processing outlives the stop, and completes after the partition was sought and the consumer started again
