@@ -181,7 +181,7 @@ public partial class KafkaConsumerTests
         Should.Throw<InvalidOperationException>(() => harness.Consumer.Resume([partition]));
         Should.Throw<InvalidOperationException>(() => harness.Consumer.Resume([]));
 
-        harness.GetState(0).PauseReasons.ShouldBe(PauseReasons.User);
+        harness.GetPauseReasons(0).ShouldBe(PauseReasons.User);
     }
 
     [Fact]
@@ -228,7 +228,7 @@ public partial class KafkaConsumerTests
         await harness.DeliverEndOfPartitionAsync(0, 2);
         await processing.Started.Task.WaitAsync(Timeout);
 
-        harness.GetState(0).PauseReasons.ShouldBe(PauseReasons.End);
+        harness.GetPauseReasons(0).ShouldBe(PauseReasons.End);
 
         foreach (string step in steps.Split(','))
         {
@@ -248,7 +248,7 @@ public partial class KafkaConsumerTests
 
         harness.Consumer.Resume([partition]);
 
-        harness.GetState(0).PauseReasons.HasFlag(PauseReasons.End).ShouldBeFalse();
+        harness.GetPauseReasons(0).HasFlag(PauseReasons.End).ShouldBeFalse();
 
         processing.Release.TrySetResult(true);
     }

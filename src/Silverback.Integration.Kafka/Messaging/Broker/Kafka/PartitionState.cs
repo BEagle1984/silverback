@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System.Collections.Generic;
+using System.Linq;
 using Confluent.Kafka;
 
 namespace Silverback.Messaging.Broker.Kafka;
@@ -61,6 +63,11 @@ internal sealed class PartitionState
     ///     Gets the only source of the offsets to be committed, stored, sent to a transaction or sought by a restart.
     /// </summary>
     public PartitionPosition Position { get; private set; } = PartitionPosition.None();
+
+    /// <summary>
+    ///     Gets the catch-up, or <c>null</c> if the partition isn't one of the ones to catch up with.
+    /// </summary>
+    public PartitionCatchUp? CatchUp { get; private set; }
 
     /// <summary>
     ///     Gets the offset sought since the current Consume was called, either by the channel started in the meantime or to move the position.
@@ -150,6 +157,7 @@ internal sealed class PartitionState
     public void MoveTo(Offset offset)
     {
         Position.Seek(offset);
+        CatchUp?.OnSought(offset);
         RestartOffset = offset;
         ForgetEnds();
     }
@@ -230,6 +238,58 @@ internal sealed class PartitionState
     {
         if (endOfPartition == _handedOverEnd && Position.IsUnknown && HeldResult == null)
             Hold(endOfPartition, pollNumber);
+    }
+
+    public void StartCatchUp() => CatchUp ??= new PartitionCatchUp();
+
+    public void StopCatchUp() => CatchUp = null;
+
+    /// <summary>
+    ///     Checks whether the partition is consumed up to its end.
+    /// </summary>
+    /// <param name="ledger">
+    ///     The ledger of the channel registered for the partition, or <c>null</c> if there is none.
+    /// </param>
+    /// <returns>
+    ///     The <see cref="CatchUpProgress" />.
+    /// </returns>
+    public CatchUpProgress GetCatchUpProgress(DeliveryLedger? ledger)
+    {
+        if (CatchUp?.End is not { } end)
+            return CatchUpProgress.Pending;
+
+        // The records that were skipped by a seek can still be being processed. The ones whose processing was canceled are never resolved, but
+        // the channel is unregistered once it's dead.
+        if (Position.SoughtOffset is { } soughtOffset)
+        {
+            return soughtOffset == Offset.End || soughtOffset.Value >= end.Value
+                ? GetCatchUpProgress(ledger, ledger?.GetUnresolved() ?? [], false)
+                : CatchUpProgress.Pending;
+        }
+
+        // Read before the ledger: the records are tracked while holding the lock, but resolved without it. A record found unresolved is then
+        // either still waiting or processed meanwhile, whose resolution checks the partition again. There is no tracker if the partition was
+        // released while it was being replayed.
+        if (Position.Tracker?.GetUnresolvedUntil(end) is not { } unresolvedOffsets)
+            return CatchUpProgress.Pending;
+
+        KafkaOffset[] offsets =
+        [
+            .. unresolvedOffsets.Where(offset => !Position.Tracker.IsLeftOut(offset)).Select(offset => new KafkaOffset(TopicPartition, offset))
+        ];
+
+        return GetCatchUpProgress(ledger, offsets, unresolvedOffsets.Count > 0);
+    }
+
+    private static CatchUpProgress GetCatchUpProgress(
+        DeliveryLedger? ledger,
+        IReadOnlyCollection<IBrokerMessageIdentifier> unresolvedRecords,
+        bool isAnyLeftOut)
+    {
+        if (unresolvedRecords.Count == 0)
+            return isAnyLeftOut ? CatchUpProgress.Waiting : CatchUpProgress.Completed;
+
+        return ledger?.AreWaitingForInput(unresolvedRecords) == true ? CatchUpProgress.Waiting : CatchUpProgress.Pending;
     }
 
     private void Release()

@@ -49,13 +49,24 @@ public partial class KafkaConsumerTests
         Stream
     }
 
-    // The partitions are caught up synchronously by the tracker, unlike the caught up notification, which is sent by a separate task
-    private static CatchUpTracker GetCatchUpTracker(KafkaConsumer consumer) =>
+    // Changes synchronously, unlike the notifications (e.g. the caught up one), which are sent by separate tasks
+    private static TValue GetFromState<TValue>(KafkaConsumer consumer, int partition, Func<PartitionState, TValue> getValue)
+    {
+        lock (GetField<System.Threading.Lock>(consumer, "_assignmentLock"))
+        {
+            return getValue.Invoke(GetField<PartitionStates>(consumer, "_partitions").GetOrAdd(new TopicPartition("topic", partition)));
+        }
+    }
+
+    private static TField GetField<TField>(KafkaConsumer consumer, string name) =>
         typeof(KafkaConsumer)
-            .GetField("_catchUp", BindingFlags.Instance | BindingFlags.NonPublic)
+            .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
             .ShouldNotBeNull()
             .GetValue(consumer)
-            .ShouldBeOfType<CatchUpTracker>();
+            .ShouldBeOfType<TField>();
+
+    private static bool IsPartitionCaughtUp(KafkaConsumer consumer, int partition) =>
+        GetFromState(consumer, partition, state => state.CatchUp is not { MustBeConsumed: true });
 
     // Like the PollHarness, only the native client is scripted, while the consumer, its consume loop, its channels and the whole
     // consumer pipeline (sequences, transaction handler, publisher) are real. The catch-up mode, the auto recovery and the subscriber
@@ -348,7 +359,7 @@ public partial class KafkaConsumerTests
                 .Skip(1)
                 .Any(log => log.Message.StartsWith($"Reading channel topic[{partition}]", StringComparison.Ordinal)));
 
-        public bool IsPartitionCaughtUp(int partition) => GetCatchUpTracker(Consumer).IsPartitionCaughtUp(new TopicPartition("topic", partition));
+        public bool IsPartitionCaughtUp(int partition) => KafkaConsumerTests.IsPartitionCaughtUp(Consumer, partition);
 
         public long StoredOffset(int partition) => _stored.GetValueOrDefault(partition);
 
