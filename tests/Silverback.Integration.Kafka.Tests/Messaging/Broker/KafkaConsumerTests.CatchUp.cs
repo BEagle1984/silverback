@@ -71,6 +71,39 @@ public partial class KafkaConsumerTests
         harness.Errors.ShouldBeEmpty();
     }
 
+    // The client can wait for a log callback, which can wait for the consumer to be disconnected
+    [Fact]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
+    public async Task CaughtUpConsumer_ShouldDisconnect_WhenPartitionIsBeingSought()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { CatchUpMode = CatchUpMode.Disconnect });
+        TaskCompletionSource<bool> isCallbackInvoked = NewSignal();
+        TaskCompletionSource<bool> callbackCompletion = NewSignal();
+        TaskCompletionSource<bool> isDisconnecting = NewSignal();
+        harness.CaughtUpCallback.OnConsumerCaughtUpAsync(harness.Consumer).Returns(_ =>
+        {
+            isCallbackInvoked.TrySetResult(true);
+
+            return callbackCompletion.Task;
+        });
+        harness.Client.When(async client => await client.DisconnectAsync()).Do(_ => isDisconnecting.TrySetResult(true));
+        await harness.StartAsync(0);
+        await harness.DeliverEndOfPartitionAsync(0, 0);
+        await isCallbackInvoked.Task.WaitAsync(Timeout);
+        bool isDisconnectedDuringSeek = false;
+        harness.Client.When(client => client.Seek(Arg.Any<TopicPartitionOffset>())).Do(_ =>
+        {
+            callbackCompletion.TrySetResult(true);
+            isDisconnectedDuringSeek = isDisconnecting.Task.Wait(Timeout);
+        });
+
+        harness.Seek(ToOffset(0, 0));
+
+        isDisconnectedDuringSeek.ShouldBeTrue();
+        harness.Errors.ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task OnRecordReadAsync_ShouldNotCatchUp_WhenStopIsRequestedWhileLastRecordIsRead()
     {
