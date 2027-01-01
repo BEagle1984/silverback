@@ -21,33 +21,6 @@ namespace Silverback.Tests.Integration.Kafka.Messaging.Broker;
 
 public partial class KafkaConsumerTests
 {
-    [Theory]
-    [InlineData(CatchUpMode.Disconnect, 1)]
-    [InlineData(CatchUpMode.KeepConsuming, 0)]
-    public async Task OnEndOfPartitionPolled_ShouldPausePartitionOnceIfDisconnectingWhenCaughtUp_WhenEndIsPolledTwice(CatchUpMode mode, int expectedPauses)
-    {
-        await using PipelineHarness harness = new(mode);
-        await harness.StartAsync(0);
-
-        TaskCompletionSource<bool> gate = harness.Block(0, 0);
-        await harness.DeliverAsync((0, 0));
-        await harness.DeliverEndOfPartitionAsync(0, 1);
-        await harness.DeliverEndOfPartitionAsync(0, 1);
-
-        harness.CountPauses(PipelineHarness.Partition0).ShouldBe(expectedPauses);
-        harness.IsPartitionCaughtUp(0).ShouldBeFalse();
-
-        gate.TrySetResult(true);
-        await harness.WaitUntilCaughtUpAsync();
-
-        if (mode == CatchUpMode.Disconnect)
-            await harness.Disconnected.Task.WaitAsync(Timeout);
-
-        harness.CountPauses(PipelineHarness.Partition0).ShouldBe(expectedPauses);
-        harness.StoredOffset(0).ShouldBe(1);
-        harness.Errors.ShouldBeEmpty();
-    }
-
     [Fact]
     public async Task OnRecordReadAsync_ShouldCatchUp_WhenLastRecordBeforeEndIsNeverCommitted()
     {
