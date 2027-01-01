@@ -817,7 +817,12 @@ public partial class KafkaConsumerTests
     {
         const string prefix = "Partition EOF reached: ";
 
-        return [.. harness.Logs.Where(log => log.StartsWith(prefix, StringComparison.Ordinal)).Select(log => log[prefix.Length..].Split(' ')[0])];
+        return
+        [
+            .. harness.Logs
+                .Where(log => log.StartsWith(prefix, StringComparison.Ordinal))
+                .Select(log => log[prefix.Length..].Split(' ')[0])
+        ];
     }
 
     // Whatever was written to the channel before the record is read by then
