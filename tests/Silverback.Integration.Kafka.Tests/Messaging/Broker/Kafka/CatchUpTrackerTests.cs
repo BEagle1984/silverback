@@ -174,6 +174,20 @@ public class CatchUpTrackerTests
         tracker.Check([_partition0, _partition1]).ShouldBeNull();
     }
 
+    [Fact]
+    public void Check_ShouldReturnNotification_WhenCaughtUpPartitionIsConsumedAgain()
+    {
+        CatchUpTracker tracker = StartReading(CatchUpMode.KeepConsuming, _partition0, _partition1);
+        ReachEnd(_partition0);
+        tracker.Check([_partition0]).ShouldBeNull();
+        _partition0.CatchUp!.ForgetEnd();
+        tracker.GetProgress(_partition0).ShouldBe(CatchUpProgress.Pending);
+
+        ReachEnd(_partition1);
+
+        tracker.Check([_partition1]).ShouldNotBeNull();
+    }
+
     // It's enough for the consumer, but the record can still be processed or rolled back
     [Theory]
     [InlineData(CatchUpMode.KeepConsuming)]
