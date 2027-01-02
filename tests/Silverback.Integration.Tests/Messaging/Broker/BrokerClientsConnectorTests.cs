@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
@@ -816,9 +817,34 @@ public class BrokerClientsConnectorTests
         callbackGate.Open();
         await connectTask.WaitAsync(Timeout);
 
-        await WaitUntilAsync(() => harness.First.Status == ClientStatus.Disconnected);
-        harness.First.Status.ShouldBe(ClientStatus.Disconnected);
-        harness.Second.Status.ShouldBe(ClientStatus.Disconnected);
+        await WaitUntilAsync(() => harness.Clients.All(client => client.Status == ClientStatus.Disconnected));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DisconnectAsyncAndShutdownAsync_ShouldReturnAfterFailureOfCallbackIsLogged(bool isShutdown)
+    {
+        await using ConnectorHarness harness = new();
+        Gate callbackGate = new();
+        harness.InitializationErrorGate = new Gate();
+        harness.Callback = async () =>
+        {
+            await callbackGate.PassAsync();
+            throw new InvalidOperationException("Callback failed.");
+        };
+        Task connectTask = harness.Connector.ConnectAsync().AsTask();
+        await callbackGate.WaitUntilEnteredAsync();
+
+        Task disconnectTask = isShutdown ? harness.Connector.ShutdownAsync().AsTask() : harness.Connector.DisconnectAsync().AsTask();
+        callbackGate.Open();
+        await harness.InitializationErrorGate.WaitUntilEnteredAsync();
+        await Task.Delay(100);
+        disconnectTask.IsCompleted.ShouldBeFalse();
+
+        harness.InitializationErrorGate.Open();
+        await Task.WhenAll(connectTask, disconnectTask).WaitAsync(Timeout);
+        harness.Clients.ShouldAllBe(client => client.Status == ClientStatus.Disconnected);
     }
 
     [Theory]
@@ -1085,6 +1111,7 @@ public class BrokerClientsConnectorTests
                 .AddSingleton<TimeProvider>(TimeProvider)
                 .AddTransient(_ => Substitute.For<IHostApplicationLifetime>())
                 .AddFakeLogger()
+                .AddSingleton<ILogger<BrokerClientsConnectorService>>(new ConnectorLogger(this))
                 .AddSilverback()
                 .WithConnectionToMessageBroker(options =>
                 {
@@ -1117,6 +1144,9 @@ public class BrokerClientsConnectorTests
         public Func<Task> InitializationCallback { get; set; } = () => Task.CompletedTask;
 
         public Func<Task> Callback { get; set; } = () => Task.CompletedTask;
+
+        // Holds back the code that logs the failure of the connects or of the callbacks
+        public Gate? InitializationErrorGate { get; set; }
 
         public int CallbacksCount => _callbacksCount;
 
@@ -1166,6 +1196,32 @@ public class BrokerClientsConnectorTests
             public Task OnBrokerClientsConfiguredAsync(BrokerClientsConfiguredCallbackContext context) => _harness.InitializationCallback.Invoke();
 
             public Task OnBrokerClientsConnectedAsync(BrokerClientsConnectedCallbackContext context) => _harness.InvokeCallbackAsync();
+        }
+
+        private sealed class ConnectorLogger : ILogger<BrokerClientsConnectorService>
+        {
+            private readonly ConnectorHarness _harness;
+
+            public ConnectorLogger(ConnectorHarness harness)
+            {
+                _harness = harness;
+            }
+
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(
+                LogLevel logLevel,
+                EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter)
+            {
+                if (eventId == IntegrationLogEvents.BrokerClientsInitializationError.EventId)
+                    _harness.InitializationErrorGate?.PassAsync().AsTask().GetAwaiter().GetResult();
+            }
         }
 
         private sealed class OtherConnectorCallback : IBrokerClientsConnectedCallback

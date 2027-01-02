@@ -264,9 +264,8 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
         try
         {
             await AwaitAllAsync(connects).WaitAsync(waitsToken).ConfigureAwait(false);
-            await InvokeCallbacksIfDueAsync(waitsToken).ConfigureAwait(false);
 
-            return true;
+            return await TryInvokeCallbacksIfDueAsync(waitsToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex) when (ex.CancellationToken == waitsToken)
         {
@@ -280,7 +279,8 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
         }
     }
 
-    private async Task InvokeCallbacksIfDueAsync(CancellationToken waitsToken)
+    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
+    private async Task<bool> TryInvokeCallbacksIfDueAsync(CancellationToken waitsToken)
     {
         await _semaphore.WaitAsync(waitsToken).ConfigureAwait(false);
 
@@ -289,25 +289,27 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
             lock (_lock)
             {
                 if (waitsToken.IsCancellationRequested || !_areCallbacksDue)
-                    return;
+                    return true;
 
                 // Before invoking them, since a client can be disconnected and connected again in the meantime
                 _areCallbacksDue = false;
             }
 
-            try
-            {
-                await _brokerClientsBootstrapper.InvokeClientsConnectedCallbacksAsync(waitsToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                lock (_lock)
-                {
-                    _areCallbacksDue = true;
-                }
+            await _brokerClientsBootstrapper.InvokeClientsConnectedCallbacksAsync(waitsToken).ConfigureAwait(false);
 
-                throw;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            lock (_lock)
+            {
+                _areCallbacksDue = true;
             }
+
+            // Before releasing the semaphore: a disconnect that waits for the callbacks returns only once their failure is logged
+            _logger.LogBrokerClientsInitializationError(ex);
+
+            return false;
         }
         finally
         {
