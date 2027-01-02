@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -122,6 +123,7 @@ public class BrokerClientsBootstrapperTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks are awaited before the disposal")]
     public async Task InvokeClientsConnectedCallbacksAsync_ShouldSkipOthers_WhenCallbackCompletesAfterCancellationOrApplicationStopping(
         bool isStopping)
     {
@@ -177,7 +179,9 @@ public class BrokerClientsBootstrapperTests
             }),
             applicationLifetime);
 
-        Func<Task> act = () => serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InvokeClientsConnectedCallbacksAsync(CancellationToken.None).AsTask();
+        Func<Task> act = () => serviceProvider.GetRequiredService<BrokerClientsBootstrapper>()
+            .InvokeClientsConnectedCallbacksAsync(CancellationToken.None)
+            .AsTask();
 
         await act.ShouldThrowAsync<BrokerClientCallbackInvocationException>();
         GetCallbacksLogger(serviceProvider).Received(LogLevel.Error, typeof(BrokerClientCallbackInvocationException), eventId: 1103);
