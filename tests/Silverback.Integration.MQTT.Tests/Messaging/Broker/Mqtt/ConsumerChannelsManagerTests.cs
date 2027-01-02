@@ -1794,6 +1794,7 @@ public class ConsumerChannelsManagerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Modified on purpose, between the calls")]
     public async Task Client_ShouldNotBeInitializedWithoutConnection_WhenDisconnectionAlwaysFails(bool isDisconnectingHandlerFailing)
     {
         await using ConsumerHarness harness = new();

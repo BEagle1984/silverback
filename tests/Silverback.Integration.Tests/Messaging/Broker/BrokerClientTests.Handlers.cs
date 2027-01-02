@@ -116,6 +116,7 @@ public partial class BrokerClientTests
 
     [Theory]
     [MemberData(nameof(HandlerFailures))]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Modified on purpose, between the calls")]
     public async Task LifecycleCall_ShouldCompleteAndThrowFailure_WhenHandlerFails(string eventName, bool isAsync, string call)
     {
         await using LifecycleHarness harness = new();
@@ -292,6 +293,7 @@ public partial class BrokerClientTests
     [InlineData(8)]
     [SuppressMessage("Security", "CA5394:Do not use insecure randomness", Justification = "Repeatable test data")]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The calls complete before the disposal")]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Modified on purpose, between the calls")]
     public async Task LifecycleCalls_ShouldLetLatestRequestWin_WhenCalledRandomly(int seed)
     {
         Random random = new(seed);
@@ -349,7 +351,7 @@ public partial class BrokerClientTests
                     {
                         foreach (string call in calls)
                         {
-                            await Record.ExceptionAsync(() => harness.CallAsync(call));
+                            _ = await Record.ExceptionAsync(() => harness.CallAsync(call));
                         }
                     })))
                 .WaitAsync(Timeout);
@@ -357,7 +359,7 @@ public partial class BrokerClientTests
             // From now on the handlers neither fail nor call, but the first connect can still join one that failed already
             Volatile.Write(ref isCalling, false);
             await AsyncTestingUtil.WaitAsync(() => Volatile.Read(ref runningHandlers) == 0, Timeout);
-            await Record.ExceptionAsync(() => harness.CallAsync("connect").WaitAsync(Timeout));
+            _ = await Record.ExceptionAsync(() => harness.CallAsync("connect").WaitAsync(Timeout));
 
             string lastCall = random.GetItems(Calls, 1)[0];
             await harness.CallAsync("connect").WaitAsync(Timeout);

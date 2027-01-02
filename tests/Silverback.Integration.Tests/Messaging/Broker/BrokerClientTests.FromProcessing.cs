@@ -157,6 +157,7 @@ public partial class BrokerClientTests
     [InlineData("disconnect", ClientStatus.Disconnected, 1)]
     [InlineData("reconnect", ClientStatus.Initialized, 2)]
     [InlineData("dispose", ClientStatus.Disconnected, 1)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task LifecycleCalls_ShouldBeCarriedOut_WhenDisconnectingHandlerBlocksUntilCallingProcessingReturns(
         string call,
         ClientStatus expectedStatus,
@@ -186,6 +187,7 @@ public partial class BrokerClientTests
     [InlineData("disconnect,connect", "disconnect", ClientStatus.Disconnected, 1)]
     [InlineData("reconnect", "disconnect", ClientStatus.Disconnected, 1)]
     [InlineData("reconnect,disconnect", "connect", ClientStatus.Initialized, 2)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task LifecycleCalls_ShouldPrecedeLaterCallByOtherCode_WhenCalledByProcessing(
         string calls,
         string laterCall,

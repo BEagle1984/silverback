@@ -126,8 +126,10 @@ public sealed class KafkaTransactionalProducerCollectionTests : IDisposable
             client.When(createdClient => createdClient.InitTransactions()).Do(_ => isConnectedBeforeInit = isConnected);
         };
 
-        ValueTask<KafkaProducer> firstTask = _collection.GetOrCreateAsync("producer1", _configuration, CreateEnvelope(), CreateTransaction("suffix"));
-        ValueTask<KafkaProducer> secondTask = _collection.GetOrCreateAsync("producer1", _configuration, CreateEnvelope(), CreateTransaction("suffix"));
+        ValueTask<KafkaProducer> firstTask =
+            _collection.GetOrCreateAsync("producer1", _configuration, CreateEnvelope(), CreateTransaction("suffix"));
+        ValueTask<KafkaProducer> secondTask =
+            _collection.GetOrCreateAsync("producer1", _configuration, CreateEnvelope(), CreateTransaction("suffix"));
 
         secondTask.IsCompleted.ShouldBeTrue();
         isConnectedBeforeInit.ShouldBe(true);

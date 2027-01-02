@@ -37,6 +37,7 @@ public partial class BrokerClientTests
     [InlineData("core", true)]
     [InlineData("disconnected", false)]
     [InlineData("disconnected", true)]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Modified on purpose, between the calls")]
     public async Task DisconnectAsync_ShouldThrowFailureAndDisconnect_WhenAnyStepFails(string failingStep, bool isAsync)
     {
         await using TestBrokerClient client = new(new HookLogger());

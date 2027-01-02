@@ -5,6 +5,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -268,6 +269,7 @@ public partial class BrokerClientTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ConnectAsync_ShouldLeaveClientDisconnected_WhenInitializedHandlerFailsWhileStopIsPending(bool isConnectRequested)
     {
         await using TestBrokerClient client = new(new HookLogger(), new FakeTimeProvider());
@@ -603,6 +605,8 @@ public partial class BrokerClientTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Modified on purpose, between the calls")]
     public async Task ConnectAsyncAndReconnectAsync_ShouldConnectAfterDelay_WhenHandlerCallsThemAfterFailedInitializedHandler(bool isReconnect)
     {
         ObservableFakeTimeProvider timeProvider = new();
@@ -634,6 +638,7 @@ public partial class BrokerClientTests
 
     // The reconnection isn't dropped because another connect is running, which then fails
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ReconnectAsync_ShouldJoinOngoingConnectAndRetry_WhenItFails()
     {
         ObservableFakeTimeProvider timeProvider = new();
@@ -799,6 +804,7 @@ public partial class BrokerClientTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ReconnectAsync_ShouldRetryUntilConnected_WhenConnectFails()
     {
         ObservableFakeTimeProvider timeProvider = new();
@@ -933,6 +939,7 @@ public partial class BrokerClientTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ReconnectAsync_ShouldSucceed_WhenConnectIsRequestedDuringRetryDelay(bool isReconnect)
     {
         ObservableFakeTimeProvider timeProvider = new();
@@ -975,6 +982,7 @@ public partial class BrokerClientTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ReconnectAsync_ShouldGoOnRetrying_WhenConnectRequestedDuringRetryDelayFails()
     {
         ObservableFakeTimeProvider timeProvider = new();
@@ -1140,6 +1148,7 @@ public partial class BrokerClientTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "DisposeOnUsingVariable", Justification = "The disposal is what is tested, and can be repeated")]
     public async Task DisposeAsync_ShouldStopReconnectRetries_WhenDisposedDuringRetryDelay()
     {
         ObservableFakeTimeProvider timeProvider = new();

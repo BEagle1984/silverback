@@ -209,6 +209,7 @@ public class BrokerClientsConnectorTests
     [InlineData("Initialized")]
     [InlineData("Disconnecting")]
     [InlineData("Disconnected")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ConnectAsync_ShouldNotDeadlock_WhenCalledByHandlerWhileOtherCodeIsConnecting(string eventName)
     {
         await using ConnectorHarness harness = new();
@@ -236,6 +237,7 @@ public class BrokerClientsConnectorTests
     [Theory]
     [InlineData("Disconnecting")]
     [InlineData("Disconnected")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ConnectAsync_ShouldNotDeadlock_WhenCalledByHandlerWhileOtherClientIsRetried(string eventName)
     {
         await using ConnectorHarness harness = new(retryInterval: TimeSpan.FromMinutes(1));
@@ -261,6 +263,7 @@ public class BrokerClientsConnectorTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ConnectAsync_ShouldWaitForConnectsBegunByItself_WhenCalledByHandler()
     {
         await using ConnectorHarness harness = new();
@@ -291,6 +294,7 @@ public class BrokerClientsConnectorTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ConnectAsync_ShouldRetryInBackground_WhenCalledByHandlerAndConnectFails()
     {
         await using ConnectorHarness harness = new(retryInterval: TimeSpan.FromMinutes(1));
@@ -309,6 +313,7 @@ public class BrokerClientsConnectorTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ConnectAsync_ShouldRepeatOnlyCallbacks_WhenTheyFail()
     {
         await using ConnectorHarness harness = new(retryInterval: TimeSpan.FromMinutes(1));
@@ -328,6 +333,7 @@ public class BrokerClientsConnectorTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ConnectAsync_ShouldInvokeCallbacksAgain_WhenTheyFailedAndRetryIsDisabled()
     {
         await using ConnectorHarness harness = new();
@@ -385,6 +391,7 @@ public class BrokerClientsConnectorTests
 
     // The retry would otherwise start the consumer that an error policy is stopping
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ConnectAsync_ShouldNotSupersedePendingStop_WhenRetrying()
     {
         await using ConnectorHarness harness = new(TimeSpan.FromMinutes(1));
@@ -584,6 +591,7 @@ public class BrokerClientsConnectorTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task DisconnectAsync_ShouldWaitForRunningCallbacks()
     {
         await using ConnectorHarness harness = new();
@@ -611,6 +619,7 @@ public class BrokerClientsConnectorTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task DisconnectAsync_ShouldReturnAtOnceAndDisconnectAfterCallbacks_WhenCalledByHandler(bool isProduceCallback)
     {
         await using ConnectorHarness harness = new();
@@ -649,6 +658,8 @@ public class BrokerClientsConnectorTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Modified on purpose, between the calls")]
     public async Task DisconnectAsync_ShouldCancelProcessing_WhenCalledByProcessing(bool areCallbacksRunning)
     {
         await using ConnectorHarness harness = new();
@@ -748,6 +759,7 @@ public class BrokerClientsConnectorTests
     [InlineData("client")]
     [InlineData("other-client")]
     [InlineData("collection")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ShutdownAsync_ShouldLeaveAllClientsDisconnected_WhenHandlerConnects(string connecting)
     {
         await using ConnectorHarness harness = new();

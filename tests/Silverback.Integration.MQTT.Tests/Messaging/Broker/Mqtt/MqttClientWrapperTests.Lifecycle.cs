@@ -230,6 +230,7 @@ public partial class MqttClientWrapperTests
     [Theory]
     [InlineData("Connected")]
     [InlineData("Subscribed")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task Produce_ShouldFail_WhenConnectionIsLostAndHandlerWaitsForIt(string eventName)
     {
         await using ProducerHarness harness = new();
@@ -335,6 +336,7 @@ public partial class MqttClientWrapperTests
     [InlineData("ConnectionLost", "disconnect")]
     [InlineData("ConnectionLost", "reconnect")]
     [InlineData("ConnectionLost", "dispose")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task LifecycleCalls_ShouldNotWait_WhenCalledByHandlerOfConnectionLoop(string eventName, string call)
     {
         await using ProducerHarness harness = new();

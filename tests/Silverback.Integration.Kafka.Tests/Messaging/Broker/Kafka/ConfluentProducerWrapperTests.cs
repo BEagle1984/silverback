@@ -566,9 +566,16 @@ public class ConfluentProducerWrapperTests
     // The flush waits for the handler
     [Fact]
     [SuppressMessage("Usage", "VSTHRD002:Avoid problematic synchronous waits", Justification = "The delivery handlers are synchronous")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task DisconnectAsync_ShouldNotWaitForItself_WhenCalledByDeliveryHandler()
     {
-        await using ConfluentProducerWrapper producer = new("test", _producerBuilder, new KafkaProducerConfiguration(), _callbacksInvoker, TimeProvider.System, _logger);
+        await using ConfluentProducerWrapper producer = new(
+            "test",
+            _producerBuilder,
+            new KafkaProducerConfiguration(),
+            _callbacksInvoker,
+            TimeProvider.System,
+            _logger);
         await producer.ConnectAsync();
         List<Action<DeliveryReport<byte[]?, byte[]?>>> deliveryHandlers = CaptureDeliveryHandlers(_confluentProducer1);
         TaskCompletionSource disconnecting = new(TaskCreationOptions.RunContinuationsAsynchronously);
