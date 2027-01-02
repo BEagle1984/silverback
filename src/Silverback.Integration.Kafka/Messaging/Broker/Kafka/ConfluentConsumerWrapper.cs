@@ -240,13 +240,18 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
 
     protected override async ValueTask DisconnectCoreAsync()
     {
-        // While the other threads can still use the native consumer, since a commit might be in progress. Nothing is processed anymore,
-        // unless the consumer was disposed before its client.
-        Consumer.CommitStoredOffsets();
-
         try
         {
-            Release();
+            try
+            {
+                // While the other threads can still use the native consumer, since a commit might be in progress. Nothing is processed
+                // anymore, unless the consumer was disposed before its client.
+                Consumer.CommitStoredOffsets();
+            }
+            finally
+            {
+                Release();
+            }
         }
         finally
         {

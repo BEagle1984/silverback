@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -51,7 +52,7 @@ public class ConfluentProducerWrapperTests
     }
 
     [Fact]
-    public async Task ConnectAsync_ShouldDisposePreviousProducer_WhenDisconnectFailedAfterInitializedHandlerFailed()
+    public async Task ConnectAsync_ShouldDisposeProducer_WhenInitializedAndDisconnectingHandlersFail()
     {
         await using ConfluentProducerWrapper producer = new("test", _producerBuilder, new KafkaProducerConfiguration(), _callbacksInvoker, TimeProvider.System, _logger);
         int initializedCount = 0;
@@ -66,7 +67,8 @@ public class ConfluentProducerWrapperTests
             : ValueTask.CompletedTask);
 
         await Should.ThrowAsync<InvalidOperationException>(() => producer.ConnectAsync().AsTask());
-        _confluentProducer1.DidNotReceive().Dispose();
+        producer.Status.ShouldBe(ClientStatus.Disconnected);
+        _confluentProducer1.Received(1).Dispose();
 
         await producer.ConnectAsync();
 
@@ -559,6 +561,43 @@ public class ConfluentProducerWrapperTests
             Arg.Any<TopicPartition>(),
             Arg.Any<Message<byte[]?, byte[]?>>(),
             Arg.Any<Action<DeliveryReport<byte[]?, byte[]?>>>());
+    }
+
+    // The flush waits for the handler
+    [Fact]
+    [SuppressMessage("Usage", "VSTHRD002:Avoid problematic synchronous waits", Justification = "The delivery handlers are synchronous")]
+    public async Task DisconnectAsync_ShouldNotWaitForItself_WhenCalledByDeliveryHandler()
+    {
+        await using ConfluentProducerWrapper producer = new("test", _producerBuilder, new KafkaProducerConfiguration(), _callbacksInvoker, TimeProvider.System, _logger);
+        await producer.ConnectAsync();
+        List<Action<DeliveryReport<byte[]?, byte[]?>>> deliveryHandlers = CaptureDeliveryHandlers(_confluentProducer1);
+        TaskCompletionSource disconnecting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        producer.Disconnecting.AddHandler(_ =>
+        {
+            disconnecting.SetResult();
+
+            return ValueTask.CompletedTask;
+        });
+        bool? isReturned = null;
+        producer.Produce(
+            TopicPartition,
+            new Message<byte[]?, byte[]?>(),
+            _ => isReturned = producer.DisconnectAsync().AsTask().Wait(Timeout));
+
+        // Like librdkafka, which calls the delivery handler on another thread
+        Task reporting = Task.Run(() => deliveryHandlers.Single().Invoke(CreateDeliveryReport()));
+        _confluentProducer1.Flush(Arg.Any<TimeSpan>()).Returns(_ =>
+        {
+            reporting.WaitAsync(Timeout).GetAwaiter().GetResult();
+
+            return 0;
+        });
+
+        await disconnecting.Task.WaitAsync(Timeout);
+        await producer.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        isReturned.ShouldBe(true);
+        producer.Status.ShouldBe(ClientStatus.Disconnected);
     }
 
     [Fact]

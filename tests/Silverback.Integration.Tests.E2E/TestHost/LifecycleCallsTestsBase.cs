@@ -352,14 +352,14 @@ public abstract class LifecycleCallsTestsBase : E2ETests
         if (!isStoppedAfterward)
             await Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
 
-        await Consumer.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
-        await Consumer.Client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        Task disconnecting = Consumer.Client.DisconnectAsync().AsTask();
+        Task connecting = Consumer.Client.ConnectAsync().AsTask();
 
         if (isStoppedAfterward)
             await Consumer.StopAsync(false).AsTask().WaitAsync(Timeout);
 
         releaseProcessing.SetResult();
-        await reconnecting.WaitAsync(Timeout);
+        await Task.WhenAll(reconnecting, disconnecting, connecting).WaitAsync(Timeout);
         Consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
         await ProduceAsync("2");
 

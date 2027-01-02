@@ -14,6 +14,10 @@ public interface IKafkaPartitionsAssignedCallback : IKafkaConsumerCallback
     /// <remarks>
     ///     If the consumer lost the partitions before (e.g. after a session timeout), the messages received until then might still be being
     ///     processed. An offset that the subscribers save by themselves can then still change after this callback reads it.
+    ///     <para>
+    ///         The callback must not wait for the client to connect, disconnect or reconnect, nor for the consumer to start or stop, since the
+    ///         consumer waits for the callback: start the call without waiting for it.
+    ///     </para>
     /// </remarks>
     /// <param name="context">
     ///     The context of the callback. Set <see cref="KafkaPartitionsAssignedCallbackContext.Offsets" /> to choose the start offsets.

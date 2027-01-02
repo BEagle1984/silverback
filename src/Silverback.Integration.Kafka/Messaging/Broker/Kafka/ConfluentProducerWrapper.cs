@@ -84,7 +84,10 @@ internal class ConfluentProducerWrapper : BrokerClient, IConfluentProducerWrappe
 
         try
         {
-            confluentProducerInstance.Produce(topicPartition, message, deliveryHandler);
+            confluentProducerInstance.Produce(
+                topicPartition,
+                message,
+                deliveryReport => LifecycleCallScope.InvokeCallback(this, deliveryHandler, deliveryReport));
         }
         catch (KafkaException exception) when (exception.Error.IsFatal)
         {

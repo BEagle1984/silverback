@@ -4,6 +4,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Threading.Tasks;
 using NSubstitute;
@@ -31,6 +32,8 @@ public sealed class KafkaTransactionalProducerCollectionTests : IDisposable
 
     private readonly KafkaTransactionalProducerCollection _collection;
 
+    private Action<IConfluentProducerWrapper>? _onClientCreated;
+
     public KafkaTransactionalProducerCollectionTests()
     {
         _configuration = new KafkaProducerConfigurationBuilder(Substitute.For<IServiceProvider>())
@@ -46,6 +49,7 @@ public sealed class KafkaTransactionalProducerCollectionTests : IDisposable
             client.Name.Returns(call.ArgAt<string>(0));
             client.Configuration.Returns(call.ArgAt<KafkaProducerConfiguration>(1));
             _createdClients.Add(client);
+            _onClientCreated?.Invoke(client);
 
             return client;
         });
@@ -103,6 +107,32 @@ public sealed class KafkaTransactionalProducerCollectionTests : IDisposable
         await client.Received(1).ConnectAsync();
         client.Received(1).InitTransactions();
         _collection.Count.ShouldBe(1);
+    }
+
+    // E.g. several messages produced at the beginning of a transaction, without awaiting each one. The client connects on another thread.
+    [Fact]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task GetOrCreateAsync_ShouldReturnInitializedProducer_WhenCalledAgainWithoutAwaiting()
+    {
+        bool isConnected = false;
+        bool? isConnectedBeforeInit = null;
+        _onClientCreated = client =>
+        {
+            client.ConnectAsync().Returns(_ => new ValueTask(Task.Run(async () =>
+            {
+                await Task.Delay(50);
+                isConnected = true;
+            })));
+            client.When(createdClient => createdClient.InitTransactions()).Do(_ => isConnectedBeforeInit = isConnected);
+        };
+
+        ValueTask<KafkaProducer> firstTask = _collection.GetOrCreateAsync("producer1", _configuration, CreateEnvelope(), CreateTransaction("suffix"));
+        ValueTask<KafkaProducer> secondTask = _collection.GetOrCreateAsync("producer1", _configuration, CreateEnvelope(), CreateTransaction("suffix"));
+
+        secondTask.IsCompleted.ShouldBeTrue();
+        isConnectedBeforeInit.ShouldBe(true);
+        (await secondTask).ShouldBeSameAs(await firstTask);
+        _createdClients.ShouldHaveSingleItem().Received(1).InitTransactions();
     }
 
     [Fact]

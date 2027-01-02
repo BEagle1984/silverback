@@ -5,6 +5,7 @@ using System;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using JetBrains.Annotations;
 using Silverback.Util;
@@ -25,13 +26,44 @@ internal sealed class BrokerClientCollection : IBrokerClientCollection, IDisposa
             throw new InvalidOperationException($"A client with name '{client.Name}' has already been added.");
     }
 
-    public ValueTask ConnectAllAsync() => ConnectAllAsync(isRetrying: false);
+    public ValueTask ConnectAllAsync() => CallAll(client => client.ConnectAsync()).AwaitAllAsync();
 
-    public ValueTask ConnectAllAsync(bool isRetrying) =>
-        _clients.Values.ParallelForEachAsync(client =>
-            isRetrying && client is BrokerClient brokerClient ? brokerClient.RetryConnectAsync() : client.ConnectAsync());
+    public ValueTask DisconnectAllAsync() => CallAll(client => client.DisconnectAsync()).AwaitAllAsync();
 
-    public ValueTask DisconnectAllAsync() => _clients.Values.ParallelForEachAsync(client => client.DisconnectAsync());
+    /// <summary>
+    ///     Lets all the clients accept a connect (see <see cref="BrokerClient.AcceptConnect" />), without waiting for it.
+    /// </summary>
+    /// <param name="isRetry">
+    ///     A value indicating whether a connect that failed is repeated.
+    /// </param>
+    /// <returns>
+    ///     The accepted calls.
+    /// </returns>
+    public IReadOnlyCollection<AcceptedCall> AcceptConnects(bool isRetry) =>
+        AcceptAll(client => client.AcceptConnect(isRetry), client => client.ConnectAsync());
+
+    /// <summary>
+    ///     Lets all the clients accept a disconnect (see <see cref="BrokerClient.AcceptDisconnect" />), without waiting for it.
+    /// </summary>
+    /// <param name="isFinal">
+    ///     A value indicating whether the connects must be ignored from now on, until <see cref="AllowConnects" /> is called.
+    /// </param>
+    /// <returns>
+    ///     The accepted calls.
+    /// </returns>
+    public IReadOnlyCollection<AcceptedCall> AcceptDisconnects(bool isFinal) =>
+        AcceptAll(client => client.AcceptDisconnect(isFinal), client => client.DisconnectAsync());
+
+    /// <summary>
+    ///     Lets the clients be connected again after a final disconnect (see <see cref="AcceptDisconnects" />).
+    /// </summary>
+    public void AllowConnects()
+    {
+        foreach (BrokerClient client in _clients.Values.OfType<BrokerClient>())
+        {
+            client.AllowConnect();
+        }
+    }
 
     public void Dispose() => _clients.Values.DisposeAll();
 
@@ -42,4 +74,21 @@ internal sealed class BrokerClientCollection : IBrokerClientCollection, IDisposa
 
     [MustDisposeResource]
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    // Turns also an exception thrown synchronously into a failed task, for the other clients to be called nevertheless
+    private static async Task CallAsync(IBrokerClient client, Func<IBrokerClient, ValueTask> call) =>
+        await call.Invoke(client).ConfigureAwait(false);
+
+    // A client that isn't a BrokerClient (e.g. mocked) can only be called through the interface
+    private List<AcceptedCall> AcceptAll(Func<BrokerClient, AcceptedCall> acceptCall, Func<IBrokerClient, ValueTask> call) =>
+    [
+        .. _clients.Values.Select(client => client is BrokerClient brokerClient
+            ? acceptCall.Invoke(brokerClient)
+            : new AcceptedCall(CallAsync(client, call), CanWait: true))
+    ];
+
+    // The clients are called one after the other on the calling thread, by which they recognize the calls from inside. They only accept the
+    // call before returning.
+    private List<ValueTask> CallAll(Func<IBrokerClient, ValueTask> call) =>
+        [.. _clients.Values.Select(client => new ValueTask(CallAsync(client, call)))];
 }

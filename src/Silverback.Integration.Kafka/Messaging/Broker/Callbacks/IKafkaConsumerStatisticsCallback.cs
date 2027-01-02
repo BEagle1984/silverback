@@ -14,6 +14,10 @@ public interface IKafkaConsumerStatisticsCallback : IKafkaConsumerCallback
     /// <remarks>
     ///     You can enable statistics and set the statistics interval using the <c>StatisticsIntervalMs</c>
     ///     configuration property (disabled by default).
+    ///     <para>
+    ///         The callback must not wait for the client to connect, disconnect or reconnect, nor for the consumer to start or stop, since the
+    ///         consumer waits for the callback: start the call without waiting for it.
+    ///     </para>
     /// </remarks>
     /// <param name="context">
     ///     The context of the callback.

@@ -928,7 +928,16 @@ public partial class MqttConsumerTests
         writing.IsCompleted.ShouldBeFalse();
         harness.PendingReceive = writing;
 
+        // Invoked after the one of the consumer, which stops reading
+        TaskCompletionSource disconnectingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Client.Disconnecting.AddHandler(_ =>
+        {
+            disconnectingStarted.TrySetResult();
+
+            return ValueTask.CompletedTask;
+        });
         Task disconnecting = harness.Client.DisconnectAsync().AsTask();
+        await disconnectingStarted.Task.WaitAsync(BackpressureTimeout);
         disconnecting.IsCompleted.ShouldBeFalse();
         writing.IsCompleted.ShouldBeFalse();
         harness.Acknowledged.ShouldBeEmpty();

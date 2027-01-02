@@ -16,7 +16,9 @@ public interface IMqttClientConnectedCallback : IMqttClientCallback
     /// </summary>
     /// <remarks>
     ///     The client doesn't wait for the returned <see cref="Task" />. If the connection is lost in the meantime, the client connects again
-    ///     and the callback is called again only once it returned. It isn't called if the client is disconnected in the meantime.
+    ///     and the callback is called again only once it returned. It's called after the handlers of the
+    ///     <see cref="IBrokerClient.Disconnected" /> event for the previous connections, unless the connection is lost again or the client is
+    ///     disconnected in the meantime.
     /// </remarks>
     /// <param name="context">
     ///     The context of the callback.
