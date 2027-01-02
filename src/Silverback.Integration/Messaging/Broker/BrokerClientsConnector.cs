@@ -297,7 +297,7 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
 
             try
             {
-                await _brokerClientsBootstrapper.InvokeClientsConnectedCallbacksAsync().ConfigureAwait(false);
+                await _brokerClientsBootstrapper.InvokeClientsConnectedCallbacksAsync(waitsToken).ConfigureAwait(false);
             }
             catch
             {

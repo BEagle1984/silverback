@@ -199,6 +199,33 @@ public partial class MqttClientWrapperTests
         notifications.Events.ShouldBe(["connected", "disconnected", "disconnected", "connected"]);
     }
 
+    [Theory]
+    [InlineData("disconnect", 0)]
+    [InlineData("reconnect", 1)]
+    [InlineData("lost-connection", 0)]
+    public async Task ConnectedCallbacks_ShouldBeSkipped_WhenConnectionEndsBeforeTheyBegin(string ending, int expectedOtherCallbacks)
+    {
+        await using NotificationsHarness notifications = new();
+        Gate connectedGate = notifications.HoldConnected();
+        ProducerHarness harness = notifications.Producer;
+        await harness.ConnectAsync();
+        await connectedGate.WaitUntilEnteredAsync();
+
+        if (ending == "disconnect")
+            await harness.Client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+        else if (ending == "reconnect")
+            await harness.Client.ReconnectAsync().AsTask().WaitAsync(Timeout);
+        else
+            await LoseConnectionAsync(harness);
+
+        // The new connection invokes all of them
+        await WaitUntilAsync(() => notifications.Count("disconnected") == 1 && notifications.OtherCallbacksCount == expectedOtherCallbacks);
+        connectedGate.Open();
+        await Task.Delay(SettleDelay);
+
+        notifications.OtherCallbacksCount.ShouldBe(expectedOtherCallbacks);
+    }
+
     [Fact]
     public async Task DisconnectAsync_ShouldSkipConnectedCallback_WhenClientConnectsForTheFirstTimeMeanwhile()
     {
@@ -404,6 +431,12 @@ public partial class MqttClientWrapperTests
     private static AsyncEvent<BrokerClient> GetEvent(MqttClientWrapper client, string eventName) =>
         eventName == "Connected" ? client.Connected : client.Subscribed;
 
+    private static async Task LoseConnectionAsync(ProducerHarness harness)
+    {
+        harness.LoseConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+    }
+
     // Returns once the connection loop handled the loss and the client is connected again
     private static async Task LoseConnectionAndConnectAgainAsync(ProducerHarness harness)
     {
@@ -423,18 +456,31 @@ public partial class MqttClientWrapperTests
 
         private Gate? _disconnectedGate;
 
+        private int _otherCallbacksCount;
+
         [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
         public NotificationsHarness()
         {
+            IMqttClientConnectedCallback connectedCallback = Substitute.For<IMqttClientConnectedCallback>();
+            connectedCallback.OnClientConnectedAsync(Arg.Any<MqttClientConnectedCallbackContext>()).Returns(_ =>
+            {
+                _events.Enqueue("connected");
+
+                return Interlocked.Exchange(ref _connectedGate, null)?.PassAsync().AsTask() ?? Task.CompletedTask;
+            });
+
+            IMqttClientConnectedCallback otherConnectedCallback = Substitute.For<IMqttClientConnectedCallback>();
+            otherConnectedCallback.OnClientConnectedAsync(Arg.Any<MqttClientConnectedCallbackContext>()).Returns(_ =>
+            {
+                Interlocked.Increment(ref _otherCallbacksCount);
+
+                return Task.CompletedTask;
+            });
+
             IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
             callbacksInvoker
                 .InvokeAsync(Arg.Any<Func<IMqttClientConnectedCallback, Task>>(), Arg.Any<IServiceProvider?>(), Arg.Any<bool>())
-                .Returns(_ =>
-                {
-                    _events.Enqueue("connected");
-
-                    return Interlocked.Exchange(ref _connectedGate, null)?.PassAsync() ?? ValueTask.CompletedTask;
-                });
+                .Returns(call => InvokeCallbacksAsync(call.Arg<Func<IMqttClientConnectedCallback, Task>>()));
             Producer = new ProducerHarness(callbacksInvoker: callbacksInvoker);
             Producer.Client.Disconnected.AddHandler(_ =>
             {
@@ -442,11 +488,20 @@ public partial class MqttClientWrapperTests
 
                 return Interlocked.Exchange(ref _disconnectedGate, null)?.PassAsync() ?? ValueTask.CompletedTask;
             });
+
+            async ValueTask InvokeCallbacksAsync(Func<IMqttClientConnectedCallback, Task> action)
+            {
+                await action.Invoke(connectedCallback);
+                await action.Invoke(otherConnectedCallback);
+            }
         }
 
         public ProducerHarness Producer { get; }
 
         public string[] Events => [.. _events];
+
+        // The connected callback that is invoked after the recorded one returned
+        public int OtherCallbacksCount => _otherCallbacksCount;
 
         public int Count(string eventName) => _events.Count(recordedEvent => recordedEvent == eventName);
 

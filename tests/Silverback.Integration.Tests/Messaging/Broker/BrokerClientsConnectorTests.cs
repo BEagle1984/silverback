@@ -690,6 +690,39 @@ public class BrokerClientsConnectorTests
         harness.First.Status.ShouldBe(ClientStatus.Disconnected);
     }
 
+    [Theory]
+    [InlineData("disconnect")]
+    [InlineData("shutdown")]
+    [InlineData("application-stopping")]
+    public async Task DisconnectAsyncAndShutdownAsync_ShouldSkipCallbacksThatHaveNotBegun(string request)
+    {
+        await using ConnectorHarness harness = new();
+        Gate callbackGate = new();
+        harness.Callback = () => callbackGate.PassAsync().AsTask();
+        Task connectTask = harness.Connector.ConnectAsync().AsTask();
+        await callbackGate.WaitUntilEnteredAsync();
+
+        Task requestTask = Task.CompletedTask;
+
+        if (request == "disconnect")
+            requestTask = harness.Connector.DisconnectAsync().AsTask();
+        else if (request == "shutdown")
+            requestTask = harness.Connector.ShutdownAsync().AsTask();
+        else
+            harness.Connector.StopWaitingForConnects();
+
+        callbackGate.Open();
+        await Task.WhenAll(connectTask, requestTask).WaitAsync(Timeout);
+
+        harness.CallbacksCount.ShouldBe(1);
+        harness.OtherCallbacksCount.ShouldBe(0);
+
+        await harness.Connector.DisconnectAsync().AsTask().WaitAsync(Timeout);
+        await harness.Connector.ConnectAsync().AsTask().WaitAsync(Timeout);
+        harness.CallbacksCount.ShouldBe(2);
+        harness.OtherCallbacksCount.ShouldBe(1);
+    }
+
     // The callbacks of the producer are synchronous, and recognized only on their own thread
     [Theory]
     [InlineData(false)]
@@ -1042,7 +1075,8 @@ public class BrokerClientsConnectorTests
                     else
                         options.RetryOnConnectionFailure(retryInterval.Value);
                 })
-                .AddCallback(new ConnectorCallback(this)));
+                .AddCallback(new ConnectorCallback(this))
+                .AddCallback(new OtherConnectorCallback(this)));
 
             Connector = (BrokerClientsConnector)serviceProvider.GetRequiredService<IBrokerClientsConnector>();
             Clients = serviceProvider.GetRequiredService<BrokerClientCollection>();
@@ -1065,6 +1099,9 @@ public class BrokerClientsConnectorTests
         public Func<Task> Callback { get; set; } = () => Task.CompletedTask;
 
         public int CallbacksCount => _callbacksCount;
+
+        // The callback that is invoked after the other one returned
+        public int OtherCallbacksCount { get; private set; }
 
         public int MaxParallelCallbacks { get; private set; }
 
@@ -1109,6 +1146,23 @@ public class BrokerClientsConnectorTests
             public Task OnBrokerClientsConfiguredAsync(BrokerClientsConfiguredCallbackContext context) => _harness.InitializationCallback.Invoke();
 
             public Task OnBrokerClientsConnectedAsync(BrokerClientsConnectedCallbackContext context) => _harness.InvokeCallbackAsync();
+        }
+
+        private sealed class OtherConnectorCallback : IBrokerClientsConnectedCallback
+        {
+            private readonly ConnectorHarness _harness;
+
+            public OtherConnectorCallback(ConnectorHarness harness)
+            {
+                _harness = harness;
+            }
+
+            public Task OnBrokerClientsConnectedAsync(BrokerClientsConnectedCallbackContext context)
+            {
+                _harness.OtherCallbacksCount++;
+
+                return Task.CompletedTask;
+            }
         }
     }
 

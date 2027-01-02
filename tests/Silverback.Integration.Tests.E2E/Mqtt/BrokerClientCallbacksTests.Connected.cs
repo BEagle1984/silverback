@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Silverback.Configuration;
+using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration;
@@ -119,6 +120,36 @@ public partial class BrokerClientCallbacksTests
         processedMessages.ShouldContain("1");
     }
 
+    [Fact]
+    public async Task ConnectedCallback_ShouldNotBeInvoked_WhenClientIsDisconnectedWhilePreviousOneIsRunning()
+    {
+        TaskCompletionSource invoked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        WaitingConnectedCallback waitingCallback = new(invoked, release.Task);
+        TestConnectedCallback skippedCallback = new();
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddMockedMqtt())
+            .AddMqttClients(clients => clients
+                .AddClient(client => client
+                    .WithClientId(DefaultClientId).ConnectViaTcp("e2e-mqtt-broker")
+                    .AddCallback(waitingCallback)
+                    .AddCallback(skippedCallback)
+                    .Produce<IIntegrationEvent>(producer => producer.ProduceTo(DefaultTopicName)))));
+        await invoked.Task.WaitAsync(DisconnectionTimeout);
+
+        IBrokerClientCollection clients = Host.ServiceProvider.GetRequiredService<IBrokerClientCollection>();
+        await clients.DisconnectAllAsync().AsTask().WaitAsync(DisconnectionTimeout);
+        release.SetResult();
+        await Task.Delay(100);
+        skippedCallback.CallsCount.ShouldBe(0);
+
+        await clients.ConnectAllAsync();
+        await AsyncTestingUtil.WaitAsync(() => skippedCallback.CallsCount > 0);
+        skippedCallback.CallsCount.ShouldBe(1);
+    }
+
     private sealed class BlockingConnectedCallbackGate
     {
         private int _invocationsCount;
@@ -158,6 +189,26 @@ public partial class BrokerClientCallbacksTests
 
             if (invocation == 2)
                 _gate.CompletedAgain.TrySetResult();
+        }
+    }
+
+    private sealed class WaitingConnectedCallback : IMqttClientConnectedCallback
+    {
+        private readonly TaskCompletionSource _invoked;
+
+        private readonly Task _releaseTask;
+
+        public WaitingConnectedCallback(TaskCompletionSource invoked, Task releaseTask)
+        {
+            _invoked = invoked;
+            _releaseTask = releaseTask;
+        }
+
+        public Task OnClientConnectedAsync(MqttClientConnectedCallbackContext context)
+        {
+            _invoked.TrySetResult();
+
+            return _releaseTask.WaitAsync(DisconnectionTimeout);
         }
     }
 

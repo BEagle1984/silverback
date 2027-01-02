@@ -51,17 +51,17 @@ internal sealed class BrokerClientsBootstrapper
         await InvokeClientsConfiguredCallbacksAsync().ConfigureAwait(false);
     }
 
-    public async ValueTask InvokeClientsConnectedCallbacksAsync()
+    // The callbacks that haven't begun yet are skipped when the token is canceled or the application is stopping
+    public async ValueTask InvokeClientsConnectedCallbacksAsync(CancellationToken cancellationToken)
     {
         BrokerClientsConnectedCallbackContext context = new(_clients, _applicationStoppingToken);
-        bool isCanceled = false;
 
         await _callbackInvoker.InvokeAsync<IBrokerClientsConnectedCallback>(InvokeAsync).ConfigureAwait(false);
 
         // Caught here because the callbacks invoker would log the cancellation as an error
         async Task InvokeAsync(IBrokerClientsConnectedCallback callback)
         {
-            if (isCanceled)
+            if (cancellationToken.IsCancellationRequested || _applicationStoppingToken.IsCancellationRequested)
                 return;
 
             try
@@ -70,7 +70,6 @@ internal sealed class BrokerClientsBootstrapper
             }
             catch (Exception ex) when (IsCanceledByApplicationStopping(ex))
             {
-                isCanceled = true;
                 _logger.LogClientsConnectedCallbackCanceled(ex);
             }
         }

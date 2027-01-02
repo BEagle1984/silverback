@@ -559,17 +559,15 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
     {
         await previousNotificationsTask.ConfigureAwait(false);
 
-        // The callbacks are invoked for the next connection instead. The status is checked before the token: a whole disconnect and connect
-        // in between could go unnoticed otherwise.
-        if (session.IsLossNoticed || Status == ClientStatus.Disconnecting || cancellationToken.IsCancellationRequested)
+        if (HasConnectionEnded())
             return;
 
         // The setup is complete: a failing callback is only logged and doesn't cause the setup to be retried
         try
         {
             MqttClientConnectedCallbackContext context = new(new MqttClientInfo(Name, Configuration));
-            await _brokerClientCallbacksInvoker.InvokeAsync<IMqttClientConnectedCallback>(callback => callback.OnClientConnectedAsync(context))
-                .ConfigureAwait(false);
+            await _brokerClientCallbacksInvoker.InvokeAsync<IMqttClientConnectedCallback>(
+                callback => HasConnectionEnded() ? Task.CompletedTask : callback.OnClientConnectedAsync(context)).ConfigureAwait(false);
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -579,6 +577,11 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
         {
             _logger.LogConnectError(this, ex);
         }
+
+        // The callbacks that haven't begun yet are invoked for the next connection instead. The status is checked before the token: a whole
+        // disconnect and connect in between could go unnoticed otherwise.
+        bool HasConnectionEnded() =>
+            session.IsLossNoticed || Status == ClientStatus.Disconnecting || cancellationToken.IsCancellationRequested;
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]

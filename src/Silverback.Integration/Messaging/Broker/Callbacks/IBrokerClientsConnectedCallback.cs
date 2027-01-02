@@ -21,11 +21,14 @@ public interface IBrokerClientsConnectedCallback : IBrokerClientsCallback
     ///         connected again.
     ///     </para>
     ///     <para>
+    ///         If all the clients are being disconnected, or the application is being stopped, while another callback is running, this one
+    ///         isn't called anymore, until the clients are connected again.
+    ///     </para>
+    ///     <para>
     ///         The clients are disconnected, and the application is stopped, only once the callback returns, since it can be producing. Pass
     ///         the <see cref="BrokerClientsConnectedCallbackContext.CancellationToken" />, which is canceled when the application is stopping,
     ///         to every call that can take long. Otherwise a callback that publishes to an MQTT broker that can't be reached, for example,
-    ///         keeps the application from stopping. A callback canceled that way is logged, but not as an error, and the ones that
-    ///         follow aren't invoked.
+    ///         keeps the application from stopping. A callback canceled that way is logged, but not as an error.
     ///     </para>
     ///     <para>
     ///         The callback must not wait for the clients to be disconnected, nor without a limit for messages to be processed (e.g. until a
