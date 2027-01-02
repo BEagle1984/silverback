@@ -373,7 +373,7 @@ public partial class BrokerClientTests
 
         public async ValueTask DisposeAsync()
         {
-            await Client.DisposeAsync();
+            await Client.DisposeAsync().AsTask().WaitAsync(Timeout);
             _processingTokenSource.Dispose();
         }
     }

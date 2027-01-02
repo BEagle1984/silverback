@@ -1851,9 +1851,11 @@ public class ConsumerChannelsManagerTests
     {
         await using ConsumerHarness harness = new();
         TaskCompletionSource<bool> releaseDisconnection = harness.CreateGate();
+        TaskCompletionSource consumerStopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
         bool isFailing = true;
         harness.Client.Disconnecting.AddHandler(async _ =>
         {
+            consumerStopped.TrySetResult();
             await releaseDisconnection.Task;
 
             if (isFailing)
@@ -1862,6 +1864,7 @@ public class ConsumerChannelsManagerTests
         await harness.ConnectAsync();
 
         Task disconnecting = harness.Client.DisconnectAsync().AsTask();
+        await consumerStopped.Task.WaitAsync(Timeout);
         await harness.DeliverAsync(0).WaitAsync(Timeout);
         harness.LoseConnection();
         releaseDisconnection.SetResult(true);

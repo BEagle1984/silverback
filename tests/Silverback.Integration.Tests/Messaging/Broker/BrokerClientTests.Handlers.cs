@@ -194,9 +194,66 @@ public partial class BrokerClientTests
         await connectTask.WaitAsync(Timeout);
     }
 
+    // No transition waits for the Initialized handlers
+    [Fact]
+    public async Task DisconnectAsync_ShouldWait_WhenCalledByInitializedHandler()
+    {
+        await using TestBrokerClient client = new(Substitute.For<ISilverbackLogger>());
+        Gate disconnectGate = new();
+        client.DisconnectCoreHandler = _ => disconnectGate.PassAsync();
+        ClientStatus? statusOnceReturned = null;
+        client.Initialized.AddHandler(async _ =>
+        {
+            await client.DisconnectAsync();
+            statusOnceReturned = client.Status;
+        });
+
+        Task connectTask = client.ConnectAsync().AsTask();
+        await disconnectGate.WaitUntilEnteredAsync();
+        await Task.Delay(50);
+        statusOnceReturned.ShouldBeNull();
+        disconnectGate.Open();
+        await connectTask.WaitAsync(Timeout);
+
+        statusOnceReturned.ShouldBe(ClientStatus.Disconnected);
+    }
+
+    [Fact]
+    public async Task ConnectAsync_ShouldWait_WhenCalledByTaskThatOutlivesHandler()
+    {
+        await using TestBrokerClient client = new(Substitute.For<ISilverbackLogger>());
+        await client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        TaskCompletionSource disconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<ClientStatus>? startedTask = null;
+        client.Disconnected.AddHandler(_ =>
+        {
+            startedTask ??= Task.Run(async () =>
+            {
+                await disconnected.Task;
+                await client.ConnectAsync();
+
+                return client.Status;
+            });
+
+            return ValueTask.CompletedTask;
+        });
+        await client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+        Gate connectGate = new();
+        client.ConnectCoreHandler = _ => connectGate.PassAsync();
+
+        disconnected.SetResult();
+        await connectGate.WaitUntilEnteredAsync();
+        await Task.Delay(50);
+        startedTask.ShouldNotBeNull().IsCompleted.ShouldBeFalse();
+        connectGate.Open();
+
+        (await startedTask.WaitAsync(Timeout)).ShouldBe(ClientStatus.Initialized);
+    }
+
     [Theory]
     [MemberData(nameof(HandlerCallsOnOtherClient))]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Modified on purpose, between the calls")]
     public async Task LifecycleCalls_ShouldComplete_WhenHandlersOfTwoClientsCallEachOther(
         string firstEventName,
         string secondEventName,
@@ -215,7 +272,7 @@ public partial class BrokerClientTests
             int invocationsCount = 0;
             harness.AddHandler(eventName, () =>
             {
-                if (!Volatile.Read(ref isCalling) || Interlocked.Increment(ref invocationsCount) > 1)
+                if (!isCalling || Interlocked.Increment(ref invocationsCount) > 1)
                     return ValueTask.CompletedTask;
 
                 // Both handlers are running, if the events are raised at the same time
@@ -234,7 +291,7 @@ public partial class BrokerClientTests
         await Task.WhenAll(handlerTasks).WaitAsync(Timeout);
 
         // Without the calls of the handlers that weren't invoked yet
-        Volatile.Write(ref isCalling, false);
+        isCalling = false;
         await Task.WhenAll(first.CallAsync("disconnect"), second.CallAsync("disconnect")).WaitAsync(Timeout);
         await first.WaitUntilAtRestAsync(ClientStatus.Disconnected);
         await second.WaitUntilAtRestAsync(ClientStatus.Disconnected);
@@ -334,7 +391,7 @@ public partial class BrokerClientTests
                 if (action < 4)
                     await Task.Yield();
 
-                if (!Volatile.Read(ref isCalling))
+                if (!isCalling)
                     return;
 
                 if (action == 5)
@@ -356,9 +413,10 @@ public partial class BrokerClientTests
                     })))
                 .WaitAsync(Timeout);
 
-            // From now on the handlers neither fail nor call, but the first connect can still join one that failed already
-            Volatile.Write(ref isCalling, false);
-            await AsyncTestingUtil.WaitAsync(() => Volatile.Read(ref runningHandlers) == 0, Timeout);
+            // From now on the handlers neither fail nor call, but the first connect can still join one that failed already. The running ones
+            // are counted only after the change: each of them either is counted or sees it.
+            Interlocked.Exchange(ref isCalling, false);
+            await AsyncTestingUtil.WaitAsync(() => runningHandlers == 0, Timeout);
             _ = await Record.ExceptionAsync(() => harness.CallAsync("connect").WaitAsync(Timeout));
 
             string lastCall = random.GetItems(Calls, 1)[0];

@@ -250,6 +250,7 @@ public partial class MqttClientWrapperTests
         (await failure.Task.WaitAsync(Timeout)).ShouldBeOfType<ProduceException>();
 
         await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        await WaitUntilAsync(() => harness.ConnectionAttempts == 2 && harness.Client.IsConnected);
         await harness.ProduceAsync(2).WaitAsync(Timeout);
         harness.Published.ToArray().ShouldBe([2]);
     }
@@ -458,7 +459,7 @@ public partial class MqttClientWrapperTests
         public ValueTask DisposeAsync() => Producer.DisposeAsync();
     }
 
-    // Holds back the code that passes through it, until it's opened
+    // Holds back the code that passes through it, until it's opened. Not forever, for a failed assertion not to hang the disposal.
     private sealed class Gate
     {
         private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -473,7 +474,7 @@ public partial class MqttClientWrapperTests
         {
             _entered.TrySetResult();
 
-            return new ValueTask(_opened.Task);
+            return new ValueTask(_opened.Task.WaitAsync(Timeout));
         }
     }
 }
