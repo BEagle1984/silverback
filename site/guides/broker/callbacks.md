@@ -40,7 +40,7 @@ Each callback interface extends the marker interface of its level, so a class th
 > [!Important]
 > A class is invoked only for the events of the level it's registered at. If it implements callbacks of more than one, register it at each of them: a class implementing both <xref:Silverback.Messaging.Broker.Callbacks.IBrokerClientsConnectedCallback> and <xref:Silverback.Messaging.Broker.Callbacks.IKafkaPartitionsAssignedCallback>, for example, has to be added globally and in `AddKafka` (or to the consumer). The same goes for the callbacks of a consumer and of a producer, when they're added to the single clients.
 
-The callbacks are invoked one after the other: the broker-wide ones first, then the ones of the client, both in the order they were registered. If one throws, the following ones aren't invoked for that event. If the handler of one can't be created, none is invoked.
+The callbacks are invoked one after the other: the broker-wide ones first, then the ones of the client, both in the order they were registered. If one throws, the following ones aren't invoked for that event, except the <xref:Silverback.Messaging.Broker.Callbacks.IMqttClientDisconnectingCallback>, which are all invoked. If the handler of one can't be created, none is invoked.
 
 ## Registering a Callback
 
@@ -129,7 +129,7 @@ public class StartupNotifier : IBrokerClientsConnectedCallback
 ```
 
 > [!Important]
-> The application waits for the <xref:Silverback.Messaging.Broker.Callbacks.IBrokerClientsConnectedCallback> to complete before it stops, since the callback can still be producing. Pass the `CancellationToken` of the context, which is canceled when the application is stopping, to every call that can take long: otherwise a callback that publishes to an MQTT broker that can't be reached, for example, keeps the application from stopping. A callback canceled that way is logged as information, not as an error, and the following ones aren't invoked.
+> The application, before it stops, and `DisconnectAsync` of the <xref:Silverback.Messaging.Broker.IBrokerClientsConnector> wait for the <xref:Silverback.Messaging.Broker.Callbacks.IBrokerClientsConnectedCallback> that is running, since it can still be producing, and skip the ones that haven't begun yet. Pass the `CancellationToken` of the context, which is canceled when the application is stopping, to every call that can take long: otherwise a callback that publishes to an MQTT broker that can't be reached, for example, keeps the application from stopping. A callback canceled that way is logged as information, not as an error.
 
 ## Kafka Callbacks
 
