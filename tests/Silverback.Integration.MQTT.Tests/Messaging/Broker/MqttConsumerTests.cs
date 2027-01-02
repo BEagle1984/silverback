@@ -750,6 +750,10 @@ public partial class MqttConsumerTests
         harness.Behavior.ReleaseFirst.TrySetResult(true);
         await harness.Reconnecting.Task.WaitAsync(ReconnectTimeout);
 
+        // The requested reconnection can come first: it stops the consumer, and starts it again while the client is already connecting
+        if (isReconnectionPending)
+            await AsyncTestingUtil.WaitAsync(() => harness.Consumer.StatusInfo.Status == ConsumerStatus.Started, ReconnectTimeout);
+
         harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
 
         TaskCompletionSource subscribing = new(TaskCreationOptions.RunContinuationsAsynchronously);
