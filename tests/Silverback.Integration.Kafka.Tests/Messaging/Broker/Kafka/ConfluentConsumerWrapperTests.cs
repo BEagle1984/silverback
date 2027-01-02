@@ -1272,6 +1272,28 @@ public class ConfluentConsumerWrapperTests
         consumer.Consume(TimeSpan.FromSeconds(42)).ShouldBeSameAs(consumeResult);
     }
 
+    // The consume loop is stopped by a Disconnecting handler: it mustn't log a failure if it polls before
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handler completes before the consumer is disposed")]
+    public async Task Consume_ShouldReturnConfluentConsumerResult_WhenDisconnecting()
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
+        ConsumeResult<byte[]?, byte[]?> consumeResult = new();
+        _confluentConsumer.Consume(TimeSpan.FromSeconds(42)).Returns(consumeResult);
+        ConsumeResult<byte[]?, byte[]?>? resultWhileDisconnecting = null;
+        consumer.Disconnecting.AddHandler(_ =>
+        {
+            consumer.Status.ShouldBe(ClientStatus.Disconnecting);
+            resultWhileDisconnecting = consumer.Consume(TimeSpan.FromSeconds(42));
+
+            return ValueTask.CompletedTask;
+        });
+
+        await consumer.DisconnectAsync();
+
+        resultWhileDisconnecting.ShouldBeSameAs(consumeResult);
+    }
+
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The assertion delegate is invoked before the consumer is disposed")]
     public async Task Consume_ShouldThrow_WhenClientIsReleasedAfterCloseFailed()

@@ -107,7 +107,8 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
 
     public ConsumeResult<byte[]?, byte[]?>? Consume(TimeSpan timeout)
     {
-        if (Status is not (ClientStatus.Initialized or ClientStatus.Initializing))
+        // The consume loop is stopped only after the status has changed to Disconnecting
+        if (Status == ClientStatus.Disconnected)
             throw new InvalidOperationException(NotConnectedMessage);
 
         if (_confluentConsumer == null)
