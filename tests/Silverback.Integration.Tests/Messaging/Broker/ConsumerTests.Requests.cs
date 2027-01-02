@@ -758,46 +758,27 @@ public partial class ConsumerTests
         consumer.Started.ShouldBeFalse();
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RequestReconnect_ShouldConnectAgainOnlyIfDisconnectWasRequestedBefore_WhenThatDisconnectFailed(bool isDisconnectedBefore)
+    [Fact]
+    public async Task RequestReconnect_ShouldNotConnectAgain_WhenDisconnectIsRequestedMeanwhileAndFails()
     {
-        bool isDisconnectFailing = true;
         TestBrokerClient client = new();
         await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
-
-        // Throws synchronously, before the consumer is notified
-        client.Disconnecting.AddHandler(_ =>
-        {
-            if (!isDisconnectFailing)
-                return ValueTask.CompletedTask;
-
-            isDisconnectFailing = false;
-            throw new InvalidOperationException("Disconnect failed");
-        });
+        client.Disconnecting.AddHandler(_ => throw new InvalidOperationException("Disconnect failed"));
         using TestConsumer consumer = await CreateStartedConsumerAsync(client);
         TaskCompletionSource releaseDrain = new(TaskCreationOptions.RunContinuationsAsynchronously);
         consumer.DrainGate = releaseDrain.Task;
 
-        if (isDisconnectedBefore)
-            await Should.ThrowAsync<InvalidOperationException>(client.DisconnectAsync().AsTask().WaitAsync(Timeout));
-
         Request(consumer, isReconnect: true, consumer.ProcessingToken);
         await WaitUntilAsync(() => consumer.DrainCalls == 1);
-
-        if (!isDisconnectedBefore)
-            await Should.ThrowAsync<InvalidOperationException>(client.DisconnectAsync().AsTask().WaitAsync(Timeout));
-
+        Task disconnecting = client.DisconnectAsync().AsTask();
         releaseDrain.SetResult();
-        await WaitUntilAsync(() => client.DisconnectCalls == 1 && client.Status != ClientStatus.Disconnecting);
+        await Should.ThrowAsync<InvalidOperationException>(disconnecting.WaitAsync(Timeout));
+        await Task.Delay(SettleDelay);
 
-        if (isDisconnectedBefore)
-            await WaitUntilAsync(() => consumer.StartCalls == 2 && consumer.StartedAndNotStopping);
-
-        client.ConnectCalls.ShouldBe(isDisconnectedBefore ? 2 : 1);
-        client.Status.ShouldBe(isDisconnectedBefore ? ClientStatus.Initialized : ClientStatus.Disconnected);
-        consumer.Started.ShouldBe(isDisconnectedBefore);
+        client.DisconnectCalls.ShouldBe(1);
+        client.ConnectCalls.ShouldBe(1);
+        client.Status.ShouldBe(ClientStatus.Disconnected);
+        consumer.Started.ShouldBeFalse();
     }
 
     [Theory]
@@ -896,7 +877,7 @@ public partial class ConsumerTests
     [InlineData(false)]
     [InlineData(true)]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "Invoked only before the disposal")]
-    public async Task Request_ShouldStopConsumer_WhenOngoingDisconnectFailsBeforeStoppingIt(bool isReconnect)
+    public async Task Request_ShouldBeIgnoredButStopConsumer_WhenHandlerOfOngoingDisconnectFails(bool isReconnect)
     {
         using ManualResetEventSlim failDisconnect = new();
         TaskCompletionSource disconnectStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -904,7 +885,7 @@ public partial class ConsumerTests
         await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
         int disconnectingCalls = 0;
 
-        // Invoked before the handler of the consumer, which isn't reached when this one throws synchronously
+        // Invoked before the handler of the consumer, and blocking it
         client.Disconnecting.AddHandler(_ =>
         {
             if (Interlocked.Increment(ref disconnectingCalls) > 1)
@@ -932,9 +913,9 @@ public partial class ConsumerTests
         }
 
         await Should.ThrowAsync<InvalidOperationException>(disconnecting.WaitAsync(Timeout));
-        client.Status.ShouldBe(ClientStatus.Initialized);
-        consumer.StopCalls.ShouldBe(1);
-        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        client.Status.ShouldBe(ClientStatus.Disconnected);
+        await client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        await WaitUntilAsync(() => consumer.StartedAndNotStopping);
         consumer.StartedAndNotStopping.ShouldBeTrue();
         consumer.ProcessingToken.IsCancellationRequested.ShouldBeFalse();
     }
@@ -1005,6 +986,7 @@ public partial class ConsumerTests
         TaskCompletionSource releaseStart = new(TaskCreationOptions.RunContinuationsAsynchronously);
         consumer.StartGate = releaseStart.Task;
         Task connecting = client.ConnectAsync().AsTask();
+        await WaitUntilAsync(() => consumer.StartCalls == 1);
         consumer.Starting.ShouldBeTrue();
 
         Request(consumer, isReconnect, consumer.ProcessingToken);
@@ -1138,30 +1120,29 @@ public partial class ConsumerTests
     }
 
     [Fact]
-    public async Task RequestStop_ShouldLeaveConsumerStopped_WhenDisconnectFailsBeforeStoppingIt()
+    public async Task RequestStop_ShouldStopConsumerAndDisconnect_WhenDisconnectingHandlerFails()
     {
         TestBrokerClient client = new();
         await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
-        int disconnectingCalls = 0;
 
         // Invoked before the handler of the consumer
-        client.Disconnecting.AddHandler(_ => Interlocked.Increment(ref disconnectingCalls) == 1
-            ? throw new InvalidOperationException("Handler failed")
-            : ValueTask.CompletedTask);
+        client.Disconnecting.AddHandler(_ => throw new InvalidOperationException("Handler failed"));
         using TestConsumer consumer = await CreateStartedConsumerAsync(client);
 
         Request(consumer, isReconnect: false, consumer.ProcessingToken);
-        await WaitUntilAsync(() => disconnectingCalls == 1 && client.Status == ClientStatus.Initialized && !consumer.Started);
-        consumer.StopCalls.ShouldBe(1);
+        await WaitUntilAsync(() => client.Status == ClientStatus.Disconnected);
+        client.Status.ShouldBe(ClientStatus.Disconnected);
+        consumer.Started.ShouldBeFalse();
+        consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
 
-        // The processing is canceled, hence the consumer can be started again and the requests work as usual
-        await consumer.StartAsync().AsTask().WaitAsync(Timeout);
-        consumer.StartedAndNotStopping.ShouldBeTrue();
+        // The consumer can be started again and the requests work as usual
+        await client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        await WaitUntilAsync(() => consumer.StartedAndNotStopping);
         consumer.ProcessingToken.IsCancellationRequested.ShouldBeFalse();
 
         Request(consumer, isReconnect: true, consumer.ProcessingToken);
         await WaitUntilAsync(() => consumer.StartCalls == 3 && consumer.StartedAndNotStopping);
-        client.ConnectCalls.ShouldBe(2);
+        client.ConnectCalls.ShouldBe(3);
         client.Status.ShouldBe(ClientStatus.Initialized);
     }
 

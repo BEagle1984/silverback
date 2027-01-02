@@ -320,7 +320,7 @@ public class RebalanceTests : KafkaTests
 
     [Fact]
     [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "The handler must see the change")]
-    public async Task Rebalance_ShouldConsumeAssignedPartitionsOnceStarted_WhenDisconnectFailsWhileTheyAreAssigned()
+    public async Task Rebalance_ShouldConsumeAssignedPartitionsOnceConnectedAgain_WhenDisconnectFailsWhileTheyAreAssigned()
     {
         HoldWhileConnectedCallback holdWhileConnectedCallback = new();
 
@@ -352,11 +352,11 @@ public class RebalanceTests : KafkaTests
 
         await consumer.Client.ConnectAsync();
         await holdWhileConnectedCallback.Invoked.WaitAsync(TimeSpan.FromSeconds(10));
-        await Should.ThrowAsync<AggregateException>(() => consumer.Client.DisconnectAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(20)));
+        await Should.ThrowAsync<InvalidOperationException>(() => consumer.Client.DisconnectAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(20)));
 
         isDisconnectFailing = false;
-        consumer.Client.Status.ShouldBe(ClientStatus.Initialized);
-        await consumer.StartAsync();
+        consumer.Client.Status.ShouldBe(ClientStatus.Disconnected);
+        await consumer.Client.ConnectAsync();
 
         IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
 
@@ -369,6 +369,69 @@ public class RebalanceTests : KafkaTests
 
         Helper.Spy.InboundEnvelopes.Count.ShouldBe(9);
         DefaultConsumerGroup.GetCommittedOffsetsCount(DefaultTopicName).ShouldBe(9);
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "The handler must see the change")]
+    public async Task Rebalance_ShouldNotSkipStoredOffsets_WhenDisconnectFailsWhilePartitionsAreAssigned()
+    {
+        HoldWhileConnectedCallback holdWhileConnectedCallback = new() { IsEnabled = false };
+
+        await Host.ConfigureServicesAndRunAsync(services => services
+            .AddLogging()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options
+                .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(3))
+                .AddInMemoryKafkaOffsetStore())
+            .AddKafkaClients(clients => clients
+                .WithBootstrapServers("PLAINTEXT://e2e")
+                .AddConsumer(consumer => consumer
+                    .WithGroupId(DefaultGroupId)
+                    .AutoResetOffsetToEarliest()
+                    .DisableOffsetsCommit()
+                    .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory())
+                    .AddCallback(holdWhileConnectedCallback)
+                    .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
+            .AddIntegrationSpyAndSubscriber());
+
+        KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
+        IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
+        await ProduceAndWaitAsync(1, 5);
+        await consumer.Client.DisconnectAsync();
+
+        holdWhileConnectedCallback.IsEnabled = true;
+        bool isDisconnectFailing = true;
+        consumer.Client.Disconnecting.AddHandler(async _ =>
+        {
+            if (!isDisconnectFailing)
+                return;
+
+            await holdWhileConnectedCallback.Returned.WaitAsync(TimeSpan.FromSeconds(10));
+            throw new InvalidOperationException("The disconnect fails once.");
+        });
+
+        await consumer.Client.ConnectAsync();
+        await holdWhileConnectedCallback.Invoked.WaitAsync(TimeSpan.FromSeconds(10));
+        await Should.ThrowAsync<Exception>(() => consumer.Client.DisconnectAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(20)));
+
+        isDisconnectFailing = false;
+        await consumer.Client.ConnectAsync();
+        await consumer.StartAsync();
+        await ProduceAndWaitAsync(6, 8);
+
+        Helper.Spy.InboundEnvelopes
+            .Select(envelope => ((TestEventOne)envelope.Message!).ContentEventOne)
+            .ShouldBe(["1", "2", "3", "4", "5", "6", "7", "8"], ignoreOrder: true);
+
+        async Task ProduceAndWaitAsync(int first, int last)
+        {
+            for (int i = first; i <= last; i++)
+            {
+                await producer.ProduceAsync(new TestEventOne { ContentEventOne = $"{i}" });
+            }
+
+            await Helper.WaitUntilAllMessagesAreConsumedAsync();
+        }
     }
 
     [Theory]
@@ -1431,9 +1494,11 @@ public class RebalanceTests : KafkaTests
 
         public Task Returned => _returnedTaskCompletionSource.Task;
 
+        public bool IsEnabled { get; set; } = true;
+
         public void OnPartitionsAssigned(KafkaPartitionsAssignedCallbackContext context)
         {
-            if (_invokedTaskCompletionSource.TrySetResult())
+            if (IsEnabled && _invokedTaskCompletionSource.TrySetResult())
             {
                 SpinWait.SpinUntil(() => context.Consumer.Client.Status == ClientStatus.Disconnecting, TimeSpan.FromSeconds(10)).ShouldBeTrue();
                 _returnedTaskCompletionSource.SetResult();

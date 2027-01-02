@@ -213,6 +213,45 @@ public class ConnectionLossTests : MqttTests
         _receivedMessages.ShouldBe(["1", "1"]);
     }
 
+    // The subscriber waits for the connection, which can't wait for the handler
+    [Fact]
+    public async Task ConnectionLoss_ShouldBeRecovered_WhenDisconnectedHandlerStopsConsumerWhoseSubscriberPublishes()
+    {
+        TaskCompletionSource processingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource handlerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource consumerStopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await RunHostAsync(async (message, _) =>
+        {
+            if (message.ContentEventOne != "1" || consumerStopped.Task.IsCompleted)
+                return;
+
+            processingStarted.TrySetResult();
+            await handlerStarted.Task.WaitAsync(Timeout, CancellationToken.None);
+            await PublishAsync("from-subscriber");
+        });
+        IMqttClientWrapper otherClient = Host.ServiceProvider.GetRequiredService<IBrokerClientCollection>()
+            .OfType<IMqttClientWrapper>()
+            .Single(client => client != Client);
+        otherClient.Disconnected.AddHandler(async _ =>
+        {
+            Task stopping = Consumer.StopAsync().AsTask();
+            handlerStarted.TrySetResult();
+            await stopping;
+            consumerStopped.TrySetResult();
+        });
+        await PublishAsync("1");
+        await processingStarted.Task.WaitAsync(Timeout);
+
+        LoseConnection("other-client");
+
+        await consumerStopped.Task.WaitAsync(Timeout);
+        otherClient.IsConnected.ShouldBeTrue();
+
+        await Consumer.StartAsync().AsTask().WaitAsync(Timeout);
+        await WaitUntilAsync(() => _receivedMessages.Contains("from-subscriber"));
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         await AsyncTestingUtil.WaitAsync(condition, Timeout);
@@ -274,8 +313,8 @@ public class ConnectionLossTests : MqttTests
             await publisher.PublishEventAsync(new TestEventOne { ContentEventOne = content });
     }
 
-    private void LoseConnection() =>
-        ((RecordingMqttNetClientFactory)Host.ServiceProvider.GetRequiredService<IMqttNetClientFactory>()).LoseConnection(DefaultClientId);
+    private void LoseConnection(string clientId = DefaultClientId) =>
+        ((RecordingMqttNetClientFactory)Host.ServiceProvider.GetRequiredService<IMqttNetClientFactory>()).LoseConnection(clientId);
 
     private async Task ShouldNotConnectAsync()
     {

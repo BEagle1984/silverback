@@ -49,7 +49,7 @@ internal class KafkaTransactionalProducerCollection : IKafkaTransactionalProduce
 
     public int Count => _producersByName.Count;
 
-    public async ValueTask<KafkaProducer> GetOrCreateAsync(
+    public ValueTask<KafkaProducer> GetOrCreateAsync(
         string name,
         KafkaProducerConfiguration configuration,
         IOutboundEnvelope envelope,
@@ -88,11 +88,13 @@ internal class KafkaTransactionalProducerCollection : IKafkaTransactionalProduce
                 },
                 factoryArgument);
 
-            await producer.Client.ConnectAsync().ConfigureAwait(false);
+            // Blocking, as initializing the transactions does anyway: the caller can start producing several messages without awaiting each
+            // one, and the next ones would find the producer not connected yet
+            producer.Client.ConnectAsync().SafeWait();
             producer.Client.InitTransactions();
         }
 
-        return producer;
+        return ValueTask.FromResult(producer);
     }
 
     [MustDisposeResource]

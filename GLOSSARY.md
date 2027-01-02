@@ -48,6 +48,21 @@ A broker callback bound to every client of one broker, Kafka or MQTT.
 A broker callback bound to a single client: one Kafka consumer, one Kafka producer or one MQTT client.
 _Avoid_: Bound callback, per-consumer callback
 
+### Client lifecycle
+
+**Lifecycle request**:
+A call to connect, disconnect, reconnect or dispose a broker client.
+
+**Superseded**:
+Said of a lifecycle request that a later one replaced before it was completed.
+_Avoid_: Overtaken, canceled
+
+**Reconnection**:
+A disconnection followed by a connection, requested as one.
+
+**Lost connection**:
+A connection that ended without a lifecycle request. The MQTT client establishes it again by itself, which isn't a reconnection.
+
 ### Consuming
 
 **Topic pattern**:

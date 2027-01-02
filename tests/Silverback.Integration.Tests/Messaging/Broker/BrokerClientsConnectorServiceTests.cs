@@ -38,7 +38,7 @@ public class BrokerClientsConnectorServiceTests
 
     [Fact]
     [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "The ValueTasks are converted to Tasks")]
-    public async Task ConnectAsync_ShouldConnectClientsOnlyOnce_WhenCalledConcurrently()
+    public async Task ConnectAsync_ShouldWaitForClients_WhenCalledConcurrently()
     {
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
             .AddTransient(_ => Substitute.For<IHostApplicationLifetime>())
@@ -57,11 +57,14 @@ public class BrokerClientsConnectorServiceTests
         IBrokerClientsConnector connector = serviceProvider.GetRequiredService<IBrokerClientsConnector>();
         Task connectTask1 = connector.ConnectAsync().AsTask();
         Task connectTask2 = connector.ConnectAsync().AsTask();
+        connectTask1.IsCompleted.ShouldBeFalse();
+        connectTask2.IsCompleted.ShouldBeFalse();
+
         connectCompletionSource.SetResult();
         await Task.WhenAll(connectTask1, connectTask2);
-        await connector.ConnectAsync();
 
-        await client.Received(1).ConnectAsync();
+        // It's up to the client to connect only once
+        await client.Received(2).ConnectAsync();
     }
 
     [Fact]
@@ -87,31 +90,6 @@ public class BrokerClientsConnectorServiceTests
         await connector.ConnectAsync();
 
         await client.Received(2).ConnectAsync();
-    }
-
-    [Fact]
-    [SuppressMessage("ReSharper", "AccessToModifiedClosure", Justification = "Substitute setup")]
-    public async Task ConnectAsync_ShouldNotReconnectClient_WhenItIsAlreadyInitializing()
-    {
-        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
-            .AddTransient(_ => Substitute.For<IHostApplicationLifetime>())
-            .AddFakeLogger()
-            .AddSilverback()
-            .WithConnectionToMessageBroker());
-
-        BrokerClientCollection clients = serviceProvider.GetRequiredService<BrokerClientCollection>();
-        ClientStatus clientStatus = ClientStatus.Initialized;
-        IBrokerClient client = Substitute.For<IBrokerClient>();
-        client.Name.Returns("client");
-        client.Status.Returns(_ => clientStatus);
-        clients.Add(client);
-
-        IBrokerClientsConnector connector = serviceProvider.GetRequiredService<IBrokerClientsConnector>();
-        await connector.ConnectAsync();
-        clientStatus = ClientStatus.Initializing;
-        await connector.ConnectAsync();
-
-        await client.Received(1).ConnectAsync();
     }
 
     [Fact]
@@ -290,6 +268,45 @@ public class BrokerClientsConnectorServiceTests
         {
             await client.Received(1).ConnectAsync();
         }
+    }
+
+    // The clients are disconnected only once all the hosted services are stopped, which the host can't do before they are started
+    [Fact]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task StartAsync_ShouldReturn_WhenApplicationIsStoppedWhileConnecting()
+    {
+        using CancellationTokenSource appStoppingTokenSource = new();
+        IHostApplicationLifetime lifetimeEvents = Substitute.For<IHostApplicationLifetime>();
+        lifetimeEvents.ApplicationStopping.Returns(appStoppingTokenSource.Token);
+
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddTransient(_ => lifetimeEvents)
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.ConnectAtStartup()));
+
+        TaskCompletionSource connecting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IBrokerClient client = Substitute.For<IBrokerClient>();
+        client.Name.Returns("client");
+        client.ConnectAsync().Returns(_ => new ValueTask(connecting.Task));
+        client.DisconnectAsync().Returns(_ =>
+        {
+            connecting.TrySetResult();
+
+            return ValueTask.CompletedTask;
+        });
+        serviceProvider.GetRequiredService<BrokerClientCollection>().Add(client);
+
+        BrokerClientsConnectorService service = serviceProvider.GetServices<IHostedService>().OfType<BrokerClientsConnectorService>().Single();
+        Task startTask = service.StartAsync(CancellationToken.None);
+        startTask.IsCompleted.ShouldBeFalse();
+
+        await appStoppingTokenSource.CancelAsync();
+        await startTask.WaitAsync(TimeSpan.FromSeconds(10));
+        connecting.Task.IsCompleted.ShouldBeFalse();
+
+        await service.StoppedAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        await client.Received(1).DisconnectAsync();
     }
 
     [Fact]
@@ -512,6 +529,30 @@ public class BrokerClientsConnectorServiceTests
 
         await consumer.Received(1).StopAsync();
         await client.Received(1).DisconnectAsync();
+    }
+
+    [Fact]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task StoppedAsync_ShouldStopConsumersBeforeDisconnecting_WhenConnectorIsCustom()
+    {
+        using CancellationTokenSource appStoppingTokenSource = new();
+        IHostApplicationLifetime lifetimeEvents = Substitute.For<IHostApplicationLifetime>();
+        lifetimeEvents.ApplicationStopping.Returns(appStoppingTokenSource.Token);
+        IBrokerClientsConnector connector = Substitute.For<IBrokerClientsConnector>();
+        BrokerClientsConnectorService service = new(
+            new BrokerClientConnectionOptions { Mode = BrokerClientConnectionMode.Manual },
+            lifetimeEvents,
+            connector);
+        await service.StartAsync(CancellationToken.None);
+
+        await appStoppingTokenSource.CancelAsync();
+        await service.StoppedAsync(CancellationToken.None);
+
+        Received.InOrder(() =>
+        {
+            _ = connector.StopConsumersAsync();
+            _ = connector.DisconnectAsync();
+        });
     }
 
     [Fact]

@@ -40,7 +40,7 @@ Each callback interface extends the marker interface of its level, so a class th
 > [!Important]
 > A class is invoked only for the events of the level it's registered at. If it implements callbacks of more than one, register it at each of them: a class implementing both <xref:Silverback.Messaging.Broker.Callbacks.IBrokerClientsConnectedCallback> and <xref:Silverback.Messaging.Broker.Callbacks.IKafkaPartitionsAssignedCallback>, for example, has to be added globally and in `AddKafka` (or to the consumer). The same goes for the callbacks of a consumer and of a producer, when they're added to the single clients.
 
-The callbacks are invoked one after the other: the broker-wide ones first, then the ones of the client, both in the order they were registered. If one throws, the following ones aren't invoked for that event. If the handler of one can't be created, none is invoked.
+The callbacks are invoked one after the other: the broker-wide ones first, then the ones of the client, both in the order they were registered. If one throws, the following ones aren't invoked for that event, except the <xref:Silverback.Messaging.Broker.Callbacks.IMqttClientDisconnectingCallback>, which are all invoked. If the handler of one can't be created, none is invoked.
 
 ## Registering a Callback
 
@@ -129,7 +129,7 @@ public class StartupNotifier : IBrokerClientsConnectedCallback
 ```
 
 > [!Important]
-> The application waits for the <xref:Silverback.Messaging.Broker.Callbacks.IBrokerClientsConnectedCallback> to complete before it stops, since the callback can still be producing. Pass the `CancellationToken` of the context, which is canceled when the application is stopping, to every call that can take long: otherwise a callback that publishes to an MQTT broker that can't be reached, for example, keeps the application from stopping. A callback canceled that way is logged as information, not as an error, and the following ones aren't invoked.
+> The application, before it stops, and `DisconnectAsync` of the <xref:Silverback.Messaging.Broker.IBrokerClientsConnector> wait for the <xref:Silverback.Messaging.Broker.Callbacks.IBrokerClientsConnectedCallback> that is running, since it can still be producing, and skip the ones that haven't begun yet. Pass the `CancellationToken` of the context, which is canceled when the application is stopping, to every call that can take long: otherwise a callback that publishes to an MQTT broker that can't be reached, for example, keeps the application from stopping. A callback canceled that way is logged as information, not as an error.
 
 ## Kafka Callbacks
 
@@ -194,9 +194,9 @@ Available callbacks for Kafka producers, whose `On...` methods are named `OnProd
 MQTT clients expose connect/disconnect lifecycle events.
 
 - <xref:Silverback.Messaging.Broker.Callbacks.IMqttClientConnectedCallback> (`OnConnected`)\
-  Triggered when the client successfully connects to the broker. If the connection is lost while the callback is running, the client connects again without waiting for it, and the callback is triggered again once it returned. The messages that it's publishing at that moment can fail.
+  Triggered when the client successfully connects to the broker. If the connection is lost while the callback is running, the client connects again without waiting for it, and the callback is triggered again once it and the handlers of the `Disconnected` event of the client have returned. The messages that it's publishing at that moment can fail.
 - <xref:Silverback.Messaging.Broker.Callbacks.IMqttClientDisconnectingCallback> (`OnDisconnecting`)\
-  Triggered when the client is about to disconnect or reconnect because it was requested, not when the connection is lost unexpectedly. If it fails, `DisconnectAsync` throws and the client stays connected, but its consumer is stopped: call `StartAsync` to consume again. A reconnection doesn't throw: it's repeated after 5 seconds, invoking the callback again, and the consumer is stopped until then. If the client is being disconnected because of a failed message (see the [Stop policy](xref:error-policies)), the failure is only logged, and the consumer stays stopped until `StartAsync` is called. If the client isn't connected to the broker at that moment, for example because the connection was lost, it's disconnected or reconnected anyway, and `DisconnectAsync` still throws.\
+  Triggered when the client is about to disconnect or reconnect because it was requested, not when the connection is lost unexpectedly. The client is disconnected even if it fails: the other callbacks are invoked, and `DisconnectAsync` throws the exception once the client is disconnected. A reconnection doesn't throw, and neither does the disconnection that follows a failed message (see the [Stop policy](xref:error-policies)): the failure is only logged.\
   If the connection is lost, before or while the client is being disconnected, it isn't established again until the client is disconnected, and the messages produced by the callback fail: don't retry them until they succeed, or the client is never disconnected. The messages wait for the connection instead if the client hasn't connected to the broker yet since `ConnectAsync` or `ReconnectAsync` was called, for example because the broker is unreachable or rejects the connection, and the disconnection waits with them: limit how long the callback waits.
 
 ### Example: Publish a Message When the Client Connects

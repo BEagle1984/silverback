@@ -82,7 +82,6 @@ public partial class BrokerClientTests
         await using ProcessingHarness harness = await ProcessingHarness.CreateAsync();
         await harness.Client.DisconnectAsync();
         ChannelIncarnation? currentInConnect = harness.Incarnation;
-        ClientStatus? status = null;
 
         harness.Client.Initialized.AddHandler(_ =>
         {
@@ -90,24 +89,23 @@ public partial class BrokerClientTests
             return ValueTask.CompletedTask;
         });
 
-        await harness.ProcessAsync(async () =>
-        {
-            await harness.Client.ConnectAsync();
-            status = harness.Client.Status;
-        });
+        await harness.ProcessAsync(async () => await harness.Client.ConnectAsync());
 
-        status.ShouldBe(ClientStatus.Initialized);
+        await harness.WaitForAsync(ClientStatus.Initialized, 2);
         currentInConnect.ShouldBeNull();
     }
 
     [Theory]
-    [InlineData("disconnect,connect", ClientStatus.Disconnected, 1)]
+    [InlineData("disconnect,connect", ClientStatus.Initialized, 2)]
     [InlineData("disconnect,connect,disconnect", ClientStatus.Disconnected, 1)]
     [InlineData("reconnect,disconnect", ClientStatus.Disconnected, 1)]
     [InlineData("disconnect,reconnect", ClientStatus.Disconnected, 1)]
     [InlineData("reconnect,connect", ClientStatus.Initialized, 2)]
     [InlineData("connect,disconnect", ClientStatus.Disconnected, 1)]
     [InlineData("connect", ClientStatus.Initialized, 1)]
+    [InlineData("dispose", ClientStatus.Disconnected, 1)]
+    [InlineData("dispose,connect", ClientStatus.Disconnected, 1)]
+    [InlineData("disconnect,connect,dispose", ClientStatus.Disconnected, 1)]
     public async Task LifecycleCalls_ShouldBeCarriedOut_WhenCalledByProcessing(
         string calls,
         ClientStatus expectedStatus,
@@ -121,12 +119,15 @@ public partial class BrokerClientTests
     }
 
     [Theory]
-    [InlineData("disconnect", "connect", ClientStatus.Disconnected, 1)]
-    [InlineData("disconnect", "disconnect,connect", ClientStatus.Disconnected, 1)]
+    [InlineData("disconnect", "connect", ClientStatus.Initialized, 2)]
+    [InlineData("disconnect", "disconnect,connect", ClientStatus.Initialized, 2)]
     [InlineData("disconnect", "disconnect", ClientStatus.Disconnected, 1)]
     [InlineData("reconnect", "connect", ClientStatus.Initialized, 2)]
     [InlineData("reconnect", "disconnect", ClientStatus.Disconnected, 1)]
     [InlineData("reconnect", "disconnect,connect", ClientStatus.Initialized, 2)]
+    [InlineData("disconnect", "connect,dispose", ClientStatus.Disconnected, 1)]
+    [InlineData("reconnect", "dispose", ClientStatus.Disconnected, 1)]
+    [InlineData("dispose", "disconnect,connect", ClientStatus.Disconnected, 1)]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The task completes before the disposal")]
     public async Task LifecycleCalls_ShouldBeCarriedOut_WhenCalledByProcessingThatOngoingDisconnectWaitsFor(
         string ongoingCall,
@@ -151,10 +152,42 @@ public partial class BrokerClientTests
         await harness.WaitForAsync(expectedStatus, expectedConnections);
     }
 
+    // The handler doesn't return to its caller while it waits
+    [Theory]
+    [InlineData("disconnect", ClientStatus.Disconnected, 1)]
+    [InlineData("reconnect", ClientStatus.Initialized, 2)]
+    [InlineData("dispose", ClientStatus.Disconnected, 1)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
+    public async Task LifecycleCalls_ShouldBeCarriedOut_WhenDisconnectingHandlerBlocksUntilCallingProcessingReturns(
+        string call,
+        ClientStatus expectedStatus,
+        int expectedConnections)
+    {
+        await using ProcessingHarness harness = await ProcessingHarness.CreateAsync();
+        using ManualResetEventSlim processingReturned = new();
+        bool isReleased = false;
+        harness.Client.Disconnecting.AddHandler(_ =>
+        {
+            isReleased = processingReturned.Wait(Timeout);
+
+            return ValueTask.CompletedTask;
+        });
+
+        await harness.ProcessAsync(async () =>
+        {
+            await harness.CallAsync(call);
+            processingReturned.Set();
+        });
+
+        await harness.WaitForAsync(expectedStatus, expectedConnections);
+        isReleased.ShouldBeTrue();
+    }
+
     [Theory]
     [InlineData("disconnect,connect", "disconnect", ClientStatus.Disconnected, 1)]
     [InlineData("reconnect", "disconnect", ClientStatus.Disconnected, 1)]
     [InlineData("reconnect,disconnect", "connect", ClientStatus.Initialized, 2)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task LifecycleCalls_ShouldPrecedeLaterCallByOtherCode_WhenCalledByProcessing(
         string calls,
         string laterCall,
@@ -162,14 +195,23 @@ public partial class BrokerClientTests
         int expectedConnections)
     {
         await using ProcessingHarness harness = await ProcessingHarness.CreateAsync();
+        Task laterTask = Task.CompletedTask;
 
         await harness.ProcessAsync(async () =>
         {
             await harness.CallAsync(calls);
 
-            // By other code, not by the processing
-            await DetachedTask.RunAsync(() => harness.CallAsync(laterCall).AsTask());
+            // By other code, which waits for the processing to complete: the call must be accepted before that
+            TaskCompletionSource accepted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            laterTask = DetachedTask.RunAsync(async () =>
+            {
+                ValueTask call = harness.CallAsync(laterCall);
+                accepted.SetResult();
+                await call;
+            });
+            await accepted.Task;
         });
+        await laterTask.WaitAsync(Timeout);
 
         await harness.WaitForAsync(expectedStatus, expectedConnections);
     }
@@ -209,34 +251,32 @@ public partial class BrokerClientTests
 
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The function completes before the disposal")]
-    public async Task ConnectAsync_ShouldBeIgnored_WhenCalledByWorkOutlivingProcessingThatDisconnectingHandlerWaitsFor()
+    public async Task ConnectAsync_ShouldWaitForDisconnection_WhenCalledByWorkOutlivingProcessing()
     {
         await using ProcessingHarness harness = await ProcessingHarness.CreateAsync();
-        TaskCompletionSource releaseWork = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Gate disconnectingGate = new();
+        harness.Client.Disconnecting.AddHandler(_ => disconnectingGate.PassAsync());
         Task work = Task.CompletedTask;
-
-        // User code, waiting for the work started by the processing
-        harness.Client.Disconnecting.AddHandler(_ => new ValueTask(work.WaitAsync(Timeout)));
 
         await harness.ProcessAsync(async () =>
         {
-            TaskCompletionSource disconnectCalled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await harness.Client.DisconnectAsync();
             work = Task.Run(async () =>
             {
-                await harness.Client.DisconnectAsync();
-                disconnectCalled.SetResult();
-
-                await releaseWork.Task;
+                await harness.Incarnation.Dead;
                 await harness.Client.ConnectAsync();
             });
-            await disconnectCalled.Task;
         });
+        await disconnectingGate.WaitUntilEnteredAsync();
         await harness.Incarnation.Dead.WaitAsync(Timeout);
+        await Task.Delay(50);
+        work.IsCompleted.ShouldBeFalse();
 
-        releaseWork.SetResult();
+        disconnectingGate.Open();
         await work.WaitAsync(Timeout);
 
-        await harness.WaitForAsync(ClientStatus.Disconnected, 1);
+        harness.Client.Status.ShouldBe(ClientStatus.Initialized);
+        harness.Client.ConnectCount.ShouldBe(2);
     }
 
     [Fact]
@@ -313,6 +353,7 @@ public partial class BrokerClientTests
                     "connect" => Client.ConnectAsync(),
                     "disconnect" => Client.DisconnectAsync(),
                     "reconnect" => Client.ReconnectAsync(),
+                    "dispose" => Client.DisposeAsync(),
                     _ => throw new ArgumentOutOfRangeException(nameof(calls))
                 });
             }
@@ -332,7 +373,7 @@ public partial class BrokerClientTests
 
         public async ValueTask DisposeAsync()
         {
-            await Client.DisposeAsync();
+            await Client.DisposeAsync().AsTask().WaitAsync(Timeout);
             _processingTokenSource.Dispose();
         }
     }

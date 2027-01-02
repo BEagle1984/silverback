@@ -15,15 +15,17 @@ public class DetachedTaskTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
-    [Fact]
-    public async Task RunAsync_ShouldNotFlowExecutionContext()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunAsyncAndRunOnDedicatedThreadAsync_ShouldNotFlowExecutionContext(bool isDedicatedThread)
     {
         AsyncLocal<string?> ambientValue = new() { Value = "caller" };
         using Activity activity = new Activity("caller").Start();
         string? detachedValue = "not executed";
         Activity? detachedActivity = activity;
 
-        await DetachedTask.RunAsync(() =>
+        await RunAsync(isDedicatedThread, () =>
         {
             detachedValue = ambientValue.Value;
             detachedActivity = Activity.Current;
@@ -38,12 +40,14 @@ public class DetachedTaskTests
         ExecutionContext.IsFlowSuppressed().ShouldBeFalse();
     }
 
-    [Fact]
-    public async Task RunAsync_ShouldReturnTaskOfFunction()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunAsyncAndRunOnDedicatedThreadAsync_ShouldReturnTaskOfFunction(bool isDedicatedThread)
     {
         TaskCompletionSource completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        Task task = DetachedTask.RunAsync(() => completion.Task);
+        Task task = RunAsync(isDedicatedThread, () => completion.Task);
 
         task.IsCompleted.ShouldBeFalse();
 
@@ -52,15 +56,17 @@ public class DetachedTaskTests
         await Should.ThrowAsync<InvalidOperationException>(task.WaitAsync(Timeout));
     }
 
-    [Fact]
-    public async Task RunAsync_ShouldNotThrow_WhenFlowIsAlreadySuppressed()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunAsyncAndRunOnDedicatedThreadAsync_ShouldNotThrow_WhenFlowIsAlreadySuppressed(bool isDedicatedThread)
     {
         bool isExecuted = false;
         Task task;
 
         using (ExecutionContext.SuppressFlow())
         {
-            task = DetachedTask.RunAsync(() =>
+            task = RunAsync(isDedicatedThread, () =>
             {
                 isExecuted = true;
 
@@ -72,4 +78,22 @@ public class DetachedTaskTests
         await task.WaitAsync(Timeout);
         isExecuted.ShouldBeTrue();
     }
+
+    [Fact]
+    public async Task RunOnDedicatedThreadAsync_ShouldNotUseThreadPool()
+    {
+        bool? isThreadPoolThread = null;
+
+        await DetachedTask.RunOnDedicatedThreadAsync(() =>
+        {
+            isThreadPoolThread = Thread.CurrentThread.IsThreadPoolThread;
+
+            return Task.CompletedTask;
+        }).WaitAsync(Timeout);
+
+        isThreadPoolThread.ShouldBe(false);
+    }
+
+    private static Task RunAsync(bool isDedicatedThread, Func<Task> function) =>
+        isDedicatedThread ? DetachedTask.RunOnDedicatedThreadAsync(function) : DetachedTask.RunAsync(function);
 }

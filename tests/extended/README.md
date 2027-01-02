@@ -12,6 +12,7 @@ Open **Silverback.Tests.Extended.slnx** on Windows to build the interactive test
 | Silverback.Tests.Extended.Integration | xUnit tests against real brokers |
 | Silverback.Tests.Extended.Integration.Worker | Containerized application managed by the integration tests |
 | Silverback.Tests.Extended.Shared | Messages and subscriber workloads shared by the testbench and integration worker |
+| Silverback.Tests.Extended.Coyote | Concurrency tests of the broker client lifecycle, which explore the interleavings with Coyote |
 | Silverback.Tests.Extended.Benchmarks | General implementation and pipeline benchmarks |
 | Silverback.Tests.Extended.Benchmarks.VersionComparison.Scenarios | Version comparison scenarios, shared by the version projects |
 | Silverback.Tests.Extended.Benchmarks.VersionComparison.Current | Version comparison against the current repository sources |
@@ -117,6 +118,21 @@ Run the xUnit tests to manage the worker. Its `Kafka/ReconciliationConsumer` rec
 Evidence is written under `tests/extended/artifacts/<stress-prefix>/`: settings, logs, container inspection, manifests, receipts, committed offsets and reconciliation reports. Failure cleanup attempts bounded stack and mini-dump capture before stopping live workers. TRX output includes the evidence directory.
 
 Ad hoc investigation reports follow [docs/investigation-reports.md](../../docs/investigation-reports.md) and reference their retained evidence under `tests/extended/artifacts/` and `tests/extended/TestResults/`.
+
+## Concurrency tests
+
+The tests of **Silverback.Tests.Extended.Coyote** run the lifecycle of the `BrokerClient` (connect, disconnect, reconnect and dispose, called concurrently) with [Microsoft Coyote](https://microsoft.github.io/coyote/). It rewrites the assemblies to control the scheduling of the tasks, executes each test thousands of times with a different interleaving, and detects the deadlocks. They need neither Docker nor a broker, and run only on demand: run them after changing the `BrokerClient`.
+
+```powershell
+./tests/extended/RunCoyoteTests.ps1 -Iterations 5000
+```
+
+The script restores the Coyote tool, builds and rewrites the assemblies, and runs all the tests, in less than a minute. A failure reports the exploration seed: pass it with `-Seed` to repeat the run. The trace of the failing interleaving is written to the `Output` folder beside the rewritten assemblies.
+
+- The `Incomplete (UncontrolledInvocations)` verdict is expected: Coyote doesn't control `ExecutionContext.SuppressFlow`, which doesn't affect the scheduling.
+- Coyote 1.8.0 doesn't support `ConfigureAwaitOptions.SuppressThrowing`: a `NullReferenceException` in `AwaitUnsafeOnCompleted` at the first iteration means that the tested code uses it. Await `Task.WhenAny` instead.
+- It reports false deadlocks on the channels, so the tests cover only the `BrokerClient`, with a test implementation that doesn't use them, and not the Kafka and MQTT clients.
+- The tests can't wait for a timer, such as the delay before repeating a failed reconnection.
 
 ## Benchmarks
 

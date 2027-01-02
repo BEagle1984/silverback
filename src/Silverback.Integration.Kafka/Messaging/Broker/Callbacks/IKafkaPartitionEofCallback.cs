@@ -36,7 +36,8 @@ public interface IKafkaPartitionEofCallback : IKafkaConsumerCallback
     ///     </para>
     ///     <para>
     ///         The callback must not wait until the consumer is caught up (see <see cref="IKafkaConsumer.WaitUntilCaughtUpAsync" />),
-    ///         because the consumer waits for the callback to return.
+    ///         nor wait for the client to connect, disconnect or reconnect, or for the consumer to start or stop, because the consumer waits
+    ///         for the callback to return: start the call without waiting for it.
     ///     </para>
     /// </remarks>
     /// <param name="context">

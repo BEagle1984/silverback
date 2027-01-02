@@ -65,11 +65,21 @@ internal sealed class BrokerClientsConnectorService : IHostedLifecycleService
     }
 
     [SuppressMessage("ReSharper", "MethodSupportsCancellation", Justification = "Not needed")]
-    private void OnApplicationStopping() => _stoppingTask = Task.Run(async () => await _connector.StopConsumersAsync().ConfigureAwait(false));
+    private void OnApplicationStopping()
+    {
+        // The startup can be waiting for the connects, which would keep the shutdown from beginning
+        (_connector as BrokerClientsConnector)?.StopWaitingForConnects();
+
+        _stoppingTask = Task.Run(async () => await _connector.StopConsumersAsync().ConfigureAwait(false));
+    }
 
     private async Task ShutdownAsync()
     {
         await _stoppingTask.ConfigureAwait(false);
-        await _connector.DisconnectAsync().ConfigureAwait(false);
+
+        if (_connector is BrokerClientsConnector connector)
+            await connector.ShutdownAsync().ConfigureAwait(false);
+        else
+            await _connector.DisconnectAsync().ConfigureAwait(false);
     }
 }

@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -72,7 +73,7 @@ public class BrokerClientsBootstrapperTests
             }),
             applicationLifetime);
 
-        await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InvokeClientsConnectedCallbacksAsync();
+        await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InvokeClientsConnectedCallbacksAsync(CancellationToken.None);
 
         receivedContext.ShouldNotBeNull().Clients.ShouldBeSameAs(serviceProvider.GetRequiredService<IBrokerClientCollection>());
         receivedContext.CancellationToken.IsCancellationRequested.ShouldBeFalse();
@@ -106,7 +107,7 @@ public class BrokerClientsBootstrapperTests
                 }),
             applicationLifetime);
 
-        await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InvokeClientsConnectedCallbacksAsync();
+        await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InvokeClientsConnectedCallbacksAsync(CancellationToken.None);
 
         isNextInvoked.ShouldBeFalse();
         GetCallbacksLogger(serviceProvider)
@@ -117,6 +118,38 @@ public class BrokerClientsBootstrapperTests
                 LogLevel.Information,
                 isAggregated ? typeof(AggregateException) : typeof(TaskCanceledException),
                 eventId: 1105);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks are awaited before the disposal")]
+    public async Task InvokeClientsConnectedCallbacksAsync_ShouldSkipOthers_WhenCallbackCompletesAfterCancellationOrApplicationStopping(
+        bool isStopping)
+    {
+        bool isNextInvoked = false;
+        using CancellationTokenSource cancellationTokenSource = new();
+        FakeHostApplicationLifetime applicationLifetime = new();
+        IServiceProvider serviceProvider = GetServiceProvider(
+            builder => builder
+                .OnBrokerClientsConnected(async _ =>
+                {
+                    if (isStopping)
+                        applicationLifetime.TriggerApplicationStopping();
+                    else
+                        await cancellationTokenSource.CancelAsync();
+                })
+                .OnBrokerClientsConnected(_ =>
+                {
+                    isNextInvoked = true;
+                    return Task.CompletedTask;
+                }),
+            applicationLifetime);
+
+        await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>()
+            .InvokeClientsConnectedCallbacksAsync(cancellationTokenSource.Token);
+
+        isNextInvoked.ShouldBeFalse();
     }
 
     [Theory]
@@ -137,13 +170,18 @@ public class BrokerClientsBootstrapperTests
         };
         FakeHostApplicationLifetime applicationLifetime = new();
         IServiceProvider serviceProvider = GetServiceProvider(
-            builder => builder.OnBrokerClientsConnected(_ => throw exception),
+            builder => builder.OnBrokerClientsConnected(_ =>
+            {
+                if (isStopping)
+                    applicationLifetime.TriggerApplicationStopping();
+
+                throw exception;
+            }),
             applicationLifetime);
 
-        if (isStopping)
-            applicationLifetime.TriggerApplicationStopping();
-
-        Func<Task> act = () => serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InvokeClientsConnectedCallbacksAsync().AsTask();
+        Func<Task> act = () => serviceProvider.GetRequiredService<BrokerClientsBootstrapper>()
+            .InvokeClientsConnectedCallbacksAsync(CancellationToken.None)
+            .AsTask();
 
         await act.ShouldThrowAsync<BrokerClientCallbackInvocationException>();
         GetCallbacksLogger(serviceProvider).Received(LogLevel.Error, typeof(BrokerClientCallbackInvocationException), eventId: 1103);
@@ -166,7 +204,7 @@ public class BrokerClientsBootstrapperTests
         List<AsyncDisposableCallback> callbacks = [];
         IServiceProvider serviceProvider = GetServiceProviderWithAsyncDisposableCallback(callbacks);
 
-        await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InvokeClientsConnectedCallbacksAsync();
+        await serviceProvider.GetRequiredService<BrokerClientsBootstrapper>().InvokeClientsConnectedCallbacksAsync(CancellationToken.None);
 
         callbacks.ShouldHaveSingleItem().IsDisposed.ShouldBeTrue();
     }

@@ -39,7 +39,7 @@ internal sealed class ConsumerLifecycleState
     /// <summary>
     ///     Gets or sets a value indicating whether the consumer was stopped by the user or by an error policy: the connections don't start it,
     ///     until the user calls <see cref="IConsumer.StartAsync" />, or <see cref="IBrokerClient.ConnectAsync" /> while the client isn't
-    ///     initialized, or was left so by a failed connect. The first connect ever requested by the user starts it in any case.
+    ///     initialized, or is about to be disconnected. The first connect ever requested starts it in any case.
     /// </summary>
     public bool IsKeptStopped { get; set; }
 }

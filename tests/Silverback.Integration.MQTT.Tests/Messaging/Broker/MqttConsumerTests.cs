@@ -750,6 +750,10 @@ public partial class MqttConsumerTests
         harness.Behavior.ReleaseFirst.TrySetResult(true);
         await harness.Reconnecting.Task.WaitAsync(ReconnectTimeout);
 
+        // The requested reconnection can come first: it stops the consumer, and starts it again while the client is already connecting
+        if (isReconnectionPending)
+            await AsyncTestingUtil.WaitAsync(() => harness.Consumer.StatusInfo.Status == ConsumerStatus.Started, ReconnectTimeout);
+
         harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
 
         TaskCompletionSource subscribing = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -928,7 +932,16 @@ public partial class MqttConsumerTests
         writing.IsCompleted.ShouldBeFalse();
         harness.PendingReceive = writing;
 
+        // Invoked after the one of the consumer, which stops reading
+        TaskCompletionSource disconnectingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Client.Disconnecting.AddHandler(_ =>
+        {
+            disconnectingStarted.TrySetResult();
+
+            return ValueTask.CompletedTask;
+        });
         Task disconnecting = harness.Client.DisconnectAsync().AsTask();
+        await disconnectingStarted.Task.WaitAsync(BackpressureTimeout);
         disconnecting.IsCompleted.ShouldBeFalse();
         writing.IsCompleted.ShouldBeFalse();
         harness.Acknowledged.ShouldBeEmpty();

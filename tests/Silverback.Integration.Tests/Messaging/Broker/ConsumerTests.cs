@@ -415,7 +415,7 @@ public partial class ConsumerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task StartAsync_ShouldThrowOnlyUntilDisconnected_WhenRequestedStopIsDisconnecting(bool isDisconnectFailing)
+    public async Task StartAsync_ShouldThrowUntilConnectedAgain_WhenRequestedStopIsDisconnecting(bool isDisconnectFailing)
     {
         TestBrokerClient client = new();
         await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
@@ -441,17 +441,12 @@ public partial class ConsumerTests
         exception.Message.ShouldBe("The underlying client is not connected.");
 
         if (isDisconnectFailing)
-        {
-            // The client is left connected
             releaseDisconnect.SetException(new InvalidOperationException("Disconnect failed"));
-            await AsyncTestingUtil.WaitAsync(() => client.Status == ClientStatus.Initialized, Timeout);
-        }
         else
-        {
             releaseDisconnect.SetResult();
-            await AsyncTestingUtil.WaitAsync(() => client.Status == ClientStatus.Disconnected, Timeout);
-            await client.ConnectAsync().AsTask().WaitAsync(Timeout);
-        }
+
+        await AsyncTestingUtil.WaitAsync(() => client.Status == ClientStatus.Disconnected, Timeout);
+        await client.ConnectAsync().AsTask().WaitAsync(Timeout);
 
         client.Status.ShouldBe(ClientStatus.Initialized);
         consumer.Started.ShouldBeFalse();
@@ -745,23 +740,21 @@ public partial class ConsumerTests
     }
 
     [Fact]
-    public async Task DisconnectAsync_ShouldFailAndLeaveConsumerStarted_WhenReadingFailsToStop()
+    public async Task DisconnectAsync_ShouldThrowAndDisconnect_WhenReadingFailsToStop()
     {
         TestBrokerClient client = new();
         await using ConfiguredAsyncDisposable clientDisposable = client.ConfigureAwait(false);
         using TestConsumer consumer = await CreateStartedConsumerAsync(client);
         consumer.StopGate = Task.FromException(new InvalidOperationException("Stop failed"));
 
-        await Should.ThrowAsync<AggregateException>(client.DisconnectAsync().AsTask().WaitAsync(Timeout));
+        await Should.ThrowAsync<InvalidOperationException>(client.DisconnectAsync().AsTask().WaitAsync(Timeout));
 
         consumer.StopCalls.ShouldBe(1);
-        consumer.StartedAndNotStopping.ShouldBeTrue();
         consumer.DrainCalls.ShouldBe(0);
+        client.DisconnectCalls.ShouldBe(1);
+        client.Status.ShouldBe(ClientStatus.Disconnected);
 
         consumer.StopGate = Task.CompletedTask;
-        await client.DisconnectAsync().AsTask().WaitAsync(Timeout);
-        consumer.Started.ShouldBeFalse();
-        client.Status.ShouldBe(ClientStatus.Disconnected);
     }
 
     [Theory]

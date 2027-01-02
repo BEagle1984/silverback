@@ -504,6 +504,8 @@ public class ConfluentConsumerWrapperTests
         (await act.ShouldThrowAsync<KafkaException>()).ShouldBeSameAs(exception);
         _confluentConsumer.Received(1).Dispose();
 
+        consumer.Status.ShouldBe(ClientStatus.Disconnected);
+
         await consumer.DisconnectAsync();
 
         _confluentConsumer.Received(1).Close();
@@ -1102,32 +1104,36 @@ public class ConfluentConsumerWrapperTests
         consumer.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
     }
 
-    [Fact]
-    public async Task DisconnectAsync_ShouldNotLetConsumerReadStaticAssignment_WhenCloseFails()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConnectAsync_ShouldConsumeAgain_WhenHandlersAndCloseAlwaysFail(bool isReconnecting)
     {
         await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync(staticAssignment: true);
-        _confluentConsumer.When(native => native.Close()).Do(Callback.First(_ => throw new KafkaException(new Error(ErrorCode.Local_Fail))));
+        _confluentConsumer.When(native => native.Close()).Do(_ => throw new KafkaException(new Error(ErrorCode.Local_Fail)));
+        consumer.Disconnecting.AddHandler(_ => throw new NotSupportedException("Disconnecting handler failed."));
+        consumer.Disconnected.AddHandler(_ => throw new FormatException("Disconnected handler failed."));
 
-        await Should.ThrowAsync<KafkaException>(() => consumer.DisconnectAsync().AsTask().WaitAsync(Timeout));
-
-        // The consume loop fails and reconnects, since the native consumer was released: hold the reconnection
-        TaskCompletionSource reconnecting = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource reconnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        consumer.Disconnecting.AddHandler(_ =>
+        if (isReconnecting)
         {
-            reconnecting.TrySetResult();
+            await consumer.ReconnectAsync().AsTask().WaitAsync(Timeout);
+        }
+        else
+        {
+            AggregateException exception = await Should.ThrowAsync<AggregateException>(() =>
+                consumer.DisconnectAsync().AsTask().WaitAsync(Timeout));
+            exception.InnerExceptions.Select(failure => failure.GetType())
+                .ShouldBe([typeof(NotSupportedException), typeof(KafkaException), typeof(FormatException)]);
+            consumer.Status.ShouldBe(ClientStatus.Disconnected);
+            consumer.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Stopped);
 
-            return new ValueTask(reconnect.Task.WaitAsync(Timeout));
-        });
+            await consumer.ConnectAsync().AsTask().WaitAsync(Timeout);
+        }
 
-        await consumer.Consumer.StartAsync().AsTask().WaitAsync(Timeout);
-        await reconnecting.Task.WaitAsync(Timeout);
-
-        ConsumerStatus[] statuses = [.. consumer.Consumer.StatusInfo.History.Select(change => change.Status)];
-        reconnect.SetResult();
-
-        statuses.SkipWhile(status => status != ConsumerStatus.Stopped).ShouldContain(ConsumerStatus.Started);
-        statuses.SkipWhile(status => status != ConsumerStatus.Stopped).ShouldNotContain(ConsumerStatus.Connected);
+        await WaitForPollAsync();
+        consumer.Status.ShouldBe(ClientStatus.Initialized);
+        consumer.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
+        _consumerBuilder.Received(2).Build();
     }
 
     [Fact]
@@ -1151,7 +1157,7 @@ public class ConfluentConsumerWrapperTests
     }
 
     [Fact]
-    public async Task ConnectAsync_ShouldCloseAndDisposePreviousConsumer_WhenDisconnectFailedAfterInitializedHandlerFailed()
+    public async Task ConnectAsync_ShouldCloseAndDisposeConsumer_WhenInitializedAndDisconnectingHandlersFail()
     {
         IConsumer<byte[]?, byte[]?> confluentConsumer2 = Substitute.For<IConsumer<byte[]?, byte[]?>>();
         confluentConsumer2.Assignment.Returns(_ => []);
@@ -1194,11 +1200,12 @@ public class ConfluentConsumerWrapperTests
 
         InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(() => consumer.ConnectAsync().AsTask());
         exception.Message.ShouldBe("Initialized handler failed.");
-        _confluentConsumer.DidNotReceive().Dispose();
+        consumer.Status.ShouldBe(ClientStatus.Disconnected);
+        _confluentConsumer.Received(1).Close();
+        _confluentConsumer.Received(1).Dispose();
 
         await consumer.ConnectAsync();
 
-        _confluentConsumer.Received(1).Close();
         _confluentConsumer.Received(1).Dispose();
         confluentConsumer2.DidNotReceive().Dispose();
         _consumerBuilder.Received(2).Build();
@@ -1265,6 +1272,28 @@ public class ConfluentConsumerWrapperTests
         consumer.Consume(TimeSpan.FromSeconds(42)).ShouldBeSameAs(consumeResult);
     }
 
+    // The consume loop is stopped by a Disconnecting handler: it mustn't log a failure if it polls before
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handler completes before the consumer is disposed")]
+    public async Task Consume_ShouldReturnConfluentConsumerResult_WhenDisconnecting()
+    {
+        await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
+        ConsumeResult<byte[]?, byte[]?> consumeResult = new();
+        _confluentConsumer.Consume(TimeSpan.FromSeconds(42)).Returns(consumeResult);
+        ConsumeResult<byte[]?, byte[]?>? resultWhileDisconnecting = null;
+        consumer.Disconnecting.AddHandler(_ =>
+        {
+            consumer.Status.ShouldBe(ClientStatus.Disconnecting);
+            resultWhileDisconnecting = consumer.Consume(TimeSpan.FromSeconds(42));
+
+            return ValueTask.CompletedTask;
+        });
+
+        await consumer.DisconnectAsync();
+
+        resultWhileDisconnecting.ShouldBeSameAs(consumeResult);
+    }
+
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The assertion delegate is invoked before the consumer is disposed")]
     public async Task Consume_ShouldThrow_WhenClientIsReleasedAfterCloseFailed()
@@ -1276,9 +1305,8 @@ public class ConfluentConsumerWrapperTests
 
         Action act = () => consumer.Consume(TimeSpan.Zero);
 
-        // The failed disconnect leaves the client initialized, but the native consumer is released
-        consumer.Status.ShouldBe(ClientStatus.Initialized);
-        act.ShouldThrow<InvalidOperationException>().Message.ShouldBe("The underlying consumer is not initialized.");
+        consumer.Status.ShouldBe(ClientStatus.Disconnected);
+        act.ShouldThrow<InvalidOperationException>();
         _confluentConsumer.DidNotReceive().Consume(Arg.Any<TimeSpan>());
     }
 
@@ -1490,7 +1518,7 @@ public class ConfluentConsumerWrapperTests
         });
         _confluentConsumer.When(confluentConsumer => confluentConsumer.Dispose()).Do(_ => nativeCalls.Enqueue("disposed"));
 
-        FieldInfo statusField = typeof(BrokerClient).GetField("_status", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        PropertyInfo statusProperty = typeof(BrokerClient).GetProperty(nameof(BrokerClient.Status))!;
         ConfluentConsumerWrapper? consumer = null;
         Task? lookup = null;
         KafkaConsumerConfiguration configuration = new()
@@ -1512,11 +1540,11 @@ public class ConfluentConsumerWrapperTests
         IEnumerable<TopicPartitionOffset> FailDuringLookup()
         {
             // Stands for a call that checked the status before the client was disconnected and connected again
-            object status = statusField.GetValue(consumer)!;
-            statusField.SetValue(consumer, (int)ClientStatus.Initialized);
+            object status = statusProperty.GetValue(consumer)!;
+            statusProperty.SetValue(consumer, ClientStatus.Initialized);
             lookup = Task.Run(() => consumer!.OffsetsForTimes([], TimeSpan.FromSeconds(1)));
             lookupStarted.Task.WaitAsync(Timeout).GetAwaiter().GetResult();
-            statusField.SetValue(consumer, status);
+            statusProperty.SetValue(consumer, status);
 
             throw new InvalidOperationException("test");
         }

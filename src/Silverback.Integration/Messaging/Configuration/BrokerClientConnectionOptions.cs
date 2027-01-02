@@ -23,8 +23,8 @@ public class BrokerClientConnectionOptions
     ///     manually, but not to <see cref="IBrokerClient.ConnectAsync" /> or <see cref="IBrokerClientCollection.ConnectAllAsync" />.
     /// </summary>
     /// <remarks>
-    ///     The retry doesn't connect a client that was disconnected in the meantime, with its consumer stopped (e.g. because of a failed
-    ///     message), nor does it start a consumer that was stopped with <see cref="IConsumer.StopAsync" />.
+    ///     The retry doesn't connect a client that was disconnected in the meantime (e.g. with <see cref="IBrokerClient.DisconnectAsync" /> or
+    ///     because of a failed message), nor does it start a consumer that was stopped with <see cref="IConsumer.StopAsync" />.
     /// </remarks>
     public bool RetryOnFailure { get; set; }
 

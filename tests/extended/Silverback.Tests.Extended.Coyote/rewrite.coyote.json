@@ -1,0 +1,9 @@
+{
+  "AssembliesPath": ".",
+  "OutputPath": "rewritten",
+  "Assemblies": [
+    "Silverback.Tests.Extended.Coyote.dll",
+    "Silverback.Integration.dll",
+    "Silverback.Core.dll"
+  ]
+}

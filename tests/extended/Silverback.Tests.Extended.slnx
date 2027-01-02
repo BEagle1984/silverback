@@ -18,6 +18,7 @@
     <File Path="Directory.Build.props" />
     <File Path="Directory.Packages.props" />
     <File Path="README.md" />
+    <File Path="RunCoyoteTests.ps1" />
     <File Path="UpdateOlderVersions.ps1" />
   </Folder>
   <Folder Name="/Solution Items/GitHub Workflows/">
@@ -50,6 +51,7 @@
   <Project Path="Silverback.Tests.Extended.Benchmarks.VersionComparison.V4_6_2/Silverback.Tests.Extended.Benchmarks.VersionComparison.V4_6_2.csproj" />
   <Project Path="Silverback.Tests.Extended.Benchmarks.VersionComparison.V5_10_2/Silverback.Tests.Extended.Benchmarks.VersionComparison.V5_10_2.csproj" />
   <Project Path="Silverback.Tests.Extended.Benchmarks/Silverback.Tests.Extended.Benchmarks.csproj" />
+  <Project Path="Silverback.Tests.Extended.Coyote/Silverback.Tests.Extended.Coyote.csproj" />
   <Project Path="Silverback.Tests.Extended.Integration.Worker/Silverback.Tests.Extended.Integration.Worker.csproj" />
   <Project Path="Silverback.Tests.Extended.Integration/Silverback.Tests.Extended.Integration.csproj" />
   <Project Path="Silverback.Tests.Extended.Shared/Silverback.Tests.Extended.Shared.csproj" />

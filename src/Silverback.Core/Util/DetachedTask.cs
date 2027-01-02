@@ -30,4 +30,28 @@ internal static class DetachedTask
             return Task.Run(function);
         }
     }
+
+    /// <summary>
+    ///     Executes the function like <see cref="RunAsync" />, but on a thread created for it instead of one of the pool: it always starts,
+    ///     even if all the threads of the pool are blocked by callers waiting for it.
+    /// </summary>
+    /// <param name="function">
+    ///     The function to be executed. It continues on the pool after the first await that doesn't complete synchronously.
+    /// </param>
+    /// <returns>
+    ///     The started <see cref="Task" />.
+    /// </returns>
+    public static Task RunOnDedicatedThreadAsync(Func<Task> function)
+    {
+        using (ExecutionContext.SuppressFlow())
+        {
+            return Task.Factory
+                .StartNew(
+                    function,
+                    CancellationToken.None,
+                    TaskCreationOptions.DenyChildAttach | TaskCreationOptions.LongRunning,
+                    TaskScheduler.Default)
+                .Unwrap();
+        }
+    }
 }

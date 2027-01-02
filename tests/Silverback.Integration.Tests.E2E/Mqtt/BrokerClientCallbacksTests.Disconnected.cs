@@ -107,7 +107,6 @@ public partial class BrokerClientCallbacksTests
         DefaultClientSession.GetPendingMessagesCount().ShouldBe(0);
     }
 
-    // The client stays connected, unless there's no connection to be kept
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -136,12 +135,9 @@ public partial class BrokerClientCallbacksTests
         callback.IsFailing = false;
         processedMessages.ShouldBeEmpty();
 
-        consumer.Client.Status.ShouldBe(isConnectionLost ? ClientStatus.Disconnected : ClientStatus.Initialized);
+        consumer.Client.Status.ShouldBe(ClientStatus.Disconnected);
 
-        if (isConnectionLost)
-            await consumer.Client.ConnectAsync().AsTask().WaitAsync(DisconnectionTimeout);
-        else
-            await consumer.StartAsync().AsTask().WaitAsync(DisconnectionTimeout);
+        await consumer.Client.ConnectAsync().AsTask().WaitAsync(DisconnectionTimeout);
 
         await AsyncTestingUtil.WaitAsync(() => processedMessages.Count == messagesCount, DisconnectionTimeout);
         await Helper.WaitUntilAllMessagesAreConsumedAsync(DisconnectionTimeout);

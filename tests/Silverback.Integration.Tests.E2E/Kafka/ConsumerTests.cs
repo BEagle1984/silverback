@@ -93,6 +93,7 @@ public class ConsumerTests : KafkaTests
     [Fact]
     public async Task ConnectAsync_ShouldStoreOffsets_WhenInitializedHandlerIsPendingAndCommitIsDisabled()
     {
+        TaskCompletionSource handlerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<bool> release = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         await Host.ConfigureServicesAndRunAsync(services => services
@@ -125,12 +126,17 @@ public class ConsumerTests : KafkaTests
         }
 
         IBrokerClient consumerClient = clients["consumer"];
-        consumerClient.Initialized.AddHandler(async _ => await release.Task);
+        consumerClient.Initialized.AddHandler(async _ =>
+        {
+            handlerStarted.SetResult();
+            await release.Task;
+        });
 
         Task connect = consumerClient.ConnectAsync().AsTask();
 
         try
         {
+            await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await Helper.WaitUntilAllMessagesAreConsumedAsync(TimeSpan.FromSeconds(10));
 
             Helper.Spy.InboundEnvelopes.Count.ShouldBe(15);
