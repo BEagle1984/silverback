@@ -227,6 +227,28 @@ public partial class MqttClientWrapperTests
     }
 
     [Fact]
+    public async Task ConnectedCallbacks_ShouldBeSkippedUntilNextConnection_WhenLossIsNotNoticedYet()
+    {
+        await using NotificationsHarness notifications = new();
+        Gate connectedGate = notifications.HoldConnected();
+        ProducerHarness harness = notifications.Producer;
+        await harness.ConnectAsync();
+        await connectedGate.WaitUntilEnteredAsync();
+
+        harness.LoseConnection();
+        connectedGate.Open();
+        await Task.Delay(SettleDelay);
+
+        notifications.Count("disconnected").ShouldBe(0);
+        notifications.OtherCallbacksCount.ShouldBe(0);
+
+        harness.RestoreConnection();
+        await harness.TimeProvider.ElapseNextTimerAsync(ConnectionMonitorInterval);
+        await WaitUntilAsync(() => notifications.OtherCallbacksCount == 1);
+        notifications.Events.ShouldBe(["connected", "disconnected", "connected"]);
+    }
+
+    [Fact]
     public async Task DisconnectAsync_ShouldSkipConnectedCallback_WhenClientConnectsForTheFirstTimeMeanwhile()
     {
         await using NotificationsHarness notifications = new();

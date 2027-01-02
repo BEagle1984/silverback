@@ -578,10 +578,13 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
             _logger.LogConnectError(this, ex);
         }
 
-        // The callbacks that haven't begun yet are invoked for the next connection instead. The status is checked before the token: a whole
-        // disconnect and connect in between could go unnoticed otherwise.
+        // The callbacks that haven't begun yet are invoked for the next connection instead. The order matters: a new connection, or a whole
+        // disconnect and connect, in between the checks could go unnoticed otherwise.
         bool HasConnectionEnded() =>
-            session.IsLossNoticed || Status == ClientStatus.Disconnecting || cancellationToken.IsCancellationRequested;
+            !_mqttClient.IsConnected ||
+            session.IsLossNoticed ||
+            Status == ClientStatus.Disconnecting ||
+            cancellationToken.IsCancellationRequested;
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
