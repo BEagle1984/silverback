@@ -196,6 +196,7 @@ public partial class BrokerClientTests
 
     // No transition waits for the Initialized handlers
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task DisconnectAsync_ShouldWait_WhenCalledByInitializedHandler()
     {
         await using TestBrokerClient client = new(Substitute.For<ISilverbackLogger>());
@@ -219,6 +220,7 @@ public partial class BrokerClientTests
     }
 
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ConnectAsync_ShouldWait_WhenCalledByTaskThatOutlivesHandler()
     {
         await using TestBrokerClient client = new(Substitute.For<ISilverbackLogger>());

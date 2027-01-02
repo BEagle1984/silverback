@@ -377,6 +377,7 @@ public class BrokerClientsConnectorTests
 
     // Whether the callbacks are due is decided together with the connect, whatever happens to the client in between
     [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ConnectAsync_ShouldInvokeCallbacksEachTimeItConnectsClient_WhenItIsDisconnectedConcurrently()
     {
         await using ConnectorHarness harness = new();
@@ -900,6 +901,7 @@ public class BrokerClientsConnectorTests
     [InlineData("connect")]
     [InlineData("disconnect")]
     [InlineData("disconnect during callbacks")]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
     public async Task ConnectAsyncAndDisconnectAsync_ShouldNotLeaveExceptionsUnobserved_WhenNotWaitingForFailingClient(string scenario)
     {
         string message = Guid.NewGuid().ToString();
