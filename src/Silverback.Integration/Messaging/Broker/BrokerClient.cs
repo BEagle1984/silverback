@@ -486,14 +486,15 @@ public abstract class BrokerClient : IBrokerClient
         }).WaitIfAllowedAsync();
 
     // The worker runs on another thread, to never invoke a handler while holding the lock, and without the context of the caller, which
-    // could be the one of a message being processed
+    // could be the one of a message being processed. It's a thread of its own, since the callers can block the ones of the pool while waiting
+    // for it (e.g. to create a transactional producer): with enough of them, no thread would be left to connect.
     private void EnsureWorkerIsRunning()
     {
         if (_isWorkerRunning)
             return;
 
         _isWorkerRunning = true;
-        _workerTask = DetachedTask.RunAsync(RunWorkerAsync);
+        _workerTask = DetachedTask.RunOnDedicatedThreadAsync(RunWorkerAsync);
     }
 
     // Runs all the transitions, one at a time, until the client is at rest
@@ -573,7 +574,7 @@ public abstract class BrokerClient : IBrokerClient
                 // Set before raising the event: its handlers start consuming and can take arbitrarily long, while the messages being
                 // processed already need a fully working client (e.g. to commit or to disconnect after a fatal error)
                 SetAtRest(ClientStatus.Initialized);
-                DetachedTask.RunAsync(() => InvokeInitializedHandlersAsync(connection)).FireAndForget();
+                DetachedTask.RunOnDedicatedThreadAsync(() => InvokeInitializedHandlersAsync(connection)).FireAndForget();
             }
             else
             {
