@@ -19,22 +19,22 @@ namespace Silverback.Tests.Integration.Messaging.Broker.Callbacks;
 
 public class BrokerClientCallbacksInvokerTests
 {
-    private interface ICallbackOne : IBrokerClientCallback
+    private interface ICallbackOne : IBrokerClientsCallback
     {
         void Handle();
     }
 
-    private interface ICallbackTwo : IBrokerClientCallback
+    private interface ICallbackTwo : IBrokerClientsCallback
     {
         void Handle();
     }
 
-    private interface ICallbackOneAsync : IBrokerClientCallback
+    private interface ICallbackOneAsync : IBrokerClientsCallback
     {
         Task HandleAsync();
     }
 
-    private interface ICallbackTwoAsync : IBrokerClientCallback
+    private interface ICallbackTwoAsync : IBrokerClientsCallback
     {
         Task HandleAsync();
     }
@@ -50,9 +50,9 @@ public class BrokerClientCallbacksInvokerTests
             .AddFakeLogger()
             .AddSilverback()
             .WithConnectionToMessageBroker()
-            .AddSingletonBrokerClientCallback(callbackOneHandlerOne)
-            .AddSingletonBrokerClientCallback(callbackOneHandlerTwo)
-            .AddSingletonBrokerClientCallback(callbackTwoHandlerOne));
+            .AddCallback(callbackOneHandlerOne)
+            .AddCallback(callbackOneHandlerTwo)
+            .AddCallback(callbackTwoHandlerOne));
 
         IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
 
@@ -71,7 +71,7 @@ public class BrokerClientCallbacksInvokerTests
             .AddFakeLogger()
             .AddSilverback()
             .WithConnectionToMessageBroker()
-            .AddScopedBrokerClientCallback(_ => callbackOneHandlerOne));
+            .AddCallback(_ => callbackOneHandlerOne));
 
         IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
 
@@ -86,13 +86,12 @@ public class BrokerClientCallbacksInvokerTests
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
             .AddFakeLogger()
             .AddSilverback()
-            .WithConnectionToMessageBroker());
+            .WithConnectionToMessageBroker()
+            .AddCallback<CallbackOneHandlerOne>());
 
         CallbackOneHandlerOne callbackOneHandlerOne = new();
         IServiceProvider? substituteServiceProvider = Substitute.For<IServiceProvider>();
-        substituteServiceProvider
-            .GetService(typeof(IEnumerable<IBrokerClientCallback>))
-            .Returns(new[] { callbackOneHandlerOne });
+        substituteServiceProvider.GetService(typeof(CallbackOneHandlerOne)).Returns(callbackOneHandlerOne);
 
         IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
 
@@ -102,25 +101,77 @@ public class BrokerClientCallbacksInvokerTests
     }
 
     [Fact]
-    public void Invoke_ShouldResolveOnlyOnce_WhenNoMatchingHandler()
+    public void Invoke_ShouldInvokeRegisteredService_WhenTypeIsInterface()
+    {
+        CallbackOneHandlerOne handler = new();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSingleton<IBrokerClientsCallback>(handler)
+            .AddSilverback()
+            .WithConnectionToMessageBroker()
+            .AddCallback<IBrokerClientsCallback>());
+
+        serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>().Invoke<ICallbackOne>(callback => callback.Handle());
+
+        handler.CallCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public void Invoke_ShouldNotInvokeAnyHandler_WhenOneCannotBeCreated()
+    {
+        CallbackOneHandlerOne handler = new();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker()
+            .AddCallback(handler)
+            .AddCallback(_ => throw new InvalidOperationException("test")));
+
+        Action act = () => serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>()
+            .Invoke<ICallbackOne>(callback => callback.Handle());
+
+        act.ShouldThrow<BrokerClientCallbackInvocationException>();
+        handler.CallCount.ShouldBe(0);
+    }
+
+    [Fact]
+    public void Invoke_ShouldInvokeFactoryForEachEvent()
+    {
+        CallbackOneHandlerOne callbackOneHandlerOne = new();
+        Queue<IBrokerClientsCallback> handlers = new([new CallbackTwoHandlerOne(), callbackOneHandlerOne]);
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker()
+            .AddCallback(_ => handlers.Dequeue()));
+
+        IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
+
+        invoker.Invoke<ICallbackOne>(handler => handler.Handle());
+        callbackOneHandlerOne.CallCount.ShouldBe(0);
+
+        invoker.Invoke<ICallbackOne>(handler => handler.Handle());
+        callbackOneHandlerOne.CallCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public void Invoke_ShouldNotResolveHandler_WhenTypeDoesNotMatch()
     {
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
             .AddFakeLogger()
             .AddSilverback()
-            .WithConnectionToMessageBroker());
+            .WithConnectionToMessageBroker()
+            .AddCallback<CallbackTwoHandlerOne>());
 
         IServiceProvider? substituteServiceProvider = Substitute.For<IServiceProvider>();
-        substituteServiceProvider
-            .GetService(typeof(IEnumerable<IBrokerClientCallback>))
-            .Returns(Array.Empty<IBrokerClientCallback>());
+        substituteServiceProvider.GetService(typeof(CallbackTwoHandlerOne)).Returns(new CallbackTwoHandlerOne());
 
         IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
 
         invoker.Invoke<ICallbackOne>(handler => handler.Handle(), substituteServiceProvider);
-        invoker.Invoke<ICallbackTwo>(handler => handler.Handle(), substituteServiceProvider);
         invoker.Invoke<ICallbackOne>(handler => handler.Handle(), substituteServiceProvider);
 
-        substituteServiceProvider.ReceivedWithAnyArgs(1).GetService(null!);
+        substituteServiceProvider.DidNotReceiveWithAnyArgs().GetService(null!);
     }
 
     [Fact]
@@ -130,7 +181,7 @@ public class BrokerClientCallbacksInvokerTests
             .AddLoggerSubstitute()
             .AddSilverback()
             .WithConnectionToMessageBroker()
-            .AddTransientBrokerClientCallback<ThrowingCallbackOneHandler>());
+            .AddCallback<ThrowingCallbackOneHandler>());
 
         IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
         LoggerSubstitute<BrokerClientCallbacksInvoker> logger = (LoggerSubstitute<BrokerClientCallbacksInvoker>)serviceProvider
@@ -154,7 +205,7 @@ public class BrokerClientCallbacksInvokerTests
             .AddLoggerSubstitute()
             .AddSilverback()
             .WithConnectionToMessageBroker()
-            .AddTransientBrokerClientCallback(_ => throw new InvalidOperationException("test")));
+            .AddCallback(_ => throw new InvalidOperationException("test")));
 
         IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
         LoggerSubstitute<BrokerClientCallbacksInvoker> logger = (LoggerSubstitute<BrokerClientCallbacksInvoker>)serviceProvider
@@ -175,18 +226,13 @@ public class BrokerClientCallbacksInvokerTests
     [Fact]
     public void Invoke_ShouldDisposeScope_WhenCallbacksCannotBeResolved()
     {
-        IServiceProvider scopedServiceProvider = Substitute.For<IServiceProvider>();
-        scopedServiceProvider
-            .GetService(typeof(IEnumerable<IBrokerClientCallback>))
-            .Throws(new InvalidOperationException("test"));
-
         IServiceScope scope = Substitute.For<IServiceScope>();
-        scope.ServiceProvider.Returns(scopedServiceProvider);
 
         IServiceScopeFactory serviceScopeFactory = Substitute.For<IServiceScopeFactory>();
         serviceScopeFactory.CreateScope().Returns(scope);
 
         IBrokerClientCallbacksInvoker invoker = new BrokerClientCallbacksInvoker(
+            [BrokerCallbackRegistration.FromFactory(_ => throw new InvalidOperationException("test"))],
             serviceScopeFactory,
             new FakeHostApplicationLifetime(),
             new SilverbackLoggerSubstitute<BrokerClientCallbacksInvoker>());
@@ -208,7 +254,7 @@ public class BrokerClientCallbacksInvokerTests
                 .AddFakeLogger()
                 .AddSilverback()
                 .WithConnectionToMessageBroker()
-                .AddSingletonBrokerClientCallback(callbackOneHandlerOne),
+                .AddCallback(callbackOneHandlerOne),
             hostApplicationLifetime);
 
         hostApplicationLifetime.TriggerApplicationStopping();
@@ -230,7 +276,7 @@ public class BrokerClientCallbacksInvokerTests
                 .AddFakeLogger()
                 .AddSilverback()
                 .WithConnectionToMessageBroker()
-                .AddSingletonBrokerClientCallback(callbackOneHandlerOne),
+                .AddCallback(callbackOneHandlerOne),
             hostApplicationLifetime);
 
         hostApplicationLifetime.TriggerApplicationStopping();
@@ -252,9 +298,9 @@ public class BrokerClientCallbacksInvokerTests
             .AddFakeLogger()
             .AddSilverback()
             .WithConnectionToMessageBroker()
-            .AddSingletonBrokerClientCallback(callbackOneHandlerOne)
-            .AddSingletonBrokerClientCallback(callbackOneHandlerTwo)
-            .AddSingletonBrokerClientCallback(callbackTwoHandlerOne));
+            .AddCallback(callbackOneHandlerOne)
+            .AddCallback(callbackOneHandlerTwo)
+            .AddCallback(callbackTwoHandlerOne));
 
         IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
 
@@ -273,7 +319,7 @@ public class BrokerClientCallbacksInvokerTests
             .AddFakeLogger()
             .AddSilverback()
             .WithConnectionToMessageBroker()
-            .AddScopedBrokerClientCallback(_ => callbackOneHandlerOne));
+            .AddCallback(_ => callbackOneHandlerOne));
 
         IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
 
@@ -290,7 +336,8 @@ public class BrokerClientCallbacksInvokerTests
             .AddFakeLogger()
             .AddSilverback()
             .WithConnectionToMessageBroker()
-            .AddScopedBrokerClientCallback(_ => callbackOneHandlerOne));
+            .AddCallback<AsyncDisposableCallbackOneHandlerAsync>()
+            .Services.AddScoped(_ => callbackOneHandlerOne));
 
         IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
 
@@ -306,13 +353,12 @@ public class BrokerClientCallbacksInvokerTests
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
             .AddFakeLogger()
             .AddSilverback()
-            .WithConnectionToMessageBroker());
+            .WithConnectionToMessageBroker()
+            .AddCallback<CallbackOneHandlerOneAsync>());
 
         CallbackOneHandlerOneAsync callbackOneHandlerOne = new();
         IServiceProvider? substituteServiceProvider = Substitute.For<IServiceProvider>();
-        substituteServiceProvider
-            .GetService(typeof(IEnumerable<IBrokerClientCallback>))
-            .Returns(new[] { callbackOneHandlerOne });
+        substituteServiceProvider.GetService(typeof(CallbackOneHandlerOneAsync)).Returns(callbackOneHandlerOne);
 
         IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
 
@@ -324,31 +370,27 @@ public class BrokerClientCallbacksInvokerTests
     }
 
     [Fact]
-    public async Task InvokeAsync_ShouldResolveOnlyOnce_WhenNoMatchingHandler()
+    public async Task InvokeAsync_ShouldNotResolveHandler_WhenTypeDoesNotMatch()
     {
         IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
             .AddFakeLogger()
             .AddSilverback()
-            .WithConnectionToMessageBroker());
+            .WithConnectionToMessageBroker()
+            .AddCallback<CallbackTwoHandlerOneAsync>());
 
         IServiceProvider? substituteServiceProvider = Substitute.For<IServiceProvider>();
-        substituteServiceProvider
-            .GetService(typeof(IEnumerable<IBrokerClientCallback>))
-            .Returns(Array.Empty<IBrokerClientCallback>());
+        substituteServiceProvider.GetService(typeof(CallbackTwoHandlerOneAsync)).Returns(new CallbackTwoHandlerOneAsync());
 
         IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
 
         await invoker.InvokeAsync<ICallbackOneAsync>(
             handler => handler.HandleAsync(),
             substituteServiceProvider);
-        await invoker.InvokeAsync<ICallbackTwoAsync>(
-            handler => handler.HandleAsync(),
-            substituteServiceProvider);
         await invoker.InvokeAsync<ICallbackOneAsync>(
             handler => handler.HandleAsync(),
             substituteServiceProvider);
 
-        substituteServiceProvider.ReceivedWithAnyArgs(1).GetService(null!);
+        substituteServiceProvider.DidNotReceiveWithAnyArgs().GetService(null!);
     }
 
     [Fact]
@@ -358,7 +400,7 @@ public class BrokerClientCallbacksInvokerTests
             .AddLoggerSubstitute()
             .AddSilverback()
             .WithConnectionToMessageBroker()
-            .AddTransientBrokerClientCallback<ThrowingCallbackOneHandlerAsync>());
+            .AddCallback<ThrowingCallbackOneHandlerAsync>());
 
         IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
         LoggerSubstitute<BrokerClientCallbacksInvoker> logger = (LoggerSubstitute<BrokerClientCallbacksInvoker>)serviceProvider
@@ -382,7 +424,7 @@ public class BrokerClientCallbacksInvokerTests
             .AddLoggerSubstitute()
             .AddSilverback()
             .WithConnectionToMessageBroker()
-            .AddTransientBrokerClientCallback(_ => throw new InvalidOperationException("test")));
+            .AddCallback(_ => throw new InvalidOperationException("test")));
 
         IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
         LoggerSubstitute<BrokerClientCallbacksInvoker> logger = (LoggerSubstitute<BrokerClientCallbacksInvoker>)serviceProvider
@@ -404,18 +446,13 @@ public class BrokerClientCallbacksInvokerTests
     public async Task InvokeAsync_ShouldDisposeScope_WhenScopeIsNotAsyncDisposable()
     {
         CallbackOneHandlerOneAsync callbackOneHandlerOne = new();
-        IServiceProvider scopedServiceProvider = Substitute.For<IServiceProvider>();
-        scopedServiceProvider
-            .GetService(typeof(IEnumerable<IBrokerClientCallback>))
-            .Returns(new[] { callbackOneHandlerOne });
-
         IServiceScope scope = Substitute.For<IServiceScope>();
-        scope.ServiceProvider.Returns(scopedServiceProvider);
 
         IServiceScopeFactory serviceScopeFactory = Substitute.For<IServiceScopeFactory>();
         serviceScopeFactory.CreateScope().Returns(scope);
 
         IBrokerClientCallbacksInvoker invoker = new BrokerClientCallbacksInvoker(
+            [BrokerCallbackRegistration.FromInstance(callbackOneHandlerOne)],
             serviceScopeFactory,
             new FakeHostApplicationLifetime(),
             new SilverbackLoggerSubstitute<BrokerClientCallbacksInvoker>());
@@ -429,18 +466,13 @@ public class BrokerClientCallbacksInvokerTests
     [Fact]
     public async Task InvokeAsync_ShouldDisposeScope_WhenCallbacksCannotBeResolved()
     {
-        IServiceProvider scopedServiceProvider = Substitute.For<IServiceProvider>();
-        scopedServiceProvider
-            .GetService(typeof(IEnumerable<IBrokerClientCallback>))
-            .Throws(new InvalidOperationException("test"));
-
         IServiceScope scope = Substitute.For<IServiceScope>();
-        scope.ServiceProvider.Returns(scopedServiceProvider);
 
         IServiceScopeFactory serviceScopeFactory = Substitute.For<IServiceScopeFactory>();
         serviceScopeFactory.CreateScope().Returns(scope);
 
         IBrokerClientCallbacksInvoker invoker = new BrokerClientCallbacksInvoker(
+            [BrokerCallbackRegistration.FromFactory(_ => throw new InvalidOperationException("test"))],
             serviceScopeFactory,
             new FakeHostApplicationLifetime(),
             new SilverbackLoggerSubstitute<BrokerClientCallbacksInvoker>());
@@ -462,7 +494,7 @@ public class BrokerClientCallbacksInvokerTests
                 .AddFakeLogger()
                 .AddSilverback()
                 .WithConnectionToMessageBroker()
-                .AddSingletonBrokerClientCallback(callbackOneHandlerOne),
+                .AddCallback(callbackOneHandlerOne),
             hostApplicationLifetime);
 
         hostApplicationLifetime.TriggerApplicationStopping();
@@ -484,7 +516,7 @@ public class BrokerClientCallbacksInvokerTests
                 .AddFakeLogger()
                 .AddSilverback()
                 .WithConnectionToMessageBroker()
-                .AddSingletonBrokerClientCallback(callbackOneHandlerOne),
+                .AddCallback(callbackOneHandlerOne),
             hostApplicationLifetime);
 
         hostApplicationLifetime.TriggerApplicationStopping();
@@ -503,6 +535,7 @@ public class BrokerClientCallbacksInvokerTests
         IServiceScopeFactory? serviceScopeFactory = Substitute.For<IServiceScopeFactory>();
         serviceScopeFactory.CreateScope().ThrowsForAnyArgs(_ => new ObjectDisposedException("test"));
         IBrokerClientCallbacksInvoker invoker = new BrokerClientCallbacksInvoker(
+            [BrokerCallbackRegistration.FromInstance(new CallbackOneHandlerOne())],
             serviceScopeFactory,
             new FakeHostApplicationLifetime(),
             new SilverbackLoggerSubstitute<BrokerClientCallbacksInvoker>());
@@ -518,6 +551,7 @@ public class BrokerClientCallbacksInvokerTests
         IServiceScopeFactory? serviceScopeFactory = Substitute.For<IServiceScopeFactory>();
         serviceScopeFactory.CreateScope().ThrowsForAnyArgs(_ => new ObjectDisposedException("test"));
         IBrokerClientCallbacksInvoker invoker = new BrokerClientCallbacksInvoker(
+            [BrokerCallbackRegistration.FromInstance(new CallbackOneHandlerOneAsync())],
             serviceScopeFactory,
             new FakeHostApplicationLifetime(),
             new SilverbackLoggerSubstitute<BrokerClientCallbacksInvoker>());
@@ -525,6 +559,103 @@ public class BrokerClientCallbacksInvokerTests
         Func<Task> act = () => invoker.InvokeAsync<ICallbackOneAsync>(callback => callback.HandleAsync()).AsTask();
 
         return act.ShouldNotThrowAsync();
+    }
+
+    [Fact]
+    public void Invoke_ShouldNotCreateScope_WhenNoCallbackIsRegisteredForEvent()
+    {
+        IServiceScopeFactory serviceScopeFactory = Substitute.For<IServiceScopeFactory>();
+        IBrokerClientCallbacksInvoker invoker = new BrokerClientCallbacksInvoker(
+            [BrokerCallbackRegistration.FromInstance(new CallbackTwoHandlerOne())],
+            serviceScopeFactory,
+            new FakeHostApplicationLifetime(),
+            new SilverbackLoggerSubstitute<BrokerClientCallbacksInvoker>());
+
+        invoker.Invoke<ICallbackOne>(handler => handler.Handle());
+
+        serviceScopeFactory.DidNotReceive().CreateScope();
+    }
+
+    [Fact]
+    public void Invoke_ShouldInvokeHandlersInRegistrationOrder()
+    {
+        List<ICallbackOne> invokedHandlers = [];
+        CallbackOneHandlerOne handlerOne = new();
+        CallbackOneHandlerTwo handlerTwo = new();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker()
+            .AddCallback(_ => handlerTwo)
+            .AddCallback(handlerOne)
+            .AddCallback<CallbackOneHandlerThree>());
+
+        IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
+
+        invoker.Invoke<ICallbackOne>(invokedHandlers.Add);
+
+        invokedHandlers.Count.ShouldBe(3);
+        invokedHandlers[0].ShouldBeSameAs(handlerTwo);
+        invokedHandlers[1].ShouldBeSameAs(handlerOne);
+        invokedHandlers[2].ShouldBeOfType<CallbackOneHandlerThree>();
+    }
+
+    [Fact]
+    public void Invoke_ShouldCreateNewHandlerEachTime_WhenTypeIsNotRegistered()
+    {
+        List<ICallbackOne> invokedHandlers = [];
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker()
+            .AddCallback<CallbackOneHandlerOne>());
+
+        IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
+
+        invoker.Invoke<ICallbackOne>(invokedHandlers.Add);
+        invoker.Invoke<ICallbackOne>(invokedHandlers.Add);
+
+        invokedHandlers.Count.ShouldBe(2);
+        invokedHandlers[0].ShouldNotBeSameAs(invokedHandlers[1]);
+    }
+
+    [Fact]
+    public void Invoke_ShouldReuseHandler_WhenTypeIsRegisteredAsSingleton()
+    {
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSingleton<CallbackOneHandlerOne>()
+            .AddSilverback()
+            .WithConnectionToMessageBroker()
+            .AddCallback<CallbackOneHandlerOne>());
+
+        IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
+
+        invoker.Invoke<ICallbackOne>(handler => handler.Handle());
+        invoker.Invoke<ICallbackOne>(handler => handler.Handle());
+
+        serviceProvider.GetRequiredService<CallbackOneHandlerOne>().CallCount.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ShouldNotDisposeHandler_WhenTypeIsNotRegistered()
+    {
+        ICallbackOneAsync? invokedHandler = null;
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker()
+            .AddCallback<AsyncDisposableCallbackOneHandlerAsync>());
+
+        IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
+
+        await invoker.InvokeAsync<ICallbackOneAsync>(handler =>
+        {
+            invokedHandler = handler;
+            return Task.CompletedTask;
+        });
+
+        invokedHandler.ShouldBeOfType<AsyncDisposableCallbackOneHandlerAsync>().IsDisposed.ShouldBeFalse();
     }
 
     private sealed class CallbackOneHandlerOne : ICallbackOne
@@ -539,6 +670,15 @@ public class BrokerClientCallbacksInvokerTests
         public int CallCount { get; private set; }
 
         public void Handle() => CallCount++;
+    }
+
+    private sealed class CallbackOneHandlerThree : ICallbackOne, ISorted
+    {
+        public int SortIndex => -1;
+
+        public void Handle()
+        {
+        }
     }
 
     private sealed class CallbackTwoHandlerOne : ICallbackTwo

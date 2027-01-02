@@ -65,7 +65,7 @@ public class TopicsCreator : IBrokerClientsConfiguredCallback
         _adminClientFactory = adminClientFactory;
     }
 
-    public async Task OnBrokerClientsConfiguredAsync()
+    public async Task OnBrokerClientsConfiguredAsync(BrokerClientsConfiguredCallbackContext context)
     {
         using IAdminClient adminClient = _adminClientFactory.GetClientForProducerEndpoint("my-endpoint");
 
@@ -92,7 +92,7 @@ public class TopicsCreator : IBrokerClientsConfiguredCallback
 
 Creating topics requires permissions that the application user often doesn't have in production, so consider registering such a callback only in the environments where it's needed.
 
-Register the callback with the other broker client callbacks (see <xref:broker-callbacks>).
+Register the callback as a global callback (see <xref:broker-callbacks>).
 
 ```csharp
 services.AddSilverback()
@@ -102,7 +102,7 @@ services.AddSilverback()
         .AddProducer(producer => producer
             .Produce<MyMessage>("my-endpoint", endpoint => endpoint
                 .ProduceTo("my-topic"))))
-    .AddSingletonBrokerClientCallback<TopicsCreator>();
+    .AddCallback<TopicsCreator>();
 ```
 
 ## Testing

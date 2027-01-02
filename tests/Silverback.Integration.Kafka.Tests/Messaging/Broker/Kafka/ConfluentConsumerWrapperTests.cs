@@ -374,7 +374,7 @@ public class ConfluentConsumerWrapperTests
         await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync();
         TaskCompletionSource callbackStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource callbackReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _consumerCallbacksInvoker.When(invoker => invoker.Invoke(Arg.Any<Action<IKafkaOffsetCommittedCallback>>())).Do(_ =>
+        _consumerCallbacksInvoker.When(async invoker => await invoker.InvokeAsync(Arg.Any<Func<IKafkaOffsetCommittedCallback, Task>>())).Do(_ =>
         {
             callbackStarted.TrySetResult();
             callbackReleased.Task.WaitAsync(Timeout).GetAwaiter().GetResult();
@@ -407,7 +407,7 @@ public class ConfluentConsumerWrapperTests
         await using ConfluentConsumerWrapper consumer = await GetConnectedConsumerAsync(enableAutoCommit);
         TaskCompletionSource callbackStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource releaseCallback = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _consumerCallbacksInvoker.When(invoker => invoker.Invoke(Arg.Any<Action<IKafkaOffsetCommittedCallback>>())).Do(_ =>
+        _consumerCallbacksInvoker.When(async invoker => await invoker.InvokeAsync(Arg.Any<Func<IKafkaOffsetCommittedCallback, Task>>())).Do(_ =>
         {
             callbackStarted.TrySetResult();
             releaseCallback.Task.WaitAsync(Timeout).GetAwaiter().GetResult();

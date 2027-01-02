@@ -9,17 +9,29 @@ namespace Silverback.Messaging.Broker.Callbacks;
 /// <summary>
 ///     Declares the <see cref="OnBrokerClientsConnectedAsync" /> callback.
 /// </summary>
-public interface IBrokerClientsConnectedCallback : IBrokerClientCallback
+public interface IBrokerClientsConnectedCallback : IBrokerClientsCallback
 {
     /// <summary>
     ///     Called when all clients have been configured and connected.
     /// </summary>
     /// <remarks>
-    ///     When the connection is retried (see <see cref="BrokerClientConnectionOptions.RetryOnFailure" />), a client that was disconnected in
-    ///     the meantime, with its consumer stopped (e.g. because of a failed message), isn't connected again.
+    ///     <para>
+    ///         When the connection is retried (see <see cref="BrokerClientConnectionOptions.RetryOnFailure" />), a client that was
+    ///         disconnected in the meantime, with its consumer stopped (e.g. because of a failed message), isn't connected again.
+    ///     </para>
+    ///     <para>
+    ///         The application waits for the callback to complete before it stops, since the callback can be producing. Pass the
+    ///         <see cref="BrokerClientsConnectedCallbackContext.CancellationToken" />, which is canceled when the application is stopping, to
+    ///         every call that can take long. Otherwise a callback that publishes to an MQTT broker that can't be reached, for example, keeps
+    ///         the application from stopping. A callback canceled that way is logged, but not as an error, and the ones that
+    ///         follow aren't invoked.
+    ///     </para>
     /// </remarks>
+    /// <param name="context">
+    ///     The context of the callback, containing the connected clients and the <see cref="System.Threading.CancellationToken" />.
+    /// </param>
     /// <returns>
     ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
-    Task OnBrokerClientsConnectedAsync();
+    Task OnBrokerClientsConnectedAsync(BrokerClientsConnectedCallbackContext context);
 }

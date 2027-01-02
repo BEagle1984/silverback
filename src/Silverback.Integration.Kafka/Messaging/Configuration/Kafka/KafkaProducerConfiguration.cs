@@ -6,6 +6,7 @@ using Confluent.Kafka;
 using Silverback.Collections;
 using Silverback.Configuration;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Util;
 
 namespace Silverback.Messaging.Configuration.Kafka;
@@ -76,6 +77,12 @@ public sealed partial record KafkaProducerConfiguration : KafkaClientConfigurati
     ///     Gets a value indicating whether a <see cref="TransactionalId" /> has been specified.
     /// </summary>
     internal bool IsTransactional => !string.IsNullOrEmpty(TransactionalId);
+
+    /// <summary>
+    ///     Gets the callbacks registered for this producer.
+    /// </summary>
+    internal IValueReadOnlyCollection<BrokerCallbackRegistration> Callbacks { get; init; } =
+        ValueReadOnlyCollection.Empty<BrokerCallbackRegistration>();
 
     /// <inheritdoc cref="IValidatableSettings.Validate" />
     public override void Validate()

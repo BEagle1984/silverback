@@ -12,9 +12,7 @@ using System.Threading.Tasks;
 using Confluent.Kafka;
 using Confluent.Kafka.Admin;
 using Shouldly;
-using Silverback.Configuration;
 using Silverback.Diagnostics;
-using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Configuration;
 using Silverback.Tests.Extended.Integration.TestHost;
@@ -132,7 +130,6 @@ public class StaticAssignmentTests : BrokerHarnessTests<KafkaTestHarness>
 
         Harness.ConfigureBroker(options => options.AddInMemoryKafkaOffsetStore());
         Harness.ConfigureSilverback(silverback => silverback
-            .AddSingletonBrokerClientCallback(commits)
             .AddDelegateSubscriber<ReconciliationMessage>(message =>
             {
                 received.Enqueue(message);
@@ -150,6 +147,7 @@ public class StaticAssignmentTests : BrokerHarnessTests<KafkaTestHarness>
                     .WithClientId(Harness.Prefix + "-static")
                     .WithAutoCommitIntervalMs(250)
                     .DisableAutoRecovery()
+                    .AddCallback(commits)
                     .Consume<ReconciliationMessage>(endpoint =>
                     {
                         endpoint
@@ -333,12 +331,17 @@ public class StaticAssignmentTests : BrokerHarnessTests<KafkaTestHarness>
 
         public TaskCompletionSource<CommittedOffsets> FirstResult { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public void OnOffsetsCommitted(CommittedOffsets offsets, IKafkaConsumer consumer)
+        public Task OnOffsetsCommittedAsync(KafkaOffsetCommittedCallbackContext context)
         {
-            Results.Enqueue(offsets);
+            Results.Enqueue(context.CommittedOffsets);
 
-            if (offsets.Error.IsError || offsets.Offsets?.Any(offset => offset.TopicPartition == _partition) == true)
-                FirstResult.TrySetResult(offsets);
+            if (context.CommittedOffsets.Error.IsError ||
+                context.CommittedOffsets.Offsets?.Any(offset => offset.TopicPartition == _partition) == true)
+            {
+                FirstResult.TrySetResult(context.CommittedOffsets);
+            }
+
+            return Task.CompletedTask;
         }
     }
 }

@@ -23,7 +23,7 @@ using Xunit;
 
 namespace Silverback.Tests.Integration.Mqtt.Messaging.Configuration.Mqtt;
 
-public class MqttClientConfigurationBuilderTests
+public partial class MqttClientConfigurationBuilderTests
 {
     [Fact]
     public void Constructor_ShouldSetProtocolVersionToV500()

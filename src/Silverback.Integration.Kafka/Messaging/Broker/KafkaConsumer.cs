@@ -677,7 +677,7 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
         }
     }
 
-    internal bool OnPollTimeout(LogMessage logMessage)
+    internal void OnPollTimeout(LogMessage logMessage)
     {
         if (Configuration.EnableAutoRecovery)
         {
@@ -689,8 +689,6 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
             _logger.LogPollTimeoutNoAutoRecovery(logMessage, this);
             RevertConnectedStatus();
         }
-
-        return true;
     }
 
     // Called by the channel reader after a record (or the end of the partition, with a null offset) is handled. While the partition isn't
@@ -1321,7 +1319,8 @@ public class KafkaConsumer : Consumer<KafkaOffset>, IKafkaConsumer, ICumulativeC
 
         try
         {
-            await _callbacksInvoker.InvokeAsync<IKafkaConsumerCaughtUpCallback>(callback => callback.OnConsumerCaughtUpAsync(this))
+            KafkaConsumerCaughtUpCallbackContext context = new(this);
+            await _callbacksInvoker.InvokeAsync<IKafkaConsumerCaughtUpCallback>(callback => callback.OnConsumerCaughtUpAsync(context))
                 .ConfigureAwait(false);
         }
         catch (Exception)

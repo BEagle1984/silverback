@@ -7,7 +7,7 @@ using System.Diagnostics.CodeAnalysis;
 namespace Silverback.Messaging.Broker.Callbacks;
 
 /// <summary>
-///     The exception that wraps the exception thrown by a <see cref="IBrokerClientCallback" />.
+///     The exception that wraps the exception thrown by a broker callback.
 /// </summary>
 [ExcludeFromCodeCoverage(Justification = "Exception type: its throw sites are measured in the code that throws it")]
 public class BrokerClientCallbackInvocationException : SilverbackException

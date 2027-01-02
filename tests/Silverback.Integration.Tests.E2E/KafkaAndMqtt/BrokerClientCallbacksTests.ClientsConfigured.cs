@@ -1,8 +1,6 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
-using System.Collections.Generic;
-using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
@@ -20,10 +18,12 @@ public partial class BrokerClientCallbacksTests
     [Fact]
     public async Task ClientsConfiguredCallback_ShouldBeInvokedOnce()
     {
+        BrokerClientsConfiguredCallback callback = new();
+
         await Host.ConfigureServicesAndRunAsync(services => services
             .AddLogging()
             .AddSilverback()
-            .AddSingletonBrokerClientCallback<BrokerClientsConfiguredCallback>()
+            .AddCallback(callback)
             .WithConnectionToMessageBroker(options => options.AddMockedKafka())
             .AddMqttClients(clients => clients
                 .ConnectViaTcp("e2e-mqtt-broker")
@@ -42,20 +42,20 @@ public partial class BrokerClientCallbacksTests
         IKafkaTestingHelper kafkaTestingHelper = Host.ServiceProvider.GetRequiredService<IKafkaTestingHelper>();
         await kafkaTestingHelper.WaitUntilConnectedAsync();
 
-        BrokerClientsConfiguredCallback callback = (BrokerClientsConfiguredCallback)Host.ServiceProvider
-            .GetServices<IBrokerClientCallback>()
-            .Single(callback => callback is BrokerClientsConfiguredCallback);
         callback.CallCount.ShouldBe(1);
     }
 
     [Fact]
     public async Task ClientsConfiguredCallback_ShouldInvokeAllRegisteredHandlers()
     {
+        BrokerClientsConfiguredCallback callback = new();
+        OtherBrokerClientsConfiguredCallback otherCallback = new();
+
         await Host.ConfigureServicesAndRunAsync(services => services
             .AddLogging()
             .AddSilverback()
-            .AddSingletonBrokerClientCallback<BrokerClientsConfiguredCallback>()
-            .AddSingletonBrokerClientCallback<OtherBrokerClientsConfiguredCallback>()
+            .AddCallback(callback)
+            .AddCallback(otherCallback)
             .WithConnectionToMessageBroker(options => options.AddMockedKafka())
             .AddKafkaClients(clients => clients
                 .WithBootstrapServers("PLAINTEXT://e2e")
@@ -68,21 +68,15 @@ public partial class BrokerClientCallbacksTests
         IKafkaTestingHelper kafkaTestingHelper = Host.ServiceProvider.GetRequiredService<IKafkaTestingHelper>();
         await kafkaTestingHelper.WaitUntilConnectedAsync();
 
-        List<IBrokerClientCallback> callbacks =
-        [
-            .. Host.ServiceProvider
-                .GetServices<IBrokerClientCallback>()
-                .Where(service => service is BrokerClientsConfiguredCallback)
-        ];
-        callbacks.Count.ShouldBe(2);
-        callbacks.Cast<BrokerClientsConfiguredCallback>().ShouldAllBe(callback => callback.CallCount == 1);
+        callback.CallCount.ShouldBe(1);
+        otherCallback.CallCount.ShouldBe(1);
     }
 
     private class BrokerClientsConfiguredCallback : IBrokerClientsConfiguredCallback
     {
         public int CallCount { get; private set; }
 
-        public Task OnBrokerClientsConfiguredAsync()
+        public Task OnBrokerClientsConfiguredAsync(BrokerClientsConfiguredCallbackContext context)
         {
             CallCount++;
             return Task.CompletedTask;

@@ -3,10 +3,15 @@
 
 using System;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Silverback.Diagnostics;
+using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
+using Silverback.Messaging.Consuming;
 using Silverback.Util;
 
 namespace Silverback.Messaging.Configuration;
@@ -17,15 +22,23 @@ internal sealed class BrokerClientsBootstrapper
 
     private readonly IBrokerClientCallbacksInvoker _callbackInvoker;
 
+    private readonly IBrokerClientCollection _clients;
+
+    private readonly CancellationToken _applicationStoppingToken;
+
     private readonly ISilverbackLogger<BrokerClientsConfigurationBuilder> _logger;
 
     public BrokerClientsBootstrapper(
         IServiceScopeFactory scopeFactory,
         IBrokerClientCallbacksInvoker callbackInvoker,
+        IBrokerClientCollection clients,
+        IHostApplicationLifetime applicationLifetime,
         ISilverbackLogger<BrokerClientsConfigurationBuilder> logger)
     {
         _scopeFactory = Check.NotNull(scopeFactory);
         _callbackInvoker = Check.NotNull(callbackInvoker);
+        _clients = Check.NotNull(clients);
+        _applicationStoppingToken = Check.NotNull(applicationLifetime).ApplicationStopping;
         _logger = Check.NotNull(logger);
     }
 
@@ -40,12 +53,32 @@ internal sealed class BrokerClientsBootstrapper
 
     public async ValueTask InvokeClientsConnectedCallbacksAsync()
     {
-        using IServiceScope scope = _scopeFactory.CreateScope();
-        await _callbackInvoker.InvokeAsync<IBrokerClientsConnectedCallback>(
-                handler => handler.OnBrokerClientsConnectedAsync(),
-                scope.ServiceProvider)
-            .ConfigureAwait(false);
+        BrokerClientsConnectedCallbackContext context = new(_clients, _applicationStoppingToken);
+        bool isCanceled = false;
+
+        await _callbackInvoker.InvokeAsync<IBrokerClientsConnectedCallback>(InvokeAsync).ConfigureAwait(false);
+
+        // Caught here because the callbacks invoker would log the cancellation as an error
+        async Task InvokeAsync(IBrokerClientsConnectedCallback callback)
+        {
+            if (isCanceled)
+                return;
+
+            try
+            {
+                await callback.OnBrokerClientsConnectedAsync(context).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsCanceledByApplicationStopping(ex))
+            {
+                isCanceled = true;
+                _logger.LogClientsConnectedCallbackCanceled(ex);
+            }
+        }
     }
+
+    private static bool IsTimeout(Exception exception) =>
+        exception.InnerException is TimeoutException ||
+        exception is AggregateException aggregateException && aggregateException.Flatten().InnerExceptions.Any(IsTimeout);
 
     private static void InvokeClientsInitializers(IServiceScope scope)
     {
@@ -80,12 +113,18 @@ internal sealed class BrokerClientsBootstrapper
         }
     }
 
+    // The token of the exception doesn't tell who canceled it, since the callback can link the token of the context to its own. A timeout
+    // can be recognized only if it's reported as such, like the one of the HttpClient.
+    private bool IsCanceledByApplicationStopping(Exception exception) =>
+        _applicationStoppingToken.IsCancellationRequested &&
+        StopCancellationHelper.IsCancellation(exception) &&
+        !IsTimeout(exception);
+
     private async ValueTask InvokeClientsConfiguredCallbacksAsync()
     {
-        using IServiceScope scope = _scopeFactory.CreateScope();
-        await _callbackInvoker.InvokeAsync<IBrokerClientsConfiguredCallback>(
-                handler => handler.OnBrokerClientsConfiguredAsync(),
-                scope.ServiceProvider)
+        BrokerClientsConfiguredCallbackContext context = new(_clients);
+
+        await _callbackInvoker.InvokeAsync<IBrokerClientsConfiguredCallback>(callback => callback.OnBrokerClientsConfiguredAsync(context))
             .ConfigureAwait(false);
     }
 }

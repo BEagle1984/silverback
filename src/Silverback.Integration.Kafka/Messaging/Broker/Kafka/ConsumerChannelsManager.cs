@@ -164,9 +164,10 @@ internal sealed class ConsumerChannelsManager : ConsumerChannelsManager<Partitio
             channel.UnreadEnds.TryRemove(KeyValuePair.Create(consumeResult.TopicPartition, consumeResult));
 
             _logger.LogEndOfPartition(consumeResult, _consumer);
-            _callbacksInvoker.Invoke<IKafkaPartitionEofCallback>(handler => handler.OnEndOfTopicPartitionReached(
-                consumeResult.TopicPartition,
-                _consumer));
+
+            KafkaPartitionEofCallbackContext context = new(consumeResult.TopicPartition, _consumer);
+            await _callbacksInvoker.InvokeAsync<IKafkaPartitionEofCallback>(callback => callback.OnEndOfTopicPartitionReachedAsync(context))
+                .ConfigureAwait(false);
 
             await OnRecordReadAsync(channel, consumeResult.TopicPartition, null).ConfigureAwait(false);
 

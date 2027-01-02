@@ -25,6 +25,9 @@ public class BrokerClientsConfigurator : IBrokerClientsConfigurator
                             // then keep consuming to keep the catalog up to date
                             .NotifyWhenCaughtUp()
 
+                            // Register the callback invoked once the consumer is caught up
+                            .AddCallback<CatalogLoadedCallback>()
+
                             // The whole topic is consumed at every start, so there's no need
                             // to commit the offsets (nor to join a consumer group)
                             .DisableOffsetsCommit()

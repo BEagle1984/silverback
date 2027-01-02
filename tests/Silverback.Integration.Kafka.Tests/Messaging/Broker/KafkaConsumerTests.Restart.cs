@@ -353,7 +353,7 @@ public partial class KafkaConsumerTests
         getEndsCount().ShouldBe(1);
         harness.Seeks.ShouldBeEmpty();
         await LifecycleHarness.WaitUntilAsync(() => harness.CaughtUpCallback.ReceivedCalls().Any());
-        await harness.CaughtUpCallback.Received(1).OnConsumerCaughtUpAsync(harness.Consumer);
+        await harness.CaughtUpCallback.Received(1).OnConsumerCaughtUpAsync(new KafkaConsumerCaughtUpCallbackContext(harness.Consumer));
         harness.Errors.ShouldBeEmpty();
     }
 
@@ -408,7 +408,7 @@ public partial class KafkaConsumerTests
         await LifecycleHarness.WaitUntilAsync(() => getEndsCount() == 1);
         await LifecycleHarness.WaitUntilAsync(() => harness.CaughtUpCallback.ReceivedCalls().Any());
 
-        await harness.CaughtUpCallback.Received(1).OnConsumerCaughtUpAsync(harness.Consumer);
+        await harness.CaughtUpCallback.Received(1).OnConsumerCaughtUpAsync(new KafkaConsumerCaughtUpCallbackContext(harness.Consumer));
         harness.Errors.ShouldBeEmpty();
     }
 
@@ -1341,7 +1341,10 @@ public partial class KafkaConsumerTests
     {
         int count = 0;
         harness.CallbacksInvoker
-            .When(invoker => invoker.Invoke(Arg.Any<Action<IKafkaPartitionEofCallback>>(), Arg.Any<IServiceProvider?>(), Arg.Any<bool>()))
+            .When(async invoker => await invoker.InvokeAsync(
+                Arg.Any<Func<IKafkaPartitionEofCallback, Task>>(),
+                Arg.Any<IServiceProvider?>(),
+                Arg.Any<bool>()))
             .Do(_ => Interlocked.Increment(ref count));
 
         return () => count;

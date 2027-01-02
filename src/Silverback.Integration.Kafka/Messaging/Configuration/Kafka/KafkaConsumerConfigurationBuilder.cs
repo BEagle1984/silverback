@@ -920,7 +920,8 @@ public partial class KafkaConsumerConfigurationBuilder
             StallDetectionThreshold = _stallDetectionThreshold ?? configuration.StallDetectionThreshold,
             ProcessPartitionsIndependently = _processPartitionsIndependently ?? configuration.ProcessPartitionsIndependently,
             CatchUpMode = _catchUpMode ?? configuration.CatchUpMode,
-            Endpoints = _endpoints.Values.AsValueReadOnlyCollection()
+            Endpoints = _endpoints.Values.AsValueReadOnlyCollection(),
+            Callbacks = _callbacks.GetRegistrations().AsValueReadOnlyCollection()
         };
 
         // MaxDegreeOfParallelism is set in a second step because it might be influenced by ProcessPartitionsIndependently

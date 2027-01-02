@@ -9,6 +9,7 @@ using MQTTnet.Formatter;
 using MQTTnet.Protocol;
 using Silverback.Collections;
 using Silverback.Configuration;
+using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Sequences.Batch;
 using Silverback.Util;
@@ -84,6 +85,12 @@ public sealed partial record MqttClientConfiguration : IValidatableSettings
     ///     Gets a value indicating whether the headers (user properties) are supported according to the configured protocol version.
     /// </summary>
     internal bool AreHeadersSupported => ProtocolVersion >= MqttProtocolVersion.V500;
+
+    /// <summary>
+    ///     Gets the callbacks registered for this client.
+    /// </summary>
+    internal IValueReadOnlyCollection<BrokerCallbackRegistration> Callbacks { get; init; } =
+        ValueReadOnlyCollection.Empty<BrokerCallbackRegistration>();
 
     /// <summary>
     ///     Gets the batch settings, or <c>null</c> if batch processing isn't enabled.

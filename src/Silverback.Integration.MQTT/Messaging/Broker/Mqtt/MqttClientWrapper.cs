@@ -241,9 +241,13 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
     // The callbacks of the canceled token don't run under the connection lock, which the caller holds
     private protected override void AbortReconnection() => _reconnectionCancellationTokenSource?.CancelAsync().FireAndForget();
 
-    private protected override ValueTask InvokeDisconnectingCallbacksAsync() =>
-        _brokerClientCallbacksInvoker.InvokeAsync<IMqttClientDisconnectingCallback>(callback =>
-            callback.OnClientDisconnectingAsync(Configuration));
+    private protected override ValueTask InvokeDisconnectingCallbacksAsync()
+    {
+        MqttClientDisconnectingCallbackContext context = new(new MqttClientInfo(Name, Configuration));
+
+        return _brokerClientCallbacksInvoker.InvokeAsync<IMqttClientDisconnectingCallback>(callback =>
+            callback.OnClientDisconnectingAsync(context));
+    }
 
     private async ValueTask StopConnectionLoopsAsync()
     {
@@ -480,7 +484,9 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
         // The setup is complete: a failing callback is only logged and doesn't cause the setup to be retried
         try
         {
-            await _brokerClientCallbacksInvoker.InvokeAsync<IMqttClientConnectedCallback>(callback => callback.OnClientConnectedAsync(Configuration)).ConfigureAwait(false);
+            MqttClientConnectedCallbackContext context = new(new MqttClientInfo(Name, Configuration));
+            await _brokerClientCallbacksInvoker.InvokeAsync<IMqttClientConnectedCallback>(callback => callback.OnClientConnectedAsync(context))
+                .ConfigureAwait(false);
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {

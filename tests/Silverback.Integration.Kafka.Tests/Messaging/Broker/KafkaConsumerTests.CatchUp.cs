@@ -81,7 +81,7 @@ public partial class KafkaConsumerTests
         TaskCompletionSource<bool> isCallbackInvoked = NewSignal();
         TaskCompletionSource<bool> callbackCompletion = NewSignal();
         TaskCompletionSource<bool> isDisconnecting = NewSignal();
-        harness.CaughtUpCallback.OnConsumerCaughtUpAsync(harness.Consumer).Returns(_ =>
+        harness.CaughtUpCallback.OnConsumerCaughtUpAsync(new KafkaConsumerCaughtUpCallbackContext(harness.Consumer)).Returns(_ =>
         {
             isCallbackInvoked.TrySetResult(true);
 
@@ -734,7 +734,10 @@ public partial class KafkaConsumerTests
         Gate callback = new();
         Gate processing = new();
         harness.CallbacksInvoker
-            .When(invoker => invoker.Invoke(Arg.Any<Action<IKafkaPartitionEofCallback>>(), Arg.Any<IServiceProvider?>(), Arg.Any<bool>()))
+            .When(async invoker => await invoker.InvokeAsync(
+                Arg.Any<Func<IKafkaPartitionEofCallback, Task>>(),
+                Arg.Any<IServiceProvider?>(),
+                Arg.Any<bool>()))
             .Do(_ =>
             {
                 callback.Started.TrySetResult(true);
@@ -787,6 +790,39 @@ public partial class KafkaConsumerTests
         harness.Seeks.ShouldContain(new TopicPartitionOffset(LifecycleHarness.ToTopicPartition(0), 0));
     }
 
+    [Fact]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
+    public async Task EndOfPartition_ShouldWaitForAsynchronousCallbackBeforeNextRecord()
+    {
+        await using LifecycleHarness harness = new(configuration => configuration with { EnablePartitionEof = true });
+        Gate callback = new();
+        Gate processing = new();
+        harness.CallbacksInvoker.InvokeAsync(
+                Arg.Any<Func<IKafkaPartitionEofCallback, Task>>(),
+                Arg.Any<IServiceProvider?>(),
+                Arg.Any<bool>())
+            .Returns(_ =>
+            {
+                callback.Started.TrySetResult(true);
+                return new ValueTask(callback.Release.Task);
+            });
+        harness.OnMessage = (_, _) =>
+        {
+            processing.Started.TrySetResult(true);
+            return Task.CompletedTask;
+        };
+        await harness.StartAsync(0);
+
+        await harness.DeliverEndOfPartitionAsync(0, 0);
+        await callback.Started.Task.WaitAsync(Timeout);
+        await harness.DeliverAsync((0, 0));
+
+        await Should.ThrowAsync<TimeoutException>(() => processing.Started.Task.WaitAsync(TimeSpan.FromMilliseconds(100)));
+
+        callback.Release.TrySetResult(true);
+        await processing.Started.Task.WaitAsync(Timeout);
+    }
+
     // The end was polled, but not read yet, when the last record before it is handled. The user's pause doesn't let it be read again.
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks run before the harness is disposed")]
@@ -797,7 +833,10 @@ public partial class KafkaConsumerTests
         Gate callback = new();
         Gate handling = new();
         harness.CallbacksInvoker
-            .When(invoker => invoker.Invoke(Arg.Any<Action<IKafkaPartitionEofCallback>>(), Arg.Any<IServiceProvider?>(), Arg.Any<bool>()))
+            .When(async invoker => await invoker.InvokeAsync(
+                Arg.Any<Func<IKafkaPartitionEofCallback, Task>>(),
+                Arg.Any<IServiceProvider?>(),
+                Arg.Any<bool>()))
             .Do(_ =>
             {
                 callback.Started.TrySetResult(true);

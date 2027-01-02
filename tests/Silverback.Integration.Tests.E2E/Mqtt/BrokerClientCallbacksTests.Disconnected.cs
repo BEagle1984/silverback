@@ -13,7 +13,6 @@ using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration;
-using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
 using Silverback.Tests.Integration.E2E.TestTypes;
@@ -38,9 +37,9 @@ public partial class BrokerClientCallbacksTests
             .AddMqttClients(clients => clients
                 .AddClient(client => client
                     .WithClientId(DefaultClientId).ConnectViaTcp("e2e-mqtt-broker")
+                    .AddCallback(callback)
                     .Produce<IIntegrationEvent>(producer => producer.ProduceTo(DefaultTopicName))
                     .Consume(consumer => consumer.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(callback)
             .AddIntegrationSpyAndSubscriber());
 
         IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
@@ -61,9 +60,9 @@ public partial class BrokerClientCallbacksTests
             .AddMqttClients(clients => clients
                 .AddClient(client => client
                     .WithClientId(DefaultClientId).ConnectViaTcp("e2e-mqtt-broker")
+                    .AddCallback<SendMessageDisconnectingCallback>()
                     .Produce<IIntegrationEvent>(producer => producer.ProduceTo(DefaultTopicName)) // Produce to same topic to test disconnect deadlocks
                     .Consume(consumer => consumer.ConsumeFrom(DefaultTopicName))))
-            .AddScopedBrokerClientCallback<SendMessageDisconnectingCallback>()
             .AddIntegrationSpyAndSubscriber());
 
         IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
@@ -167,6 +166,7 @@ public partial class BrokerClientCallbacksTests
                 .ConnectViaTcp("e2e-mqtt-broker")
                 .AddClient(client => client
                     .WithClientId(DefaultClientId)
+                    .AddCallback(callback)
                     .RequestPersistentSession()
                     .Consume<TestEventOne>(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
@@ -176,7 +176,6 @@ public partial class BrokerClientCallbacksTests
                     .Produce<TestEventOne>(endpoint => endpoint
                         .ProduceTo(DefaultTopicName)
                         .WithAtLeastOnceQoS())))
-            .AddSingletonBrokerClientCallback(callback)
             .AddDelegateSubscriber<TestEventOne, CancellationToken>(HandleAsync)
             .Services.AddSingleton<IMqttNetClientFactory, RecordingMqttNetClientFactory>());
 
@@ -213,7 +212,7 @@ public partial class BrokerClientCallbacksTests
     {
         public int CallsCount { get; private set; }
 
-        public Task OnClientDisconnectingAsync(MqttClientConfiguration configuration)
+        public Task OnClientDisconnectingAsync(MqttClientDisconnectingCallbackContext context)
         {
             CallsCount++;
             return Task.CompletedTask;
@@ -232,7 +231,7 @@ public partial class BrokerClientCallbacksTests
 
         public void Release() => _released.TrySetResult();
 
-        public async Task OnClientDisconnectingAsync(MqttClientConfiguration configuration)
+        public async Task OnClientDisconnectingAsync(MqttClientDisconnectingCallbackContext context)
         {
             _invoked.TrySetResult();
             await _released.Task.WaitAsync(TimeSpan.FromSeconds(30));
@@ -251,7 +250,7 @@ public partial class BrokerClientCallbacksTests
             _publisher = publisher;
         }
 
-        public Task OnClientDisconnectingAsync(MqttClientConfiguration configuration) =>
+        public Task OnClientDisconnectingAsync(MqttClientDisconnectingCallbackContext context) =>
             _publisher.PublishAsync(new TestEventOne());
     }
 }

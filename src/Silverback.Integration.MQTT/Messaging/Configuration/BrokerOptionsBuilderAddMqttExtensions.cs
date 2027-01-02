@@ -1,9 +1,11 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
+using System;
 using Microsoft.Extensions.DependencyInjection;
 using MQTTnet.Diagnostics.Logger;
 using Silverback.Configuration;
+using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Messaging.Consuming;
@@ -40,7 +42,31 @@ public static class BrokerOptionsBuilderAddMqttExtensions
             .AddTransient<IMqttClientWrapperFactory, MqttClientWrapperFactory>()
             .AddTransient<IBrokerClientsInitializer, MqttClientsInitializer>()
             .AddTransient<MqttClientsInitializer>()
-            .AddSingleton<IMqttNetLogger, DefaultMqttNetLogger>();
+            .AddSingleton<IMqttNetLogger, DefaultMqttNetLogger>()
+            .GetOrAddBrokerCallbacks<IMqttClientCallback>();
+
+        return brokerOptionsBuilder;
+    }
+
+    /// <summary>
+    ///     Registers Mqtt as message broker.
+    /// </summary>
+    /// <param name="brokerOptionsBuilder">
+    ///     The <see cref="BrokerOptionsBuilder" /> that references the <see cref="IServiceCollection" /> to add the services to.
+    /// </param>
+    /// <param name="optionsAction">
+    ///     Configures the options that apply to all MQTT clients, such as the broker-wide callbacks.
+    /// </param>
+    /// <returns>
+    ///     The <see cref="BrokerOptionsBuilder" /> so that additional calls can be chained.
+    /// </returns>
+    public static BrokerOptionsBuilder AddMqtt(this BrokerOptionsBuilder brokerOptionsBuilder, Action<MqttOptionsBuilder> optionsAction)
+    {
+        Check.NotNull(brokerOptionsBuilder);
+        Check.NotNull(optionsAction);
+
+        brokerOptionsBuilder.AddMqtt();
+        optionsAction.Invoke(new MqttOptionsBuilder(brokerOptionsBuilder.SilverbackBuilder.Services));
 
         return brokerOptionsBuilder;
     }

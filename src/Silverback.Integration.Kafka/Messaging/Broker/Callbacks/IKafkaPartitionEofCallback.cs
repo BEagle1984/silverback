@@ -1,31 +1,25 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
-using Confluent.Kafka;
+using System.Threading.Tasks;
 using Silverback.Messaging.Configuration.Kafka;
 
 namespace Silverback.Messaging.Broker.Callbacks;
 
 /// <summary>
-///     Declares the <see cref="OnEndOfTopicPartitionReached" /> event handler.
+///     Declares the <see cref="OnEndOfTopicPartitionReachedAsync" /> callback.
 /// </summary>
 /// <remarks>
 ///     The <see cref="KafkaConsumerConfiguration.EnablePartitionEof" /> must be set to <c>true</c> in the
 ///     <see cref="KafkaConsumerConfiguration" /> (or the <see cref="KafkaConsumerConfiguration.CatchUpMode" /> must be set), otherwise
 ///     the underlying library will not emit this event.
 /// </remarks>
-public interface IKafkaPartitionEofCallback : IBrokerClientCallback
+public interface IKafkaPartitionEofCallback : IKafkaConsumerCallback
 {
     /// <summary>
     ///     Called to report that the end of a partition has been reached, meaning that it has been completely
     ///     consumed.
     /// </summary>
-    /// <param name="topicPartition">
-    ///     The topic partition.
-    /// </param>
-    /// <param name="consumer">
-    ///     The related consumer.
-    /// </param>
     /// <remarks>
     ///     <para>
     ///         The <see cref="KafkaConsumerConfiguration.EnablePartitionEof" /> must be set to <c>true</c> in the
@@ -41,9 +35,15 @@ public interface IKafkaPartitionEofCallback : IBrokerClientCallback
     ///         disconnected before (see <see cref="IKafkaConsumerCaughtUpCallback" />).
     ///     </para>
     ///     <para>
-    ///         The callback must not block until the consumer is caught up (see <see cref="IKafkaConsumer.WaitUntilCaughtUpAsync" />),
+    ///         The callback must not wait until the consumer is caught up (see <see cref="IKafkaConsumer.WaitUntilCaughtUpAsync" />),
     ///         because the consumer waits for the callback to return.
     ///     </para>
     /// </remarks>
-    void OnEndOfTopicPartitionReached(TopicPartition topicPartition, IKafkaConsumer consumer);
+    /// <param name="context">
+    ///     The context of the callback.
+    /// </param>
+    /// <returns>
+    ///     A <see cref="Task" /> representing the asynchronous operation.
+    /// </returns>
+    Task OnEndOfTopicPartitionReachedAsync(KafkaPartitionEofCallbackContext context);
 }

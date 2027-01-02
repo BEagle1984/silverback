@@ -474,11 +474,11 @@ public partial class BatchProcessingTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback(offsetCommittedCallback)
                     .CommitOffsetEach(1)
                     .Consume<TestEventOne>(endpoint => endpoint
                         .ConsumeFrom(DefaultTopicName)
                         .EnableBatchProcessing(10, TimeSpan.FromMilliseconds(50)))))
-            .AddSingletonBrokerClientCallback(offsetCommittedCallback)
             .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>>(HandleBatch));
 
         // Stop enumerating after processing the first message for longer than the timeout, which starts completing the batch meanwhile

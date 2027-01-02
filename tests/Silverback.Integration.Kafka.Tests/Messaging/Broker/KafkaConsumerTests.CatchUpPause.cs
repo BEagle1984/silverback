@@ -12,6 +12,7 @@ using Confluent.Kafka;
 using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
 using Xunit;
@@ -63,7 +64,7 @@ public partial class KafkaConsumerTests
         await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
 
         harness.Pauses.ShouldBe([LifecycleHarness.ToTopicPartition(0)]);
-        await harness.CaughtUpCallback.Received(1).OnConsumerCaughtUpAsync(harness.Consumer);
+        await harness.CaughtUpCallback.Received(1).OnConsumerCaughtUpAsync(new KafkaConsumerCaughtUpCallbackContext(harness.Consumer));
         harness.HasLog("Consumer caught up").ShouldBeTrue();
     }
 
@@ -75,7 +76,8 @@ public partial class KafkaConsumerTests
 
         // Completed synchronously by the test, which therefore runs the rest of the notification before going on
         TaskCompletionSource callbackCompletion = new();
-        harness.CaughtUpCallback.OnConsumerCaughtUpAsync(harness.Consumer).Returns(callbackCompletion.Task);
+        harness.CaughtUpCallback.OnConsumerCaughtUpAsync(new KafkaConsumerCaughtUpCallbackContext(harness.Consumer))
+            .Returns(callbackCompletion.Task);
 
         await harness.StartAsync(0);
         await harness.DeliverAsync((0, 0));
@@ -103,7 +105,8 @@ public partial class KafkaConsumerTests
             return ValueTask.CompletedTask;
         });
 
-        harness.CaughtUpCallback.OnConsumerCaughtUpAsync(harness.Consumer).Returns(Task.FromException(new InvalidOperationException("Callback failed")));
+        harness.CaughtUpCallback.OnConsumerCaughtUpAsync(new KafkaConsumerCaughtUpCallbackContext(harness.Consumer))
+            .Returns(Task.FromException(new InvalidOperationException("Callback failed")));
 
         await harness.StartAsync(0);
         await harness.DeliverEndOfPartitionAsync(0, 0);
@@ -111,7 +114,7 @@ public partial class KafkaConsumerTests
         await disconnected.Task.WaitAsync(Timeout);
         await harness.Consumer.WaitUntilCaughtUpAsync().WaitAsync(Timeout);
 
-        await harness.CaughtUpCallback.Received(1).OnConsumerCaughtUpAsync(harness.Consumer);
+        await harness.CaughtUpCallback.Received(1).OnConsumerCaughtUpAsync(new KafkaConsumerCaughtUpCallbackContext(harness.Consumer));
         _ = harness.Client.Received(1).DisconnectAsync();
     }
 
@@ -138,7 +141,8 @@ public partial class KafkaConsumerTests
 
         // Completed synchronously by the test, which therefore runs the rest of the notification before going on
         TaskCompletionSource callbackCompletion = new();
-        harness.CaughtUpCallback.OnConsumerCaughtUpAsync(harness.Consumer).Returns(callbackCompletion.Task);
+        harness.CaughtUpCallback.OnConsumerCaughtUpAsync(new KafkaConsumerCaughtUpCallbackContext(harness.Consumer))
+            .Returns(callbackCompletion.Task);
 
         await harness.StartAsync(0);
         await harness.DeliverEndOfPartitionAsync(0, 0);
@@ -191,7 +195,7 @@ public partial class KafkaConsumerTests
         TopicPartition partition = LifecycleHarness.ToTopicPartition(0);
         TaskCompletionSource<bool> isCallbackInvoked = NewSignal();
         TaskCompletionSource callbackCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        harness.CaughtUpCallback.OnConsumerCaughtUpAsync(harness.Consumer).Returns(_ =>
+        harness.CaughtUpCallback.OnConsumerCaughtUpAsync(new KafkaConsumerCaughtUpCallbackContext(harness.Consumer)).Returns(_ =>
         {
             isCallbackInvoked.TrySetResult(true);
 

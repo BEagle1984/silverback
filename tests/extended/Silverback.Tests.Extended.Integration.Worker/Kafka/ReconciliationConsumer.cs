@@ -27,8 +27,7 @@ internal static class ReconciliationConsumer
         SilverbackBuilder silverback = builder.Services
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options.AddKafka())
-            .AddSingletonBrokerBehavior(subscriber)
-            .AddSingletonBrokerClientCallback(subscriber);
+            .AddSingletonBrokerBehavior(subscriber);
 
         // Register exactly one method for the selected workload
         if (batch)
@@ -51,7 +50,8 @@ internal static class ReconciliationConsumer
                     .WithMaxPollIntervalMs(300000)
                     .LimitParallelism(2)
                     .LimitBackpressure(2)
-                    .AutoResetOffsetToEarliest();
+                    .AutoResetOffsetToEarliest()
+                    .AddCallback(subscriber);
 
                 if (Environment.GetEnvironmentVariable("SHARED_CHANNEL") == "true")
                     consumer.ProcessAllPartitionsTogether().LimitParallelism(1);

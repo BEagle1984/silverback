@@ -2,13 +2,17 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using Microsoft.Extensions.DependencyInjection;
 using MQTTnet;
 using NSubstitute;
 using Shouldly;
+using Silverback.Configuration;
 using Silverback.Diagnostics;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Mqtt;
+using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Configuration.Mqtt;
+using Silverback.Tests.Logging;
 using Silverback.Tests.Types;
 using Xunit;
 
@@ -21,9 +25,14 @@ public class MqttClientWrapperFactoryTests
     {
         IMqttNetClientFactory clientFactory = Substitute.For<IMqttNetClientFactory>();
         clientFactory.CreateClient().Returns(Substitute.For<IMqttClient>());
-        IBrokerClientCallbacksInvoker callbacksInvoker = Substitute.For<IBrokerClientCallbacksInvoker>();
+        BrokerClientCallbacksInvokerFactory callbacksInvokerFactory = ServiceProviderHelper
+            .GetServiceProvider(services => services
+                .AddFakeLogger()
+                .AddSilverback()
+                .WithConnectionToMessageBroker(options => options.AddMqtt()))
+            .GetRequiredService<BrokerClientCallbacksInvokerFactory>();
         ISilverbackLoggerFactory loggerFactory = new SilverbackLoggerFactorySubstitute();
-        MqttClientWrapperFactory factory = new(clientFactory, callbacksInvoker, TimeProvider.System, loggerFactory);
+        MqttClientWrapperFactory factory = new(clientFactory, callbacksInvokerFactory, TimeProvider.System, loggerFactory);
         MqttClientConfiguration clientConfiguration = new();
 
         IMqttClientWrapper wrapper = factory.Create("test", clientConfiguration);

@@ -31,10 +31,11 @@ public class KafkaConsumerLocalTimeoutMonitorTests
     {
         using KafkaConsumer consumer = CreateConsumer(enableAutoRecovery);
         KafkaConsumerLocalTimeoutMonitor monitor = new();
+        KafkaConsumerLogCallbackContext context = new(new LogMessage("-", SyslogLevel.Warning, "MAXPOLL", "Poll timeout"), consumer);
 
-        bool result = monitor.OnConsumerLog(new LogMessage("-", SyslogLevel.Warning, "MAXPOLL", "Poll timeout"), consumer);
+        monitor.OnConsumerLog(context);
 
-        result.ShouldBeTrue();
+        context.Handled.ShouldBeTrue();
         _logger.Count(KafkaLogEvents.PollTimeoutAutoRecovery.EventId.Name).ShouldBe(enableAutoRecovery ? 1 : 0);
         _logger.Count(KafkaLogEvents.PollTimeoutNoAutoRecovery.EventId.Name).ShouldBe(enableAutoRecovery ? 0 : 1);
     }
@@ -44,36 +45,26 @@ public class KafkaConsumerLocalTimeoutMonitorTests
     {
         using KafkaConsumer consumer = CreateConsumer(true);
         KafkaConsumerLocalTimeoutMonitor monitor = new();
+        KafkaConsumerLogCallbackContext context = new(new LogMessage("-", SyslogLevel.Warning, "FETCH", "Fetch timeout"), consumer);
 
-        bool result = monitor.OnConsumerLog(new LogMessage("-", SyslogLevel.Warning, "FETCH", "Fetch timeout"), consumer);
+        monitor.OnConsumerLog(context);
 
-        result.ShouldBeFalse();
+        context.Handled.ShouldBeFalse();
         _logger.Count(KafkaLogEvents.PollTimeoutAutoRecovery.EventId.Name).ShouldBe(0);
         _logger.Count(KafkaLogEvents.PollTimeoutNoAutoRecovery.EventId.Name).ShouldBe(0);
-    }
-
-    [Fact]
-    public void OnConsumerLog_ShouldIgnoreMessage_WhenLogMessageIsNull()
-    {
-        using KafkaConsumer consumer = CreateConsumer(true);
-        KafkaConsumerLocalTimeoutMonitor monitor = new();
-
-        bool result = monitor.OnConsumerLog(null!, consumer);
-
-        result.ShouldBeFalse();
-        _logger.Count(KafkaLogEvents.PollTimeoutAutoRecovery.EventId.Name).ShouldBe(0);
     }
 
     [Fact]
     public void OnConsumerLog_ShouldIgnoreMessage_WhenConsumerIsNotKafkaConsumer()
     {
         KafkaConsumerLocalTimeoutMonitor monitor = new();
-
-        bool result = monitor.OnConsumerLog(
+        KafkaConsumerLogCallbackContext context = new(
             new LogMessage("-", SyslogLevel.Warning, "MAXPOLL", "Poll timeout"),
             Substitute.For<IKafkaConsumer>());
 
-        result.ShouldBeFalse();
+        monitor.OnConsumerLog(context);
+
+        context.Handled.ShouldBeFalse();
     }
 
     private KafkaConsumer CreateConsumer(bool enableAutoRecovery)

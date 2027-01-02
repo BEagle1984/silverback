@@ -109,7 +109,7 @@ The <xref:Silverback.Messaging.Publishing.IPublisher> is now registered as trans
 ## 4. Review the Behaviors and Callbacks
 
 - <xref:Silverback.Messaging.Publishing.IBehavior>, <xref:Silverback.Messaging.Broker.Behaviors.IProducerBehavior> and <xref:Silverback.Messaging.Broker.Behaviors.IConsumerBehavior> now return `ValueTask` and receive a `CancellationToken` (see <xref:bus>, <xref:producer-behaviors> and <xref:consumer-behaviors>).
-- `IBrokerCallback` and the `Add*BrokerCallbackHandler` methods have been renamed to `IBrokerClientCallback` and `Add*BrokerClientCallback` (see <xref:broker-callbacks>).
+- `IBrokerCallback` and the `Add*BrokerCallbackHandler` methods have been renamed to `IBrokerClientCallback` and `Add*BrokerClientCallback`, which are replaced again in v6 (see <xref:migration-v6>).
 - `IBroker` and `IBrokerCollection` have been removed. Use `IProducerCollection`, `IConsumerCollection` and <xref:Silverback.Messaging.Broker.IBrokerClientCollection> instead (see <xref:broker>).
 - The `IMessageSerializer` interface has been split into <xref:Silverback.Messaging.Serialization.IMessageSerializer> and <xref:Silverback.Messaging.Serialization.IMessageDeserializer>.
 

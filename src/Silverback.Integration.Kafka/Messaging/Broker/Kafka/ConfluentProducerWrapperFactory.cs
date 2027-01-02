@@ -12,7 +12,7 @@ namespace Silverback.Messaging.Broker.Kafka;
 
 internal class ConfluentProducerWrapperFactory : IConfluentProducerWrapperFactory
 {
-    private readonly IBrokerClientCallbacksInvoker _brokerClientCallbacksInvoker;
+    private readonly BrokerClientCallbacksInvokerFactory _callbacksInvokerFactory;
 
     private readonly IServiceProvider _serviceProvider;
 
@@ -21,12 +21,12 @@ internal class ConfluentProducerWrapperFactory : IConfluentProducerWrapperFactor
     private readonly ISilverbackLoggerFactory _silverbackLoggerFactory;
 
     public ConfluentProducerWrapperFactory(
-        IBrokerClientCallbacksInvoker brokerClientCallbacksInvoker,
+        BrokerClientCallbacksInvokerFactory callbacksInvokerFactory,
         IServiceProvider serviceProvider,
         TimeProvider timeProvider,
         ISilverbackLoggerFactory silverbackLoggerFactory)
     {
-        _brokerClientCallbacksInvoker = Check.NotNull(brokerClientCallbacksInvoker);
+        _callbacksInvokerFactory = Check.NotNull(callbacksInvokerFactory);
         _serviceProvider = Check.NotNull(serviceProvider);
         _timeProvider = Check.NotNull(timeProvider);
         _silverbackLoggerFactory = Check.NotNull(silverbackLoggerFactory);
@@ -41,7 +41,7 @@ internal class ConfluentProducerWrapperFactory : IConfluentProducerWrapperFactor
             name,
             confluentProducerBuilder,
             configuration,
-            _brokerClientCallbacksInvoker,
+            _callbacksInvokerFactory.Create<IKafkaClientCallback>(configuration.Callbacks),
             _timeProvider,
             _silverbackLoggerFactory.CreateLogger<ConfluentProducerWrapper>());
     }

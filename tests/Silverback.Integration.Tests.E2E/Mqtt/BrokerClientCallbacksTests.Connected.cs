@@ -10,7 +10,6 @@ using Silverback.Configuration;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration;
-using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Messaging.Messages;
 using Silverback.Messaging.Publishing;
 using Silverback.Tests.Integration.E2E.TestTypes;
@@ -33,9 +32,9 @@ public partial class BrokerClientCallbacksTests
             .AddMqttClients(clients => clients
                 .AddClient(client => client
                     .WithClientId(DefaultClientId).ConnectViaTcp("e2e-mqtt-broker")
+                    .AddCallback(callback)
                     .Produce<IIntegrationEvent>(producer => producer.ProduceTo(DefaultTopicName))
                     .Consume(consumer => consumer.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(callback)
             .AddIntegrationSpyAndSubscriber());
 
         await AsyncTestingUtil.WaitAsync(() => callback.CallsCount > 0);
@@ -53,9 +52,9 @@ public partial class BrokerClientCallbacksTests
             .AddMqttClients(clients => clients
                 .AddClient(client => client
                     .WithClientId(DefaultClientId).ConnectViaTcp("e2e-mqtt-broker")
+                    .AddCallback<SendMessageConnectedCallback>()
                     .Produce<IIntegrationEvent>(producer => producer.ProduceTo(DefaultTopicName))
                     .Consume(consumer => consumer.ConsumeFrom(DefaultTopicName))))
-            .AddScopedBrokerClientCallback<SendMessageConnectedCallback>()
             .AddIntegrationSpyAndSubscriber());
 
         await AsyncTestingUtil.WaitAsync(() => Helper.Spy.InboundEnvelopes.Count > 0);
@@ -84,10 +83,10 @@ public partial class BrokerClientCallbacksTests
                     .Produce<TestEventOne>(endpoint => endpoint.ProduceTo(DefaultTopicName).WithAtLeastOnceQoS()))
                 .AddClient(client => client
                     .WithClientId(DefaultClientId)
+                    .AddCallback<BlockingConnectedCallback>()
                     .RequestPersistentSession()
                     .Produce<TestEventTwo>(endpoint => endpoint.ProduceTo("e2e/callback").WithAtLeastOnceQoS())
                     .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName).WithAtLeastOnceQoS())))
-            .AddScopedBrokerClientCallback<BlockingConnectedCallback>()
             .AddDelegateSubscriber<TestEventOne>(message => processedMessages.Add(message.ContentEventOne))
             .Services.AddSingleton<IMqttNetClientFactory, RecordingMqttNetClientFactory>());
         await gate.Invoked.Task.WaitAsync(DisconnectionTimeout);
@@ -151,11 +150,8 @@ public partial class BrokerClientCallbacksTests
             _gate = gate;
         }
 
-        public async Task OnClientConnectedAsync(MqttClientConfiguration configuration)
+        public async Task OnClientConnectedAsync(MqttClientConnectedCallbackContext context)
         {
-            if (configuration.ClientId != DefaultClientId)
-                return;
-
             int invocation = _gate.NotifyInvoked();
             await _gate.Release.Task.WaitAsync(DisconnectionTimeout);
             await _publisher.PublishEventAsync(new TestEventTwo());
@@ -169,7 +165,7 @@ public partial class BrokerClientCallbacksTests
     {
         public int CallsCount { get; private set; }
 
-        public Task OnClientConnectedAsync(MqttClientConfiguration configuration)
+        public Task OnClientConnectedAsync(MqttClientConnectedCallbackContext context)
         {
             CallsCount++;
             return Task.CompletedTask;
@@ -185,7 +181,7 @@ public partial class BrokerClientCallbacksTests
             _publisher = publisher;
         }
 
-        public Task OnClientConnectedAsync(MqttClientConfiguration configuration) =>
+        public Task OnClientConnectedAsync(MqttClientConnectedCallbackContext context) =>
             _publisher.PublishAsync(new TestEventOne());
     }
 }

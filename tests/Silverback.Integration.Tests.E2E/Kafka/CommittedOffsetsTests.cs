@@ -64,6 +64,7 @@ public class CommittedOffsetsTests : KafkaTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback(callback)
                     .CommitOffsetEach(1)
                     .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom("single", "chunked").OnError(policy => policy.Retry(5)))
                     .Consume<TestEventTwo>(endpoint => endpoint
@@ -71,7 +72,6 @@ public class CommittedOffsetsTests : KafkaTests
                         .EnableBatchProcessing(4, TimeSpan.FromMilliseconds(50))
                         .OnError(policy => policy.Retry(5)))
                     .Consume<TestEventThree>(endpoint => endpoint.ConsumeFrom("stream").AllowStreaming())))
-            .AddSingletonBrokerClientCallback(callback)
             .AddDelegateSubscriber<IInboundEnvelope<TestEventOne>>(HandleSingleAsync)
             .AddDelegateSubscriber<IAsyncEnumerable<IInboundEnvelope<TestEventTwo>>>(HandleBatchAsync)
             .AddDelegateSubscriber<IAsyncEnumerable<IInboundEnvelope<TestEventThree>>>(HandleStreamAsync));
@@ -1285,9 +1285,9 @@ public class CommittedOffsetsTests : KafkaTests
 
         public TestingCollection<string> Violations { get; } = [];
 
-        public void OnOffsetsCommitted(CommittedOffsets offsets, IKafkaConsumer consumer)
+        public Task OnOffsetsCommittedAsync(KafkaOffsetCommittedCallbackContext context)
         {
-            foreach (TopicPartitionOffsetError committed in offsets.Offsets)
+            foreach (TopicPartitionOffsetError committed in context.CommittedOffsets.Offsets)
             {
                 for (long offset = 0; offset < committed.Offset.Value; offset++)
                 {
@@ -1295,6 +1295,8 @@ public class CommittedOffsetsTests : KafkaTests
                         Violations.Add($"{committed.TopicPartition}@{committed.Offset} committed before {offset} was processed");
                 }
             }
+
+            return Task.CompletedTask;
         }
     }
 }

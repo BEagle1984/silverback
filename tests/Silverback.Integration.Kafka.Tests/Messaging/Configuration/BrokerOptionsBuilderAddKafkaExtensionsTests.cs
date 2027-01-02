@@ -2,15 +2,19 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Generic;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Shouldly;
 using Silverback.Configuration;
+using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.BrokerMessageIdentifiersTracking;
+using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Diagnostics;
 using Silverback.Messaging.Sequences.Chunking;
+using Silverback.Tests.Logging;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Configuration;
@@ -88,5 +92,22 @@ public class BrokerOptionsBuilderAddKafkaExtensionsTests
         activityEnricherFactory.GetEnricher(consumerEndpointConfiguration, serviceProvider).ShouldBeSameAs(consumerActivityEnricher);
         trackerFactory.GetTracker(producerEndpointConfiguration, serviceProvider).ShouldBeSameAs(producerTracker);
         trackerFactory.GetTracker(consumerEndpointConfiguration, serviceProvider).ShouldBeSameAs(consumerTracker);
+    }
+
+    [Fact]
+    public void AddKafka_ShouldRegisterLocalTimeoutMonitorOnce_WhenCalledMultipleTimes()
+    {
+        List<object> invokedHandlers = [];
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetServiceProvider(services => services
+            .AddFakeLogger()
+            .AddSilverback()
+            .WithConnectionToMessageBroker(options => options.AddKafka(kafka => kafka.OnConsumerLog(_ => { })).AddKafka().AddKafka(_ => { })));
+
+        serviceProvider.GetRequiredService<BrokerClientCallbacksInvokerFactory>()
+            .Create<IKafkaClientCallback>()
+            .Invoke<IKafkaConsumerLogCallback>(invokedHandlers.Add);
+
+        invokedHandlers.Count.ShouldBe(2);
+        invokedHandlers[0].ShouldBeOfType<KafkaConsumerLocalTimeoutMonitor>();
     }
 }

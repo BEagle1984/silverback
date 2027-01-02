@@ -13,7 +13,6 @@ using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Broker.Mqtt;
 using Silverback.Messaging.Configuration;
-using Silverback.Messaging.Configuration.Mqtt;
 using Silverback.Messaging.Publishing;
 using Silverback.Tests.Integration.E2E.TestHost;
 using Silverback.Tests.Integration.E2E.TestTypes;
@@ -236,6 +235,7 @@ public class ConnectionLossTests : MqttTests
                 .ConnectViaTcp("e2e-mqtt-broker")
                 .AddClient(client => client
                     .WithClientId(DefaultClientId)
+                    .AddCallback(callback ?? new PublishingDisconnectingCallback(() => Task.CompletedTask))
                     .RequestPersistentSession()
                     .EnableParallelProcessing(channelsCount)
                     .Produce<TestEventTwo>(endpoint => endpoint.ProduceTo("e2e/other").WithAtLeastOnceQoS())
@@ -246,7 +246,6 @@ public class ConnectionLossTests : MqttTests
                 .AddClient(client => client
                     .WithClientId("other-client")
                     .Produce<TestEventOne>(endpoint => endpoint.ProduceTo(DefaultTopicName).WithAtLeastOnceQoS())))
-            .AddSingletonBrokerClientCallback(callback ?? new PublishingDisconnectingCallback(() => Task.CompletedTask))
             .AddDelegateSubscriber<TestEventOne, CancellationToken>(HandleAsync)
             .Services.AddSingleton<IMqttNetClientFactory, RecordingMqttNetClientFactory>());
 
@@ -298,7 +297,7 @@ public class ConnectionLossTests : MqttTests
 
         public bool IsEnabled { get; set; } = true;
 
-        public Task OnClientDisconnectingAsync(MqttClientConfiguration configuration) =>
-            IsEnabled && configuration.ClientId == DefaultClientId ? _publishFunction.Invoke() : Task.CompletedTask;
+        public Task OnClientDisconnectingAsync(MqttClientDisconnectingCallbackContext context) =>
+            IsEnabled ? _publishFunction.Invoke() : Task.CompletedTask;
     }
 }

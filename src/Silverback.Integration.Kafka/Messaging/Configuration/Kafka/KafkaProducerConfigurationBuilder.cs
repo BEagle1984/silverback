@@ -388,7 +388,8 @@ public partial class KafkaProducerConfigurationBuilder
             TransactionCommitTimeout = _transactionCommitTimeout ?? configuration.TransactionCommitTimeout,
             TransactionAbortTimeout = _transactionAbortTimeout ?? configuration.TransactionAbortTimeout,
             SendOffsetToTransactionTimeout = _sendOffsetToTransactionTimeout ?? configuration.SendOffsetToTransactionTimeout,
-            Endpoints = _endpoints.Values.AsValueReadOnlyCollection()
+            Endpoints = _endpoints.Values.AsValueReadOnlyCollection(),
+            Callbacks = _callbacks.GetRegistrations().AsValueReadOnlyCollection()
         };
 
         configuration.Validate();

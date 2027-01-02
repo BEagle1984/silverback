@@ -12,7 +12,7 @@ This sample loads the in-memory state of a service from a Kafka topic: the consu
 - Producing a bunch of price changes of a set of products, using the product id as message key.
 - Assigning all the partitions of the topic statically with `ConsumeFromBeginning`, without a consumer group and with the offsets commit disabled, so that the whole topic is consumed at every start.
 - Enabling the catch-up with `NotifyWhenCaughtUp`, to keep consuming (and updating the catalog) once caught up.
-- Getting notified via an `IKafkaConsumerCaughtUpCallback`.
+- Getting notified via an `IKafkaConsumerCaughtUpCallback`, registered on the consumer with `AddCallback`.
 - Awaiting `WaitUntilCaughtUpAsync` in a `BackgroundService` that must not use the catalog before it's loaded.
 
 ## How to Run

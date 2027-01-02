@@ -2,9 +2,8 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -13,8 +12,7 @@ using Silverback.Util;
 
 namespace Silverback.Messaging;
 
-internal abstract class CallbacksInvoker<TCallbackBase, TException>
-    where TCallbackBase : class
+internal abstract class CallbacksInvoker<TException>
     where TException : Exception
 {
     private const string SeeInnerExceptionMessage = "See inner exception for details.";
@@ -23,11 +21,7 @@ internal abstract class CallbacksInvoker<TCallbackBase, TException>
 
     private readonly ISilverbackLogger _logger;
 
-    private readonly ConcurrentDictionary<Type, bool> _hasCallbacks = new();
-
-    private List<Type>? _callbackTypes;
-
-    private bool _appStopping;
+    private readonly CancellationToken _applicationStoppingToken;
 
     protected CallbacksInvoker(
         IServiceScopeFactory serviceScopeFactory,
@@ -36,8 +30,7 @@ internal abstract class CallbacksInvoker<TCallbackBase, TException>
     {
         _logger = logger;
         _serviceScopeFactory = Check.NotNull(serviceScopeFactory);
-
-        applicationLifetime?.ApplicationStopping.Register(() => _appStopping = true);
+        _applicationStoppingToken = applicationLifetime?.ApplicationStopping ?? CancellationToken.None;
     }
 
     public void Invoke<TCallback>(
@@ -74,6 +67,10 @@ internal abstract class CallbacksInvoker<TCallbackBase, TException>
 
     protected abstract TException CreateInvocationException(string message, Exception innerException);
 
+    protected abstract bool HasAny<TCallback>();
+
+    protected abstract IEnumerable<TCallback> GetCallbacks<TCallback>(IServiceProvider scopedServiceProvider);
+
     private void TryInvoke<TCallback>(TCallback service, Action<TCallback> action)
     {
         try
@@ -109,7 +106,7 @@ internal abstract class CallbacksInvoker<TCallbackBase, TException>
         IServiceProvider? scopedServiceProvider,
         bool invokeDuringShutdown)
     {
-        if (!HasAny<TCallback>() || _appStopping && !invokeDuringShutdown)
+        if (!HasAny<TCallback>() || _applicationStoppingToken.IsCancellationRequested && !invokeDuringShutdown)
             return;
 
         IServiceScope? scope = null;
@@ -149,7 +146,7 @@ internal abstract class CallbacksInvoker<TCallbackBase, TException>
         IServiceProvider? scopedServiceProvider,
         bool invokeDuringShutdown)
     {
-        if (!HasAny<TCallback>() || _appStopping && !invokeDuringShutdown)
+        if (!HasAny<TCallback>() || _applicationStoppingToken.IsCancellationRequested && !invokeDuringShutdown)
             return;
 
         IServiceScope? scope = null;
@@ -187,15 +184,6 @@ internal abstract class CallbacksInvoker<TCallbackBase, TException>
         }
     }
 
-    private IEnumerable<TCallback> GetCallbacks<TCallback>(IServiceProvider scopedServiceProvider)
-    {
-        List<TCallbackBase> callbacks = [.. scopedServiceProvider.GetServices<TCallbackBase>()];
-
-        _callbackTypes ??= [.. callbacks.Select(callback => callback.GetType())];
-
-        return callbacks.OfType<TCallback>().SortBySortIndex();
-    }
-
     private IServiceScope? TryCreateServiceScope()
     {
         try
@@ -207,18 +195,5 @@ internal abstract class CallbacksInvoker<TCallbackBase, TException>
             // The application is probably being shutdown. Ignore the error to avoid polluting the logs.
             return null;
         }
-    }
-
-    private bool HasAny<TCallback>()
-    {
-        // If the types haven't been initialized yet (very first call), just return true to go through the procedure
-        // once and load them.
-        if (_callbackTypes == null)
-            return true;
-
-        return _hasCallbacks.GetOrAdd(
-            typeof(TCallback),
-            static (_, types) => types.Exists(type => typeof(TCallback).IsAssignableFrom(type)),
-            _callbackTypes);
     }
 }

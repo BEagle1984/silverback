@@ -420,7 +420,10 @@ public partial class KafkaConsumerTests
         Gate callback = new();
         int callbacksCount = 0;
         harness.CallbacksInvoker
-            .When(invoker => invoker.Invoke(Arg.Any<Action<IKafkaPartitionEofCallback>>(), Arg.Any<IServiceProvider?>(), Arg.Any<bool>()))
+            .When(async invoker => await invoker.InvokeAsync(
+                Arg.Any<Func<IKafkaPartitionEofCallback, Task>>(),
+                Arg.Any<IServiceProvider?>(),
+                Arg.Any<bool>()))
             .Do(_ =>
             {
                 Interlocked.Increment(ref callbacksCount);
@@ -675,7 +678,10 @@ public partial class KafkaConsumerTests
         Gate callback = new();
         int callbacksCount = 0;
         harness.CallbacksInvoker
-            .When(invoker => invoker.Invoke(Arg.Any<Action<IKafkaPartitionEofCallback>>(), Arg.Any<IServiceProvider?>(), Arg.Any<bool>()))
+            .When(async invoker => await invoker.InvokeAsync(
+                Arg.Any<Func<IKafkaPartitionEofCallback, Task>>(),
+                Arg.Any<IServiceProvider?>(),
+                Arg.Any<bool>()))
             .Do(_ =>
             {
                 if (Interlocked.Increment(ref callbacksCount) != 1)

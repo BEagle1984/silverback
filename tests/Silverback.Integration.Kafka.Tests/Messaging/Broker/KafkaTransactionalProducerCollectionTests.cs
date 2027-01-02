@@ -4,6 +4,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using NSubstitute;
 using Shouldly;
@@ -35,6 +36,7 @@ public sealed class KafkaTransactionalProducerCollectionTests : IDisposable
         _configuration = new KafkaProducerConfigurationBuilder(Substitute.For<IServiceProvider>())
             .WithBootstrapServers("PLAINTEXT://tests")
             .EnableTransactions("transactional1")
+            .OnLog(_ => { })
             .Produce<object>(endpoint => endpoint.ProduceTo("topic1"))
             .Build();
 
@@ -69,6 +71,7 @@ public sealed class KafkaTransactionalProducerCollectionTests : IDisposable
         producer.Configuration.Endpoints.ShouldBe(_configuration.Endpoints);
         IConfluentProducerWrapper client = _createdClients.ShouldHaveSingleItem();
         producer.Client.ShouldBeSameAs(client);
+        client.Configuration.Callbacks.ShouldHaveSingleItem().ShouldBeSameAs(_configuration.Callbacks.Single());
         _factory.Received(1).Create(
             "producer1|suffix",
             Arg.Is<KafkaProducerConfiguration>(configuration => configuration.TransactionalId == "transactional1|suffix"));

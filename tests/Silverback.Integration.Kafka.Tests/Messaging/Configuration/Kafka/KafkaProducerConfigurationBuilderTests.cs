@@ -14,7 +14,7 @@ using Xunit;
 
 namespace Silverback.Tests.Integration.Kafka.Messaging.Configuration.Kafka;
 
-public class KafkaProducerConfigurationBuilderTests
+public partial class KafkaProducerConfigurationBuilderTests
 {
     [Fact]
     public void Build_ShouldThrow_WhenConfigurationIsNotValid()

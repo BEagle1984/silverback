@@ -130,8 +130,17 @@ internal static class StopCancellationHelper
         CancellationToken cancellationToken) =>
         IsStopCancellation(exception, context, cancellationToken) ? SequenceAbortReason.ConsumerAborted : SequenceAbortReason.Error;
 
-    // Any other failure must still be handled by the error policies
-    private static bool IsCancellation(Exception exception) =>
+    /// <summary>
+    ///     Checks whether the exception is a cancellation: an <see cref="OperationCanceledException" />, or an
+    ///     <see cref="AggregateException" /> that contains nothing else.
+    /// </summary>
+    /// <param name="exception">
+    ///     The exception.
+    /// </param>
+    /// <returns>
+    ///     <c>true</c> if the exception is a cancellation, otherwise <c>false</c>.
+    /// </returns>
+    public static bool IsCancellation(Exception exception) =>
         exception is OperationCanceledException ||
         exception is AggregateException aggregateException &&
         aggregateException.Flatten().InnerExceptions is { Count: > 0 } innerExceptions &&
