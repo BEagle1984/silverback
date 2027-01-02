@@ -162,11 +162,11 @@ public class OffsetStoreInMemoryTests : KafkaTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback(callback)
                     .AutoResetOffsetToEarliest()
                     .DisableOffsetsCommit()
                     .StoreOffsetsClientSide(offsetStore => offsetStore.UseMemory())
                     .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(callback)
             .AddDelegateSubscriber<TestEventOne, KafkaOffsetStoreScope, CancellationToken>(HandleMessageAsync));
 
         async Task HandleMessageAsync(TestEventOne message, KafkaOffsetStoreScope offsetStoreScope, CancellationToken cancellationToken)
@@ -1887,7 +1887,7 @@ public class OffsetStoreInMemoryTests : KafkaTests
 
         public int RevocationsCount => _revocationsCount;
 
-        public void OnPartitionsRevoked(IReadOnlyCollection<TopicPartitionOffset> topicPartitionsOffset, IKafkaConsumer consumer) =>
+        public void OnPartitionsRevoked(KafkaPartitionsRevokedCallbackContext context) =>
             Interlocked.Increment(ref _revocationsCount);
     }
 }

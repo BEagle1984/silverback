@@ -1163,8 +1163,15 @@ public partial class KafkaConsumerTests
         Func<IReadOnlyCollection<TopicPartition>, IEnumerable<TopicPartitionOffset>?> callbackFunction)
     {
         IKafkaPartitionsAssignedCallback callback = Substitute.For<IKafkaPartitionsAssignedCallback>();
-        callback.OnPartitionsAssigned(Arg.Any<IReadOnlyCollection<TopicPartition>>(), Arg.Any<IKafkaConsumer>())
-            .Returns(call => callbackFunction.Invoke(call.Arg<IReadOnlyCollection<TopicPartition>>()));
+        callback.When(substitute => substitute.OnPartitionsAssigned(Arg.Any<KafkaPartitionsAssignedCallbackContext>()))
+            .Do(call =>
+            {
+                KafkaPartitionsAssignedCallbackContext context = call.Arg<KafkaPartitionsAssignedCallbackContext>();
+                IEnumerable<TopicPartitionOffset>? offsets = callbackFunction.Invoke(context.Partitions);
+
+                if (offsets != null)
+                    context.Offsets = [.. offsets];
+            });
 
         harness.CallbacksInvoker
             .When(invoker => invoker.Invoke(

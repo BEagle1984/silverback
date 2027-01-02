@@ -1038,7 +1038,8 @@ public partial class MqttClientConfigurationBuilder
         {
             UserProperties = _userProperties.AsValueReadOnlyCollection(),
             ProducerEndpoints = _producerEndpoints.Values.AsValueReadOnlyCollection(),
-            ConsumerEndpoints = _consumerEndpoints.Values.AsValueReadOnlyCollection()
+            ConsumerEndpoints = _consumerEndpoints.Values.AsValueReadOnlyCollection(),
+            Callbacks = _callbacks.GetRegistrations().AsValueReadOnlyCollection()
         };
 
         switch (_configuration.Channel)

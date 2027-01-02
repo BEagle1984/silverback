@@ -363,9 +363,9 @@ public partial class ConsumerEndpointTests : KafkaTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback(offsetCommittedCallback)
                     .EnableAutoCommit()
                     .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(offsetCommittedCallback)
             .AddIntegrationSpyAndSubscriber());
 
         IProducer producer = Helper.GetProducer(producer => producer
@@ -410,9 +410,9 @@ public partial class ConsumerEndpointTests : KafkaTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback(offsetCommittedCallback)
                     .CommitOffsetEach(3)
                     .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(offsetCommittedCallback)
             .AddIntegrationSpyAndSubscriber());
 
         IProducer producer = Helper.GetProducer(producer => producer
@@ -459,9 +459,9 @@ public partial class ConsumerEndpointTests : KafkaTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback(offsetCommittedCallback)
                     .CommitOffsetEach(10)
                     .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(offsetCommittedCallback)
             .AddDelegateSubscriber<TestEventOne>(HandleMessage));
 
         void HandleMessage(TestEventOne message) => receivedMessages++;

@@ -3,8 +3,8 @@
 
 using System.Collections.Concurrent;
 using System.Threading;
+using System.Threading.Tasks;
 using Confluent.Kafka;
-using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
 
 namespace Silverback.Tests.Integration.E2E.TestTypes;
@@ -17,13 +17,15 @@ public class TestKafkaOffsetCommittedCallback : IKafkaOffsetCommittedCallback
 
     public int CallsCount => _callsCount;
 
-    public void OnOffsetsCommitted(CommittedOffsets offsets, IKafkaConsumer consumer)
+    public Task OnOffsetsCommittedAsync(KafkaOffsetCommittedCallbackContext context)
     {
-        foreach (TopicPartitionOffsetError? offset in offsets.Offsets)
+        foreach (TopicPartitionOffsetError? offset in context.CommittedOffsets.Offsets)
         {
             Offsets.AddOrUpdate(offset.TopicPartition, _ => offset.Offset, (_, _) => offset.Offset);
         }
 
         Interlocked.Increment(ref _callsCount);
+
+        return Task.CompletedTask;
     }
 }

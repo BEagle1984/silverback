@@ -1,27 +1,19 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
-using Confluent.Kafka;
-
 namespace Silverback.Messaging.Broker.Callbacks;
 
 /// <summary>
-///     Declares the <see cref="OnConsumerLog" /> event handler.
+///     Declares the <see cref="OnConsumerLog" /> callback.
 /// </summary>
-public interface IKafkaConsumerLogCallback : IBrokerClientCallback
+public interface IKafkaConsumerLogCallback : IKafkaConsumerCallback
 {
     /// <summary>
     ///     Called when a log message is being reported by the underlying consumer.
     /// </summary>
-    /// <param name="logMessage">
-    ///     The <see cref="LogMessage" />.
+    /// <param name="context">
+    ///     The context of the callback. Set <see cref="KafkaConsumerLogCallbackContext.Handled" /> to prevent the message from being
+    ///     logged.
     /// </param>
-    /// <param name="consumer">
-    ///     The related consumer instance.
-    /// </param>
-    /// <returns>
-    ///     A value whether the log message was handled/written. When <c>true</c> the message will not be logged nor
-    ///     handled in any other way by Silverback.
-    /// </returns>
-    bool OnConsumerLog(LogMessage logMessage, IKafkaConsumer consumer);
+    void OnConsumerLog(KafkaConsumerLogCallbackContext context);
 }

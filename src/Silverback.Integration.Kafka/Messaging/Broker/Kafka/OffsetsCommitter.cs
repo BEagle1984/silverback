@@ -328,11 +328,12 @@ internal sealed class OffsetsCommitter
     {
         await previousNotifications.ConfigureAwait(false);
 
-        CommittedOffsets committedOffsets = TakeWaitingResults();
+        KafkaOffsetCommittedCallbackContext context = new(TakeWaitingResults(), _consumer);
 
         try
         {
-            _callbacksInvoker.Invoke<IKafkaOffsetCommittedCallback>(callback => callback.OnOffsetsCommitted(committedOffsets, _consumer));
+            await _callbacksInvoker.InvokeAsync<IKafkaOffsetCommittedCallback>(callback => callback.OnOffsetsCommittedAsync(context))
+                .ConfigureAwait(false);
         }
         catch (Exception)
         {

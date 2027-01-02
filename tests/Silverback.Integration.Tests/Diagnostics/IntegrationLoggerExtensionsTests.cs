@@ -887,6 +887,18 @@ public class IntegrationLoggerExtensionsTests
     }
 
     [Fact]
+    public void LogClientsConnectedCallbackCanceled_ShouldLog()
+    {
+        _silverbackLogger.LogClientsConnectedCallbackCanceled(new OperationCanceledException());
+
+        _loggerSubstitute.Received(
+            LogLevel.Information,
+            typeof(OperationCanceledException),
+            "Clients connected callback canceled because the application is stopping",
+            1105);
+    }
+
+    [Fact]
     public void LogEndpointBuilderError_ShouldLog()
     {
         _silverbackLogger.LogEndpointBuilderError("test", new BrokerConfigurationException());

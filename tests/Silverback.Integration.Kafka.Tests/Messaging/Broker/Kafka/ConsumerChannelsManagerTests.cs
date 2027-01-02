@@ -134,7 +134,7 @@ public class ConsumerChannelsManagerTests
         channel.Incarnation.Dead.IsCompleted.ShouldBeTrue();
 
         behavior.Offsets.ShouldBeEmpty();
-        callbacksInvoker.DidNotReceiveWithAnyArgs().Invoke<IKafkaPartitionEofCallback>(null!);
+        await callbacksInvoker.DidNotReceiveWithAnyArgs().InvokeAsync<IKafkaPartitionEofCallback>(null!);
 
         await EndChannelsAsync(consumer, manager).WaitAsync(TimeSpan.FromSeconds(5));
     }

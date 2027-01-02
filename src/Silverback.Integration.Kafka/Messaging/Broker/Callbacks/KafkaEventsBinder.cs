@@ -60,11 +60,15 @@ internal static class KafkaEventsBinder
     {
         logger.LogProducerStatisticsReceived(statistics, producerWrapper);
 
+        // Created only if there is a callback, to not deserialize the statistics for nothing
+        KafkaProducerStatisticsCallbackContext? context = null;
+
         callbacksInvoker.Invoke<IKafkaProducerStatisticsCallback>(
             callback => callback.OnProducerStatistics(
-                KafkaStatisticsDeserializer.TryDeserialize(statistics, logger),
-                statistics,
-                producerWrapper),
+                context ??= new KafkaProducerStatisticsCallbackContext(
+                    KafkaStatisticsDeserializer.TryDeserialize(statistics, logger),
+                    statistics,
+                    GetClientInfo(producerWrapper))),
             invokeDuringShutdown: false);
     }
 
@@ -76,11 +80,15 @@ internal static class KafkaEventsBinder
     {
         logger.LogConsumerStatisticsReceived(statistics, consumerWrapper.Consumer);
 
+        // Created only if there is a callback, to not deserialize the statistics for nothing
+        KafkaConsumerStatisticsCallbackContext? context = null;
+
         callbacksInvoker.Invoke<IKafkaConsumerStatisticsCallback>(
             callback => callback.OnConsumerStatistics(
-                KafkaStatisticsDeserializer.TryDeserialize(statistics, logger),
-                statistics,
-                consumerWrapper.Consumer),
+                context ??= new KafkaConsumerStatisticsCallbackContext(
+                    KafkaStatisticsDeserializer.TryDeserialize(statistics, logger),
+                    statistics,
+                    consumerWrapper.Consumer)),
             invokeDuringShutdown: false);
     }
 
@@ -104,7 +112,6 @@ internal static class KafkaEventsBinder
         }
     }
 
-    [SuppressMessage("Maintainability", "CA1508:Avoid dead conditional code", Justification = "False positive: topicPartitionOffsets set in handler action")]
     private static IEnumerable<TopicPartitionOffset> OnPartitionsAssignedCore(
         List<TopicPartition> topicPartitions,
         IConfluentConsumerWrapper consumerWrapper,
@@ -114,23 +121,17 @@ internal static class KafkaEventsBinder
         topicPartitions.ForEach(topicPartition => logger.LogPartitionAssigned(topicPartition, consumerWrapper.Consumer));
         consumerWrapper.Consumer.OnPartitionsAssigning(topicPartitions);
 
-        List<TopicPartitionOffset>? topicPartitionOffsets = null;
+        KafkaPartitionsAssignedCallbackContext context = new(topicPartitions, consumerWrapper.Consumer);
+        callbacksInvoker.Invoke<IKafkaPartitionsAssignedCallback>(callback => callback.OnPartitionsAssigned(context));
 
-        callbacksInvoker.Invoke<IKafkaPartitionsAssignedCallback>(callback =>
-        {
-            IEnumerable<TopicPartitionOffset>? result = callback.OnPartitionsAssigned(topicPartitions, consumerWrapper.Consumer);
-
-            if (result != null)
-                topicPartitionOffsets = [.. result];
-        });
-
-        topicPartitionOffsets ??= [.. topicPartitions.Select(partition => new TopicPartitionOffset(partition, Offset.Unset))];
+        // Read only once, since a callback that keeps the context can still replace them
+        IReadOnlyCollection<TopicPartitionOffset> topicPartitionOffsets = context.Offsets;
 
         // Confluent.Kafka does the same check, but only once the consumer accepted the assignment
         if (consumerWrapper.Consumer.IsCooperative && !IsSameSet(topicPartitionOffsets, topicPartitions))
         {
             throw new InvalidOperationException(
-                $"The {nameof(IKafkaPartitionsAssignedCallback)} must return the same partitions it was provided with, " +
+                $"The {nameof(IKafkaPartitionsAssignedCallback)} must not change the assigned partitions, but only their offsets, " +
                 "when the partitions are assigned cooperatively.");
         }
 
@@ -143,7 +144,7 @@ internal static class KafkaEventsBinder
         return consumerWrapper.Consumer.OnPartitionsAssigned(topicPartitionOffsets);
     }
 
-    private static bool IsSameSet(List<TopicPartitionOffset> topicPartitionOffsets, List<TopicPartition> topicPartitions) =>
+    private static bool IsSameSet(IReadOnlyCollection<TopicPartitionOffset> topicPartitionOffsets, List<TopicPartition> topicPartitions) =>
         topicPartitionOffsets.Count == topicPartitions.Count &&
         topicPartitions.ToHashSet().SetEquals(topicPartitionOffsets.Select(topicPartitionOffset => topicPartitionOffset.TopicPartition));
 
@@ -190,8 +191,8 @@ internal static class KafkaEventsBinder
         {
             releaseAction.Invoke();
 
-            callbacksInvoker.Invoke<IKafkaPartitionsRevokedCallback>(callback =>
-                callback.OnPartitionsRevoked(topicPartitionOffsets, consumerWrapper.Consumer));
+            KafkaPartitionsRevokedCallbackContext context = new(topicPartitionOffsets, consumerWrapper.Consumer);
+            callbacksInvoker.Invoke<IKafkaPartitionsRevokedCallback>(callback => callback.OnPartitionsRevoked(context));
         }
         catch (Exception ex)
         {
@@ -241,7 +242,6 @@ internal static class KafkaEventsBinder
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    [SuppressMessage("Major Code Smell", "S2589:Boolean expressions should not be gratuitous", Justification = "False positive: handled is set inside the handler action invoked by callbacksInvoker")]
     private static void OnError(
         Error error,
         IConfluentConsumerWrapper consumerWrapper,
@@ -253,14 +253,10 @@ internal static class KafkaEventsBinder
         if (consumerWrapper.Status is not (ClientStatus.Initialized or ClientStatus.Initializing))
             return;
 
-        bool handled = false;
+        KafkaConsumerErrorCallbackContext context = new(error, consumerWrapper.Consumer);
+        callbacksInvoker.Invoke<IKafkaConsumerErrorCallback>(callback => callback.OnConsumerError(context));
 
-        callbacksInvoker.Invoke<IKafkaConsumerErrorCallback>(handler =>
-        {
-            handled |= handler.OnConsumerError(error, consumerWrapper.Consumer);
-        });
-
-        if (handled)
+        if (context.Handled)
             return;
 
         if (error.IsFatal)
@@ -270,21 +266,16 @@ internal static class KafkaEventsBinder
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    [SuppressMessage("Major Code Smell", "S2589:Boolean expressions should not be gratuitous", Justification = "False positive: handled is set inside the handler action invoked by callbacksInvoker")]
     private static void OnLog(
         LogMessage logMessage,
         IConfluentProducerWrapper producerWrapper,
         IBrokerClientCallbacksInvoker callbacksInvoker,
         ISilverbackLogger logger)
     {
-        bool handled = false;
+        KafkaProducerLogCallbackContext context = new(logMessage, GetClientInfo(producerWrapper));
+        callbacksInvoker.Invoke<IKafkaProducerLogCallback>(callback => callback.OnProducerLog(context));
 
-        callbacksInvoker.Invoke<IKafkaProducerLogCallback>(handler =>
-        {
-            handled |= handler.OnProducerLog(logMessage, producerWrapper);
-        });
-
-        if (handled)
+        if (context.Handled)
             return;
 
         switch (logMessage.Level)
@@ -311,21 +302,16 @@ internal static class KafkaEventsBinder
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Exception logged")]
-    [SuppressMessage("Major Code Smell", "S2589:Boolean expressions should not be gratuitous", Justification = "False positive: handled is set inside the handler action invoked by callbacksInvoker")]
     private static void OnLog(
         LogMessage logMessage,
         IConfluentConsumerWrapper consumerWrapper,
         IBrokerClientCallbacksInvoker callbacksInvoker,
         ISilverbackLogger logger)
     {
-        bool handled = false;
+        KafkaConsumerLogCallbackContext context = new(logMessage, consumerWrapper.Consumer);
+        callbacksInvoker.Invoke<IKafkaConsumerLogCallback>(callback => callback.OnConsumerLog(context));
 
-        callbacksInvoker.Invoke<IKafkaConsumerLogCallback>(handler =>
-        {
-            handled |= handler.OnConsumerLog(logMessage, consumerWrapper.Consumer);
-        });
-
-        if (handled)
+        if (context.Handled)
             return;
 
         switch (logMessage.Level)
@@ -350,4 +336,7 @@ internal static class KafkaEventsBinder
                 break;
         }
     }
+
+    private static KafkaProducerClientInfo GetClientInfo(IConfluentProducerWrapper producerWrapper) =>
+        new(producerWrapper.Name, producerWrapper.Configuration);
 }

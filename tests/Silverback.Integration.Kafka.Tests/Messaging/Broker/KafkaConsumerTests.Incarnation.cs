@@ -10,6 +10,7 @@ using Confluent.Kafka;
 using NSubstitute;
 using Shouldly;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Configuration.Kafka;
 using Xunit;
 
@@ -55,7 +56,7 @@ public partial class KafkaConsumerTests
         TaskCompletionSource<ChannelIncarnation?> caughtUp = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<bool> releaseCommit = NewSignal();
         ChannelIncarnation? currentInCommit = null;
-        harness.CaughtUpCallback.OnConsumerCaughtUpAsync(Arg.Any<KafkaConsumer>()).Returns(_ =>
+        harness.CaughtUpCallback.OnConsumerCaughtUpAsync(Arg.Any<KafkaConsumerCaughtUpCallbackContext>()).Returns(_ =>
         {
             caughtUp.TrySetResult(ChannelIncarnation.Current);
 

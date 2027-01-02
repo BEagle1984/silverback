@@ -54,6 +54,7 @@ public class RebalanceTests : KafkaTests
             .AddLogging()
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options
+                .AddKafka(kafka => kafka.AddCallback(partitionCallbacksHandler))
                 .AddMockedKafka(mockOptions => mockOptions
                     .WithDefaultPartitionsCount(5)
                     .DelayPartitionsAssignment(TimeSpan.FromMilliseconds(assignmentDelayMilliseconds)))
@@ -66,7 +67,6 @@ public class RebalanceTests : KafkaTests
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
                     .Consume<TestEventWithKafkaKey>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(partitionCallbacksHandler)
             .AddIntegrationSpyAndSubscriber());
 
         KafkaConsumer[] consumers = [.. Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>()];
@@ -130,6 +130,7 @@ public class RebalanceTests : KafkaTests
             .AddLogging()
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options
+                .AddKafka(kafka => kafka.AddCallback(partitionCallbacksHandler))
                 .AddMockedKafka(mockOptions => mockOptions
                     .WithDefaultPartitionsCount(5)
                     .DelayPartitionsAssignment(TimeSpan.FromMilliseconds(assignmentDelayMilliseconds)))
@@ -144,7 +145,6 @@ public class RebalanceTests : KafkaTests
                     .WithGroupId(DefaultGroupId)
                     .WithCooperativeStickyPartitionAssignmentStrategy()
                     .Consume<TestEventWithKafkaKey>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(partitionCallbacksHandler)
             .AddIntegrationSpyAndSubscriber());
 
         KafkaConsumer[] consumers = [.. Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>()];
@@ -241,6 +241,7 @@ public class RebalanceTests : KafkaTests
             .AddLogging()
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options
+                .AddKafka(kafka => kafka.AddCallback(stopDuringRebalanceCallback))
                 .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1))
                 .ManuallyConnect())
             .AddKafkaClients(clients => clients
@@ -253,7 +254,6 @@ public class RebalanceTests : KafkaTests
                     .WithGroupId(DefaultGroupId)
                     .WithCooperativeStickyPartitionAssignmentStrategy()
                     .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(stopDuringRebalanceCallback)
             .AddIntegrationSpyAndSubscriber());
 
         KafkaConsumer[] consumers = [.. Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>()];
@@ -293,9 +293,9 @@ public class RebalanceTests : KafkaTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback(stopWhileAssigningCallback)
                     .CommitOffsetEach(1)
                     .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(stopWhileAssigningCallback)
             .AddIntegrationSpyAndSubscriber());
 
         KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
@@ -334,9 +334,9 @@ public class RebalanceTests : KafkaTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback(holdWhileConnectedCallback)
                     .CommitOffsetEach(1)
                     .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(holdWhileConnectedCallback)
             .AddIntegrationSpyAndSubscriber());
 
         KafkaConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().OfType<KafkaConsumer>().Single();
@@ -383,6 +383,7 @@ public class RebalanceTests : KafkaTests
             .AddLogging()
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options
+                .AddKafka(kafka => kafka.AddCallback(failingRebalanceCallback))
                 .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(4))
                 .ManuallyConnect())
             .AddKafkaClients(clients => clients
@@ -397,7 +398,6 @@ public class RebalanceTests : KafkaTests
                     .WithCooperativeStickyPartitionAssignmentStrategy()
                     .CommitOffsetEach(1)
                     .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(failingRebalanceCallback)
             .AddDelegateSubscriber<TestEventOne>(HandleMessage));
 
         async Task HandleMessage(TestEventOne message)
@@ -531,14 +531,14 @@ public class RebalanceTests : KafkaTests
                 {
                     consumer
                         .WithGroupId(DefaultGroupId)
+                        .AddCallback(partitionCallbacksHandler)
                         .CommitOffsetEach(1)
                         .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName));
 
                     if (!processPartitionsIndependently)
                         consumer.ProcessAllPartitionsTogether();
                 }))
-            .AddDelegateSubscriber<TestEventOne>(HandleMessage)
-            .AddSingletonBrokerClientCallback(partitionCallbacksHandler));
+            .AddDelegateSubscriber<TestEventOne>(HandleMessage));
 
         async Task HandleMessage(TestEventOne message)
         {
@@ -596,9 +596,9 @@ public class RebalanceTests : KafkaTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback(partitionCallbacksHandler)
                     .WithGroupInstanceId("static-member")
                     .Consume<TestEventWithKafkaKey>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(partitionCallbacksHandler)
             .AddDelegateSubscriber<TestEventWithKafkaKey>(HandleMessage));
 
         void HandleMessage(TestEventWithKafkaKey dummy) => Interlocked.Increment(ref receivedMessages);
@@ -1203,9 +1203,9 @@ public class RebalanceTests : KafkaTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback(new EventsRecordingCallback(events))
                     .CommitOffsetEach(1)
                     .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(new EventsRecordingCallback(events))
             .AddDelegateSubscriber<TestEventOne>(HandleMessageAsync));
 
         async Task HandleMessageAsync(TestEventOne message)
@@ -1259,12 +1259,12 @@ public class RebalanceTests : KafkaTests
             .AddSingleton<TimeProvider>(timeProvider)
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options
+                .AddKafka(kafka => kafka.AddCallback(callback))
                 .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(2)))
             .AddKafkaClients(clients => clients
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer("consumer1", ConfigureConsumer)
                 .AddConsumer("consumer2", ConfigureConsumer))
-            .AddSingletonBrokerClientCallback(callback)
             .AddDelegateSubscriber<TestEventOne>(HandleMessage));
 
         static void ConfigureConsumer(KafkaConsumerConfigurationBuilder consumer) => consumer
@@ -1342,7 +1342,7 @@ public class RebalanceTests : KafkaTests
             _events = events;
         }
 
-        public void OnPartitionsRevoked(IReadOnlyCollection<TopicPartitionOffset> topicPartitionsOffset, IKafkaConsumer consumer)
+        public void OnPartitionsRevoked(KafkaPartitionsRevokedCallbackContext context)
         {
             if (!_events.Contains("revoked"))
                 _events.Enqueue("revoked");
@@ -1355,8 +1355,12 @@ public class RebalanceTests : KafkaTests
 
         public bool ContainsEnd(IKafkaConsumer consumer, Partition partition) => _ends.Contains((consumer, partition));
 
-        public void OnEndOfTopicPartitionReached(TopicPartition topicPartition, IKafkaConsumer consumer) =>
-            _ends.Enqueue((consumer, topicPartition.Partition));
+        public Task OnEndOfTopicPartitionReachedAsync(KafkaPartitionEofCallbackContext context)
+        {
+            _ends.Enqueue((context.Consumer, context.Partition.Partition));
+
+            return Task.CompletedTask;
+        }
     }
 
     // Stops the first consumer from its first assigned callback, which returns only after the rebalance triggered by the other consumer
@@ -1371,24 +1375,20 @@ public class RebalanceTests : KafkaTests
 
         public Task<Task> Stopping => _stoppingTaskCompletionSource.Task;
 
-        public IEnumerable<TopicPartitionOffset>? OnPartitionsAssigned(
-            IReadOnlyCollection<TopicPartition> topicPartitions,
-            IKafkaConsumer consumer)
+        public void OnPartitionsAssigned(KafkaPartitionsAssignedCallbackContext context)
         {
-            if (consumer == JoiningConsumer)
+            if (context.Consumer == JoiningConsumer)
             {
                 // The consumer joining the group is notified once the new rebalance assigned the partitions
                 _joinedTaskCompletionSource.TrySetResult();
             }
             else if (!Stopping.IsCompleted)
             {
-                _stoppingTaskCompletionSource.SetResult(consumer.StopAsync().AsTask());
+                _stoppingTaskCompletionSource.SetResult(context.Consumer.StopAsync().AsTask());
 
                 JoiningConsumer!.Client.ConnectAsync().AsTask().Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
                 _joinedTaskCompletionSource.Task.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
             }
-
-            return null;
         }
     }
 
@@ -1406,21 +1406,17 @@ public class RebalanceTests : KafkaTests
 
         public Task Stopped => _stoppedTaskCompletionSource.Task;
 
-        public IEnumerable<TopicPartitionOffset>? OnPartitionsAssigned(
-            IReadOnlyCollection<TopicPartition> topicPartitions,
-            IKafkaConsumer consumer)
+        public void OnPartitionsAssigned(KafkaPartitionsAssignedCallbackContext context)
         {
             if (Stopped.IsCompleted)
-                return null;
+                return;
 
-            consumer.StopAsync(false).AsTask().Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+            context.Consumer.StopAsync(false).AsTask().Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
 
             if (_start)
-                consumer.StartAsync().AsTask().Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+                context.Consumer.StartAsync().AsTask().Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
 
             _stoppedTaskCompletionSource.SetResult();
-
-            return null;
         }
     }
 
@@ -1435,17 +1431,13 @@ public class RebalanceTests : KafkaTests
 
         public Task Returned => _returnedTaskCompletionSource.Task;
 
-        public IEnumerable<TopicPartitionOffset>? OnPartitionsAssigned(
-            IReadOnlyCollection<TopicPartition> topicPartitions,
-            IKafkaConsumer consumer)
+        public void OnPartitionsAssigned(KafkaPartitionsAssignedCallbackContext context)
         {
             if (_invokedTaskCompletionSource.TrySetResult())
             {
-                SpinWait.SpinUntil(() => consumer.Client.Status == ClientStatus.Disconnecting, TimeSpan.FromSeconds(10)).ShouldBeTrue();
+                SpinWait.SpinUntil(() => context.Consumer.Client.Status == ClientStatus.Disconnecting, TimeSpan.FromSeconds(10)).ShouldBeTrue();
                 _returnedTaskCompletionSource.SetResult();
             }
-
-            return null;
         }
     }
 
@@ -1463,17 +1455,13 @@ public class RebalanceTests : KafkaTests
 
         public Task Failed => _failedTaskCompletionSource.Task;
 
-        public IEnumerable<TopicPartitionOffset>? OnPartitionsAssigned(
-            IReadOnlyCollection<TopicPartition> topicPartitions,
-            IKafkaConsumer consumer)
+        public void OnPartitionsAssigned(KafkaPartitionsAssignedCallbackContext context)
         {
             if (!_failWhenRevoking)
                 FailOnce();
-
-            return null;
         }
 
-        public void OnPartitionsRevoked(IReadOnlyCollection<TopicPartitionOffset> topicPartitionsOffset, IKafkaConsumer consumer)
+        public void OnPartitionsRevoked(KafkaPartitionsRevokedCallbackContext context)
         {
             if (_failWhenRevoking)
                 FailOnce();
@@ -1492,28 +1480,24 @@ public class RebalanceTests : KafkaTests
 
         public ConcurrentDictionary<IKafkaConsumer, List<TopicPartition>> RevokedPartitions { get; } = new();
 
-        public IEnumerable<TopicPartitionOffset>? OnPartitionsAssigned(
-            IReadOnlyCollection<TopicPartition> topicPartitions,
-            IKafkaConsumer consumer)
+        public void OnPartitionsAssigned(KafkaPartitionsAssignedCallbackContext context)
         {
             List<TopicPartition> consumerPartitions = CurrentPartitions.GetOrAdd(
-                consumer,
+                context.Consumer,
                 _ => []);
 
-            consumerPartitions.AddRange(topicPartitions);
-
-            return null;
+            consumerPartitions.AddRange(context.Partitions);
         }
 
-        public void OnPartitionsRevoked(IReadOnlyCollection<TopicPartitionOffset> topicPartitionsOffset, IKafkaConsumer consumer)
+        public void OnPartitionsRevoked(KafkaPartitionsRevokedCallbackContext context)
         {
-            CurrentPartitions.TryGetValue(consumer, out List<TopicPartition>? consumerPartitions);
+            CurrentPartitions.TryGetValue(context.Consumer, out List<TopicPartition>? consumerPartitions);
 
             List<TopicPartition> revokedPartitions = RevokedPartitions.GetOrAdd(
-                consumer,
+                context.Consumer,
                 _ => []);
 
-            foreach (TopicPartitionOffset topicPartitionOffset in topicPartitionsOffset)
+            foreach (TopicPartitionOffset topicPartitionOffset in context.Partitions)
             {
                 revokedPartitions.Add(topicPartitionOffset.TopicPartition);
                 consumerPartitions?.Remove(topicPartitionOffset.TopicPartition);

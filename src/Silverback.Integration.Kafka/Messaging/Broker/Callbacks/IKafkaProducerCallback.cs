@@ -6,7 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 namespace Silverback.Messaging.Broker.Callbacks;
 
 /// <summary>
-///     The marker interface implemented by all interfaces declaring the client callbacks handlers.
+///     The marker interface implemented by the interfaces declaring the callbacks for the Kafka producers.
 /// </summary>
 [SuppressMessage("Design", "CA1040:Avoid empty interfaces", Justification = "Marker interface")]
-public interface IBrokerClientCallback;
+public interface IKafkaProducerCallback : IKafkaClientCallback;

@@ -20,7 +20,7 @@ internal class KafkaConsumersInitializer : BrokerClientsInitializer
 {
     private readonly KafkaClientsConfigurationActions _configurationActions;
 
-    private readonly IBrokerClientCallbacksInvoker _brokerClientCallbacksInvoker;
+    private readonly BrokerClientCallbacksInvokerFactory _callbacksInvokerFactory;
 
     private readonly IKafkaOffsetStoreFactory _offsetStoreFactory;
 
@@ -32,7 +32,7 @@ internal class KafkaConsumersInitializer : BrokerClientsInitializer
 
     public KafkaConsumersInitializer(
         KafkaClientsConfigurationActions configurationActions,
-        IBrokerClientCallbacksInvoker brokerClientCallbacksInvoker,
+        BrokerClientCallbacksInvokerFactory callbacksInvokerFactory,
         IKafkaOffsetStoreFactory offsetStoreFactory,
         ISilverbackLoggerFactory silverbackLoggerFactory,
         ISilverbackLogger<KafkaConsumer> consumerLogger,
@@ -42,7 +42,7 @@ internal class KafkaConsumersInitializer : BrokerClientsInitializer
         : base(serviceProvider, logger)
     {
         _configurationActions = Check.NotNull(configurationActions);
-        _brokerClientCallbacksInvoker = Check.NotNull(brokerClientCallbacksInvoker);
+        _callbacksInvokerFactory = Check.NotNull(callbacksInvokerFactory);
         _offsetStoreFactory = Check.NotNull(offsetStoreFactory);
         _silverbackLoggerFactory = Check.NotNull(silverbackLoggerFactory);
         _consumerLogger = Check.NotNull(consumerLogger);
@@ -60,12 +60,15 @@ internal class KafkaConsumersInitializer : BrokerClientsInitializer
 
             CheckSequenceReaders(configuration);
 
+            IBrokerClientCallbacksInvoker callbacksInvoker =
+                _callbacksInvokerFactory.Create<IKafkaClientCallback>(configuration.Callbacks);
+
             ConfluentConsumerWrapper confluentConsumerWrapper = new(
                 mergedAction.Key,
                 ServiceProvider.GetRequiredService<IConfluentConsumerBuilder>(),
                 configuration,
                 ServiceProvider.GetRequiredService<IConfluentAdminClientFactory>(),
-                _brokerClientCallbacksInvoker,
+                callbacksInvoker,
                 _offsetStoreFactory,
                 ServiceProvider,
                 ServiceProvider.GetRequiredService<TimeProvider>(),
@@ -78,7 +81,7 @@ internal class KafkaConsumersInitializer : BrokerClientsInitializer
                 confluentConsumerWrapper,
                 configuration,
                 _behaviorsProvider,
-                _brokerClientCallbacksInvoker,
+                callbacksInvoker,
                 _offsetStoreFactory,
                 ServiceProvider,
                 _consumerLogger);

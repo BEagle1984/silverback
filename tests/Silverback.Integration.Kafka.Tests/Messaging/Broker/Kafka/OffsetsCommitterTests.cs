@@ -53,6 +53,9 @@ public sealed class OffsetsCommitterTests : IDisposable
 
     private Action<CommittedOffsets> _onNotify = _ => { };
 
+    private Task _callbackCompletion = Task.CompletedTask;
+
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     public OffsetsCommitterTests()
     {
         _loggerSubstitute = new LoggerSubstitute<KafkaConsumer>(LogLevel.Trace);
@@ -63,14 +66,16 @@ public sealed class OffsetsCommitterTests : IDisposable
             CommitToBroker(Describe(call.Arg<IReadOnlyCollection<TopicPartitionOffset>>())));
 
         IKafkaOffsetCommittedCallback callback = Substitute.For<IKafkaOffsetCommittedCallback>();
-        callback.When(substitute => substitute.OnOffsetsCommitted(Arg.Any<CommittedOffsets>(), Arg.Any<IKafkaConsumer>())).Do(call =>
+        callback.OnOffsetsCommittedAsync(Arg.Any<KafkaOffsetCommittedCallbackContext>()).Returns(call =>
         {
-            _notifications.Enqueue(call.Arg<CommittedOffsets>());
-            _onNotify.Invoke(call.Arg<CommittedOffsets>());
+            _notifications.Enqueue(call.Arg<KafkaOffsetCommittedCallbackContext>().CommittedOffsets);
+            _onNotify.Invoke(call.Arg<KafkaOffsetCommittedCallbackContext>().CommittedOffsets);
+
+            return _callbackCompletion;
         });
 
-        _callbacksInvoker.When(invoker => invoker.Invoke(Arg.Any<Action<IKafkaOffsetCommittedCallback>>()))
-            .Do(call => call.Arg<Action<IKafkaOffsetCommittedCallback>>().Invoke(callback));
+        _callbacksInvoker.InvokeAsync(Arg.Any<Func<IKafkaOffsetCommittedCallback, Task>>())
+            .Returns(call => new ValueTask(call.Arg<Func<IKafkaOffsetCommittedCallback, Task>>().Invoke(callback)));
     }
 
     public void Dispose() => _consumers.ForEach(consumer => consumer.Dispose());
@@ -597,6 +602,29 @@ public sealed class OffsetsCommitterTests : IDisposable
         await wait.WaitAsync(Timeout);
 
         _notifications.Select(Describe).ShouldBe(["NoError: 0@5"]);
+    }
+
+    [Fact]
+    public async Task WaitForNotificationsAsync_ShouldWaitForAsynchronousCallback()
+    {
+        OffsetsCommitter committer = CreateCommitter();
+        TaskCompletionSource callbackCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _callbackCompletion = callbackCompletion.Task;
+
+        Store(committer, Partition0, 1);
+        committer.Commit();
+        await WaitUntilAsync(() => _notifications.Count == 1);
+        Store(committer, Partition0, 2);
+        committer.Commit();
+        Task wait = committer.WaitForNotificationsAsync();
+
+        await Should.ThrowAsync<TimeoutException>(() => wait.WaitAsync(TimeSpan.FromMilliseconds(100)));
+        _notifications.Count.ShouldBe(1);
+
+        callbackCompletion.SetResult();
+        await wait.WaitAsync(Timeout);
+
+        _notifications.Select(Describe).ShouldBe(["NoError: 0@1", "NoError: 0@2"]);
     }
 
     [Fact]

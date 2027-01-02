@@ -1,14 +1,14 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
-using Confluent.Kafka;
+using System.Threading.Tasks;
 
 namespace Silverback.Messaging.Broker.Callbacks;
 
 /// <summary>
-///     Declares the <see cref="OnOffsetsCommitted" /> event handler.
+///     Declares the <see cref="OnOffsetsCommittedAsync" /> callback.
 /// </summary>
-public interface IKafkaOffsetCommittedCallback : IBrokerClientCallback
+public interface IKafkaOffsetCommittedCallback : IKafkaConsumerCallback
 {
     /// <summary>
     ///     Called to report the result of offset commits.
@@ -41,11 +41,11 @@ public interface IKafkaOffsetCommittedCallback : IBrokerClientCallback
     ///         </item>
     ///     </list>
     /// </remarks>
-    /// <param name="offsets">
-    ///     The per-partition offsets and success or error information and the overall operation success or error information.
+    /// <param name="context">
+    ///     The context of the callback.
     /// </param>
-    /// <param name="consumer">
-    ///     The related consumer instance.
-    /// </param>
-    void OnOffsetsCommitted(CommittedOffsets offsets, IKafkaConsumer consumer);
+    /// <returns>
+    ///     A <see cref="Task" /> representing the asynchronous operation.
+    /// </returns>
+    Task OnOffsetsCommittedAsync(KafkaOffsetCommittedCallbackContext context);
 }

@@ -1,14 +1,12 @@
 // Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
-using Silverback.Messaging.Broker.Callbacks.Statistics;
-
 namespace Silverback.Messaging.Broker.Callbacks;
 
 /// <summary>
-///     Declares the <see cref="OnConsumerStatistics" /> event handler.
+///     Declares the <see cref="OnConsumerStatistics" /> callback.
 /// </summary>
-public interface IKafkaConsumerStatisticsCallback : IBrokerClientCallback
+public interface IKafkaConsumerStatisticsCallback : IKafkaConsumerCallback
 {
     /// <summary>
     ///     Called on statistics events.
@@ -17,14 +15,8 @@ public interface IKafkaConsumerStatisticsCallback : IBrokerClientCallback
     ///     You can enable statistics and set the statistics interval using the <c>StatisticsIntervalMs</c>
     ///     configuration property (disabled by default).
     /// </remarks>
-    /// <param name="statistics">
-    ///     The deserialized statistics.
+    /// <param name="context">
+    ///     The context of the callback.
     /// </param>
-    /// <param name="rawStatistics">
-    ///     The raw statistics string.
-    /// </param>
-    /// <param name="consumer">
-    ///     The related consumer instance.
-    /// </param>
-    void OnConsumerStatistics(KafkaStatistics? statistics, string rawStatistics, IKafkaConsumer consumer);
+    void OnConsumerStatistics(KafkaConsumerStatisticsCallbackContext context);
 }

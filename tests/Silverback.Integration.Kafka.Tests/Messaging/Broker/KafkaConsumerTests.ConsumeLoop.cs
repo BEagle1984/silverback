@@ -149,9 +149,8 @@ public partial class KafkaConsumerTests
 
         harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
 
-        bool handled = harness.Consumer.OnPollTimeout(CreatePollTimeoutLogMessage());
+        harness.Consumer.OnPollTimeout(CreatePollTimeoutLogMessage());
 
-        handled.ShouldBeTrue();
         await harness.Reconnected.Task.WaitAsync(Timeout);
         harness.Logs.ShouldContain(log => log.EventId == KafkaLogEvents.PollTimeoutAutoRecovery.EventId.Id && log.Level == LogLevel.Warning);
         harness.Logs.ShouldNotContain(log => log.EventId == KafkaLogEvents.PollTimeoutNoAutoRecovery.EventId.Id);
@@ -165,9 +164,8 @@ public partial class KafkaConsumerTests
 
         harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
 
-        bool handled = harness.Consumer.OnPollTimeout(CreatePollTimeoutLogMessage());
+        harness.Consumer.OnPollTimeout(CreatePollTimeoutLogMessage());
 
-        handled.ShouldBeTrue();
         harness.Consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
         harness.Logs.ShouldContain(log => log.EventId == KafkaLogEvents.PollTimeoutNoAutoRecovery.EventId.Id && log.Level == LogLevel.Error);
         harness.Reconnected.Task.IsCompleted.ShouldBeFalse();

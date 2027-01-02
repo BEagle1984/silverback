@@ -112,6 +112,8 @@
       href: practical/mqtt-request-response.md
     - name: Background Services with a Distributed Lock
       href: practical/background-services.md
+- name: Migrating from v5 to v6
+  href: migration-v6.md
 - name: Migrating from v4 to v5
   href: migration-v5.md
 - name: FAQ and Troubleshooting

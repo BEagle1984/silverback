@@ -10,7 +10,6 @@ using System.Threading.Tasks;
 using Confluent.Kafka;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
-using NSubstitute.ExceptionExtensions;
 using NSubstitute.Extensions;
 using Shouldly;
 using Silverback.Collections;
@@ -18,7 +17,6 @@ using Silverback.Diagnostics;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Behaviors;
 using Silverback.Messaging.Broker.Callbacks;
-using Silverback.Messaging.Broker.Callbacks.Statistics;
 using Silverback.Messaging.Broker.Kafka;
 using Silverback.Messaging.Configuration.Kafka;
 using Silverback.Messaging.Consuming.KafkaOffsetStore;
@@ -69,21 +67,27 @@ public class KafkaEventsBinderTests
     {
         IKafkaConsumerLogCallback firstCallback = Substitute.For<IKafkaConsumerLogCallback>();
         IKafkaConsumerLogCallback secondCallback = Substitute.For<IKafkaConsumerLogCallback>();
-        firstCallback.OnConsumerLog(Arg.Any<LogMessage>(), Arg.Any<IKafkaConsumer>()).Returns(firstHandled);
-        secondCallback.OnConsumerLog(Arg.Any<LogMessage>(), Arg.Any<IKafkaConsumer>()).Returns(secondHandled);
+        firstCallback.When(callback => callback.OnConsumerLog(Arg.Any<KafkaConsumerLogCallbackContext>()))
+            .Do(call => call.Arg<KafkaConsumerLogCallbackContext>().Handled |= firstHandled);
+        secondCallback.When(callback => callback.OnConsumerLog(Arg.Any<KafkaConsumerLogCallbackContext>()))
+            .Do(call => call.Arg<KafkaConsumerLogCallbackContext>().Handled |= secondHandled);
         SetupCallbacks(firstCallback, secondCallback);
 
+        IConfluentConsumerWrapper consumerWrapper = GetConsumerWrapper();
         IConfluentConsumerBuilder builder = GetConsumerBuilder();
         Action<IConsumer<byte[]?, byte[]?>, LogMessage>? logHandler = null;
         builder.When(consumerBuilder => consumerBuilder.SetLogHandler(Arg.Any<Action<IConsumer<byte[]?, byte[]?>, LogMessage>>()))
             .Do(call => logHandler = call.Arg<Action<IConsumer<byte[]?, byte[]?>, LogMessage>>());
 
-        builder.SetEventsHandlers(GetConsumerWrapper(), _callbacksInvoker, _logger);
+        builder.SetEventsHandlers(consumerWrapper, _callbacksInvoker, _logger);
 
-        logHandler.ShouldNotBeNull().Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), GetLogMessage());
+        LogMessage logMessage = GetLogMessage();
+        logHandler.ShouldNotBeNull().Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), logMessage);
 
-        firstCallback.ReceivedWithAnyArgs(1).OnConsumerLog(null!, null!);
-        secondCallback.ReceivedWithAnyArgs(1).OnConsumerLog(null!, null!);
+        firstCallback.Received(1).OnConsumerLog(Arg.Is<KafkaConsumerLogCallbackContext>(context =>
+            context.LogMessage == logMessage && context.Consumer == consumerWrapper.Consumer));
+        secondCallback.Received(1).OnConsumerLog(Arg.Is<KafkaConsumerLogCallbackContext>(context =>
+            context.LogMessage == logMessage && context.Consumer == consumerWrapper.Consumer));
         AssertLogged(firstHandled || secondHandled, KafkaLogEvents.ConfluentConsumerLogWarning);
     }
 
@@ -119,21 +123,27 @@ public class KafkaEventsBinderTests
     {
         IKafkaConsumerErrorCallback firstCallback = Substitute.For<IKafkaConsumerErrorCallback>();
         IKafkaConsumerErrorCallback secondCallback = Substitute.For<IKafkaConsumerErrorCallback>();
-        firstCallback.OnConsumerError(Arg.Any<Error>(), Arg.Any<IKafkaConsumer>()).Returns(firstHandled);
-        secondCallback.OnConsumerError(Arg.Any<Error>(), Arg.Any<IKafkaConsumer>()).Returns(secondHandled);
+        firstCallback.When(callback => callback.OnConsumerError(Arg.Any<KafkaConsumerErrorCallbackContext>()))
+            .Do(call => call.Arg<KafkaConsumerErrorCallbackContext>().Handled |= firstHandled);
+        secondCallback.When(callback => callback.OnConsumerError(Arg.Any<KafkaConsumerErrorCallbackContext>()))
+            .Do(call => call.Arg<KafkaConsumerErrorCallbackContext>().Handled |= secondHandled);
         SetupCallbacks(firstCallback, secondCallback);
 
+        IConfluentConsumerWrapper consumerWrapper = GetConsumerWrapper();
         IConfluentConsumerBuilder builder = GetConsumerBuilder();
         Action<IConsumer<byte[]?, byte[]?>, Error>? errorHandler = null;
         builder.When(consumerBuilder => consumerBuilder.SetErrorHandler(Arg.Any<Action<IConsumer<byte[]?, byte[]?>, Error>>()))
             .Do(call => errorHandler = call.Arg<Action<IConsumer<byte[]?, byte[]?>, Error>>());
 
-        builder.SetEventsHandlers(GetConsumerWrapper(), _callbacksInvoker, _logger);
+        builder.SetEventsHandlers(consumerWrapper, _callbacksInvoker, _logger);
 
-        errorHandler.ShouldNotBeNull().Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), new Error(ErrorCode.Local_Transport));
+        Error error = new(ErrorCode.Local_Transport);
+        errorHandler.ShouldNotBeNull().Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), error);
 
-        firstCallback.ReceivedWithAnyArgs(1).OnConsumerError(null!, null!);
-        secondCallback.ReceivedWithAnyArgs(1).OnConsumerError(null!, null!);
+        firstCallback.Received(1).OnConsumerError(Arg.Is<KafkaConsumerErrorCallbackContext>(context =>
+            context.Error == error && context.Consumer == consumerWrapper.Consumer));
+        secondCallback.Received(1).OnConsumerError(Arg.Is<KafkaConsumerErrorCallbackContext>(context =>
+            context.Error == error && context.Consumer == consumerWrapper.Consumer));
         AssertLogged(firstHandled || secondHandled, KafkaLogEvents.ConfluentConsumerError);
     }
 
@@ -169,7 +179,7 @@ public class KafkaEventsBinderTests
 
         errorHandler.Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), new Error(ErrorCode.Local_Fatal, "fatal", true));
 
-        callback.DidNotReceive().OnConsumerError(Arg.Any<Error>(), Arg.Any<IKafkaConsumer>());
+        callback.DidNotReceive().OnConsumerError(Arg.Any<KafkaConsumerErrorCallbackContext>());
         AssertNotLogged(KafkaLogEvents.ConfluentConsumerFatalError, KafkaLogEvents.ConfluentConsumerError);
     }
 
@@ -187,9 +197,11 @@ public class KafkaEventsBinderTests
         statisticsHandler.Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), StatisticsJson);
 
         callback.Received(1).OnConsumerStatistics(
-            Arg.Is<KafkaStatistics?>(statistics => statistics != null && statistics.Name == "client1"),
-            StatisticsJson,
-            consumerWrapper.Consumer);
+            Arg.Is<KafkaConsumerStatisticsCallbackContext>(context =>
+                context.Statistics != null &&
+                context.Statistics.Name == "client1" &&
+                context.RawStatistics == StatisticsJson &&
+                context.Consumer == consumerWrapper.Consumer));
         _callbacksInvoker.Received(1).Invoke(Arg.Any<Action<IKafkaConsumerStatisticsCallback>>(), Arg.Any<IServiceProvider?>(), false);
         _loggerSubstitute.Received(
             KafkaLogEvents.ConsumerStatisticsReceived.Level,
@@ -199,11 +211,9 @@ public class KafkaEventsBinderTests
     }
 
     [Fact]
-    public void PartitionsAssignedHandler_ShouldLogAndAssignWithUnsetOffsets_WhenNoCallbackReturnsOffsets()
+    public void PartitionsAssignedHandler_ShouldLogAndAssignWithUnsetOffsets_WhenNoCallbackSetsOffsets()
     {
         IKafkaPartitionsAssignedCallback callback = Substitute.For<IKafkaPartitionsAssignedCallback>();
-        callback.OnPartitionsAssigned(Arg.Any<IReadOnlyCollection<TopicPartition>>(), Arg.Any<IKafkaConsumer>())
-            .Returns((IEnumerable<TopicPartitionOffset>?)null);
         SetupCallbacks(callback);
 
         IConfluentConsumerWrapper consumerWrapper = GetConsumerWrapper();
@@ -220,18 +230,20 @@ public class KafkaEventsBinderTests
             new TopicPartitionOffset("topic1", 0, Offset.Unset),
             new TopicPartitionOffset("topic1", 1, Offset.Unset)
         ]);
-        callback.Received(1).OnPartitionsAssigned(topicPartitions, consumerWrapper.Consumer);
+        callback.Received(1).OnPartitionsAssigned(
+            Arg.Is<KafkaPartitionsAssignedCallbackContext>(context =>
+                context.Partitions == topicPartitions && context.Consumer == consumerWrapper.Consumer));
         _loggerSubstitute.Received(LogLevel.Information, null, "Assigned partition topic1[0] | ConsumerName: consumer1");
         _loggerSubstitute.Received(LogLevel.Information, null, "Assigned partition topic1[1] | ConsumerName: consumer1");
         AssertNotLogged(KafkaLogEvents.PartitionOffsetReset);
     }
 
     [Fact]
-    public void PartitionsAssignedHandler_ShouldAssignAndLogOffsetsReturnedByCallback()
+    public void PartitionsAssignedHandler_ShouldAssignAndLogOffsetsSetByCallback()
     {
         IKafkaPartitionsAssignedCallback callback = Substitute.For<IKafkaPartitionsAssignedCallback>();
-        callback.OnPartitionsAssigned(Arg.Any<IReadOnlyCollection<TopicPartition>>(), Arg.Any<IKafkaConsumer>())
-            .Returns(
+        callback.When(substitute => substitute.OnPartitionsAssigned(Arg.Any<KafkaPartitionsAssignedCallbackContext>()))
+            .Do(call => call.Arg<KafkaPartitionsAssignedCallbackContext>().Offsets =
             [
                 new TopicPartitionOffset("topic1", 0, 42),
                 new TopicPartitionOffset("topic1", 1, Offset.Unset)
@@ -262,6 +274,45 @@ public class KafkaEventsBinderTests
             null,
             $"topic1[1] offset will be reset to {Offset.Unset.Value} | ConsumerName: consumer1",
             KafkaLogEvents.PartitionOffsetReset.EventId.Id);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(PartitionAssignmentStrategy.CooperativeSticky)]
+    public void PartitionsAssignedHandler_ShouldIgnoreOffsetsSetAfterCallbackReturned(PartitionAssignmentStrategy? strategy)
+    {
+        KafkaPartitionsAssignedCallbackContext? callbackContext = null;
+        IKafkaPartitionsAssignedCallback callback = Substitute.For<IKafkaPartitionsAssignedCallback>();
+        callback.When(substitute => substitute.OnPartitionsAssigned(Arg.Any<KafkaPartitionsAssignedCallbackContext>()))
+            .Do(call =>
+            {
+                callbackContext = call.Arg<KafkaPartitionsAssignedCallbackContext>();
+                callbackContext.Offsets = [new TopicPartitionOffset("topic1", 0, 42)];
+            });
+        SetupCallbacks(callback);
+
+        // The consumer is read at each step that follows the callback
+        IConfluentConsumerWrapper consumerWrapper = GetConsumerWrapper(
+            new KafkaConsumerConfiguration { PartitionAssignmentStrategy = strategy });
+        KafkaConsumer consumer = consumerWrapper.Consumer;
+        consumerWrapper.Consumer.Returns(_ =>
+        {
+            callbackContext?.Offsets = [new TopicPartitionOffset("topic1", 7, 999)];
+
+            return consumer;
+        });
+
+        IConfluentConsumerBuilder builder = GetConsumerBuilder();
+        builder.SetEventsHandlers(consumerWrapper, _callbacksInvoker, _logger);
+        Func<IConsumer<byte[]?, byte[]?>, List<TopicPartition>, IEnumerable<TopicPartitionOffset>> assignedHandler =
+            GetRegisteredHandler<Func<IConsumer<byte[]?, byte[]?>, List<TopicPartition>, IEnumerable<TopicPartitionOffset>>>(builder);
+
+        IEnumerable<TopicPartitionOffset> result = assignedHandler.Invoke(
+            Substitute.For<IConsumer<byte[]?, byte[]?>>(),
+            [new TopicPartition("topic1", 0)]);
+
+        result.ShouldBe([new TopicPartitionOffset("topic1", 0, 42)]);
+        callbackContext.ShouldNotBeNull().Offsets.ShouldBe([new TopicPartitionOffset("topic1", 7, 999)]);
     }
 
     [Theory]
@@ -302,7 +353,8 @@ public class KafkaEventsBinderTests
         revokedHandler.Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), topicPartitionOffsets);
 
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
-        callback.Received(1).OnPartitionsRevoked(topicPartitionOffsets, consumerWrapper.Consumer);
+        callback.Received(1).OnPartitionsRevoked(
+            new KafkaPartitionsRevokedCallbackContext(topicPartitionOffsets, consumerWrapper.Consumer));
         _loggerSubstitute.Received(LogLevel.Information, null, "Revoked partition topic1[0]@42 | ConsumerName: consumer1");
         _loggerSubstitute.Received(LogLevel.Information, null, "Revoked partition topic1[1]@13 | ConsumerName: consumer1");
     }
@@ -316,8 +368,12 @@ public class KafkaEventsBinderTests
         InvalidOperationException exception = new("test");
         bool isFailing = false;
         IKafkaPartitionsAssignedCallback callback = Substitute.For<IKafkaPartitionsAssignedCallback>();
-        callback.OnPartitionsAssigned(Arg.Any<IReadOnlyCollection<TopicPartition>>(), Arg.Any<IKafkaConsumer>())
-            .Returns(_ => isFailing ? throw exception : null);
+        callback.When(substitute => substitute.OnPartitionsAssigned(Arg.Any<KafkaPartitionsAssignedCallbackContext>()))
+            .Do(_ =>
+            {
+                if (isFailing)
+                    throw exception;
+            });
         SetupCallbacks(callback);
 
         IConfluentConsumerWrapper consumerWrapper = GetConsumerWrapper();
@@ -357,8 +413,8 @@ public class KafkaEventsBinderTests
         GroupProtocol? groupProtocol)
     {
         IKafkaPartitionsAssignedCallback callback = Substitute.For<IKafkaPartitionsAssignedCallback>();
-        callback.OnPartitionsAssigned(Arg.Any<IReadOnlyCollection<TopicPartition>>(), Arg.Any<IKafkaConsumer>())
-            .Throws(new InvalidOperationException("test"));
+        callback.When(substitute => substitute.OnPartitionsAssigned(Arg.Any<KafkaPartitionsAssignedCallbackContext>()))
+            .Do(_ => throw new InvalidOperationException("test"));
         SetupCallbacks(callback);
         IConfluentConsumerWrapper consumerWrapper = GetConsumerWrapper(
             new KafkaConsumerConfiguration
@@ -385,10 +441,10 @@ public class KafkaEventsBinderTests
     [InlineData(PartitionAssignmentStrategy.CooperativeSticky, null, new[] { 0, 1, 2 })]
     [InlineData(PartitionAssignmentStrategy.CooperativeSticky, null, new[] { 0, 1, 1 })]
     [InlineData(null, GroupProtocol.Consumer, new[] { 0 })]
-    public async Task PartitionsAssignedHandler_ShouldReturnProvidedPartitionsAndReconnect_WhenCallbackReturnsOthersWithCooperativeRebalance(
+    public async Task PartitionsAssignedHandler_ShouldReturnProvidedPartitionsAndReconnect_WhenCallbackSetsOthersWithCooperativeRebalance(
         PartitionAssignmentStrategy? partitionAssignmentStrategy,
         GroupProtocol? groupProtocol,
-        int[] returnedPartitions)
+        int[] partitions)
     {
         IConfluentConsumerWrapper consumerWrapper = GetConsumerWrapper(
             new KafkaConsumerConfiguration
@@ -398,7 +454,7 @@ public class KafkaEventsBinderTests
             });
         using KafkaConsumer consumer = consumerWrapper.Consumer;
 
-        IEnumerable<TopicPartitionOffset> result = InvokeAssignedHandler(consumerWrapper, returnedPartitions);
+        IEnumerable<TopicPartitionOffset> result = InvokeAssignedHandler(consumerWrapper, partitions);
 
         result.ShouldBe([new TopicPartitionOffset("topic1", 0, Offset.Unset), new TopicPartitionOffset("topic1", 1, Offset.Unset)]);
         await StartAndWaitForReconnectAsync(consumerWrapper);
@@ -411,9 +467,9 @@ public class KafkaEventsBinderTests
     [InlineData(PartitionAssignmentStrategy.CooperativeSticky, new[] { 1, 0 })]
     [InlineData(PartitionAssignmentStrategy.Range, new[] { 0 })]
     [InlineData(null, new[] { 0, 1, 2 })]
-    public async Task PartitionsAssignedHandler_ShouldAssignPartitionsReturnedByCallback(
+    public async Task PartitionsAssignedHandler_ShouldAssignPartitionsSetByCallback(
         PartitionAssignmentStrategy? partitionAssignmentStrategy,
-        int[] returnedPartitions)
+        int[] partitions)
     {
         IConfluentConsumerWrapper consumerWrapper = GetConsumerWrapper(
             new KafkaConsumerConfiguration
@@ -422,9 +478,9 @@ public class KafkaEventsBinderTests
             });
         using KafkaConsumer consumer = consumerWrapper.Consumer;
 
-        IEnumerable<TopicPartitionOffset> result = InvokeAssignedHandler(consumerWrapper, returnedPartitions);
+        IEnumerable<TopicPartitionOffset> result = InvokeAssignedHandler(consumerWrapper, partitions);
 
-        result.ShouldBe(returnedPartitions.Select(partition => new TopicPartitionOffset("topic1", partition, 42)));
+        result.ShouldBe(partitions.Select(partition => new TopicPartitionOffset("topic1", partition, 42)));
 
         await StartAndWaitForFirstPollAsync(consumerWrapper);
 
@@ -447,9 +503,7 @@ public class KafkaEventsBinderTests
         await StartAndWaitForFirstPollAsync(consumerWrapper);
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
         ConsumerStatus? statusInCallback = null;
-        callback.When(revokedCallback => revokedCallback.OnPartitionsRevoked(
-                Arg.Any<IReadOnlyCollection<TopicPartitionOffset>>(),
-                Arg.Any<IKafkaConsumer>()))
+        callback.When(revokedCallback => revokedCallback.OnPartitionsRevoked(Arg.Any<KafkaPartitionsRevokedCallbackContext>()))
             .Do(_ => statusInCallback = consumer.StatusInfo.Status);
         IConfluentConsumerBuilder builder = GetConsumerBuilder();
         builder.SetEventsHandlers(consumerWrapper, _callbacksInvoker, _logger);
@@ -465,7 +519,8 @@ public class KafkaEventsBinderTests
 
         lostHandler.Invoke(Substitute.For<IConsumer<byte[]?, byte[]?>>(), topicPartitionOffsets);
 
-        callback.Received(1).OnPartitionsRevoked(topicPartitionOffsets, consumerWrapper.Consumer);
+        callback.Received(1).OnPartitionsRevoked(
+            new KafkaPartitionsRevokedCallbackContext(topicPartitionOffsets, consumerWrapper.Consumer));
 
         // The assignment is already forgotten when the callback is invoked
         statusInCallback.ShouldBe(ConsumerStatus.Started);
@@ -489,7 +544,7 @@ public class KafkaEventsBinderTests
         InvalidOperationException exception = new("test");
         IKafkaPartitionsRevokedCallback callback = Substitute.For<IKafkaPartitionsRevokedCallback>();
         callback
-            .When(substitute => substitute.OnPartitionsRevoked(Arg.Any<IReadOnlyCollection<TopicPartitionOffset>>(), Arg.Any<IKafkaConsumer>()))
+            .When(substitute => substitute.OnPartitionsRevoked(Arg.Any<KafkaPartitionsRevokedCallbackContext>()))
             .Do(_ =>
             {
                 if (fail)
@@ -530,10 +585,12 @@ public class KafkaEventsBinderTests
 
     [Fact]
     [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The callbacks are awaited before the disposal")]
+    [SuppressMessage("Reliability", "CA2012:Use ValueTasks correctly", Justification = "NSubstitute setup")]
     public async Task OffsetsCommittedHandler_ShouldLogCommittedOffsetsAndErrorsAndInvokeCallbacksInBackground()
     {
         IKafkaOffsetCommittedCallback callback = Substitute.For<IKafkaOffsetCommittedCallback>();
-        SetupCallbacks(callback);
+        _callbacksInvoker.InvokeAsync(Arg.Any<Func<IKafkaOffsetCommittedCallback, Task>>())
+            .Returns(call => new ValueTask(call.Arg<Func<IKafkaOffsetCommittedCallback, Task>>().Invoke(callback)));
 
         IConfluentConsumerWrapper consumerWrapper = GetConsumerWrapper();
         IConfluentConsumerBuilder builder = GetConsumerBuilder();
@@ -552,10 +609,10 @@ public class KafkaEventsBinderTests
         using SemaphoreSlim handlerReturned = new(0);
         bool isCallbackBlocking = true;
         CommittedOffsets? notifiedOffsets = null;
-        callback.When(substitute => substitute.OnOffsetsCommitted(Arg.Any<CommittedOffsets>(), consumerWrapper.Consumer))
+        callback.When(substitute => substitute.OnOffsetsCommittedAsync(Arg.Any<KafkaOffsetCommittedCallbackContext>()))
             .Do(call =>
             {
-                notifiedOffsets = call.Arg<CommittedOffsets>();
+                notifiedOffsets = call.Arg<KafkaOffsetCommittedCallbackContext>().CommittedOffsets;
                 isCallbackBlocking = !handlerReturned.Wait(TimeSpan.FromSeconds(10));
             });
 
@@ -605,21 +662,30 @@ public class KafkaEventsBinderTests
     {
         IKafkaProducerLogCallback firstCallback = Substitute.For<IKafkaProducerLogCallback>();
         IKafkaProducerLogCallback secondCallback = Substitute.For<IKafkaProducerLogCallback>();
-        firstCallback.OnProducerLog(Arg.Any<LogMessage>(), Arg.Any<IConfluentProducerWrapper>()).Returns(firstHandled);
-        secondCallback.OnProducerLog(Arg.Any<LogMessage>(), Arg.Any<IConfluentProducerWrapper>()).Returns(secondHandled);
+        firstCallback.When(callback => callback.OnProducerLog(Arg.Any<KafkaProducerLogCallbackContext>()))
+            .Do(call => call.Arg<KafkaProducerLogCallbackContext>().Handled |= firstHandled);
+        secondCallback.When(callback => callback.OnProducerLog(Arg.Any<KafkaProducerLogCallbackContext>()))
+            .Do(call => call.Arg<KafkaProducerLogCallbackContext>().Handled |= secondHandled);
         SetupCallbacks(firstCallback, secondCallback);
 
+        KafkaProducerConfiguration configuration = new();
+        IConfluentProducerWrapper producerWrapper = Substitute.For<IConfluentProducerWrapper>();
+        producerWrapper.Name.Returns("client1");
+        producerWrapper.Configuration.Returns(configuration);
         IConfluentProducerBuilder builder = GetProducerBuilder();
         Action<IProducer<byte[]?, byte[]?>, LogMessage>? logHandler = null;
         builder.When(producerBuilder => producerBuilder.SetLogHandler(Arg.Any<Action<IProducer<byte[]?, byte[]?>, LogMessage>>()))
             .Do(call => logHandler = call.Arg<Action<IProducer<byte[]?, byte[]?>, LogMessage>>());
 
-        builder.SetEventsHandlers(Substitute.For<IConfluentProducerWrapper>(), _callbacksInvoker, _logger);
+        builder.SetEventsHandlers(producerWrapper, _callbacksInvoker, _logger);
 
-        logHandler.ShouldNotBeNull().Invoke(Substitute.For<IProducer<byte[]?, byte[]?>>(), GetLogMessage());
+        LogMessage logMessage = GetLogMessage();
+        logHandler.ShouldNotBeNull().Invoke(Substitute.For<IProducer<byte[]?, byte[]?>>(), logMessage);
 
-        firstCallback.ReceivedWithAnyArgs(1).OnProducerLog(null!, null!);
-        secondCallback.ReceivedWithAnyArgs(1).OnProducerLog(null!, null!);
+        firstCallback.Received(1).OnProducerLog(Arg.Is<KafkaProducerLogCallbackContext>(context =>
+            context.LogMessage == logMessage && context.Client == new KafkaProducerClientInfo("client1", configuration)));
+        secondCallback.Received(1).OnProducerLog(Arg.Is<KafkaProducerLogCallbackContext>(context =>
+            context.LogMessage == logMessage && context.Client == new KafkaProducerClientInfo("client1", configuration)));
         AssertLogged(firstHandled || secondHandled, KafkaLogEvents.ConfluentProducerLogWarning);
     }
 
@@ -698,9 +764,11 @@ public class KafkaEventsBinderTests
         statisticsHandler.Invoke(Substitute.For<IProducer<byte[]?, byte[]?>>(), StatisticsJson);
 
         callback.Received(1).OnProducerStatistics(
-            Arg.Is<KafkaStatistics?>(statistics => statistics != null && statistics.Name == "client1"),
-            StatisticsJson,
-            producerWrapper);
+            Arg.Is<KafkaProducerStatisticsCallbackContext>(context =>
+                context.Statistics != null &&
+                context.Statistics.Name == "client1" &&
+                context.RawStatistics == StatisticsJson &&
+                context.Client == new KafkaProducerClientInfo(producerWrapper.Name, producerWrapper.Configuration)));
         _callbacksInvoker.Received(1).Invoke(Arg.Any<Action<IKafkaProducerStatisticsCallback>>(), Arg.Any<IServiceProvider?>(), false);
         _loggerSubstitute.Received(
             KafkaLogEvents.ProducerStatisticsReceived.Level,
@@ -722,7 +790,9 @@ public class KafkaEventsBinderTests
 
         statisticsHandler.Invoke(Substitute.For<IProducer<byte[]?, byte[]?>>(), "{ WTF?! }");
 
-        callback.Received(1).OnProducerStatistics(null, "{ WTF?! }", producerWrapper);
+        callback.Received(1).OnProducerStatistics(
+            Arg.Is<KafkaProducerStatisticsCallbackContext>(context =>
+                context.Statistics == null && context.RawStatistics == "{ WTF?! }"));
         _loggerSubstitute.Received(
             KafkaLogEvents.StatisticsDeserializationError.Level,
             typeof(System.Text.Json.JsonException),
@@ -821,11 +891,12 @@ public class KafkaEventsBinderTests
             });
 
     // Assigns the first two partitions
-    private IEnumerable<TopicPartitionOffset> InvokeAssignedHandler(IConfluentConsumerWrapper consumerWrapper, int[] returnedPartitions)
+    private IEnumerable<TopicPartitionOffset> InvokeAssignedHandler(IConfluentConsumerWrapper consumerWrapper, int[] partitions)
     {
         IKafkaPartitionsAssignedCallback callback = Substitute.For<IKafkaPartitionsAssignedCallback>();
-        callback.OnPartitionsAssigned(Arg.Any<IReadOnlyCollection<TopicPartition>>(), Arg.Any<IKafkaConsumer>())
-            .Returns(returnedPartitions.Select(partition => new TopicPartitionOffset("topic1", partition, 42)));
+        callback.When(substitute => substitute.OnPartitionsAssigned(Arg.Any<KafkaPartitionsAssignedCallbackContext>()))
+            .Do(call => call.Arg<KafkaPartitionsAssignedCallbackContext>().Offsets =
+                [.. partitions.Select(partition => new TopicPartitionOffset("topic1", partition, 42))]);
         SetupCallbacks(callback);
 
         IConfluentConsumerBuilder builder = GetConsumerBuilder();

@@ -2,7 +2,6 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Confluent.Kafka;
@@ -30,8 +29,8 @@ public partial class BrokerClientCallbacksTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback<ResetOffsetPartitionsAssignedCallback>()
                     .Consume(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddTransientBrokerClientCallback<ResetOffsetPartitionsAssignedCallback>()
             .AddIntegrationSpyAndSubscriber());
 
         IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
@@ -55,7 +54,7 @@ public partial class BrokerClientCallbacksTests
     }
 
     [Fact]
-    public async Task PartitionsAssignedCallback_ShouldNotSetOffset_WhenCallbackReturnsNull()
+    public async Task PartitionsAssignedCallback_ShouldNotSetOffset_WhenCallbackDoesNotSetOffsets()
     {
         await Host.ConfigureServicesAndRunAsync(services => services
             .AddLogging()
@@ -65,8 +64,8 @@ public partial class BrokerClientCallbacksTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback<NoResetPartitionsAssignedCallback>()
                     .Consume(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddTransientBrokerClientCallback<NoResetPartitionsAssignedCallback>()
             .AddIntegrationSpyAndSubscriber());
 
         IProducer producer = Helper.GetProducerForEndpoint(DefaultTopicName);
@@ -107,11 +106,11 @@ public partial class BrokerClientCallbacksTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback(new SetOffsetPartitionsAssignedCallback(Offset.End))
+                    .AddCallback(eofCallback)
                     .CommitOffsetEach(1)
                     .EnablePartitionEof()
                     .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(new SetOffsetPartitionsAssignedCallback(Offset.End))
-            .AddSingletonBrokerClientCallback(eofCallback)
             .AddDelegateSubscriber<TestEventOne>(message => receivedMessages.Add(message.ContentEventOne!)));
 
         IConsumer consumer = Host.ServiceProvider.GetRequiredService<IConsumerCollection>().Single();
@@ -137,24 +136,20 @@ public partial class BrokerClientCallbacksTests
             _offset = offset;
         }
 
-        public IEnumerable<TopicPartitionOffset> OnPartitionsAssigned(
-            IReadOnlyCollection<TopicPartition> topicPartitions,
-            IKafkaConsumer consumer) =>
-            topicPartitions.Select(topicPartition => new TopicPartitionOffset(topicPartition, _offset));
+        public void OnPartitionsAssigned(KafkaPartitionsAssignedCallbackContext context) =>
+            context.Offsets = [.. context.Partitions.Select(topicPartition => new TopicPartitionOffset(topicPartition, _offset))];
     }
 
     private class ResetOffsetPartitionsAssignedCallback : IKafkaPartitionsAssignedCallback
     {
-        public IEnumerable<TopicPartitionOffset> OnPartitionsAssigned(
-            IReadOnlyCollection<TopicPartition> topicPartitions,
-            IKafkaConsumer consumer) =>
-            topicPartitions.Select(topicPartition => new TopicPartitionOffset(topicPartition, Offset.Beginning));
+        public void OnPartitionsAssigned(KafkaPartitionsAssignedCallbackContext context) =>
+            context.Offsets = [.. context.Partitions.Select(topicPartition => new TopicPartitionOffset(topicPartition, Offset.Beginning))];
     }
 
     private sealed class NoResetPartitionsAssignedCallback : IKafkaPartitionsAssignedCallback
     {
-        public IEnumerable<TopicPartitionOffset>? OnPartitionsAssigned(
-            IReadOnlyCollection<TopicPartition> topicPartitions,
-            IKafkaConsumer consumer) => null;
+        public void OnPartitionsAssigned(KafkaPartitionsAssignedCallbackContext context)
+        {
+        }
     }
 }

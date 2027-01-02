@@ -27,14 +27,42 @@ The catch-up works with consumer groups as well: it then covers the partitions a
 
 ## Getting Notified
 
-Implement an <xref:Silverback.Messaging.Broker.Callbacks.IKafkaConsumerCaughtUpCallback> (see <xref:broker-callbacks>) to be notified when the consumer is caught up.
+Use `OnCaughtUp` to be notified when the consumer is caught up.
+
+```csharp
+.AddConsumer("state-loader", consumer => consumer
+    .DisconnectWhenCaughtUp()
+    .DisableOffsetsCommit()
+    .OnCaughtUp(context =>
+    {
+        // The state is loaded
+        return Task.CompletedTask;
+    })
+    .Consume<StateEvent>(endpoint => endpoint
+        .ConsumeFromBeginning("state-topic")));
+```
+
+If the callback needs other services, implement an <xref:Silverback.Messaging.Broker.Callbacks.IKafkaConsumerCaughtUpCallback> and register it with `AddCallback` instead (see <xref:broker-callbacks>).
+
+```csharp
+.AddConsumer("state-loader", consumer => consumer
+    .AddCallback<StateLoadedCallback>()
+    ...);
+```
 
 ```csharp
 public class StateLoadedCallback : IKafkaConsumerCaughtUpCallback
 {
-    public Task OnConsumerCaughtUpAsync(IKafkaConsumer consumer)
+    private readonly StateStore _stateStore;
+
+    public StateLoadedCallback(StateStore stateStore)
     {
-        // The state is loaded
+        _stateStore = stateStore;
+    }
+
+    public Task OnConsumerCaughtUpAsync(KafkaConsumerCaughtUpCallbackContext context)
+    {
+        _stateStore.MarkAsLoaded();
         return Task.CompletedTask;
     }
 }

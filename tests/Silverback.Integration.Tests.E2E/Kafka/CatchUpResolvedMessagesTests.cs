@@ -418,10 +418,10 @@ public class CatchUpResolvedMessagesTests : KafkaTests
                     consumer => consumer
                         .DisconnectWhenCaughtUp()
                         .WithGroupId(DefaultGroupId)
+                        .AddCallback(caughtUpCallback)
                         .CommitOffsetEach(1)
                         .AutoResetOffsetToEarliest()
                         .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(caughtUpCallback)
             .AddDelegateSubscriber<TestEventOne>(HandleMessageAsync));
 
         async Task HandleMessageAsync(TestEventOne message)
@@ -528,6 +528,7 @@ public class CatchUpResolvedMessagesTests : KafkaTests
                         consumer => consumer
                             .DisconnectWhenCaughtUp()
                             .WithGroupId(DefaultGroupId)
+                            .AddCallback(caughtUpCallback)
                             .CommitOffsetEach(1)
                             .AutoResetOffsetToEarliest()
                             .Consume<TestEventOne>(endpoint =>
@@ -536,8 +537,7 @@ public class CatchUpResolvedMessagesTests : KafkaTests
 
                                 if (isBatch)
                                     endpoint.EnableBatchProcessing(10);
-                            })))
-                .AddSingletonBrokerClientCallback(caughtUpCallback);
+                            })));
 
             if (isBatch)
                 silverbackBuilder.AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>, CancellationToken>(HandleBatchAsync);
@@ -676,6 +676,7 @@ public class CatchUpResolvedMessagesTests : KafkaTests
                     {
                         consumer
                             .WithGroupId(DefaultGroupId)
+                            .AddCallback(caughtUpCallback)
                             .CommitOffsetEach(1)
                             .AutoResetOffsetToEarliest()
                             .Consume<TestEventOne>(endpoint => endpoint
@@ -688,7 +689,6 @@ public class CatchUpResolvedMessagesTests : KafkaTests
                             consumer.NotifyWhenCaughtUp();
                     }))
             .AddTransientSequenceReader<TripletSequenceReader>()
-            .AddSingletonBrokerClientCallback(caughtUpCallback)
             .AddDelegateSubscriber<IAsyncEnumerable<TestEventOne>, CancellationToken>(HandleSequenceAsync));
 
         async Task HandleSequenceAsync(IAsyncEnumerable<TestEventOne> messages, CancellationToken cancellationToken)
@@ -740,6 +740,7 @@ public class CatchUpResolvedMessagesTests : KafkaTests
                 .AddLogging()
                 .AddSilverback()
                 .WithConnectionToMessageBroker(options => options
+                    .AddKafka(kafka => kafka.AddCallback(caughtUpCallback))
                     .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(partitionsCount))
                     .ManuallyConnect())
                 .AddKafkaClients(clients => clients
@@ -750,8 +751,7 @@ public class CatchUpResolvedMessagesTests : KafkaTests
                             .DisableOffsetsCommit()
                             .Consume<TMessage>(endpoint => endpoint
                                 .ConsumeFromBeginning(DefaultTopicName)
-                                .OnError(policy => policy.Retry(1)))))
-                .AddSingletonBrokerClientCallback(caughtUpCallback);
+                                .OnError(policy => policy.Retry(1)))));
 
             configureSubscribers.Invoke(silverbackBuilder);
         });
@@ -810,15 +810,19 @@ public class CatchUpResolvedMessagesTests : KafkaTests
 
         public int GetEndsCount(int partition) => _endsCounts[partition];
 
-        public Task OnConsumerCaughtUpAsync(IKafkaConsumer consumer)
+        public Task OnConsumerCaughtUpAsync(KafkaConsumerCaughtUpCallbackContext context)
         {
             Interlocked.Increment(ref _callsCount);
 
-            return OnCaughtUp?.Invoke(consumer) ?? Task.CompletedTask;
+            return OnCaughtUp?.Invoke(context.Consumer) ?? Task.CompletedTask;
         }
 
-        public void OnEndOfTopicPartitionReached(TopicPartition topicPartition, IKafkaConsumer consumer) =>
-            Interlocked.Increment(ref _endsCounts[topicPartition.Partition.Value]);
+        public Task OnEndOfTopicPartitionReachedAsync(KafkaPartitionEofCallbackContext context)
+        {
+            Interlocked.Increment(ref _endsCounts[context.Partition.Partition.Value]);
+
+            return Task.CompletedTask;
+        }
 
         public Task WaitUntilInvokedAsync() => AsyncTestingUtil.WaitAsync(() => CallsCount > 0, CaughtUpTimeout);
     }

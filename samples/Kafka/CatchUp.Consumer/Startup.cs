@@ -21,10 +21,7 @@ public class Startup
             .AddBrokerClientsConfigurator<BrokerClientsConfigurator>()
 
             // Register the subscriber updating the catalog
-            .AddSingletonSubscriber<ProductPriceChangedSubscriber>()
-
-            // Register the callback invoked once the consumer is caught up
-            .AddSingletonBrokerClientCallback<CatalogLoadedCallback>();
+            .AddSingletonSubscriber<ProductPriceChangedSubscriber>();
 
         // Add the hosted service that waits until the catalog is loaded before using it
         // (registered after Silverback, so that the consumer is already created)

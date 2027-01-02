@@ -106,7 +106,7 @@ public class AdminClientTests : KafkaTests
                 .AddConsumer(ConsumerName, consumer => consumer
                     .WithGroupId(DefaultGroupId)
                     .Consume(ConsumerEndpointName, endpoint => endpoint.ConsumeFrom("other-topic", DefaultTopicName))))
-            .AddSingletonBrokerClientCallback<CreateTopicCallback>()
+            .AddCallback<CreateTopicCallback>()
             .AddIntegrationSpyAndSubscriber());
 
     private sealed class CreateTopicCallback : IBrokerClientsConfiguredCallback
@@ -118,7 +118,7 @@ public class AdminClientTests : KafkaTests
             _adminClientFactory = adminClientFactory;
         }
 
-        public async Task OnBrokerClientsConfiguredAsync()
+        public async Task OnBrokerClientsConfiguredAsync(BrokerClientsConfiguredCallbackContext context)
         {
             using IAdminClient client = _adminClientFactory.GetClientForConsumerEndpoint(ConsumerEndpointName);
 

@@ -80,40 +80,38 @@ internal sealed class ReconciliationSubscriber :
         }
     }
 
-    public IEnumerable<TopicPartitionOffset>? OnPartitionsAssigned(IReadOnlyCollection<TopicPartition> topicPartitions, IKafkaConsumer consumer)
+    public void OnPartitionsAssigned(KafkaPartitionsAssignedCallbackContext context)
     {
-        foreach (TopicPartition partition in topicPartitions)
+        foreach (TopicPartition partition in context.Partitions)
         {
             int epoch = _epochs.AddOrUpdate(partition.Partition.Value, 1, (_, previous) => previous + 1);
             WriteAsync(new ProcessingReceipt("assigned", _member, epoch, partition.Partition.Value, -1, -1)).GetAwaiter().GetResult();
         }
 
-        Console.WriteLine($"ASSIGNED {string.Join(", ", topicPartitions)}");
-
-        return null;
+        Console.WriteLine($"ASSIGNED {string.Join(", ", context.Partitions)}");
     }
 
-    public void OnPartitionsRevoked(IReadOnlyCollection<TopicPartitionOffset> topicPartitionsOffset, IKafkaConsumer consumer)
+    public void OnPartitionsRevoked(KafkaPartitionsRevokedCallbackContext context)
     {
-        foreach (TopicPartitionOffset partition in topicPartitionsOffset)
+        foreach (TopicPartitionOffset partition in context.Partitions)
         {
             WriteAsync(new ProcessingReceipt("revoked", _member, _epochs[partition.Partition.Value], partition.Partition.Value, -1, -1)).GetAwaiter().GetResult();
         }
 
-        Console.WriteLine($"REVOKED {string.Join(", ", topicPartitionsOffset)}");
+        Console.WriteLine($"REVOKED {string.Join(", ", context.Partitions)}");
     }
 
-    public void OnOffsetsCommitted(CommittedOffsets offsets, IKafkaConsumer consumer)
+    public async Task OnOffsetsCommittedAsync(KafkaOffsetCommittedCallbackContext context)
     {
-        if (offsets.Error.IsError)
+        if (context.CommittedOffsets.Error.IsError)
             return;
 
-        foreach (TopicPartitionOffsetError offset in offsets.Offsets)
+        foreach (TopicPartitionOffsetError offset in context.CommittedOffsets.Offsets)
         {
             if (offset.Error.IsError || offset.Offset.IsSpecial)
                 continue;
 
-            WriteAsync(new ProcessingReceipt("committed", _member, 0, offset.Partition.Value, -1, offset.Offset.Value)).GetAwaiter().GetResult();
+            await WriteAsync(new ProcessingReceipt("committed", _member, 0, offset.Partition.Value, -1, offset.Offset.Value));
         }
     }
 

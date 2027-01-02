@@ -7,13 +7,13 @@ using Silverback.Messaging.Configuration.Kafka;
 namespace Silverback.Messaging.Broker.Callbacks;
 
 /// <summary>
-///     Declares the <see cref="OnConsumerCaughtUpAsync" /> event handler.
+///     Declares the <see cref="OnConsumerCaughtUpAsync" /> callback.
 /// </summary>
 /// <remarks>
 ///     The <see cref="KafkaConsumerConfiguration.CatchUpMode" /> must be set, otherwise the consumer doesn't track whether it's
 ///     caught up.
 /// </remarks>
-public interface IKafkaConsumerCaughtUpCallback : IBrokerClientCallback
+public interface IKafkaConsumerCaughtUpCallback : IKafkaConsumerCallback
 {
     /// <summary>
     ///     Called when the consumer is caught up, meaning that every partition assigned to it reached its end and all its messages are
@@ -23,11 +23,11 @@ public interface IKafkaConsumerCaughtUpCallback : IBrokerClientCallback
     ///     The callback is invoked once per connection: a reconnect starts a new catch-up. In <see cref="CatchUpMode.Disconnect" />
     ///     mode, the consumer is disconnected after the callback returns.
     /// </remarks>
-    /// <param name="consumer">
-    ///     The related consumer.
+    /// <param name="context">
+    ///     The context of the callback.
     /// </param>
     /// <returns>
     ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
-    Task OnConsumerCaughtUpAsync(IKafkaConsumer consumer);
+    Task OnConsumerCaughtUpAsync(KafkaConsumerCaughtUpCallbackContext context);
 }

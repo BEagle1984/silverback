@@ -13,7 +13,7 @@ internal class MqttClientWrapperFactory : IMqttClientWrapperFactory
 {
     private readonly IMqttNetClientFactory _clientFactory;
 
-    private readonly IBrokerClientCallbacksInvoker _brokerClientCallbacksInvoker;
+    private readonly BrokerClientCallbacksInvokerFactory _callbacksInvokerFactory;
 
     private readonly TimeProvider _timeProvider;
 
@@ -21,12 +21,12 @@ internal class MqttClientWrapperFactory : IMqttClientWrapperFactory
 
     public MqttClientWrapperFactory(
         IMqttNetClientFactory clientFactory,
-        IBrokerClientCallbacksInvoker brokerClientCallbacksInvoker,
+        BrokerClientCallbacksInvokerFactory callbacksInvokerFactory,
         TimeProvider timeProvider,
         ISilverbackLoggerFactory silverbackLoggerFactory)
     {
         _clientFactory = Check.NotNull(clientFactory);
-        _brokerClientCallbacksInvoker = Check.NotNull(brokerClientCallbacksInvoker);
+        _callbacksInvokerFactory = Check.NotNull(callbacksInvokerFactory);
         _timeProvider = Check.NotNull(timeProvider);
         _silverbackLoggerFactory = Check.NotNull(silverbackLoggerFactory);
     }
@@ -36,7 +36,7 @@ internal class MqttClientWrapperFactory : IMqttClientWrapperFactory
             name,
             _clientFactory.CreateClient(),
             configuration,
-            _brokerClientCallbacksInvoker,
+            _callbacksInvokerFactory.Create<IMqttClientCallback>(configuration.Callbacks),
             _timeProvider,
             _silverbackLoggerFactory.CreateLogger<MqttClientWrapper>());
 }

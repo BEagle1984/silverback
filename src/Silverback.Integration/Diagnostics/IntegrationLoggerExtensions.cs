@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Extensions.Logging;
 using Silverback.Messaging.Broker;
+using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Configuration;
 using Silverback.Messaging.Consuming.ErrorHandling;
 using Silverback.Messaging.Diagnostics;
@@ -471,6 +472,9 @@ internal static partial class IntegrationLoggerExtensions
 
     public static void LogCallbackError(this ISilverbackLogger logger, Exception exception) =>
         CallbackError(logger.InnerLogger, exception);
+
+    public static void LogClientsConnectedCallbackCanceled(this ISilverbackLogger logger, Exception exception) =>
+        ClientsConnectedCallbackCanceled(logger.InnerLogger, exception);
 
     public static void LogEndpointBuilderError(this ISilverbackLogger logger, string? endpointName, Exception exception) =>
         EndpointBuilderError(logger.InnerLogger, endpointName, exception);
@@ -1132,4 +1136,15 @@ internal static partial class IntegrationLoggerExtensions
         "Failed to configure endpoint {EndpointName}",
         EventName = "Silverback.Integration_EndpointBuilderError")]
     private static partial void EndpointBuilderError(ILogger logger, string? endpointName, Exception exception);
+
+    /// <summary>
+    ///     Gets the <see cref="LogEvent" /> representing the log that is written when an <see cref="IBrokerClientsConnectedCallback" /> is
+    ///     canceled because the application is stopping. The callbacks registered after it aren't invoked.
+    /// </summary>
+    [LoggerMessage(
+        1105,
+        LogLevel.Information,
+        "Clients connected callback canceled because the application is stopping",
+        EventName = "Silverback.Integration_ClientsConnectedCallbackCanceled")]
+    private static partial void ClientsConnectedCallbackCanceled(ILogger logger, Exception exception);
 }

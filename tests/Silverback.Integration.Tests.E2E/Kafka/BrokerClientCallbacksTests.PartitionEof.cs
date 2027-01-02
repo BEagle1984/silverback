@@ -24,10 +24,11 @@ public partial class BrokerClientCallbacksTests
     public async Task PartitionEofCallback_ShouldBeInvokedForAllConsumers()
     {
         await Host.ConfigureServicesAndRunAsync(services => services
+            .AddSingleton<KafkaPartitionEofCallback>()
             .AddLogging()
             .AddSilverback()
-            .AddSingletonBrokerClientCallback<KafkaPartitionEofCallback>()
             .WithConnectionToMessageBroker(options => options
+                .AddKafka(kafka => kafka.AddCallback<KafkaPartitionEofCallback>())
                 .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(3)))
             .AddKafkaClients(clients => clients
                 .WithBootstrapServers("PLAINTEXT://e2e")
@@ -45,10 +46,7 @@ public partial class BrokerClientCallbacksTests
                         .Consume(endpoint => endpoint.ConsumeFrom("topic2"))))
             .AddIntegrationSpyAndSubscriber());
 
-        KafkaPartitionEofCallback callbackKafkaEndOfPartitionReached = (KafkaPartitionEofCallback)Host
-            .ServiceProvider
-            .GetServices<IBrokerClientCallback>()
-            .First(service => service is KafkaPartitionEofCallback);
+        KafkaPartitionEofCallback callbackKafkaEndOfPartitionReached = Host.ServiceProvider.GetRequiredService<KafkaPartitionEofCallback>();
 
         await AsyncTestingUtil.WaitAsync(() => callbackKafkaEndOfPartitionReached.AllPartitionsEofCallbackCount == 6);
 
@@ -96,12 +94,12 @@ public partial class BrokerClientCallbacksTests
                 .WithBootstrapServers("PLAINTEXT://e2e")
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback(new SetOffsetPartitionsAssignedCallback(0))
+                    .AddCallback(callback)
                     .CommitOffsetEach(1)
                     .EnablePartitionEof()
                     .ProcessAllPartitionsTogether()
                     .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(new SetOffsetPartitionsAssignedCallback(0))
-            .AddSingletonBrokerClientCallback(callback)
             .AddDelegateSubscriber<TestEventOne>(HandleMessageAsync));
 
         async Task HandleMessageAsync(TestEventOne message)
@@ -155,6 +153,7 @@ public partial class BrokerClientCallbacksTests
                 {
                     consumer
                         .WithGroupId(DefaultGroupId)
+                        .AddCallback(callback)
                         .CommitOffsetEach(1)
                         .EnablePartitionEof()
                         .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName).OnError(policy => policy.Retry(1)));
@@ -162,7 +161,6 @@ public partial class BrokerClientCallbacksTests
                     if (processTogether)
                         consumer.ProcessAllPartitionsTogether();
                 }))
-            .AddSingletonBrokerClientCallback(callback)
             .AddDelegateSubscriber<TestEventOne>(HandleMessage));
 
         void HandleMessage(TestEventOne message)
@@ -217,10 +215,10 @@ public partial class BrokerClientCallbacksTests
                     .Produce<TestEventOne>(endpoint => endpoint.ProduceTo(DefaultTopicName, 0)))
                 .AddConsumer(consumer => consumer
                     .WithGroupId(DefaultGroupId)
+                    .AddCallback(callback)
                     .CommitOffsetEach(1)
                     .EnablePartitionEof()
                     .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(callback)
             .AddDelegateSubscriber<TestEventOne>(HandleMessage));
 
         async Task HandleMessage(TestEventOne message)
@@ -270,10 +268,12 @@ public partial class BrokerClientCallbacksTests
 
         public bool Contains(TopicPartition topicPartition) => PartitionEofCallbacksDictionary.ContainsKey(topicPartition);
 
-        public void OnEndOfTopicPartitionReached(TopicPartition topicPartition, IKafkaConsumer consumer)
+        public Task OnEndOfTopicPartitionReachedAsync(KafkaPartitionEofCallbackContext context)
         {
-            PartitionEofCallbacksDictionary.AddOrUpdate(topicPartition, 1, (_, value) => value + 1);
+            PartitionEofCallbacksDictionary.AddOrUpdate(context.Partition, 1, (_, value) => value + 1);
             _onEndReached?.Invoke();
+
+            return Task.CompletedTask;
         }
     }
 }

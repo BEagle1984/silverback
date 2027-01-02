@@ -7,12 +7,12 @@ using System.Threading.Tasks;
 namespace Silverback.Messaging.Broker.Callbacks;
 
 /// <summary>
-///     Used to invoke the registered <see cref="IBrokerClientCallback" />.
+///     Used to invoke the broker callbacks: either the global ones, or the broker-wide ones and the ones of a single client.
 /// </summary>
 public interface IBrokerClientCallbacksInvoker
 {
     /// <summary>
-    ///     Resolves and invokes all handlers of the specified type.
+    ///     Resolves and invokes all handlers of the specified type, in the order in which they were registered.
     /// </summary>
     /// <param name="action">
     ///     The action to be executed for each handler.
@@ -32,7 +32,7 @@ public interface IBrokerClientCallbacksInvoker
         bool invokeDuringShutdown = true);
 
     /// <summary>
-    ///     Resolves and invokes all handlers of the specified type.
+    ///     Resolves and invokes all handlers of the specified type, in the order in which they were registered.
     /// </summary>
     /// <param name="action">
     ///     The action to be executed for each handler.

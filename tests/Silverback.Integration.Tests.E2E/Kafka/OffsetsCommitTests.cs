@@ -135,8 +135,9 @@ public class OffsetsCommitTests : KafkaTests
     {
         ConcurrentQueue<TopicPartitionOffset> committedOffsets = [];
         IKafkaOffsetCommittedCallback callback = Substitute.For<IKafkaOffsetCommittedCallback>();
-        callback.When(substitute => substitute.OnOffsetsCommitted(Arg.Any<CommittedOffsets>(), Arg.Any<IKafkaConsumer>())).Do(call =>
-            call.Arg<CommittedOffsets>().Offsets.ForEach(offset => committedOffsets.Enqueue(offset.TopicPartitionOffset)));
+        callback.When(substitute => substitute.OnOffsetsCommittedAsync(Arg.Any<KafkaOffsetCommittedCallbackContext>())).Do(call =>
+            call.Arg<KafkaOffsetCommittedCallbackContext>().CommittedOffsets.Offsets
+                .ForEach(offset => committedOffsets.Enqueue(offset.TopicPartitionOffset)));
         TopicPartitionOffset endOffset0 = new(DefaultTopicName, 0, 2);
         TopicPartitionOffset endOffset1 = new(DefaultTopicName, 1, 1);
 
@@ -164,9 +165,9 @@ public class OffsetsCommitTests : KafkaTests
 
         await ProduceAsync(0, "0");
         await WaitUntilAsync(() => callback.ReceivedCalls().Any());
-        callback.Received(1).OnOffsetsCommitted(
-            Arg.Is<CommittedOffsets>(offsets => offsets.Error.Code == ErrorCode.RequestTimedOut),
-            Consumer);
+        await callback.Received(1).OnOffsetsCommittedAsync(
+            Arg.Is<KafkaOffsetCommittedCallbackContext>(context =>
+                context.CommittedOffsets.Error.Code == ErrorCode.RequestTimedOut && context.Consumer == Consumer));
         CommittedOffsetsCount.ShouldBe(0);
 
         _commitInterceptor.OnCommit = null;
@@ -182,7 +183,7 @@ public class OffsetsCommitTests : KafkaTests
     public async Task Commit_ShouldNotRunPolicies_WhenCallbackThrows()
     {
         IKafkaOffsetCommittedCallback callback = Substitute.For<IKafkaOffsetCommittedCallback>();
-        callback.When(substitute => substitute.OnOffsetsCommitted(Arg.Any<CommittedOffsets>(), Arg.Any<IKafkaConsumer>()))
+        callback.When(substitute => substitute.OnOffsetsCommittedAsync(Arg.Any<KafkaOffsetCommittedCallbackContext>()))
             .Do(_ => throw new InvalidOperationException("Test"));
         await RunAsync(HandleAsync, callback);
 
@@ -211,10 +212,9 @@ public class OffsetsCommitTests : KafkaTests
         ConcurrentBag<TopicPartition> releasedPartitions = [];
         IKafkaPartitionsRevokedCallback callback = Substitute.For<IKafkaPartitionsRevokedCallback>();
         callback
-            .When(substitute => substitute.OnPartitionsRevoked(
-                Arg.Any<IReadOnlyCollection<TopicPartitionOffset>>(),
-                Arg.Any<IKafkaConsumer>()))
-            .Do(call => call.Arg<IReadOnlyCollection<TopicPartitionOffset>>().ForEach(offset => releasedPartitions.Add(offset.TopicPartition)));
+            .When(substitute => substitute.OnPartitionsRevoked(Arg.Any<KafkaPartitionsRevokedCallbackContext>()))
+            .Do(call => call.Arg<KafkaPartitionsRevokedCallbackContext>().Partitions
+                .ForEach(offset => releasedPartitions.Add(offset.TopicPartition)));
 
         await RunAsync(
             HandleAsync,
@@ -270,7 +270,7 @@ public class OffsetsCommitTests : KafkaTests
         TaskCompletionSource callbackStarted = CreateSignal();
         TaskCompletionSource lastBatchCompleted = CreateSignal();
         IKafkaOffsetCommittedCallback callback = Substitute.For<IKafkaOffsetCommittedCallback>();
-        callback.When(substitute => substitute.OnOffsetsCommitted(Arg.Any<CommittedOffsets>(), Arg.Any<IKafkaConsumer>())).Do(_ =>
+        callback.When(substitute => substitute.OnOffsetsCommittedAsync(Arg.Any<KafkaOffsetCommittedCallbackContext>())).Do(_ =>
         {
             callbackStarted.TrySetResult();
             lastBatchCompleted.Task.Wait(Timeout);
@@ -315,7 +315,7 @@ public class OffsetsCommitTests : KafkaTests
         TaskCompletionSource callbackStarted = CreateSignal();
         TaskCompletionSource batchCompleted = CreateSignal();
         IKafkaOffsetCommittedCallback callback = Substitute.For<IKafkaOffsetCommittedCallback>();
-        callback.When(substitute => substitute.OnOffsetsCommitted(Arg.Any<CommittedOffsets>(), Arg.Any<IKafkaConsumer>())).Do(_ =>
+        callback.When(substitute => substitute.OnOffsetsCommittedAsync(Arg.Any<KafkaOffsetCommittedCallbackContext>())).Do(_ =>
         {
             callbackStarted.TrySetResult();
             batchCompleted.Task.Wait(Timeout);
@@ -360,15 +360,13 @@ public class OffsetsCommitTests : KafkaTests
         TaskCompletionSource releaseCallback = CreateSignal();
         TaskCompletionSource partitionsRevoked = CreateSignal();
         IKafkaOffsetCommittedCallback callback = Substitute.For<IKafkaOffsetCommittedCallback, IKafkaPartitionsRevokedCallback>();
-        callback.When(substitute => substitute.OnOffsetsCommitted(Arg.Any<CommittedOffsets>(), Arg.Any<IKafkaConsumer>())).Do(_ =>
+        callback.When(substitute => substitute.OnOffsetsCommittedAsync(Arg.Any<KafkaOffsetCommittedCallbackContext>())).Do(_ =>
         {
             callbackStarted.TrySetResult();
             releaseCallback.Task.Wait(Timeout + Timeout);
         });
         ((IKafkaPartitionsRevokedCallback)callback)
-            .When(substitute => substitute.OnPartitionsRevoked(
-                Arg.Any<IReadOnlyCollection<TopicPartitionOffset>>(),
-                Arg.Any<IKafkaConsumer>()))
+            .When(substitute => substitute.OnPartitionsRevoked(Arg.Any<KafkaPartitionsRevokedCallbackContext>()))
             .Do(_ => partitionsRevoked.TrySetResult());
 
         await RunAsync(HandleAsync, callback, consumer => ConfigureCommit(consumer, enableAutoCommit), 2);
@@ -473,7 +471,7 @@ public class OffsetsCommitTests : KafkaTests
 
     private Task RunAsync(
         Func<TestEventOne, CancellationToken, Task> subscriber,
-        IBrokerClientCallback? callback = null,
+        IKafkaConsumerCallback? callback = null,
         Action<KafkaConsumerConfigurationBuilder>? configureConsumer = null,
         int partitionsCount = 1,
         int consumersCount = 1,
@@ -490,7 +488,7 @@ public class OffsetsCommitTests : KafkaTests
 
     private Task RunBatchAsync(
         Func<IAsyncEnumerable<TestEventOne>, Task> subscriber,
-        IBrokerClientCallback? callback = null,
+        IKafkaConsumerCallback? callback = null,
         Action<KafkaConsumerConfigurationBuilder>? configureConsumer = null,
         int partitionsCount = 1) =>
         RunHostAsync(
@@ -503,7 +501,7 @@ public class OffsetsCommitTests : KafkaTests
     private async Task RunHostAsync(
         Action<SilverbackBuilder> configure,
         Action<KafkaConsumerEndpointConfigurationBuilder<object>> configureEndpoint,
-        IBrokerClientCallback? callback,
+        IKafkaConsumerCallback? callback,
         Action<KafkaConsumerConfigurationBuilder>? configureConsumer,
         int partitionsCount,
         int consumersCount = 1,
@@ -534,14 +532,14 @@ public class OffsetsCommitTests : KafkaTests
                                         ? endpoint.ConsumeFrom(new TopicPartition(DefaultTopicName, 0))
                                         : endpoint.ConsumeFrom(DefaultTopicName)));
 
+                            if (callback != null)
+                                consumer.AddCallback(callback);
+
                             configureConsumer?.Invoke(consumer);
                         });
                     }
                 })
                 .AddSingletonErrorPolicyCallback(_retryCallback);
-
-            if (callback != null)
-                builder.AddSingletonBrokerClientCallback(callback);
 
             configure.Invoke(builder);
             _commitInterceptor.Register(services);

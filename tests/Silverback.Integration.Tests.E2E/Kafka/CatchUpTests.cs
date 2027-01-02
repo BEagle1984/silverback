@@ -7,7 +7,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Confluent.Kafka;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
 using Silverback.Configuration;
@@ -390,6 +389,7 @@ public class CatchUpTests : KafkaTests
             .AddLogging()
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options
+                .AddKafka(kafka => kafka.AddCallback(caughtUpCallback))
                 .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(1))
                 .ManuallyConnect())
             .AddKafkaClients(clients => clients
@@ -405,8 +405,7 @@ public class CatchUpTests : KafkaTests
                     consumer => consumer
                         .WithGroupId(DefaultGroupId)
                         .NotifyWhenCaughtUp()
-                        .Consume<TestEventWithKafkaKey>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(caughtUpCallback));
+                        .Consume<TestEventWithKafkaKey>(endpoint => endpoint.ConsumeFrom(DefaultTopicName)))));
 
         IKafkaConsumer consumer1 = (IKafkaConsumer)Helper.GetConsumer("consumer1");
         IKafkaConsumer consumer2 = (IKafkaConsumer)Helper.GetConsumer("consumer2");
@@ -495,6 +494,7 @@ public class CatchUpTests : KafkaTests
             .AddLogging()
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options
+                .AddKafka(kafka => kafka.AddCallback(caughtUpCallback))
                 .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(2))
                 .ManuallyConnect())
             .AddKafkaClients(clients => clients
@@ -512,7 +512,6 @@ public class CatchUpTests : KafkaTests
                         .WithGroupId(DefaultGroupId)
                         .AutoResetOffsetToEarliest()
                         .Consume<TestEventOne>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(caughtUpCallback)
             .AddDelegateSubscriber<IInboundEnvelope<TestEventOne>>(HandleMessage));
 
         void HandleMessage(IInboundEnvelope<TestEventOne> envelope) =>
@@ -561,6 +560,8 @@ public class CatchUpTests : KafkaTests
             .AddLogging()
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options
+                .AddKafka(kafka => kafka.AddCallback(caughtUpCallback))
+                .AddKafka(kafka => kafka.AddCallback(endOfPartitionCallback))
                 .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(2))
                 .ManuallyConnect())
             .AddKafkaClients(clients => clients
@@ -571,8 +572,6 @@ public class CatchUpTests : KafkaTests
                         .DisconnectWhenCaughtUp()
                         .DisableOffsetsCommit()
                         .Consume<TestEventOne>(endpoint => endpoint.ConsumeFromBeginning(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(caughtUpCallback)
-            .AddSingletonBrokerClientCallback(endOfPartitionCallback)
             .AddDelegateSubscriber<IInboundEnvelope<TestEventOne>>(HandleMessageAsync));
 
         async Task HandleMessageAsync(IInboundEnvelope<TestEventOne> envelope)
@@ -851,6 +850,7 @@ public class CatchUpTests : KafkaTests
             .AddLogging()
             .AddSilverback()
             .WithConnectionToMessageBroker(options => options
+                .AddKafka(kafka => kafka.AddCallback(caughtUpCallback))
                 .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(2))
                 .ManuallyConnect())
             .AddKafkaClients(clients => clients
@@ -869,7 +869,6 @@ public class CatchUpTests : KafkaTests
                         .WithCooperativeStickyPartitionAssignmentStrategy()
                         .NotifyWhenCaughtUp()
                         .Consume<TestEventWithKafkaKey>(endpoint => endpoint.ConsumeFrom(DefaultTopicName))))
-            .AddSingletonBrokerClientCallback(caughtUpCallback)
             .AddDelegateSubscriber<TestEventWithKafkaKey>(HandleMessage));
 
         static void HandleMessage(TestEventWithKafkaKey message)
@@ -936,12 +935,12 @@ public class CatchUpTests : KafkaTests
                 .AddLogging()
                 .AddSilverback()
                 .WithConnectionToMessageBroker(options => options
+                    .AddKafka(kafka => kafka.AddCallback(caughtUpCallback))
                     .AddMockedKafka(mockOptions => mockOptions.WithDefaultPartitionsCount(partitionsCount))
                     .ManuallyConnect())
                 .AddKafkaClients(clients => clients
                     .WithBootstrapServers("PLAINTEXT://e2e")
-                    .AddConsumer("consumer", configureConsumer))
-                .AddSingletonBrokerClientCallback(caughtUpCallback);
+                    .AddConsumer("consumer", configureConsumer));
 
             configureSubscribers?.Invoke(silverbackBuilder);
         });
@@ -999,10 +998,10 @@ public class CatchUpTests : KafkaTests
 
         public int ProcessedCountWhenCaughtUp { get; private set; } = -1;
 
-        public async Task OnConsumerCaughtUpAsync(IKafkaConsumer consumer)
+        public async Task OnConsumerCaughtUpAsync(KafkaConsumerCaughtUpCallbackContext context)
         {
             ProcessedCountWhenCaughtUp = _getProcessedCount();
-            _caughtUpConsumers.Enqueue(consumer);
+            _caughtUpConsumers.Enqueue(context.Consumer);
 
             if (_gate != null)
                 await _gate;
@@ -1017,7 +1016,11 @@ public class CatchUpTests : KafkaTests
 
         public IReadOnlyCollection<int> Partitions => [.. _partitions];
 
-        public void OnEndOfTopicPartitionReached(TopicPartition topicPartition, IKafkaConsumer consumer) =>
-            _partitions.Add(topicPartition.Partition.Value);
+        public Task OnEndOfTopicPartitionReachedAsync(KafkaPartitionEofCallbackContext context)
+        {
+            _partitions.Add(context.Partition.Partition.Value);
+
+            return Task.CompletedTask;
+        }
     }
 }

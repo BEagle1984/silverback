@@ -7,6 +7,7 @@ using System.Linq;
 using Confluent.Kafka;
 using Silverback.Collections;
 using Silverback.Configuration;
+using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Consuming.KafkaOffsetStore;
 using Silverback.Messaging.Sequences.Batch;
 using Silverback.Messaging.Sequences.Chunking;
@@ -179,6 +180,12 @@ public sealed partial record KafkaConsumerConfiguration : KafkaClientConfigurati
     ///     Gets a value indicating whether the consumer is configured with a static partition assignment.
     /// </summary>
     internal bool IsStaticAssignment { get; private set; }
+
+    /// <summary>
+    ///     Gets the callbacks registered for this consumer.
+    /// </summary>
+    internal IValueReadOnlyCollection<BrokerCallbackRegistration> Callbacks { get; init; } =
+        ValueReadOnlyCollection.Empty<BrokerCallbackRegistration>();
 
     /// <inheritdoc cref="IValidatableSettings.Validate" />
     public override void Validate()

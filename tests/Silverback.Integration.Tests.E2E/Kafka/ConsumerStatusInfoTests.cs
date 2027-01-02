@@ -123,16 +123,14 @@ public class ConsumerStatusInfoTests : KafkaTests
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
 
         // Simulate a local poll timeout
-        KafkaConsumerLocalTimeoutMonitor timeoutMonitor = (KafkaConsumerLocalTimeoutMonitor)Host.ServiceProvider
-            .GetServices<IBrokerClientCallback>()
-            .Single(service => service is KafkaConsumerLocalTimeoutMonitor);
-        timeoutMonitor.OnConsumerLog(
-            new LogMessage(
-                "rdkafka#consumer-1",
-                SyslogLevel.Warning,
-                "MAXPOLL",
-                "[thrd:main]: Application maximum poll interval (10000ms) exceeded by 89ms (adjust max.poll.interval.ms for long-running message processing): leaving group"),
-            consumer);
+        new KafkaConsumerLocalTimeoutMonitor().OnConsumerLog(
+            new KafkaConsumerLogCallbackContext(
+                new LogMessage(
+                    "rdkafka#consumer-1",
+                    SyslogLevel.Warning,
+                    "MAXPOLL",
+                    "[thrd:main]: Application maximum poll interval (10000ms) exceeded by 89ms (adjust max.poll.interval.ms for long-running message processing): leaving group"),
+                consumer));
 
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Started);
     }
@@ -158,16 +156,14 @@ public class ConsumerStatusInfoTests : KafkaTests
         consumer.StatusInfo.Status.ShouldBe(ConsumerStatus.Connected);
 
         // Simulate a local poll timeout
-        KafkaConsumerLocalTimeoutMonitor timeoutMonitor = (KafkaConsumerLocalTimeoutMonitor)Host.ServiceProvider
-            .GetServices<IBrokerClientCallback>()
-            .Single(service => service is KafkaConsumerLocalTimeoutMonitor);
-        timeoutMonitor.OnConsumerLog(
-            new LogMessage(
-                "rdkafka#consumer-1",
-                SyslogLevel.Warning,
-                "MAXPOLL",
-                "[thrd:main]: Application maximum poll interval (10000ms) exceeded by 89ms (adjust max.poll.interval.ms for long-running message processing): leaving group"),
-            consumer);
+        new KafkaConsumerLocalTimeoutMonitor().OnConsumerLog(
+            new KafkaConsumerLogCallbackContext(
+                new LogMessage(
+                    "rdkafka#consumer-1",
+                    SyslogLevel.Warning,
+                    "MAXPOLL",
+                    "[thrd:main]: Application maximum poll interval (10000ms) exceeded by 89ms (adjust max.poll.interval.ms for long-running message processing): leaving group"),
+                consumer));
 
         await AsyncTestingUtil.WaitAsync(() => consumer.StatusInfo.History.Count >= 5);
 

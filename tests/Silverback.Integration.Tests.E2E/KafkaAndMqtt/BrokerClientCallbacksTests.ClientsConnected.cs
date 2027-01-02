@@ -1,8 +1,6 @@
 ﻿// Copyright (c) 2026 Sergio Aquilini
 // This code is licensed under MIT license (see LICENSE file for details)
 
-using System.Collections.Generic;
-using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Shouldly;
@@ -21,10 +19,12 @@ public partial class BrokerClientCallbacksTests
     [Fact]
     public async Task ClientsConnectedCallback_ShouldBeInvokedOnce()
     {
+        BrokerClientsConnectedCallback callback = new();
+
         await Host.ConfigureServicesAndRunAsync(services => services
             .AddLogging()
             .AddSilverback()
-            .AddSingletonBrokerClientCallback<BrokerClientsConnectedCallback>()
+            .AddCallback(callback)
             .WithConnectionToMessageBroker(options => options.AddMockedKafka())
             .AddMqttClients(clients => clients
                 .ConnectViaTcp("e2e-mqtt-broker")
@@ -43,20 +43,20 @@ public partial class BrokerClientCallbacksTests
         IKafkaTestingHelper kafkaTestingHelper = Host.ServiceProvider.GetRequiredService<IKafkaTestingHelper>();
         await kafkaTestingHelper.WaitUntilConnectedAsync();
 
-        BrokerClientsConnectedCallback callback = (BrokerClientsConnectedCallback)Host.ServiceProvider
-            .GetServices<IBrokerClientCallback>()
-            .Single(callback => callback is BrokerClientsConnectedCallback);
         callback.CallCount.ShouldBe(1);
     }
 
     [Fact]
     public async Task ClientsConnectedCallback_ShouldInvokeAllRegisteredHandlers()
     {
+        BrokerClientsConnectedCallback callback = new();
+        OtherBrokerClientsConnectedCallback otherCallback = new();
+
         await Host.ConfigureServicesAndRunAsync(services => services
             .AddLogging()
             .AddSilverback()
-            .AddSingletonBrokerClientCallback<BrokerClientsConnectedCallback>()
-            .AddSingletonBrokerClientCallback<OtherBrokerClientsConnectedCallback>()
+            .AddCallback(callback)
+            .AddCallback(otherCallback)
             .WithConnectionToMessageBroker(options => options.AddMockedKafka())
             .AddKafkaClients(clients => clients
                 .WithBootstrapServers("PLAINTEXT://e2e")
@@ -69,14 +69,8 @@ public partial class BrokerClientCallbacksTests
         IKafkaTestingHelper kafkaTestingHelper = Host.ServiceProvider.GetRequiredService<IKafkaTestingHelper>();
         await kafkaTestingHelper.WaitUntilConnectedAsync();
 
-        List<IBrokerClientCallback> callbacks =
-        [
-            .. Host.ServiceProvider
-                .GetServices<IBrokerClientCallback>()
-                .Where(service => service is BrokerClientsConnectedCallback)
-        ];
-        callbacks.Count.ShouldBe(2);
-        callbacks.Cast<BrokerClientsConnectedCallback>().ShouldAllBe(callback => callback.CallCount == 1);
+        callback.CallCount.ShouldBe(1);
+        otherCallback.CallCount.ShouldBe(1);
     }
 
     [Fact]
@@ -85,7 +79,7 @@ public partial class BrokerClientCallbacksTests
         await Host.ConfigureServicesAndRunAsync(services => services
             .AddLogging()
             .AddSilverback()
-            .AddScopedBrokerClientCallback<ProducingBrokerClientsConnectedCallback>()
+            .AddCallback<ProducingBrokerClientsConnectedCallback>()
             .WithConnectionToMessageBroker(options => options.AddMockedKafka())
             .AddKafkaClients(clients => clients
                 .WithBootstrapServers("PLAINTEXT://e2e")
@@ -107,7 +101,7 @@ public partial class BrokerClientCallbacksTests
     {
         public int CallCount { get; private set; }
 
-        public Task OnBrokerClientsConnectedAsync()
+        public Task OnBrokerClientsConnectedAsync(BrokerClientsConnectedCallbackContext context)
         {
             CallCount++;
             return Task.CompletedTask;
@@ -125,7 +119,7 @@ public partial class BrokerClientCallbacksTests
             _publisher = publisher;
         }
 
-        public Task OnBrokerClientsConnectedAsync()
+        public Task OnBrokerClientsConnectedAsync(BrokerClientsConnectedCallbackContext context)
         {
             TestEventOne message = new();
             return _publisher.PublishAsync(message);

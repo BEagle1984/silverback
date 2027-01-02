@@ -10,7 +10,6 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Confluent.Kafka;
 using Shouldly;
-using Silverback.Configuration;
 using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Messaging.Configuration.Kafka;
@@ -212,7 +211,6 @@ public class TopicPatternSubscriptionTests : BrokerHarnessTests<KafkaTestHarness
         Action<KafkaConsumerConfigurationBuilder> configureEndpoints)
     {
         Harness.ConfigureSilverback(silverback => silverback
-            .AddSingletonBrokerClientCallback(assignments)
             .AddDelegateSubscriber<IInboundEnvelope<ReconciliationMessage>>(envelope => consumed.Enqueue(ConsumedMessage.Create(envelope))));
         Harness.AddClients(clients => clients
             .AddConsumer(consumer =>
@@ -225,7 +223,8 @@ public class TopicPatternSubscriptionTests : BrokerHarnessTests<KafkaTestHarness
                     .WithClientId(Harness.Prefix + "-consumer")
                     .WithGroupProtocol(groupProtocol)
                     .WithTopicMetadataRefreshIntervalMs(1000)
-                    .AutoResetOffsetToEarliest();
+                    .AutoResetOffsetToEarliest()
+                    .AddCallback(assignments);
 
                 configureEndpoints(consumer);
             }));
@@ -257,17 +256,12 @@ public class TopicPatternSubscriptionTests : BrokerHarnessTests<KafkaTestHarness
 
         public IEnumerable<string> Topics => Partitions.Select(partition => partition.Topic).Distinct();
 
-        public IEnumerable<TopicPartitionOffset>? OnPartitionsAssigned(
-            IReadOnlyCollection<TopicPartition> topicPartitions,
-            IKafkaConsumer consumer)
+        public void OnPartitionsAssigned(KafkaPartitionsAssignedCallbackContext context)
         {
-            foreach (TopicPartition topicPartition in topicPartitions)
+            foreach (TopicPartition topicPartition in context.Partitions)
             {
                 Partitions.Enqueue(topicPartition);
             }
-
-            // Keep the assignment, resuming from the committed offsets
-            return null;
         }
     }
 }

@@ -59,12 +59,16 @@ public static partial class SilverbackBuilderIntegrationExtensions
         AddEnrichers(builder);
         AddBrokerBehaviors(builder);
 
+        builder.Services.GetOrAddBrokerCallbacks<IBrokerClientsCallback>();
+
         builder
             .AddTypeBasedExtensibleFactory<IBrokerMessageIdentifiersTrackerFactory, BrokerMessageIdentifiersTrackerFactory>()
             .EnableStorage()
             .Services
             .AddTransient<IIntegrationPublisher, IntegrationPublisher>()
-            .AddSingleton<IBrokerClientCallbacksInvoker, BrokerClientCallbacksInvoker>()
+            .AddSingleton<BrokerClientCallbacksInvokerFactory>()
+            .AddSingleton<IBrokerClientCallbacksInvoker>(serviceProvider =>
+                serviceProvider.GetRequiredService<BrokerClientCallbacksInvokerFactory>().Create<IBrokerClientsCallback>())
             .AddSingleton<ErrorPolicyCallbacksInvoker>()
             .AddSingleton<IArgumentResolver, TombstoneMessageArgumentResolver>();
 

@@ -3,23 +3,22 @@
 
 using System.Threading.Tasks;
 using MQTTnet;
-using Silverback.Messaging.Configuration.Mqtt;
 
 namespace Silverback.Messaging.Broker.Callbacks;
 
 /// <summary>
-///     Declares the <see cref="OnClientDisconnectingAsync" /> event handler.
+///     Declares the <see cref="OnClientDisconnectingAsync" /> callback.
 /// </summary>
-public interface IMqttClientDisconnectingCallback : IBrokerClientCallback
+public interface IMqttClientDisconnectingCallback : IMqttClientCallback
 {
     /// <summary>
     ///     Called when the underlying <see cref="IMqttClient" /> is disconnecting from the broker.
     /// </summary>
-    /// <param name="configuration">
-    ///     The client configuration.
+    /// <param name="context">
+    ///     The context of the callback.
     /// </param>
     /// <returns>
     ///     A <see cref="Task" /> representing the asynchronous operation.
     /// </returns>
-    Task OnClientDisconnectingAsync(MqttClientConfiguration configuration);
+    Task OnClientDisconnectingAsync(MqttClientDisconnectingCallbackContext context);
 }

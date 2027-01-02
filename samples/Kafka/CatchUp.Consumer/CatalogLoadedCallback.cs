@@ -1,6 +1,5 @@
 ﻿using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
-using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
 
 namespace Silverback.Samples.Kafka.CatchUp.Consumer;
@@ -18,11 +17,11 @@ public class CatalogLoadedCallback : IKafkaConsumerCaughtUpCallback
     }
 
     // Invoked once all the messages written to the topic until now are processed
-    public Task OnConsumerCaughtUpAsync(IKafkaConsumer consumer)
+    public Task OnConsumerCaughtUpAsync(KafkaConsumerCaughtUpCallbackContext context)
     {
         _logger.LogInformation(
             "Catalog loaded by {ConsumerName}: {ProductsCount} products",
-            consumer.Name,
+            context.Consumer.Name,
             _catalog.Count);
 
         return Task.CompletedTask;
