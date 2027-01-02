@@ -176,9 +176,11 @@ public abstract class BrokerClient : IBrokerClient
         lock (ConnectionLock)
         {
             if (Status == ClientStatus.Initialized && !IsStopPending)
-                return new AcceptedCall(_connection!.Task, !LifecycleCallScope.IsInsideAny);
+                return new AcceptedCall(_connection!.Task, !LifecycleCallScope.IsInsideAny) { WasConnected = true };
 
-            return Accept(isInside => RequestConnectAsync(isRetry, isInside));
+            bool wasConnecting = Status == ClientStatus.Initializing;
+
+            return Accept(isInside => RequestConnectAsync(isRetry, isInside)) with { WasConnected = wasConnecting };
         }
     }
 

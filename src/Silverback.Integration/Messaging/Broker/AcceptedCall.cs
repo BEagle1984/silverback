@@ -19,6 +19,12 @@ namespace Silverback.Messaging.Broker;
 internal readonly record struct AcceptedCall(Task Completion, bool CanWait)
 {
     /// <summary>
+    ///     Gets a value indicating whether a connect found the client already connected or connecting, and not about to be disconnected by an
+    ///     error policy.
+    /// </summary>
+    public bool WasConnected { get; init; }
+
+    /// <summary>
     ///     Waits for the completion, if the caller is allowed to.
     /// </summary>
     /// <returns>

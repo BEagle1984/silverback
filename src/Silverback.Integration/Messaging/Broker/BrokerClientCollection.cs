@@ -79,12 +79,19 @@ internal sealed class BrokerClientCollection : IBrokerClientCollection, IDisposa
     private static async Task CallAsync(IBrokerClient client, Func<IBrokerClient, ValueTask> call) =>
         await call.Invoke(client).ConfigureAwait(false);
 
+    private static AcceptedCall AcceptCall(IBrokerClient client, Func<IBrokerClient, ValueTask> call)
+    {
+        bool wasConnected = client.Status is ClientStatus.Initialized or ClientStatus.Initializing;
+
+        return new AcceptedCall(CallAsync(client, call), CanWait: true) { WasConnected = wasConnected };
+    }
+
     // A client that isn't a BrokerClient (e.g. mocked) can only be called through the interface
     private List<AcceptedCall> AcceptAll(Func<BrokerClient, AcceptedCall> acceptCall, Func<IBrokerClient, ValueTask> call) =>
     [
         .. _clients.Values.Select(client => client is BrokerClient brokerClient
             ? acceptCall.Invoke(brokerClient)
-            : new AcceptedCall(CallAsync(client, call), CanWait: true))
+            : AcceptCall(client, call))
     ];
 
     // The clients are called one after the other on the calling thread, by which they recognize the calls from inside. They only accept the

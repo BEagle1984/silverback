@@ -2,6 +2,7 @@
 // This code is licensed under MIT license (see LICENSE file for details)
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
@@ -17,6 +18,7 @@ using Silverback.Messaging.Broker;
 using Silverback.Messaging.Broker.Callbacks;
 using Silverback.Tests.Logging;
 using Silverback.Tests.Types;
+using Silverback.Util;
 using Xunit;
 
 namespace Silverback.Tests.Integration.Messaging.Broker;
@@ -195,6 +197,7 @@ public class BrokerClientsConnectorTests
 
         Task connectTask = harness.Connector.ConnectAsync().AsTask();
         await WaitUntilAsync(() => harness.Second.Status == ClientStatus.Initialized);
+        await Task.Delay(SettleDelay);
         connectTask.IsCompleted.ShouldBeFalse();
         harness.CallbacksCount.ShouldBe(0);
 
@@ -289,8 +292,9 @@ public class BrokerClientsConnectorTests
         secondStatus.ShouldBe(ClientStatus.Initialized);
 
         // The callbacks wait also for the connects that the handler couldn't wait for
-        await WaitUntilAsync(() => harness.CallbacksCount == 1);
+        await WaitUntilAsync(() => firstStatusInCallback != null);
         firstStatusInCallback.ShouldBe(ClientStatus.Initialized);
+        harness.CallbacksCount.ShouldBe(1);
     }
 
     [Fact]
@@ -369,6 +373,55 @@ public class BrokerClientsConnectorTests
 
         harness.CallbacksCount.ShouldBe(2);
         harness.MaxParallelCallbacks.ShouldBe(1);
+    }
+
+    // Whether the callbacks are due is decided together with the connect, whatever happens to the client in between
+    [Fact]
+    public async Task ConnectAsync_ShouldInvokeCallbacksEachTimeItConnectsClient_WhenItIsDisconnectedConcurrently()
+    {
+        await using ConnectorHarness harness = new();
+
+        for (int round = 0; round < 1000; round++)
+        {
+            await harness.Connector.ConnectAsync().AsTask().WaitAsync(Timeout);
+            int connectsCount = harness.First.ConnectCount;
+            int callbacksCount = harness.CallbacksCount;
+            using Barrier barrier = new(2);
+
+            Task disconnectTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait(Timeout);
+                await harness.First.DisconnectAsync();
+            });
+            Task connectTask = Task.Run(async () =>
+            {
+                barrier.SignalAndWait(Timeout);
+                await harness.Connector.ConnectAsync();
+            });
+            await Task.WhenAll(disconnectTask, connectTask).WaitAsync(Timeout);
+
+            (harness.CallbacksCount - callbacksCount).ShouldBe(harness.First.ConnectCount - connectsCount, $"Round {round}");
+        }
+    }
+
+    [Fact]
+    public async Task ConnectAsync_ShouldNotInvokeCallbacksAgain_WhenClientIsConnectingAlready()
+    {
+        await using ConnectorHarness harness = new();
+        await harness.Connector.ConnectAsync().AsTask().WaitAsync(Timeout);
+        await harness.First.DisconnectAsync().AsTask().WaitAsync(Timeout);
+        Gate connectGate = new();
+        harness.First.ConnectCoreHandler = connectGate.PassAsync;
+        Task clientConnectTask = harness.First.ConnectAsync().AsTask();
+        await connectGate.WaitUntilEnteredAsync();
+
+        Task connectTask = harness.Connector.ConnectAsync().AsTask();
+        connectTask.IsCompleted.ShouldBeFalse();
+        connectGate.Open();
+        await Task.WhenAll(clientConnectTask, connectTask).WaitAsync(Timeout);
+
+        harness.First.ConnectCount.ShouldBe(2);
+        harness.CallbacksCount.ShouldBe(1);
     }
 
     // The client counts as not connected, since it's about to be disconnected
@@ -842,6 +895,92 @@ public class BrokerClientsConnectorTests
         initializedGate.Open();
     }
 
+    // The failures are logged by the clients
+    [Theory]
+    [InlineData("connect")]
+    [InlineData("disconnect")]
+    [InlineData("disconnect during callbacks")]
+    public async Task ConnectAsyncAndDisconnectAsync_ShouldNotLeaveExceptionsUnobserved_WhenNotWaitingForFailingClient(string scenario)
+    {
+        string message = Guid.NewGuid().ToString();
+        ConcurrentBag<string> unobservedMessages = [];
+        void OnUnobservedException(object? sender, UnobservedTaskExceptionEventArgs args) =>
+            args.Exception.Flatten().InnerExceptions.Select(exception => exception.Message).ForEach(unobservedMessages.Add);
+
+        TaskScheduler.UnobservedTaskException += OnUnobservedException;
+
+        try
+        {
+            await (scenario switch
+            {
+                "connect" => FailConnectAsync(message),
+                "disconnect" => FailDisconnectAsync(message),
+                _ => FailDisconnectDuringCallbacksAsync(message)
+            });
+
+            // The tasks can still be referenced for a moment
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                await Task.Delay(SettleDelay);
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobservedException;
+        }
+
+        unobservedMessages.ShouldNotContain(message);
+
+        // The application is stopped while connecting
+        static async Task FailConnectAsync(string message)
+        {
+            await using ConnectorHarness harness = new();
+            Gate connectGate = new();
+            harness.First.ConnectCoreHandler = async () =>
+            {
+                await connectGate.PassAsync();
+                throw new InvalidOperationException(message);
+            };
+            Task connectTask = harness.Connector.ConnectAsync().AsTask();
+            await connectGate.WaitUntilEnteredAsync();
+            harness.Connector.StopWaitingForConnects();
+            await connectTask.WaitAsync(Timeout);
+
+            // The canceled wait resumes its caller before it lets go of the connect
+            await Task.Delay(SettleDelay);
+            connectGate.Open();
+            await WaitUntilAsync(() => harness.First.Status == ClientStatus.Disconnected);
+        }
+
+        // The handler of a client can't wait for it, and so neither for its failures
+        static async Task FailDisconnectAsync(string message)
+        {
+            await using ConnectorHarness harness = new();
+            await harness.Connector.ConnectAsync().AsTask().WaitAsync(Timeout);
+            harness.First.Disconnecting.AddHandler(_ => harness.Connector.DisconnectAsync());
+            harness.First.Disconnected.AddHandler(_ => throw new InvalidOperationException(message));
+            await Should.ThrowAsync<InvalidOperationException>(harness.First.DisconnectAsync().AsTask().WaitAsync(Timeout));
+        }
+
+        // The disconnect waits for the callbacks, but the handler that requested it doesn't
+        static async Task FailDisconnectDuringCallbacksAsync(string message)
+        {
+            await using ConnectorHarness harness = new();
+            Gate callbackGate = new();
+            harness.Callback = () => callbackGate.PassAsync().AsTask();
+            Task connectTask = harness.Connector.ConnectAsync().AsTask();
+            await callbackGate.WaitUntilEnteredAsync();
+            harness.First.Disconnected.AddHandler(_ => harness.Connector.DisconnectAsync());
+            harness.Second.Disconnected.AddHandler(_ => throw new InvalidOperationException(message));
+            await harness.First.DisconnectAsync().AsTask().WaitAsync(Timeout);
+            callbackGate.Open();
+            await connectTask.WaitAsync(Timeout);
+            await WaitUntilAsync(() => harness.Second.Status == ClientStatus.Disconnected);
+        }
+    }
+
     private static AsyncEvent<BrokerClient> GetEvent(BrokerClient client, string eventName) =>
         eventName switch
         {
@@ -950,7 +1089,7 @@ public class BrokerClientsConnectorTests
         }
     }
 
-    // Holds back the code that passes through it, until it's opened
+    // Holds back the code that passes through it, until it's opened. Not forever, for a failed assertion not to hang the disposal.
     private sealed class Gate
     {
         private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -965,7 +1104,7 @@ public class BrokerClientsConnectorTests
         {
             _entered.TrySetResult();
 
-            return new ValueTask(_opened.Task);
+            return new ValueTask(_opened.Task.WaitAsync(Timeout));
         }
     }
 

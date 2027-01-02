@@ -142,12 +142,14 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
         }
     }
 
-    // A client whose consumer is being stopped by an error policy is about to be disconnected
-    private static bool IsConnectedOrConnecting(IBrokerClient client) =>
-        client.Status is ClientStatus.Initialized or ClientStatus.Initializing && client is not BrokerClient { IsStopPending: true };
+    // The clients log the failures, and the returned task can be left behind
+    private static Task AwaitAllAsync(IEnumerable<AcceptedCall> calls)
+    {
+        Task task = calls.Select(call => new ValueTask(call.Completion)).AwaitAllAsync().AsTask();
+        task.IgnoreFailure();
 
-    private static ValueTask AwaitAllAsync(IReadOnlyCollection<AcceptedCall> calls) =>
-        calls.Select(call => new ValueTask(call.Completion)).AwaitAllAsync();
+        return task;
+    }
 
     private async Task InitializeCoreAsync(CancellationToken waitToken)
     {
@@ -215,8 +217,8 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
             if (waitsToken.IsCancellationRequested)
                 return;
 
-            _areCallbacksDue |= !_brokerClients.All(IsConnectedOrConnecting);
             connects = _brokerClients.AcceptConnects(isRetry: false);
+            _areCallbacksDue |= connects.Any(connect => !connect.WasConnected);
         }
 
         if (!isInside)
@@ -228,7 +230,7 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
         DetachedTask.RunAsync(() => CompleteConnectsAsync(connects, waitsToken, cancellationToken)).FireAndForget();
 
         // The failures are logged and the connects repeated in the background
-        await Task.WhenAll(connects.Where(connect => connect.CanWait).Select(connect => connect.Completion))
+        await AwaitAllAsync(connects.Where(connect => connect.CanWait))
             .WaitAsync(waitsToken)
             .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
@@ -261,7 +263,7 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
     {
         try
         {
-            await AwaitAllAsync(connects).AsTask().WaitAsync(waitsToken).ConfigureAwait(false);
+            await AwaitAllAsync(connects).WaitAsync(waitsToken).ConfigureAwait(false);
             await InvokeCallbacksIfDueAsync(waitsToken).ConfigureAwait(false);
 
             return true;
@@ -333,7 +335,7 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
         if (!semaphoreTask.IsCompleted && LifecycleCallScope.IsInsideAny)
         {
             // The initialization or the callbacks can be waiting for the calling code
-            DetachedTask.RunAsync(() => DisconnectClientsAsync(semaphoreTask, accepted, isShutdown)).FireAndForget();
+            DetachedTask.RunAsync(() => DisconnectClientsAsync(semaphoreTask, accepted, isShutdown)).IgnoreFailure();
             return;
         }
 
@@ -364,8 +366,8 @@ internal sealed class BrokerClientsConnector : IBrokerClientsConnector, IDisposa
             return;
         }
 
-        completeTask.FireAndForget();
-        await AwaitAllAsync([.. disconnects.Where(disconnect => disconnect.CanWait)]).ConfigureAwait(false);
+        completeTask.IgnoreFailure();
+        await AwaitAllAsync(disconnects.Where(disconnect => disconnect.CanWait)).ConfigureAwait(false);
     }
 
     private async Task CompleteDisconnectsAsync(IReadOnlyCollection<AcceptedCall> disconnects, bool isShutdown)
