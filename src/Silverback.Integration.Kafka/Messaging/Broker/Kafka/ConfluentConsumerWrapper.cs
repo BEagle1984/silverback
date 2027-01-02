@@ -107,16 +107,12 @@ internal class ConfluentConsumerWrapper : BrokerClient, IConfluentConsumerWrappe
 
     public ConsumeResult<byte[]?, byte[]?>? Consume(TimeSpan timeout)
     {
-        // The consume loop is stopped only after the status has changed to Disconnecting
-        if (Status == ClientStatus.Disconnected)
-            throw new InvalidOperationException(NotConnectedMessage);
-
-        if (_confluentConsumer == null)
-            throw new InvalidOperationException("The underlying consumer is not initialized.");
+        // The status isn't checked, since the consume loop is stopped only after it has changed to Disconnecting
+        IConsumer<byte[]?, byte[]?> confluentConsumer = _confluentConsumer ?? throw new InvalidOperationException(NotConnectedMessage);
 
         // Not synchronized: only the consume loop polls and it's stopped before disconnecting. The poll blocks and runs the
         // rebalance callbacks, which wait for the processing, so it must never hold the lock.
-        return _confluentConsumer.Consume(timeout);
+        return confluentConsumer.Consume(timeout);
     }
 
     public void StoreOffset(TopicPartitionOffset topicPartitionOffset)
