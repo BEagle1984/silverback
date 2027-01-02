@@ -134,8 +134,8 @@ public interface IKafkaConsumer : IConsumer
     ///     own consumer, which is still processing the message.
     ///     <para>
     ///         The task doesn't complete while the consumer is stopped, for example because of a failed message. Limit the wait with the
-    ///         <paramref name="cancellationToken" />, especially in an <see cref="Callbacks.IBrokerClientsConnectedCallback" />, since the
-    ///         clients can't be disconnected until it returns.
+    ///         <paramref name="cancellationToken" />, especially in an <see cref="Callbacks.IBrokerClientsConnectedCallback" />, since
+    ///         <see cref="IBrokerClientsConnector.DisconnectAsync" /> and the application shutdown wait for it.
     ///     </para>
     /// </remarks>
     /// <param name="cancellationToken">

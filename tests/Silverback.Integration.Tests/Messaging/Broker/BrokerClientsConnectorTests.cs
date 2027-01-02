@@ -723,6 +723,26 @@ public class BrokerClientsConnectorTests
         harness.OtherCallbacksCount.ShouldBe(1);
     }
 
+    [Fact]
+    public async Task ConnectAsync_ShouldInvokeSkippedCallbacks_WhenClientsWereConnectedAgainMeanwhile()
+    {
+        await using ConnectorHarness harness = new();
+        Gate callbackGate = new();
+        harness.Callback = () => callbackGate.PassAsync().AsTask();
+        Task connectTask = harness.Connector.ConnectAsync().AsTask();
+        await callbackGate.WaitUntilEnteredAsync();
+        Task disconnectTask = harness.Connector.DisconnectAsync().AsTask();
+        callbackGate.Open();
+        await Task.WhenAll(connectTask, disconnectTask).WaitAsync(Timeout);
+
+        await harness.Clients.ConnectAllAsync().AsTask().WaitAsync(Timeout);
+        harness.OtherCallbacksCount.ShouldBe(0);
+
+        await harness.Connector.ConnectAsync().AsTask().WaitAsync(Timeout);
+        harness.CallbacksCount.ShouldBe(2);
+        harness.OtherCallbacksCount.ShouldBe(1);
+    }
+
     // The callbacks of the producer are synchronous, and recognized only on their own thread
     [Theory]
     [InlineData(false)]

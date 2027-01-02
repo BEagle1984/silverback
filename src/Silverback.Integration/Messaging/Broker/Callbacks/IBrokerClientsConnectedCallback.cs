@@ -22,8 +22,8 @@ public interface IBrokerClientsConnectedCallback : IBrokerClientsCallback
     ///     </para>
     ///     <para>
     ///         <see cref="IBrokerClientsConnector.DisconnectAsync" /> and the application shutdown wait for the callback that is running
-    ///         before disconnecting the clients, since it can be producing, and skip the ones that haven't begun yet, which are called once
-    ///         the clients are connected again.
+    ///         before disconnecting the clients, since it can be producing, and skip the ones that haven't begun yet. They are all called
+    ///         again once <see cref="IBrokerClientsConnector.ConnectAsync" /> connects the clients again.
     ///     </para>
     ///     <para>
     ///         Pass the <see cref="BrokerClientsConnectedCallbackContext.CancellationToken" />, which is canceled when the application is
