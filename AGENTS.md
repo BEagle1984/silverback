@@ -141,7 +141,8 @@ dotnet build Silverback.slnx
     it's started inside `ExecutionContext.SuppressFlow()`.
   - Some existing waits run user code: the consumer stop awaits the callbacks registered on the subscribers' `CancellationToken`
     (`CancelAsync`) while it holds the start/stop semaphore, and the worker that connects and disconnects a client waits for the handlers
-    of its `Initializing`, `Disconnecting` and `Disconnected` events. A feature that relies on these waits is checked against them too, not only against the waits it adds.
+    of its `Initializing`, `Disconnecting` and `Disconnected` events. A feature that relies on these waits is checked against them too, not
+    only against the waits it adds.
 - A review of such code tries to reproduce the suspected interleavings with an experiment, instead of checking only the listed scenarios.
 - Check a lifecycle fix on its sibling paths too: stop and reconnect, the client calls and the consumer's requests
   (`TriggerReconnectAsync`, error policies), Kafka and MQTT, user call and host shutdown.
