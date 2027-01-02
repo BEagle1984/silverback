@@ -124,7 +124,7 @@ public interface IBrokerClient : IDisposable, IAsyncDisposable
     ///     </para>
     ///     <para>
     ///         If the client is already being disconnected, the method waits for it and throws the same exception. If it's still being
-    ///         initialized, it's disconnected right afterwards.
+    ///         initialized, the method waits for that too, and the client is disconnected right afterwards.
     ///     </para>
     ///     <para>
     ///         See <see cref="ConnectAsync" /> for the calls made by the handlers and for what the subscribers must not wait for.
