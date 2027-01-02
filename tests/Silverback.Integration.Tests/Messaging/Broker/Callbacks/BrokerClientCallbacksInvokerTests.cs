@@ -244,6 +244,38 @@ public class BrokerClientCallbacksInvokerTests
     }
 
     [Fact]
+    public void Invoke_ShouldLogAndThrowInvocationException_WhenServiceIsOnlyAsyncDisposable()
+    {
+        CallbackOneHandlerOne callbackOneHandlerOne = new();
+        IServiceProvider serviceProvider = ServiceProviderHelper.GetScopedServiceProvider(services => services
+            .AddLoggerSubstitute()
+            .AddScoped<AsyncDisposableCallbackOneHandlerAsync>()
+            .AddSilverback()
+            .WithConnectionToMessageBroker()
+            .AddCallback(callbackOneHandlerOne)
+            .AddCallback(provider => provider.GetRequiredService<AsyncDisposableCallbackOneHandlerAsync>()));
+
+        IBrokerClientCallbacksInvoker invoker = serviceProvider.GetRequiredService<IBrokerClientCallbacksInvoker>();
+        LoggerSubstitute<BrokerClientCallbacksInvoker> logger = (LoggerSubstitute<BrokerClientCallbacksInvoker>)serviceProvider
+            .GetRequiredService<ILogger<BrokerClientCallbacksInvoker>>();
+
+        Action act = () => invoker.Invoke<ICallbackOne>(handler => handler.Handle());
+
+        BrokerClientCallbackInvocationException exception = act.ShouldThrow<BrokerClientCallbackInvocationException>();
+        exception.Message.ShouldBe(
+            "Error occurred disposing the services resolved for the callbacks of type ICallbackOne. These callbacks are invoked " +
+            "synchronously, so a service that implements IAsyncDisposable must implement IDisposable too. See inner exception for details.");
+        exception.InnerException.ShouldBeOfType<InvalidOperationException>()
+            .Message.ShouldContain(nameof(AsyncDisposableCallbackOneHandlerAsync));
+        callbackOneHandlerOne.CallCount.ShouldBe(1);
+        logger.Received(
+            LogLevel.Error,
+            typeof(BrokerClientCallbackInvocationException),
+            "Error occurred invoking callback handlers",
+            1103);
+    }
+
+    [Fact]
     public void Invoke_ShouldInvokeCallbackDuringShutdown()
     {
         CallbackOneHandlerOne callbackOneHandlerOne = new();

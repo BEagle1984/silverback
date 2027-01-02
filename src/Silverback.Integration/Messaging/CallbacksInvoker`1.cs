@@ -137,7 +137,25 @@ internal abstract class CallbacksInvoker<TException>
         }
         finally
         {
+            DisposeScope<TCallback>(scope);
+        }
+    }
+
+    // Not disposed asynchronously: the wait would block the thread raising the event (e.g. the one polling the client), and could deadlock
+    private void DisposeScope<TCallback>(IServiceScope? scope)
+    {
+        try
+        {
             scope?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            throw CreateInvocationException(
+                $"Error occurred disposing the services resolved for the callbacks of type {typeof(TCallback).Name}. " +
+                $"These callbacks are invoked synchronously, so a service that implements {nameof(IAsyncDisposable)} must implement " +
+                $"{nameof(IDisposable)} too. " +
+                SeeInnerExceptionMessage,
+                ex);
         }
     }
 

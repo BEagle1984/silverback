@@ -137,6 +137,9 @@ public class StartupNotifier : IBrokerClientsConnectedCallback
 
 The callbacks that the client invokes while it's polling are synchronous, and the consumer doesn't receive any message until they return. The ones that Silverback raises (offsets committed, end of partition and caught up) are asynchronous.
 
+> [!Important]
+> The services resolved for a synchronous callback are disposed synchronously. A scoped or transient service that implements `IAsyncDisposable` must implement `IDisposable` too, otherwise the callback fails after the handlers were invoked, and an error is logged. If the event is an assignment of partitions, the consumer doesn't consume anything, and the statistics make it reconnect each time. This concerns the handler and its dependencies, and also a handler of asynchronous events only, if it's registered with a factory, an interface or an abstract class, since it's then created for every event of its level.
+
 ### Consumer Callbacks
 
 Available callbacks for Kafka consumers. The `On...` methods of the log and of the statistics are named `OnConsumerLog` and `OnConsumerStatistics` at the broker-wide level.
