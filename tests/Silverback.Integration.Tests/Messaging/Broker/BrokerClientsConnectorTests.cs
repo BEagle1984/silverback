@@ -425,6 +425,27 @@ public class BrokerClientsConnectorTests
         harness.CallbacksCount.ShouldBe(1);
     }
 
+    [Theory]
+    [InlineData(ClientStatus.Initialized, 1)]
+    [InlineData(ClientStatus.Initializing, 1)]
+    [InlineData(ClientStatus.Disconnecting, 2)]
+    [InlineData(ClientStatus.Disconnected, 2)]
+    public async Task ConnectAsync_ShouldInvokeCallbacksAgainOnlyIfNotConnected_WhenClientIsMocked(ClientStatus status, int expectedCallbacks)
+    {
+        await using ConnectorHarness harness = new();
+        IBrokerClient client = Substitute.For<IBrokerClient>();
+        client.Name.Returns("mocked");
+        client.Status.Returns(ClientStatus.Disconnected);
+        harness.Clients.Add(client);
+        await harness.Connector.ConnectAsync().AsTask().WaitAsync(Timeout);
+        harness.CallbacksCount.ShouldBe(1);
+        client.Status.Returns(status);
+
+        await harness.Connector.ConnectAsync().AsTask().WaitAsync(Timeout);
+
+        harness.CallbacksCount.ShouldBe(expectedCallbacks);
+    }
+
     // The client counts as not connected, since it's about to be disconnected
     [Fact]
     public async Task ConnectAsync_ShouldInvokeCallbacksAgain_WhenStopIsPending()

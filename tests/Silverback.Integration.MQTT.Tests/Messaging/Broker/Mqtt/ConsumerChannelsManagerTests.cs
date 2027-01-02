@@ -1711,10 +1711,19 @@ public class ConsumerChannelsManagerTests
         // More than the buffer can hold. Like MQTTnet, the native client waits for them before it connects again.
         Task receiving = harness.DeliverMoreThanBufferedAsync();
         receiving.IsCompleted.ShouldBeFalse();
-        harness.OnConnecting = () => receiving;
+        TaskCompletionSource connecting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.OnConnecting = () =>
+        {
+            connecting.TrySetResult();
+
+            return receiving;
+        };
 
         await Task.Run(harness.Consumer.Dispose).WaitAsync(Timeout);
         harness.LoseConnection();
+
+        // Producing fails while the loss is being handled
+        await connecting.Task.WaitAsync(Timeout);
         TaskCompletionSource published = new(TaskCreationOptions.RunContinuationsAsynchronously);
         harness.Produce(_ => published.TrySetResult(), exception => published.TrySetException(exception));
 
