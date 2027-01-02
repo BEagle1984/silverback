@@ -27,10 +27,10 @@ public interface IBrokerClient : IDisposable, IAsyncDisposable
     ///     and the client is initializing.
     /// </summary>
     /// <remarks>
-    ///     The client is initialized only once the handlers return. They run on a thread of the pool, like the ones of the other events,
-    ///     without the <see cref="System.Threading.AsyncLocal{T}" /> values of the code that called <see cref="ConnectAsync" />. They can call
-    ///     the methods of the client, also through a task that they start: the call doesn't wait, and a failure is only logged. They must not
-    ///     wait for a later event of the client in any other way, for example for a signal set by other code.
+    ///     The client is initialized only once the handlers return. They run on another thread, like the ones of the other events, without the
+    ///     <see cref="System.Threading.AsyncLocal{T}" /> values of the code that called <see cref="ConnectAsync" />. They can call the methods
+    ///     of the client, also through a task that they start: the call doesn't wait, and a failure is only logged. They must not wait for a
+    ///     later event of the client in any other way, for example for a signal set by other code.
     /// </remarks>
     AsyncEvent<BrokerClient> Initializing { get; }
 
@@ -41,7 +41,8 @@ public interface IBrokerClient : IDisposable, IAsyncDisposable
     /// <remarks>
     ///     The client can be disconnected while the handlers are still running, hence they can wait for its later events, or for the methods of
     ///     the client that they call. They must not wait for the return of the <see cref="ConnectAsync" /> or <see cref="ReconnectAsync" /> call
-    ///     that is waiting for them. If a handler fails, the client is disconnected and the call throws.
+    ///     that is waiting for them. If a handler fails, the client is disconnected: <see cref="ConnectAsync" /> throws, while a reconnection is
+    ///     repeated.
     /// </remarks>
     AsyncEvent<BrokerClient> Initialized { get; }
 
@@ -84,7 +85,8 @@ public interface IBrokerClient : IDisposable, IAsyncDisposable
     /// </summary>
     /// <remarks>
     ///     If the client is being disconnected, or is about to be because the processing of a message failed, the method waits for it to be
-    ///     disconnected and connects it again. It does nothing while the application is stopping.
+    ///     disconnected and connects it again. If the client is being connected by another call, the method waits for it and throws the same
+    ///     exception if it fails. It does nothing while the clients are being disconnected because the application is stopping.
     ///     A consumer that was stopped (e.g. with <see cref="IConsumer.StopAsync(bool)" />, or by an error policy) is started as well, unless
     ///     the client is <see cref="ClientStatus.Initialized" /> already (with MQTT, also while a lost connection is being recovered).
     ///     <para>

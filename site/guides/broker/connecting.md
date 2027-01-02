@@ -300,7 +300,7 @@ public class ConsumerManagementService
 }
 ```
 
-`ConnectAsync` returns immediately if the client is already connected, so it can be called for every consumer. If the client is being disconnected, or is about to be because of a failed message, `ConnectAsync` waits for the disconnection and then connects it again. That's why the example starts all the calls before waiting for them: a slow subscriber would otherwise delay the restart of the other consumers. `ConnectAsync` also returns, without throwing, if the client is disconnected again in the meantime, and does nothing while the application is stopping: check the `Status` of the client. Call `StartAsync` for a consumer that is stopped although its client is still initialized.
+`ConnectAsync` returns immediately if the client is already connected, so it can be called for every consumer. If the client is being connected by another call, `ConnectAsync` waits for it, and throws the same exception if it fails. If the client is being disconnected, or is about to be because of a failed message, `ConnectAsync` waits for the disconnection and then connects it again. That's why the example starts all the calls before waiting for them: a slow subscriber would otherwise delay the restart of the other consumers. `ConnectAsync` also returns, without throwing, if the client is disconnected again in the meantime, and does nothing while the clients are being disconnected because the application is stopping: check the `Status` of the client. Call `StartAsync` for a consumer that is stopped although its client is still initialized.
 
 `DisconnectAsync` always disconnects the client. If an event handler, a callback or closing the connection fails, it throws the exception once the client is disconnected, or an `AggregateException` if there are several ones.
 
@@ -364,24 +364,29 @@ The [callbacks](xref:broker-callbacks) and the handlers of the events of an <xre
 ```csharp
 client.Disconnected.AddHandler(_ =>
 {
-    Task.Run(() => ReconnectWhenReadyAsync(client));
+    using (ExecutionContext.SuppressFlow())
+    {
+        Task.Run(() => ConnectWhenReadyAsync(client));
+    }
 
     return ValueTask.CompletedTask;
 });
 ```
 
+Without `ExecutionContext.SuppressFlow()` the task counts as part of the handler: as long as the client is being disconnected, a call made by the task returns at once, and its failure is only logged. The clients are disconnected also when the application is stopping: check the `ApplicationStopping` token of the `IHostApplicationLifetime` before connecting them again.
+
 Silverback recognizes most of the calls that would otherwise wait for themselves, and returns without waiting. For example, a handler of `Initializing`, `Disconnecting` or `Disconnected` can call any of these methods on its own client. It can't recognize the following ones, which can block forever:
 
-- A subscriber, a callback registered on its `CancellationToken`, or an event handler waits for other code that connects, disconnects or reconnects the same client.
-- A subscriber connects, disconnects or reconnects another client and waits for it, while the subscribers or the event handlers of that client stop, disconnect or reconnect the consumer of the first one and wait for it. This also applies to the methods that stop or disconnect several consumers at once, such as those of <xref:Silverback.Messaging.Broker.IBrokerClientCollection>.
+- A subscriber, a callback registered on its `CancellationToken`, an event handler, or (with MQTT) a callback passed to the `Produce` and `RawProduce` methods of the <xref:Silverback.Messaging.Broker.IProducer>, waits for other code that connects, disconnects or reconnects the same client.
+- A subscriber stops another consumer, or connects, disconnects or reconnects its client, and waits for it, while the subscribers of that consumer, or the event handlers of its client, do the same with the consumer of the first one. This also applies to the methods that stop or disconnect several consumers at once, such as those of <xref:Silverback.Messaging.Broker.IBrokerClientCollection>.
 - A callback registered on the `CancellationToken` of the subscriber waits for its consumer to stop, or for its client to disconnect or reconnect: the consumer waits for the callback to return before it's stopped.
 - A handler of `Initializing`, `Disconnecting` or `Disconnected` waits for a later event of its client, for example for a signal set by another handler. A handler of `Initialized` can, but not for the return of the `ConnectAsync` or `ReconnectAsync` call that is waiting for it.
 - A Kafka callback invoked while consuming, such as those notifying that the partitions are assigned or revoked, or an <xref:Silverback.Messaging.Broker.Callbacks.IKafkaOffsetCommittedCallback>, waits for its client to connect, disconnect or reconnect.
 - An <xref:Silverback.Messaging.Broker.Callbacks.IBrokerClientsConnectedCallback> waits without a limit for messages to be processed, for example until a consumer is [caught up](xref:kafka-catch-up): the consumer can be stopped in the meantime, and neither the clients are disconnected nor the application is stopped until the callback returns.
-- A handler of `Connected`, `Subscribed` or `ConnectionLost` of an MQTT client, or of `Disconnecting` if the broker was never reachable, waits for `StopAsync` (also with `waitUntilStopped: false`) of a consumer whose subscribers produce with that client: the messages are produced only once the handler returns. The same applies to the callbacks passed to the `Produce` and `RawProduce` methods of the <xref:Silverback.Messaging.Broker.IProducer>, since the next messages are confirmed as produced only once they return.
+- A handler of `Connected`, `Subscribed` or `ConnectionLost` of an MQTT client, or of `Disconnecting` if the broker was never reachable, waits for `StopAsync` (also with `waitUntilStopped: false`) of a consumer whose subscribers produce with that client: until the handler returns, producing fails if the connection was lost, or waits if the broker was never reachable, so a subscriber that keeps trying never completes. The same applies to the callbacks passed to the `Produce` and `RawProduce` methods of the <xref:Silverback.Messaging.Broker.IProducer>, since the next messages are confirmed as produced only once they return.
 - With MQTT, a handler of `Initialized` waits for the <xref:Silverback.Messaging.Broker.Callbacks.IMqttClientConnectedCallback> or for the next lost connection, while a handler of `Disconnected` waits for the client to reconnect after a lost connection.
 
-The handlers run on a thread of the pool, without the `AsyncLocal` values of the code that called `ConnectAsync` or `DisconnectAsync`.
+The handlers run on another thread, without the `AsyncLocal` values of the code that called `ConnectAsync` or `DisconnectAsync`.
 
 ## Additional Resources
 

@@ -17,7 +17,8 @@ public interface IBrokerClientsConnectedCallback : IBrokerClientsCallback
     /// <remarks>
     ///     <para>
     ///         When the connection is retried (see <see cref="BrokerClientConnectionOptions.RetryOnFailure" />), a client that was
-    ///         disconnected in the meantime, with its consumer stopped (e.g. because of a failed message), isn't connected again.
+    ///         disconnected in the meantime (e.g. with <see cref="IBrokerClient.DisconnectAsync" /> or because of a failed message) isn't
+    ///         connected again.
     ///     </para>
     ///     <para>
     ///         The clients are disconnected, and the application is stopped, only once the callback returns, since it can be producing. Pass
