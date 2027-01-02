@@ -68,7 +68,7 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
 
     // Guarded by the connection lock: cancels the last attempt to establish a lost connection again
     [SuppressMessage("Usage", "CA2213:Disposable fields should be disposed", Justification = "No timer or wait handle is used, and it can be canceled after the attempt")]
-    private CancellationTokenSource? _reconnectionCancellationTokenSource;
+    private CancellationTokenSource? _recoveryCancellationTokenSource;
 
     public MqttClientWrapper(
         string name,
@@ -247,7 +247,7 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
     }
 
     // The callbacks of the canceled token don't run under the connection lock, which the caller holds
-    private protected override void AbortReconnection() => _reconnectionCancellationTokenSource?.CancelAsync().FireAndForget();
+    private protected override void AbortConnectionRecovery() => _recoveryCancellationTokenSource?.CancelAsync().FireAndForget();
 
     // The invoker stops at the first failure, but the client is disconnected anyway: the failures are kept from it, for all the callbacks
     // to be invoked
@@ -668,8 +668,8 @@ internal sealed class MqttClientWrapper : BrokerClient, IMqttClientWrapper
     {
         lock (ConnectionLock)
         {
-            _reconnectionCancellationTokenSource = connection.WasConnected ? new CancellationTokenSource() : null;
-            abortToken = _reconnectionCancellationTokenSource?.Token ?? CancellationToken.None;
+            _recoveryCancellationTokenSource = connection.WasConnected ? new CancellationTokenSource() : null;
+            abortToken = _recoveryCancellationTokenSource?.Token ?? CancellationToken.None;
 
             return !MustNotConnectAgain(connection);
         }

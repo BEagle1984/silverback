@@ -73,6 +73,29 @@ public partial class BrokerClientTests
         activities.ShouldBe([null, null, null, null]);
     }
 
+    // The callers can block all the threads of the pool, e.g. while creating the transactional producers
+    [Fact]
+    public async Task ConnectAsyncAndDisconnectAsync_ShouldNotDependOnThreadPool()
+    {
+        await using TestBrokerClient client = new(new HookLogger());
+        List<bool> isThreadPoolThread = [];
+
+        ValueTask CaptureThread(BrokerClient brokerClient)
+        {
+            isThreadPoolThread.Add(Thread.CurrentThread.IsThreadPoolThread);
+            return ValueTask.CompletedTask;
+        }
+
+        client.Initializing.AddHandler(CaptureThread);
+        client.Initialized.AddHandler(CaptureThread);
+        client.Disconnecting.AddHandler(CaptureThread);
+
+        await client.ConnectAsync().AsTask().WaitAsync(Timeout);
+        await client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        isThreadPoolThread.ShouldBe([false, false, false]);
+    }
+
     [Fact]
     public async Task ConnectAsync_ShouldSetInitializedStatusBeforeInvokingInitializedHandlers()
     {
@@ -634,6 +657,60 @@ public partial class BrokerClientTests
         client.ConnectCount.ShouldBe(3);
         client.Status.ShouldBe(ClientStatus.Initialized);
         isEnabled = false;
+    }
+
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The handlers complete before the disposal")]
+    public async Task ConnectAsync_ShouldConnectAtOnce_WhenCalledByHandlerAfterEarlierCleanupOfFailedConnection()
+    {
+        await using TestBrokerClient client = new(new HookLogger(), new ObservableFakeTimeProvider());
+        AddFailingHandlers(client, initializedFailures: 1, disconnectingFailures: 0);
+        client.Disconnected.AddHandler(_ => client.DisconnectCount == 2 ? client.ConnectAsync() : ValueTask.CompletedTask);
+        await Should.ThrowAsync<InvalidOperationException>(client.ConnectAsync().AsTask().WaitAsync(Timeout));
+        await client.ConnectAsync().AsTask().WaitAsync(Timeout);
+
+        await client.DisconnectAsync().AsTask().WaitAsync(Timeout);
+
+        await AsyncTestingUtil.WaitAsync(() => client.Status == ClientStatus.Initialized, Timeout);
+        client.Status.ShouldBe(ClientStatus.Initialized);
+        client.ConnectCount.ShouldBe(3);
+    }
+
+    // The task reads the status as soon as the call returns
+    [Fact]
+    [SuppressMessage("ReSharper", "AccessToDisposedClosure", Justification = "The task completes before the disposal")]
+    public async Task ReconnectAsync_ShouldReturnOnceDisconnected_WhenSupersededWhileDisconnecting()
+    {
+        for (int round = 0; round < 200; round++)
+        {
+            await using TestBrokerClient client = new(new HookLogger());
+            Gate disconnectGate = new();
+            client.DisconnectCoreHandler = _ => disconnectGate.PassAsync();
+            await client.ConnectAsync().AsTask().WaitAsync(Timeout);
+            Task reconnectTask = client.ReconnectAsync().AsTask();
+            await disconnectGate.WaitUntilEnteredAsync();
+            Task disconnectTask = client.DisconnectAsync().AsTask();
+            TaskCompletionSource isReading = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task<ClientStatus> statusTask = Task.Run(() =>
+            {
+                isReading.SetResult();
+
+                while (!reconnectTask.IsCompleted)
+                {
+                    Thread.SpinWait(1);
+                }
+
+                return client.Status;
+            });
+            await isReading.Task.WaitAsync(Timeout);
+            reconnectTask.IsCompleted.ShouldBeFalse();
+
+            disconnectGate.Open();
+
+            (await statusTask.WaitAsync(Timeout)).ShouldBe(ClientStatus.Disconnected);
+            await disconnectTask.WaitAsync(Timeout);
+            client.ConnectCount.ShouldBe(1);
+        }
     }
 
     // The reconnection isn't dropped because another connect is running, which then fails
@@ -1243,7 +1320,8 @@ public partial class BrokerClientTests
         }
     }
 
-    // Holds back the handlers and callbacks that pass through it, until it's opened
+    // Holds back the handlers and callbacks that pass through it, until it's opened. Not forever, for a failed assertion not to hang the
+    // disposal.
     private sealed class Gate
     {
         private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1258,7 +1336,7 @@ public partial class BrokerClientTests
         {
             _entered.TrySetResult();
 
-            return new ValueTask(_opened.Task);
+            return new ValueTask(_opened.Task.WaitAsync(Timeout));
         }
     }
 

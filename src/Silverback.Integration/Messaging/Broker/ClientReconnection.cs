@@ -24,9 +24,18 @@ internal sealed class ClientReconnection
     public Task Task => _completion.Task;
 
     /// <summary>
-    ///     Ends the reconnection.
+    ///     Ends the reconnection once the specified task has completed, whatever its outcome.
     /// </summary>
-    public void Complete() => _completion.SetResult();
+    /// <param name="task">
+    ///     The <see cref="Task" /> of the connect or disconnect that the callers still have to wait for.
+    /// </param>
+    public void CompleteAfter(Task task) =>
+        task.ContinueWith(
+                _ => _completion.SetResult(),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default)
+            .FireAndForget();
 
     /// <summary>
     ///     Begins the delay that precedes the next connect.

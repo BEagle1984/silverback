@@ -19,9 +19,6 @@ public abstract class BrokerClient : IBrokerClient
 
     private readonly ISilverbackLogger _logger;
 
-    // The reconnections superseded while a transition is running: their callers return once it has ended
-    private readonly List<ClientReconnection> _supersededReconnections = [];
-
     // What the latest request asked for. It doesn't start a connect by itself: it decides whether a reconnection may connect, and whether an
     // ongoing connect must be followed by a disconnect.
     private bool _isTargetConnected = true;
@@ -300,7 +297,7 @@ public abstract class BrokerClient : IBrokerClient
     ///     Aborts an ongoing attempt to establish a lost connection again. Called while holding the <see cref="ConnectionLock" />, as soon as
     ///     a disconnection is accepted, also if the client is then connected again.
     /// </summary>
-    private protected virtual void AbortReconnection()
+    private protected virtual void AbortConnectionRecovery()
     {
     }
 
@@ -442,7 +439,7 @@ public abstract class BrokerClient : IBrokerClient
         Status = ClientStatus.Disconnecting;
         _connection = null;
         _disconnectAttempt ??= new LifecycleAttempt();
-        AbortReconnection();
+        AbortConnectionRecovery();
         EnsureWorkerIsRunning();
 
         return _disconnectAttempt;
@@ -455,25 +452,15 @@ public abstract class BrokerClient : IBrokerClient
         _transitionsScope = null;
     }
 
+    // The callers return once the current connect or disconnect has ended, if there is one
     private void EndReconnection()
     {
         if (_reconnection == null)
             return;
 
         _reconnection.EndDelay();
-
-        if (Status is ClientStatus.Initializing or ClientStatus.Disconnecting)
-            _supersededReconnections.Add(_reconnection);
-        else
-            _reconnection.Complete();
-
+        _reconnection.CompleteAfter((_connection ?? _disconnectAttempt)?.Task ?? Task.CompletedTask);
         _reconnection = null;
-    }
-
-    private void CompleteSupersededReconnections()
-    {
-        _supersededReconnections.ForEach(reconnection => reconnection.Complete());
-        _supersededReconnections.Clear();
     }
 
     // Waits only for the worker, which leaves the client disconnected, and not for the Initialized handlers: they can be waiting for the
@@ -568,7 +555,6 @@ public abstract class BrokerClient : IBrokerClient
 
         lock (ConnectionLock)
         {
-            CompleteSupersededReconnections();
             LifecycleAttempt connection = _connection!;
 
             if (_isTargetConnected)
@@ -580,8 +566,8 @@ public abstract class BrokerClient : IBrokerClient
             }
             else
             {
-                connection.Complete();
                 BeginDisconnecting();
+                connection.Complete();
             }
         }
     }
@@ -592,7 +578,6 @@ public abstract class BrokerClient : IBrokerClient
         lock (ConnectionLock)
         {
             SetAtRest(ClientStatus.Disconnected);
-            CompleteSupersededReconnections();
 
             _connection!.Complete(_isTargetConnected ? failure : null);
             _connection = null;
@@ -707,7 +692,6 @@ public abstract class BrokerClient : IBrokerClient
         lock (ConnectionLock)
         {
             _isCleaningUp = false;
-            CompleteSupersededReconnections();
 
             LifecycleAttempt disconnectAttempt = _disconnectAttempt!;
             _disconnectAttempt = null;
